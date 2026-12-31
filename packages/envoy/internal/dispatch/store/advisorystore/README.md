@@ -179,16 +179,17 @@ Two of docs' waits lift the default the same way through `store`'s `QueueLockWai
 
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
-- A statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row in one statement, and learns which key was busy.
+- A statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row, or of the three owner rows together, in one statement, and learns which key was busy.
   It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).
   The registry builds the statement (`TryKeys`, `WaitKeys`) from the row's key form, over an array of the keys' inputs, so each row has one text for its wait and one for each mode it tries in, whatever the number of keys.
+  The three owner rows share those texts: each row's key hashes the owner's kind and key (`issue:ACME-1`) under one namespace, so one statement binds and hashes that whole key, and takes an issue's, an artifact's and a project's keys together, as `owner_lock` does.
   A try takes its keys in the order given, in one mode, and goes on past a busy key; a row's exclusive try is the try its statements make, and the owner rows also try shared.
-  A wait sorts its keys by their numbers, exclusive before shared on equal numbers, in a materialized common table expression, which Postgres neither flattens nor reorders, and takes them in that order, exclusive and shared mixed.
-  That is the order in which each of the row's own statements over several keys takes them (`owner_lock`, the link reads), so a wait and such a statement over the same keys take them in one order.
-  A row whose own statement takes several keys in the order of their text, session-owner by login and repository-default-branch by repository, has no wait over keys: `WaitKeys` panics for it.
+  A wait sorts its keys by their numbers, the owner keys of the three rows together, exclusive before shared on equal numbers, in a materialized common table expression, which Postgres neither flattens nor reorders, and takes them in that order, exclusive and shared mixed.
+  That is the order in which each of the row's own statements over several keys takes them (`owner_lock`, the link reads, repository-default-branch's shared take), so a wait and such a statement over the same keys take them in one order.
+  A row whose own statement takes several keys in the order of their text, session-owner by login, has no wait over keys: `WaitKeys` panics for it.
   The caller queues the statement as an item of a registry `Batch` on its own batch (`Batch.QueueKeys`, store's `LockBatch.QueueKeys`) and sends that batch through `Batch.Send`, part by part as store's `SendBatch` does, under the statement_timeout in force, which it sets around the statement itself.
   The statement's callback fills its answer (`KeyAnswer`) before the callback of the statement queued after it, so the read that the keys guard, queued right behind it, reads which keys it took; `Batch.Send` wraps the callbacks queued before it, as it does those before a take, so one that fails does not keep it from being read.
-  The registry times, holds and records the keys as one take of its own in a batch: one wait for the row, and, on a connection with the registry's tracer, one hold for the keys granted, which the transaction's end or the rollback of a savepoint begun before it ends, and one take on the lock-order record, tried or not.
+  The registry times, holds and records the keys as one take of its own in a batch, as it does a take of several owners: one wait for each row of the keys, and, on a connection with the registry's tracer, one hold for each row's keys granted, which the transaction's end or the rollback of a savepoint begun before it ends, and one line on the lock-order record that takes each such row, tried or not.
 
 ## Timing a take in a batch
 

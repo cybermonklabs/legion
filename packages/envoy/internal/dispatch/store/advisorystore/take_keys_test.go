@@ -353,11 +353,13 @@ func TestTwoKeysThatShareANumberAreBothAnswered(t *testing.T) {
 }
 
 // A wait for keys locks them in the order of their numbers, exclusive before shared on equal
-// numbers, as Postgres shows while it waits. Three owner keys, given from the highest number down,
-// wait behind another transaction's hold of the lowest holding nothing, so no key was taken before
-// it; and one owner key, given shared and then exclusive, waits behind another transaction's shared
-// hold for its exclusive lock holding no shared lock, so the exclusive lock comes first. Once the
-// hold ends, each wait lists and is granted its keys in that order.
+// numbers, as Postgres shows while it waits. Three issues' owner keys, given from the highest number
+// down, wait behind another transaction's hold of the lowest holding nothing, so no key was taken
+// before it. So do the owner keys of two issues, two artifacts and two projects, whose numbers
+// interleave the three rows, in one wait, and three repositories' default-branch keys, waited for
+// shared behind an exclusive hold. One owner key, given shared and then exclusive, waits behind
+// another transaction's shared hold for its exclusive lock holding no shared lock, so the exclusive
+// lock comes first. Once the hold ends, each wait lists and is granted its keys in that order.
 func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)
@@ -371,6 +373,23 @@ func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 			r.holdLock(holder, OwnerWrite(keys[0].member))
 			return []TakeKey{keys[2], keys[1], keys[0]}, []Mode{Exclusive, Exclusive, Exclusive},
 				[]waiterLock{{uint32(numbers[0][1]), "ExclusiveLock", false}}
+		}, []int{2, 1, 0}},
+		{"across the owner rows", func(r timerTest, holder pgx.Tx) ([]TakeKey, []Mode, []waiterLock) {
+			keys, numbers := keysByNumber(r.t, holder, OwnerLocks(Exclusive, []string{
+				"issue:MIX-1", "issue:MIX-2", "artifact:00000000-0000-4000-8000-000000000071",
+				"artifact:00000000-0000-4000-8000-000000000072", "project:MIX", "project:MIX-2",
+			}).Keys())
+			r.holdLock(holder, OwnerWrite(keys[0].member))
+			slices.Reverse(keys)
+			return keys, slices.Repeat([]Mode{Exclusive}, len(keys)),
+				[]waiterLock{{uint32(numbers[0][1]), "ExclusiveLock", false}}
+		}, []int{5, 4, 3, 2, 1, 0}},
+		{"repository-default-branch", func(r timerTest, holder pgx.Tx) ([]TakeKey, []Mode, []waiterLock) {
+			keys, numbers := keysByNumber(r.t, holder, LockRepositoryHeadWrites([]string{"order/a", "order/b", "order/c"}).Keys())
+			r.sql(holder, "select pg_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...)
+			slices.Reverse(keys)
+			return keys, []Mode{Shared, Shared, Shared},
+				[]waiterLock{{uint32(numbers[0][0]), "ShareLock", false}}
 		}, []int{2, 1, 0}},
 		{"exclusive before shared", func(r timerTest, holder pgx.Tx) ([]TakeKey, []Mode, []waiterLock) {
 			keys, numbers := keysByNumber(r.t, holder, OwnerLocks(Exclusive, []string{"issue:TIE-1"}).Keys())
@@ -402,6 +421,37 @@ func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 				t.Errorf("the wait listed %v and was granted %v, want %v for both", got.Listed(), got.Granted(), c.order)
 			}
 		})
+	}
+}
+
+// repository-default-branch's own shared statement over several repositories takes their keys in
+// the order of their numbers, the order of a wait over them: of heads/a, heads/b and heads/c,
+// whose numbers put heads/c first, it waits behind another transaction's exclusive hold of heads/c
+// holding no lock, and holds the three once the hold ends.
+func TestRepositoryHeadWritesTakeTheirKeysByNumber(t *testing.T) {
+	t.Parallel()
+	r := timerTest{t: t, ctx: testwait.Context(t), pool: testPool(t, false)}
+	holder, waiter := r.tx(), r.tx()
+	repos := []string{"heads/a", "heads/b", "heads/c"}
+	keys, numbers := keysByNumber(t, holder, LockRepositoryHeadWrites(repos).Keys())
+	r.sql(holder, "select pg_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...)
+	answered, _ := r.aside(func(ctx context.Context) error {
+		_, err := LockRepositoryHeadWrites(repos).Exec(ctx, waiter)
+		return err
+	})
+	awaitQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), answered)
+	want := []waiterLock{{uint32(numbers[0][0]), "ShareLock", false}}
+	if got := advisoryLocksOf(t, holder, waiter.Conn().PgConn().PID()); !slices.Equal(got, want) {
+		t.Errorf("the head writes hold or wait for %+v, want %+v", got, want)
+	}
+	must(t, holder.Commit(r.ctx))
+	must(t, testwait.Receive(t, "the head writes to take their keys once the hold ended", answered))
+	rows, err := waiter.Query(r.ctx, heldAdvisoryLocks)
+	must(t, err)
+	held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lockSnapshot])
+	must(t, err)
+	if len(held) != len(repos) {
+		t.Errorf("the head writes hold %+v, want the lock of each repository", held)
 	}
 }
 
@@ -437,10 +487,11 @@ func TestARollbackToASavepointEndsTheHoldOfTheKeysTakenAfterIt(t *testing.T) {
 
 // The keys of a statement over keys are timed and recorded as the registry's own take of them is,
 // on a pool with the registry's tracer alone and on one whose tracer is wrapped as store's are: a
-// shared wait for two owner keys observes one wait, shares one hold to the transaction's end, and
-// adds one take to one recorded line, as the registry's shared owner take does; a try records a
-// tried line; and a rollback to a savepoint begun before a take ends its hold, which was open until
-// then. The control takes the same locks through the registry.
+// shared wait for an issue's and a project's owner keys observes one wait for each row, starts one
+// hold for each to the transaction's end, and adds one take of each row to one recorded line, as
+// the registry's shared owner take does; a try records a tried line; and a rollback to a savepoint
+// begun before a take ends its hold, which was open until then. The control takes the same locks
+// through the registry.
 //
 //nolint:paralleltest // it turns on the process's lock-order recorder and installs the process-wide timers.
 func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
@@ -449,7 +500,7 @@ func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 		dir := recordInto(t)
 		tx := r.tx()
 		r.take(tx, LockProjectArtifacts("ACME"))
-		owners := OwnerLocks(Shared, []string{"issue:ACME-1", "issue:ACME-2"})
+		owners := OwnerLocks(Shared, []string{"issue:ACME-1", "project:ACME"})
 		if keyed {
 			r.keys(tx, WaitKeys(owners.Keys(), []Mode{Shared, Shared}))
 		} else {
@@ -483,11 +534,13 @@ func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				records, r := run(t, pool.pool, keyed)
 				r.counts(&OwnerIssue, 1, 1)
+				r.counts(&OwnerProject, 1, 1)
 				r.counts(&ProjectArtifacts, 1, 1)
+				owners := OwnerIssue.Name + "," + OwnerProject.Name
 				want := []recordLine{
 					{ProjectArtifacts.Name, "", false},
-					{OwnerIssue.Name, ProjectArtifacts.Name, false},
-					{ProjectCopies.Name, OwnerIssue.Name + "," + ProjectArtifacts.Name, true},
+					{owners, ProjectArtifacts.Name, false},
+					{ProjectCopies.Name, owners + "," + ProjectArtifacts.Name, true},
 				}
 				if !slices.Equal(records, want) {
 					t.Errorf("records %+v, want %+v", records, want)
@@ -616,13 +669,13 @@ func TestAKeyStatementOnAConnectionWithoutTheTracerTimesItsWaitAlone(t *testing.
 }
 
 // Each statement over keys panics where its keys or modes have no statement: no keys, keys of two
-// rows, a wait for keys in another number of modes, a try in a mode the row does not try in, a wait
-// in a mode the row does not wait in, and a wait over the keys of a row whose own statement takes
-// several keys in the order of their text.
+// rows that share no key form, a wait for keys in another number of modes, a try in a mode the row
+// does not try in, a wait in a mode the row does not wait in, and a wait over the keys of a row
+// whose own statement takes several keys in the order of their text.
 func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 	t.Parallel()
 	issue := OwnerLocks(Exclusive, []string{"issue:ACME-1"}).Keys()
-	project := OwnerLocks(Exclusive, []string{"project:ACME"}).Keys()
+	copies := TryProjectCopies("ACME").Keys()
 	terms := LockSpecTerms("ACME-1").Keys()
 	for _, c := range []struct {
 		name string
@@ -630,18 +683,15 @@ func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 	}{
 		{"a try of no keys", func() { TryKeys(Exclusive) }},
 		{"a wait for no keys", func() { WaitKeys(nil, nil) }},
-		{"a try of two rows' keys", func() { TryKeys(Exclusive, append(slices.Clone(issue), project...)...) }},
-		{"a wait for two rows' keys", func() { WaitKeys(append(slices.Clone(issue), project...), []Mode{Exclusive, Exclusive}) }},
+		{"a try of an owner's and project-copies' keys", func() { TryKeys(Exclusive, append(slices.Clone(issue), copies...)...) }},
+		{"a wait for an owner's and spec-terms' keys", func() { WaitKeys(append(slices.Clone(issue), terms...), []Mode{Exclusive, Exclusive}) }},
 		{"a wait in fewer modes than keys", func() { WaitKeys(issue, nil) }},
 		{"a try of a row that has no try", func() { TryKeys(Exclusive, terms...) }},
-		{"a shared try of a row that tries only exclusive", func() { TryKeys(Shared, TryProjectCopies("ACME").Keys()...) }},
+		{"a shared try of a row that tries only exclusive", func() { TryKeys(Shared, copies...) }},
 		{"a try in no lock mode", func() { TryKeys(Tried, issue...) }},
 		{"a shared wait of a row taken only exclusive", func() { WaitKeys(terms, []Mode{Shared}) }},
 		{"a wait of session-owner, taken in the order of its logins", func() {
 			WaitKeys(LockSessionOwners([]string{"alice"}).Keys(), []Mode{Exclusive})
-		}},
-		{"a wait of repository-default-branch, taken in the order of its repositories", func() {
-			WaitKeys(LockRepositoryHeadWrites([]string{"acme/web"}).Keys(), []Mode{Shared})
 		}},
 	} {
 		panicked := func() (panicked bool) {

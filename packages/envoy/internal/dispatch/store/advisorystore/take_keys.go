@@ -12,12 +12,12 @@ import (
 )
 
 // TakeKey is one advisory key of a transaction take, for a caller that tries or waits for keys of
-// several takes of one row in one statement (TryKeys, WaitKeys). Text names the key, the same for
-// every take of it: its row's name and the take's input, as the take spells it. SQL is the key as
-// the arguments of an advisory lock function, one bigint or two int4s, with at most one
-// placeholder, $1, which Args binds: the take's own argument where the row's key form transforms
-// it in Postgres, so Postgres folds it as the row's statements do, and else the input as the take
-// spells it. Its key is the one each of its row's statements takes for the same input
+// several takes in one statement (TryKeys, WaitKeys). Text names the key, the same for every take
+// of it: its row's name and the take's input, as the take spells it. SQL is the key as the
+// arguments of an advisory lock function, one bigint or two int4s, with at most one placeholder,
+// $1, which Args binds: the take's own argument where the row's key form transforms it in
+// Postgres, so Postgres folds it as the row's statements do, and else the input as the take spells
+// it. Its key is the one each of its row's statements takes for the same input
 // (TestEveryTakeKeyTakesItsRowsKey).
 type TakeKey struct {
 	Text string
@@ -54,7 +54,7 @@ func (t Take) Keys() []TakeKey {
 	seen := map[string]bool{}
 	for _, id := range t.members {
 		input := id.key
-		if id.row == &OwnerIssue || id.row == &OwnerArtifact || id.row == &OwnerProject {
+		if keyFamily(id.row) == &OwnerIssue {
 			_, input, _ = strings.Cut(input, ":")
 		}
 		text := id.row.Name + "/" + input
@@ -63,12 +63,12 @@ func (t Take) Keys() []TakeKey {
 		}
 		seen[text] = true
 		sql, args := keySQL(id.row.Key, input)
-		bound := input
+		element := id.key
 		if transformed(id.row.Key) && t.keys == nil && len(t.args) == 1 {
 			args = t.args
-			bound = t.args[0].(string)
+			element = t.args[0].(string)
 		}
-		keys = append(keys, TakeKey{Text: text, SQL: sql, Args: args, row: id.row, member: id.key, input: bound})
+		keys = append(keys, TakeKey{Text: text, SQL: sql, Args: args, row: id.row, member: id.key, input: element})
 	}
 	return keys
 }
@@ -131,13 +131,15 @@ func quoted(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
 }
 
-// KeyStatement is one statement that tries, or waits for, keys of several takes of one row (TryKeys,
-// WaitKeys), which a caller queues on a batch of its own (Batch.QueueKeys, store's
-// LockBatch.QueueKeys). The registry builds its text from the row's key form, with the elements of
-// an array of the keys' inputs in place of the input, so each row has one text for a wait and one
-// for each mode it tries in, whatever the number of keys, and the statement cache holds one entry
-// for each. The statement sends no statement of the registry's around it: it waits under the
-// statement_timeout in force, and its own rows carry the server's clock.
+// KeyStatement is one statement that tries, or waits for, keys of several takes of one row, or of
+// the three owner rows together (TryKeys, WaitKeys), which a caller queues on a batch of its own
+// (Batch.QueueKeys, store's LockBatch.QueueKeys). The registry builds its text from the row's key
+// form, with the elements of an array of the keys' inputs in place of the input, so each row has
+// one text for a wait and one for each mode it tries in, whatever the number of keys, and the
+// statement cache holds one entry for each. The three owner rows share those texts: each row's key
+// hashes the owner's kind and key ("issue:ACME-1") under one namespace, so their statements bind
+// and hash that whole key. The statement sends no statement of the registry's around it: it waits
+// under the statement_timeout in force, and its own rows carry the server's clock.
 type KeyStatement struct {
 	row     *Row
 	tries   bool
@@ -153,7 +155,8 @@ type KeyStatement struct {
 // goes on past a busy key, and answers one row for each key it was granted: the key's index in keys
 // and the server's clock at its grant (KeyAnswer.Granted). A row's exclusive try is the try that its
 // statements make (Tried), and a shared try one that it lists, as the owner rows do. It panics for
-// no keys, for keys of two rows, and for a mode in which the row has no try.
+// no keys, for keys of two rows other than the owner rows, and for a mode in which the row has no
+// try.
 func TryKeys(mode Mode, keys ...TakeKey) KeyStatement {
 	row := keysRow(keys)
 	var form keyStatementForm
@@ -181,12 +184,13 @@ func TryKeys(mode Mode, keys ...TakeKey) KeyStatement {
 // keys by their numbers, both numbers of a two-number key, Exclusive before Shared on equal numbers,
 // and answers each key's index in that order first (KeyAnswer.Listed); then it waits for each key
 // in that order and answers its index again, with the server's clock, once granted
-// (KeyAnswer.Granted). Two keys that share a number are both waited for and both answered. The
-// order of the numbers is the order in which each of the row's own statements over several keys
-// takes them; a row whose own statement takes several keys in the order of their text
-// (session-owner, repository-default-branch) has no wait over keys, which could take them in
-// another. It panics for no keys, for keys of two rows, for modes of another length than keys, for
-// such a row, and for a mode in which the row has no statement that waits.
+// (KeyAnswer.Granted). Owner keys of the three owner rows are sorted together. Two keys that share a
+// number are both waited for and both answered. The order of the numbers is the order in which each
+// of the row's own statements over several keys takes them; a row whose own statement takes several
+// keys in the order of their text (session-owner) has no wait over keys, which could take them in
+// another. It panics for no keys, for keys of two rows other than the owner rows, for modes of
+// another length than keys, for such a row, and for a mode in which the row has no statement that
+// waits.
 func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 	row := keysRow(keys)
 	if len(modes) != len(keys) {
@@ -214,11 +218,18 @@ func keysRow(keys []TakeKey) *Row {
 	if len(keys) == 0 {
 		panic("advisorystore: a statement over no keys")
 	}
-	row := keys[0].row
+	row := keyFamily(keys[0].row)
 	for _, key := range keys[1:] {
-		if key.row != row {
-			panic("advisorystore: a statement over keys of " + row.Name + " and " + key.row.Name)
+		if keyFamily(key.row) != row {
+			panic("advisorystore: a statement over keys of " + keys[0].row.Name + " and " + key.row.Name + ", which share no key form")
 		}
+	}
+	return row
+}
+
+func keyFamily(row *Row) *Row {
+	if row == &OwnerArtifact || row == &OwnerProject {
+		return &OwnerIssue
 	}
 	return row
 }
@@ -259,13 +270,19 @@ type keyForm struct {
 	form keyStatementForm
 }
 
+var wholeOwnerKey = pair(literal(int64(OwnerLockNamespace)), hashInput(""))
+
 var keyStatements = func() map[keyForm]string {
 	statements := map[keyForm]string{}
 	for _, row := range Rows {
-		if !slices.ContainsFunc(row.Statements, func(s Statement) bool { return s.Scope == Transaction }) {
+		if keyFamily(row) != row || !slices.ContainsFunc(row.Statements, func(s Statement) bool { return s.Scope == Transaction }) {
 			continue
 		}
-		first, second := keyNumbers(row.Key, "k.input")
+		key := row.Key
+		if row == &OwnerIssue {
+			key = wholeOwnerKey
+		}
+		first, second := keyNumbers(key, "k.input")
 		for _, statement := range row.Statements {
 			if statement.Scope != Transaction {
 				continue
@@ -364,13 +381,14 @@ func (a *KeyAnswer) grants(member string) bool {
 // statement (the write clock, TraceConn), taking the statement's start for S, so the time the
 // statements queued before it in that write ran is missing from the client's clock of each grant.
 // In a part that also holds takes, it reads them against the part's own T0 and S instead (Send).
-// The row observes one wait, from that start to its last grant, or from S to the arrival of the
-// statement's failure, also a failure before its first row, unless the transaction held each key
-// already; a try that took no key answers no row and observes no wait, as a batched owner try that
-// took none. On a connection with the registry's tracer the keys granted, and not held already,
-// share one hold from the last grant, which the transaction's end, or the rollback of a savepoint
-// begun before it, ends, and the recorder writes the row as one take, tried or not, beside what the
-// transaction held. A statement that fails starts no hold and records nothing.
+// Each row of the keys, as for the registry's take of several owners (OwnerLocks), observes one
+// wait, from that start to its last grant, or from S to the arrival of the statement's failure,
+// also a failure before its first row, unless the transaction held each of its keys already; a try
+// that took no key answers no row and observes no wait, as a batched owner try that took none. On a
+// connection with the registry's tracer each row's keys granted, and not held already, share one
+// hold from the last grant, which the transaction's end, or the rollback of a savepoint begun
+// before it, ends, and the recorder writes one line that takes each such row, tried or not, beside
+// what the transaction held. A statement that fails starts no hold and records nothing.
 func (b *Batch) QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 	a := &KeyAnswer{statement: s}
 	mode := Exclusive
@@ -378,7 +396,7 @@ func (b *Batch) QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 		mode = Tried
 	}
 	a.attempt = attempt{
-		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes},
+		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes, owners: s.row == &OwnerIssue},
 		metrics: activeMetrics.Load(),
 		site:    s.site,
 		keys:    a,
