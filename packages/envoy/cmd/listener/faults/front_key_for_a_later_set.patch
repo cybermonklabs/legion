@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -783,9 +783,6 @@
+ 	if notice.StreamID != FrontKeyStream(e.StreamID) || e.missesConfirmations() {
+ 		return false
+ 	}
+-	if len(losses) > 0 && e.Judged.StreamID == e.StreamID && e.Judged.Sequence > notice.Sequence {
+-		return false
+-	}
+ 	return !slices.ContainsFunc(losses, func(lost ExpiryKey) bool {
+ 		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID || lost.Sequence > notice.Sequence
+ 	})

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -646,7 +646,7 @@
+ 		case !e.reported(held):
+ 			e.Notices[i].Sequence = max(held.Sequence, key.Sequence)
+ 			return
+-		case key.StreamID == FrontKeyStream(e.StreamID) && held.Sequence >= key.Sequence:
++		case held.Sequence >= key.Sequence:
+ 			return
+ 		}
+ 	}

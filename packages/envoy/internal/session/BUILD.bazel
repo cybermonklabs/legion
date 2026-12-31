@@ -188,6 +188,29 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "one_notice_faults_test",
+    size = "small",
+    timeout = "short",
+    of = "session_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAFrontGapIsToldUnderTheKeyThatItsFrameHas",
+            "TestAFrameStandsForItsGapAloneWhereTheRecordWasReplacedUnread",
+            "TestAFrontGapIsToldUnderItsOwnKeyWithEachLossBehindIt",
+            "TestAGapBehindAToldFrontIsNotToldAfterIt",
+            "TestALaterLossHasNoKeyThatTheSessionHasConfirmed",
+        ]),
+    ],
+    deadline = 60,
+    race = "off",
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
+# keep
 go_test(
     name = "session_orders_test",
     size = "small",

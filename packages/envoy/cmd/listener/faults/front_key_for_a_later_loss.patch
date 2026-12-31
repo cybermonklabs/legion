@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -787,7 +787,7 @@
+ 		return false
+ 	}
+ 	return !slices.ContainsFunc(losses, func(lost ExpiryKey) bool {
+-		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID || lost.Sequence > notice.Sequence
++		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID
+ 	})
+ }
+ 

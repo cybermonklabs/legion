@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -660,7 +660,6 @@
+ 	at := slices.IndexFunc(e.Reports, func(report ExpiryReport) bool { return report.Key == key })
+ 	if at < 0 {
+ 		e.keepConfirmed(key)
+-		e.Notices = slices.DeleteFunc(e.Notices, func(waits ExpiryKey) bool { return e.HasConfirmed(waits) && !e.reported(waits) })
+ 		return
+ 	}
+ 	report := e.Reports[at]
+@@ -787,7 +786,7 @@
+ 		return false
+ 	}
+ 	return !slices.ContainsFunc(losses, func(lost ExpiryKey) bool {
+-		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID || lost.Sequence > notice.Sequence
++		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID
+ 	})
+ }
+ 

@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -780,14 +780,14 @@
+ }
+ 
+ func (e *KnownExpiry) frontTells(notice ExpiryKey, losses []ExpiryKey) bool {
+-	if notice.StreamID != FrontKeyStream(e.StreamID) || e.missesConfirmations() {
++	if notice.StreamID != FrontKeyStream(e.StreamID) {
+ 		return false
+ 	}
+ 	if len(losses) > 0 && e.Judged.StreamID == e.StreamID && e.Judged.Sequence > notice.Sequence {
+ 		return false
+ 	}
+ 	return !slices.ContainsFunc(losses, func(lost ExpiryKey) bool {
+-		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID || lost.Sequence > notice.Sequence
++		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID
+ 	})
+ }
+ 

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -621,7 +621,7 @@
+ }
+ 
+ func (e *KnownExpiry) keepConfirmed(key ExpiryKey) {
+-	if !strings.HasPrefix(key.StreamID, frontKeyPrefix) && key.StreamID != DamagedRecordStream {
++	if !strings.HasPrefix(key.StreamID, frontKeyPrefix) {
+ 		return
+ 	}
+ 	for i, held := range e.Confirmed {

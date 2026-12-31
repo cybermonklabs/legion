@@ -2577,11 +2577,88 @@ go_control_run_test(
 )
 
 # keep
+_ONE_NOTICE_RULE_CONTROLS = [
+    ("front_behind_told_again", "TestAGapBehindAToldFrontIsNotToldAfterIt/a_gap_behind_it", "was told and confirmed the session is told"),
+    ("behind_for_every_stream", "TestAGapBehindAToldFrontIsNotToldAfterIt/a_second_record_that_was_replaced_unread", "was told and confirmed the session is told"),
+    ("front_under_report_key", "TestAFrontGapIsToldUnderTheKeyThatItsFrameHas/alone", "a registration tells the front gap by"),
+    ("front_key_for_a_later_loss", "TestAFrontGapIsToldUnderTheKeyThatItsFrameHas/with_a_loss_after_it", "a registration tells the front gap by"),
+    ("front_key_for_a_later_set", "TestAFrontGapIsToldUnderTheKeyThatItsFrameHas/with_a_loss_behind_it_that_stands_for_one_after_it", "a registration tells the front gap by"),
+    ("front_key_on_a_replaced_record", "TestAFrontGapIsToldUnderTheKeyThatItsFrameHas/after_the_session_confirmed_that_notice_alone", "a registration tells the front gap by"),
+    ("replaced_record_forgets_its_notice", "TestAFrontGapIsToldUnderTheKeyThatItsFrameHas/after_the_session_confirmed_that_notice_alone", "a registration tells the front gap by"),
+    ("confirmed_front_still_waits", "TestAFrontGapIsToldUnderItsOwnKeyWithEachLossBehindIt", "a front gap that was confirmed while it waited still waits"),
+    ("frame_on_a_replaced_record_takes_all", "TestAFrameStandsForItsGapAloneWhereTheRecordWasReplacedUnread", "the session can have seen the front gap before its record was replaced"),
+    ("later_loss_under_a_front_the_frame_told", "TestALaterLossHasNoKeyThatTheSessionHasConfirmed/the_session_confirmed_the_front_gap_of_a_frame_whose_report_the_record_never_got", "which the session has confirmed"),
+    ("later_loss_under_a_front_on_a_replaced_record", "TestALaterLossHasNoKeyThatTheSessionHasConfirmed/the_session_confirmed_the_front_gap_before_its_record_was_replaced_unread", "which the session has confirmed"),
+]
+
+# keep
+_ONE_NOTICE_LISTENER_CONTROLS = [
+    ("front_behind_told_again", "TestAFrontGapBehindTheOneThatTheRelayToldIsNotToldAfterIt", "the answer tells a gap, want none"),
+    ("front_under_report_key", "TestAFrontGapHasOneKeyOnTheAnswerAndOnTheFrameThatTellIt/the_next_message_comes_after_the_answer", "a host shows one loss for each key"),
+]
+
+# keep
+go_test_part(
+    name = "one_notice_faults_test",
+    size = "small",
+    timeout = "short",
+    of = "fanout_size_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAFrontGapBehindTheOneThatTheRelayToldIsNotToldAfterIt",
+            "TestAFrontGapHasOneKeyOnTheAnswerAndOnTheFrameThatTellIt",
+        ]),
+    ],
+    deadline = 60,
+    race = "off",
+    services = [],
+    tags = ["manual"],
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault,
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        filter = case,
+        library = "//packages/envoy/internal/session",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        tags = [],
+        test = "//packages/envoy/internal/session:one_notice_faults_test",
+    )
+    for fault, case, message in _ONE_NOTICE_RULE_CONTROLS
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault + "_listener",
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        env = _FANOUT_ENV,
+        filter = case,
+        library = "//packages/envoy/internal/session",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        tags = [],
+        test = ":one_notice_faults_test",
+    )
+    for fault, case, message in _ONE_NOTICE_LISTENER_CONTROLS
+]
+
+# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/cmd/listener/faults/"],
-    runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
+    runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"] + [":control_" + fault for fault, _, _ in _ONE_NOTICE_RULE_CONTROLS] + [":control_" + fault + "_listener" for fault, _, _ in _ONE_NOTICE_LISTENER_CONTROLS],
 )

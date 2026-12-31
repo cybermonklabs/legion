@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -740,10 +740,6 @@
+ 	e.Notice(gone)
+ 	if slices.Contains(e.Notices, gone) && !e.reported(gone) {
+ 		e.Told = false
+-		if e.missesConfirmations() {
+-			e.Reports = append(e.Reports, ExpiryReport{Key: gone, Notices: []ExpiryKey{gone}})
+-			return
+-		}
+ 		e.report(permits, gone, under)
+ 		e.Told = e.Told && !answered
+ 	}
