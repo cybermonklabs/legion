@@ -892,7 +892,10 @@ A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` 
 A session on `native` gets the rights of `natsgrant.NativeSession` under its own id and the context id of
 its token's `authority`. The hub refuses it, as `path_try_again`, where the broker's answer names no
 authority or one that cannot be read, and on a hub whose layout step (`accountLayout`) places sessions
-in `CLIENTS`, as each step does today. The auth service's line for refused connections names the cause.
+in `CLIENTS`, as each step does today. The auth service logs `natscallout: refused NATS connections`
+at most once a minute. For each label, that line names the cause of the first refusal and counts the
+others, so another cause in the same minute can hide this one. The session's own line, `natscallout:
+refused a session for its mail path`, names the label alone.
 
 The broker does not start with `native` offered and no install line, with new sessions on `native`
 that is not offered to every session, or with session ids named and no offer.
@@ -2385,6 +2388,7 @@ A change of the input restarts the hub's pods one at a time ([A reload, not a re
 Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only two users sit apart, in `$SYS`: the hold census's, only while the writer hold is held, and `connection-cut`, only while it is not.
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
+A session on the mail path `native` is refused at each step, since a step places sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
 A step needs `authCallout`, since it places every client the callout admits.
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.

@@ -107,7 +107,9 @@ func (d answerDeadline) contextID() (string, error) {
 func pathGrant(deps Deps, valid answerDeadline, admission sessionpath.Admission, account string, today natsgrant.Permissions) (natsgrant.Permissions, error) {
 	session := valid.answer.Session
 	unknown := func(cause error) (natsgrant.Permissions, error) {
-		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(cause)
+		refused := refuse(labelPathTryAgain, "session path: the stored path is known, but the session cannot be given its rights now")
+		refused.Session = session
+		return natsgrant.Permissions{}, refused.because(cause)
 	}
 	switch {
 	case !admission.Path.Known():
