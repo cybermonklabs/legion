@@ -326,17 +326,22 @@ test.describe("with a touch screen", () => {
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
     for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME, FILLED_NAME]) {
-      const control = textButtons(page).getByRole("button", { name, exact: true });
-      const target = await controlTarget(control);
+      const button = textButtons(page).getByRole("button", { name, exact: true });
+      const target = await controlTarget(button);
       expect(target.right - target.left, `${name} target width`).toBeGreaterThanOrEqual(44);
       expect(target.bottom - target.top, `${name} target height`).toBeGreaterThanOrEqual(44);
       expect(target.reached.top, `${name} receives input at the top of its target`).toBe(true);
-      const meets = await control.evaluate(({ firstElementChild: label }) => {
+      const met = await button.evaluate((element) => {
+        const label = element.firstElementChild;
         if (label === null) throw new Error("A text button needs its label");
-        const { height, left, top, width } = label.getBoundingClientRect();
-        return label.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        const words = label.getBoundingClientRect();
+        const drawn = document.elementFromPoint(
+          words.left + words.width / 2,
+          words.top + words.height / 2
+        );
+        return drawn !== null && label.contains(drawn);
       });
-      expect(meets, `the pointer meets what ${name} draws, not its press area`).toBe(true);
+      expect(met, `the pointer meets what ${name} draws, not its press area`).toBe(true);
     }
   });
 
