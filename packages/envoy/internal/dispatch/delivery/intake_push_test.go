@@ -283,12 +283,16 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			var heldAsked []string
 			if row.oldBaseHeld {
-				fake.app.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
-					fake.mu.Lock()
-					heldAsked = append(heldAsked, req.PathValue("sha"))
-					fake.mu.Unlock()
-					fmt.Fprintln(w, req.PathValue("sha"))
-				})
+				// The shared fake answers GET /repos/{owner}/{repo}/commits/{sha}; record which commits were asked.
+				fake.mu.Lock()
+				fake.recordRequest = func(req *http.Request) {
+					if sha, ok := strings.CutPrefix(req.URL.Path, "/repos/acme/widgets/commits/"); ok && req.Method == http.MethodGet && !strings.Contains(sha, "/") {
+						fake.mu.Lock()
+						heldAsked = append(heldAsked, sha)
+						fake.mu.Unlock()
+					}
+				}
+				fake.mu.Unlock()
 			}
 			failing := row.comparison != "" || row.queueRefused
 			var atQueue string

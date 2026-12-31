@@ -47,7 +47,7 @@ func TestMergeBotStageGroup(t *testing.T) {
 	t.Run("land_group_merges", func(t *testing.T) {
 		t.Parallel()
 		r, g := newLandingRig(t)
-		r.step(t)
+		r.landSteps(t, g, 6)
 		if len(g.merges()) != len(r.group.Members) || !landed(t, r) {
 			t.Fatalf("the land group that passed merged %v and landed %t; want each member merged; logs %s", g.merges(), landed(t, r), r.logs.String())
 		}

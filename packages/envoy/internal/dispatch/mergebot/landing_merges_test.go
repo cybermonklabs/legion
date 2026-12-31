@@ -62,7 +62,7 @@ func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.b.Writes = directRefusalWrites{g, mergebotgithub.NewLandWrites(client, r.p, stackGrants{})}
-			r.step(t)
+			r.landSteps(t, g, 2)
 			if got := directCalls.Load(); got != 1 || !slices.Contains(g.calls, "auto-merge #2") {
 				t.Fatalf("fixture made %d direct requests or missed the auto-merge: calls=%v", got, g.calls)
 			}
@@ -81,6 +81,8 @@ func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
 				}
 				return
 			}
+			r.landSteps(t, g, 2)
+			rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 			if err != nil || len(rows) != 4 || rows[1].Action != mergebot.MergeFoundDone ||
 				rows[1].ConfirmedAt.IsZero() || rows[1].Layers[0].Commit != g.pulls[2].mergeCommit ||
 				rows[1].Layers[0].DirectPending || !landed(t, r) || landingFailure(t, r) != "" {
@@ -111,7 +113,7 @@ func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.
 	t.Run("a stack merged out of stack order", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3, 4)
 		g.pending = 10
-		r.step(t)
+		r.landSteps(t, g, 2)
 		g.mergeOutside(3)
 		g.mergeOutside(2)
 		g.mergeOutside(4)
@@ -266,7 +268,7 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 			} else {
 				g.fail[1] = true
 			}
-			r.step(t)
+			r.landSteps(t, g, 1)
 			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.pulls[1].merged || landingFailure(t, r) != "" {
 				t.Fatalf("setup: merges=%v merged=%t failure=%q", got, g.pulls[1].merged, landingFailure(t, r))
 			}
@@ -282,7 +284,7 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 				}
 				now = now.Add(mergewindow.CheckCreateSettledAfter)
 			}
-			r.step(t)
+			r.landSteps(t, g, 3)
 			if !landed(t, r) {
 				t.Fatalf("setup: the group did not land: failure=%q journal=\n%s", landingFailure(t, r), strings.Join(journal(t, r), "\n"))
 			}
@@ -331,8 +333,7 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Stacks = nil
-	r.step(t)
-	r.step(t)
+	r.landSteps(t, g, 2)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || slices.Contains(g.posts(), "post #2 head-2 success") {
 		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v", got, g.posts())
 	}
@@ -346,8 +347,7 @@ func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 	wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
-	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt
-	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+	r.evaluate(t, r.b)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	if all := r.all(t); len(all) != 0 {
 		t.Fatalf("land started a staging from the group stage recorded: %+v", all)
@@ -363,7 +363,7 @@ func TestMergeBotJustInTimeCheckFailureSaysWhatThePullRequestWaitsFor(t *testing
 	t.Run("a refused merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.editTitle(2)
-		r.step(t)
+		r.landSteps(t, g, 2)
 		text := g.text("head-2")
 		if !strings.Contains(text, "GitHub refused the merge") || !strings.Contains(text, `"pr-title" is failing`) || !strings.Contains(text, next) {
 			t.Fatalf("head-2's failure says %q, want GitHub's refusal and %q", text, next)

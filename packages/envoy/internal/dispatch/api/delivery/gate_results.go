@@ -450,10 +450,10 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			continue
 		}
 		_, readable := checkapply.RepoScope(check.CIRepo)
-		if target, test, ok := docs.StagingTargetSelector(check.CICheck); ok {
+		if Target, test, ok := docs.StagingTargetSelector(check.CICheck); ok {
 			if readable {
 				results.GroupTargets = append(results.GroupTargets, mergebot.GroupTargetCheck{
-					ID: check.BlockID, Target: target, Test: test,
+					ID: check.BlockID, Target: Target, Test: test,
 				})
 			} else {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})

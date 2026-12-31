@@ -236,11 +236,11 @@ func (s *lostWorkStoredFirst) EndStaging(ctx context.Context, repo string, id uu
 	return s.StagingStore.EndStaging(ctx, repo, id, expectPush, expectRun, verdict, left, halves, mode)
 }
 
-func (s *lostWorkStoredFirst) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string) (bool, error) {
+func (s *lostWorkStoredFirst) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error) {
 	if err := s.storeFirst(ctx, repo, id, expectPush, expectRun); err != nil {
 		return false, err
 	}
-	return s.StagingStore.EndUnknownStaging(ctx, repo, id, expectPush, expectRun, reason, namesOnlyMembers, mode)
+	return s.StagingStore.EndUnknownStaging(ctx, repo, id, expectPush, expectRun, reason, namesOnlyMembers, mode, issues)
 }
 
 // requireAStaleVerdictWaits checks that the bot's end from a run read before another pod stored
