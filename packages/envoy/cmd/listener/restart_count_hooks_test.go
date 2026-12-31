@@ -792,8 +792,8 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 				stores()
 				if row.unanswered {
 					r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
-				} else if err := r.admin.Publish(request.reply, []byte(`{"type":"io.nats.jetstream.api.v1.consumer_delete_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)); err != nil {
-					t.Fatalf("refuse the delete on the server's behalf: %v", err)
+				} else {
+					answerDropped(t, r.admin, request, []byte(`{"type":"io.nats.jetstream.api.v1.consumer_delete_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`))
 				}
 				made = testwait.Receive(t, "the restart to end", restarted)
 			} else {

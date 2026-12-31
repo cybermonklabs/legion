@@ -891,9 +891,7 @@ func restartRows() []restartRow {
 			if start, err := other.Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
 				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
 			}
-			if err := errors.Join(r.admin.Publish(dropped.reply, leaderlessStreamAnswer), r.admin.FlushWithContext(testwait.Context(t))); err != nil {
-				t.Fatalf("answer the stream read: %v", err)
-			}
+			answerDropped(t, r.admin, dropped, leaderlessStreamAnswer)
 			if code := testwait.Receive(t, "the registration to answer", answered); code != http.StatusOK {
 				r.registers(t)
 			}
