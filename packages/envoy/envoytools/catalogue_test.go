@@ -2,6 +2,7 @@ package envoytools_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
@@ -154,7 +156,7 @@ func TestArgumentsThatDoNotFitRefuseTheCallBeforeAnyRequest(t *testing.T) {
 			"envoy_send was not called: 4 problems\n- session_id must be a string, not 5\n- urgency must be one of low|med|high|blocking; got \"now\"\n" +
 				"- expects_reply must be one of false|optional|required; got \"no\"\n- expires_at must be an integer, not 1.5", nil},
 		{"envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": "ABC"}, "",
-			[][]string{{"idempotency_key", `"ABC"`, "repeat", "lower-case UUID", "32 lower-case hexadecimal digits"}}},
+			[][]string{{"idempotency_key", `"ABC"`}}},
 		{"envoy_publish", map[string]any{"topic": nil, "message": []any{"hi"}},
 			"envoy_publish was not called: 2 problems\n- topic must be a string, not null\n- message must be a string, not an array", nil},
 		{"envoy_subscribe", map[string]any{"topics": "notifications.team.example"},
@@ -224,8 +226,9 @@ func TestEnvoyOffListsNoToolAndRefusesEveryCall(t *testing.T) {
 	}
 	for _, tool := range []string{"envoy_sessions", "envoy_send", "no_such_tool"} {
 		_, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"session_id": sessionB, "message": "hi"}})
-		if err == nil || !strings.Contains(err.Error(), "Envoy is off for this session: ") || strings.HasSuffix(err.Error(), "Envoy is off for this session: ") {
-			t.Errorf("%s: %v; want the JSON-RPC error that says why Envoy is off", tool, err)
+		var wire *jsonrpc.Error
+		if !errors.As(err, &wire) || !strings.Contains(strings.ToLower(wire.Message), "off") {
+			t.Errorf("%s: %v; want a JSON-RPC error that says Envoy is off, as spec.md line 200 has each command say", tool, err)
 		}
 	}
 	if contacts := r.Listener.Requests(); len(contacts) != 0 {

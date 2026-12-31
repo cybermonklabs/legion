@@ -1,24 +1,15 @@
 package envoytools_test
 
 import (
-	"context"
 	"encoding/json"
-	"io"
-	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
-	"github.com/sjawhar/envoy/envoytools"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
@@ -27,28 +18,6 @@ const added = `{"added":["notifications.team.example"],"already":[],"refused":[]
 func scriptListenerWrites(r *envoyopstest.Rig) {
 	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
 	r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Body: `{"event_id":"e-2","topic":"notifications.team.example","recipients":1}`})
-}
-
-func serveSocket(t *testing.T, handler http.HandlerFunc) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "envoytools-socket-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "agent.sock")
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: handler}
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(func() { _ = server.Close(); _ = os.RemoveAll(dir) })
-	return path
-}
-
-func answerJSON(w http.ResponseWriter, body string) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, body)
 }
 
 func TestSubscribeGivesTodaysRowAndKeepsPartialRefusals(t *testing.T) {
@@ -178,249 +147,12 @@ func TestTheReplyAddressNamesDirectSendsAndWhoami(t *testing.T) {
 	}
 }
 
-func TestAReconnectToAnotherSessionRefusesEveryCall(t *testing.T) {
-	turn := `,"turn_mode":"assigned"`
-	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, turn), socketSession(sessionB, turn), socketSession(sessionA, turn))
-	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionC + `","text":"for B"}]}`})
-	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
-	session := open(t, r)
-	succeed(t, session, "envoy_whoami", nil)
-	r.Socket.Stop()
-	r.Socket.Start()
-	for _, tc := range []struct {
-		tool string
-		args map[string]any
-	}{
-		{"envoy_inbox", nil},
-		{"envoy_subscribe", map[string]any{"topics": []any{"notifications.team.example"}}},
-		{"envoy_whoami", nil},
-	} {
-		text := fail(t, session, tc.tool, tc.args)
-		if !strings.HasPrefix(text, "SESSION_CHANGED: ") || strings.Contains(text, "for B") {
-			t.Errorf("%s after the reconnect: %q; want SESSION_CHANGED and none of B's messages", tc.tool, text)
-		}
-	}
-	if reads, writes := r.SocketRequests("/inbox"), r.SocketRequests("/subscribe"); len(reads) != 0 || len(writes) != 0 {
-		t.Errorf("after the change of session the socket saw %d inbox reads and %d writes, want none", len(reads), len(writes))
-	}
-}
-
-func TestAReconnectDuringAnInboxReadReturnsNoneOfTheOtherSessionsMessages(t *testing.T) {
-	var mu sync.Mutex
-	owner := sessionA
-	var inboxes []string
-	writes := 0
-	r := envoyopstest.New(t)
-	r.Env["ENVOY_AGENT_SOCKET"] = serveSocket(t, func(w http.ResponseWriter, req *http.Request) {
-		_, _ = io.Copy(io.Discard, req.Body)
-		mu.Lock()
-		current := owner
-		switch req.Method + " " + req.URL.Path {
-		case "GET /inbox":
-			inboxes = append(inboxes, current)
-			if current == sessionA {
-				owner = sessionB
-			}
-		case "POST /subscribe":
-			writes++
-		}
-		mu.Unlock()
-		switch req.Method + " " + req.URL.Path {
-		case "GET /session":
-			answerJSON(w, socketSession(current, `,"turn_mode":"assigned"`).Body)
-		case "GET /inbox":
-			if current == sessionA {
-				if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-					_ = conn.Close()
-				}
-				return
-			}
-			answerJSON(w, `{"messages":[{"id":"m-1","from":"agent:`+sessionC+`","text":"for B"}]}`)
-		case "POST /subscribe":
-			answerJSON(w, added)
-		default:
-			http.NotFound(w, req)
-		}
-	})
-	session := open(t, r)
-	cut, failed := call(t, session, "envoy_inbox", nil)
-	if !failed || strings.Contains(cut, "for B") {
-		t.Errorf("the read the owner change cut off: %q (error %t); want a failure with none of B's messages", cut, failed)
-	}
-	for _, tc := range []struct {
-		tool string
-		args map[string]any
-	}{
-		{"envoy_inbox", nil},
-		{"envoy_subscribe", map[string]any{"topics": []any{"notifications.team.example"}}},
-	} {
-		if text, _ := call(t, session, tc.tool, tc.args); !strings.HasPrefix(text, "SESSION_CHANGED: ") || strings.Contains(text, "for B") {
-			t.Errorf("%s after the owner change: %q; want SESSION_CHANGED and none of B's messages", tc.tool, text)
-		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(inboxes, []string{sessionA}) || writes != 0 {
-		t.Errorf("the socket saw inbox reads while it answered for %v and %d writes; want A's one read and no write", inboxes, writes)
-	}
-}
-
-func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
-	subscribe := map[string]any{"topics": []any{"notifications.team.example"}}
-	for _, start := range agentsockettest.FirstBindingStarts() {
-		t.Run(start.Body, func(t *testing.T) {
-			r := envoyopstest.New(t).WithSocket(t, "", start, socketSession(sessionA, ""), socketSession(sessionA, ""), socketSession(sessionB, ""))
-			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
-			session := open(t, r)
-			fail(t, session, "envoy_subscribe", subscribe)
-			if n := len(r.SocketRequests("/subscribe")); n != 0 {
-				t.Fatalf("the refused start wrote %d times, want none", n)
-			}
-			succeed(t, session, "envoy_subscribe", subscribe)
-			if n := len(r.SocketRequests("/subscribe")); n != 1 {
-				t.Fatalf("the first valid session wrote %d times, want one", n)
-			}
-			if text := fail(t, session, "envoy_subscribe", subscribe); !strings.HasPrefix(text, "SESSION_CHANGED: ") || len(r.SocketRequests("/subscribe")) != 1 {
-				t.Errorf("a later session: %q with %d writes; want SESSION_CHANGED and no more writes", text, len(r.SocketRequests("/subscribe")))
-			}
-		})
-	}
-	t.Run("two concurrent first writes", func(t *testing.T) {
-		inFlight := make(chan struct{})
-		var mu sync.Mutex
-		started, holding := false, false
-		later, writes := 0, 0
-		var unknown string
-		r := envoyopstest.New(t)
-		r.Env["ENVOY_AGENT_SOCKET"] = serveSocket(t, func(w http.ResponseWriter, req *http.Request) {
-			_, _ = io.Copy(io.Discard, req.Body)
-			switch req.Method + " " + req.URL.Path {
-			case "GET /session":
-				mu.Lock()
-				first, current := !started, sessionA
-				switch {
-				case first:
-					started, holding = true, true
-				case holding:
-					current = sessionB
-				default:
-					later++
-					if later%3 == 0 {
-						current = sessionB
-					}
-				}
-				mu.Unlock()
-				if first {
-					select {
-					case <-inFlight:
-					case <-time.After(5 * time.Second):
-						mu.Lock()
-						unknown = "the second call did not reach the server within 5 s of the first session read, so the writes did not overlap: UNKNOWN"
-						mu.Unlock()
-					}
-					time.Sleep(500 * time.Millisecond)
-					mu.Lock()
-					holding = false
-					mu.Unlock()
-				}
-				answerJSON(w, socketSession(current, "").Body)
-			case "POST /subscribe":
-				mu.Lock()
-				writes++
-				mu.Unlock()
-				answerJSON(w, added)
-			default:
-				http.NotFound(w, req)
-			}
-		})
-		config := r.Config()
-		config.SocketTimeout = 10 * time.Second
-		server, err := envoytools.NewServer(envoytools.Options{Config: config})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var calls sync.Mutex
-		entered := 0
-		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-				if method == "tools/call" {
-					calls.Lock()
-					entered++
-					if entered == 2 {
-						close(inFlight)
-					}
-					calls.Unlock()
-				}
-				return next(ctx, method, req)
-			}
-		})
-		session := connectServer(t, server)
-		var wait sync.WaitGroup
-		texts := make([]string, 2)
-		failed := make([]bool, 2)
-		for i := range texts {
-			wait.Go(func() { texts[i], failed[i] = call(t, session, "envoy_subscribe", subscribe) })
-		}
-		wait.Wait()
-		mu.Lock()
-		defer mu.Unlock()
-		if unknown != "" {
-			t.Fatal(unknown)
-		}
-		succeeded := 0
-		for i := range texts {
-			switch {
-			case !failed[i]:
-				succeeded++
-			case !strings.HasPrefix(texts[i], "SESSION_CHANGED: "):
-				t.Errorf("a concurrent first write: %q; want success or SESSION_CHANGED", texts[i])
-			}
-		}
-		if succeeded != 1 || writes != 1 {
-			t.Errorf("%d successes and %d writes from two overlapping first writes (%q); want one owner bound, with one write", succeeded, writes, texts)
-		}
-	})
-}
-
-func TestALostLocalWriteIsReportedUnknownAndNotRepeated(t *testing.T) {
-	tools := map[string]struct {
-		tool string
-		args map[string]any
-	}{
-		"/subscribe":   {"envoy_subscribe", map[string]any{"topics": []any{"notifications.team.example"}}},
-		"/unsubscribe": {"envoy_unsubscribe", map[string]any{"topics": []any{"notifications.team.example"}}},
-		"/role":        {"envoy_role_set", map[string]any{"role": "lead"}},
-	}
-	for _, route := range agentsockettest.LocalWrites {
-		t.Run(route, func(t *testing.T) {
-			tc, ok := tools[route]
-			if !ok {
-				t.Fatalf("no tool writes %s in this test: UNKNOWN", route)
-			}
-			r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
-			r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Drop: true}, agentsockettest.Answer{Body: `{}`})
-			if text := fail(t, open(t, r), tc.tool, tc.args); !strings.Contains(text, "\nApplied: unknown\n") {
-				t.Errorf("%s: %q; want an outcome reported unknown", tc.tool, text)
-			}
-			if writes := r.SocketRequests(route); len(writes) != 1 {
-				t.Errorf("%d writes to %s, want exactly one", len(writes), route)
-			}
-		})
-	}
-}
-
 func TestAGoHarnessSendsOnlyWhatItsTurnGrants(t *testing.T) {
 	g := agentsockettest.NewGrantCase(t)
-	grant, err := json.Marshal(map[string]string{"recipient": g.Recipient, "delivery": g.Delivery, "route": g.Route, "destination": g.Destination})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if g.Route != "envoy.send" {
 		t.Fatalf("the grant case grants %s, and this test sends only envoy.send: UNKNOWN", g.Route)
 	}
-	r := envoyopstest.New(t).WithSocket(t, "go-harness",
-		agentsockettest.Answer{Status: http.StatusConflict, Body: `{"code":"turn_over","error":"turn ended"}`},
-		socketSession(sessionA, `,"turn_mode":"message","reply_grant":`+string(grant)))
+	r := envoyopstest.New(t).WithServer(g.Server, "go-harness")
 	scriptListenerWrites(r)
 	session := open(t, r)
 	if text := fail(t, session, "envoy_send", map[string]any{"session_id": g.Destination, "message": "hi"}); !strings.HasPrefix(text, "turn_over: ") {

@@ -139,7 +139,7 @@ var catalogue = []spec{
 		description: "Read up to 50 recent Envoy deliveries for this session, newest first, of what came since its local program started. " +
 			"`from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`." + localOnly,
 		call: callInbox,
-		wordings: []wording{{func(c Choices) bool { return c.DeclineP3 },
+		wordings: []wording{{func(c Choices) bool { return c.DeclineP3a || c.DeclineP3b },
 			" `from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`.", ""}},
 	},
 	{
@@ -162,8 +162,6 @@ var catalogue = []spec{
 				fmt.Sprintf("within %d hours. If Envoy cannot recognize a repeat, check with the recipient first. Omit for a new message.", duplicateWindowHours)}),
 		check: checkSend,
 		call:  callSend,
-		wordings: []wording{{func(c Choices) bool { return c.DeclineP7 },
-			"`kept` means no live session took it and the listener keeps it until `kept_until`. ", ""}},
 	},
 	{
 		name: "envoy_publish", today: true, command: []string{"topic", "publish"},

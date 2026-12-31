@@ -78,17 +78,18 @@ type Options struct {
 }
 
 // Choices picks one outcome of each proposal of the spec that changes the tools: rows P1 to P10
-// of R17, with P6 and P8 in three parts each, and R15, R18, R41 and R42. The zero value is every
-// yes. A field set to true is that proposal's no, which keeps today's form where today has one,
-// with the tool's description in today's words:
+// of R17 other than P7, which is a fix with no vote, with P3 in two parts and P6 and P8 in three
+// parts each, and R15, R18, R41 and R42's updated_at rule. The zero value is every yes. A field
+// set to true is that proposal's no, which keeps today's form where today has one, with the
+// tool's description in today's words:
 //   - DeclineP1: envoy_subscribe gives the listener's interest record of the session with
 //     warnings, one "refused TOPIC: REASON" line for each topic Envoy refused, and no refused.
 //   - DeclineP2: envoy_list gives the listener's interest record, with its topics merged with the
 //     topics the socket follows, and no refused or registrationError.
-//   - DeclineP3: envoy_inbox gives event_id, at, from and summary only, with the session ID alone
-//     in from for a message from a session.
+//   - DeclineP3a: envoy_inbox gives the session ID alone in from for a message from a session.
+//   - DeclineP3b: envoy_inbox gives event_id, at, from and summary only.
 //   - DeclineP4: envoy_role_set gives the listener's interest record with warnings and no role or
-//     released, and a refusal of the socket gives the socket's error text alone.
+//     released.
 //   - DeclineP5: envoy_whoami gives the owner session, not the reply address the socket names.
 //   - DeclineP6a: refused arguments give zod's JSON issues, absent arguments are such an issue,
 //     null arguments are a JSON-RPC error that holds the issue, an empty topics list changes
@@ -97,7 +98,6 @@ type Options struct {
 //   - DeclineP6b: envoy_send sends an idempotency_key that is not a lower-case UUID to the
 //     listener, whose answer decides.
 //   - DeclineP6c: a call to an unknown tool is the JSON-RPC error "Unsupported Envoy tool: <name>".
-//   - DeclineP7: envoy_send reports a message the listener kept as sent to a live session.
 //   - DeclineP8a, DeclineP8b, DeclineP8c: the server has no envoy_session_get, envoy_config_get
 //     or envoy_config_check, and a call to it is a call to an unknown tool.
 //   - DeclineP9: envoy_whoami without a socket gives the session that the session predicate finds.
@@ -109,30 +109,25 @@ type Options struct {
 //     envoy_inbox still refuses.
 //   - DeclineR42: each result of envoy_subscribe, envoy_list and envoy_role_set that comes from
 //     the socket adds updated_at from the listener's interest record.
-//   - BroadcastOnly: envoy_broadcast is the only tool beyond today's eleven.
-//   - LocalToolsNeedASocket: without an agent socket, the server does not list the local tools,
-//     and a call of one is an unknown tool.
 type Choices struct {
-	DeclineP1             bool
-	DeclineP2             bool
-	DeclineP3             bool
-	DeclineP4             bool
-	DeclineP5             bool
-	DeclineP6a            bool
-	DeclineP6b            bool
-	DeclineP6c            bool
-	DeclineP7             bool
-	DeclineP8a            bool
-	DeclineP8b            bool
-	DeclineP8c            bool
-	DeclineP9             bool
-	DeclineP10            bool
-	DeclineR15            bool
-	DeclineR18            bool
-	DeclineR41            bool
-	DeclineR42            bool
-	BroadcastOnly         bool
-	LocalToolsNeedASocket bool
+	DeclineP1  bool
+	DeclineP2  bool
+	DeclineP3a bool
+	DeclineP3b bool
+	DeclineP4  bool
+	DeclineP5  bool
+	DeclineP6a bool
+	DeclineP6b bool
+	DeclineP6c bool
+	DeclineP8a bool
+	DeclineP8b bool
+	DeclineP8c bool
+	DeclineP9  bool
+	DeclineP10 bool
+	DeclineR15 bool
+	DeclineR18 bool
+	DeclineR41 bool
+	DeclineR42 bool
 }
 
 // NewServer makes the server for the caller that options.Config describes. Its error is
@@ -162,9 +157,6 @@ func NewServer(options Options) (*mcp.Server, error) {
 	c := &caller{ops: ops, config: options.Config, slack: options.Slack, choices: options.Choices, socket: detection.Socket != "", named: detection.Socket != "" || detection.Session != "", reason: detection.Reason}
 	served := map[string]bool{}
 	for _, s := range catalogue {
-		if (s.addition && c.choices.BroadcastOnly) || (s.local && !c.socket && c.choices.LocalToolsNeedASocket) {
-			continue
-		}
 		tool := s.tool(c.choices)
 		served[tool.Name] = true
 		server.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Input}, c.handler(s))
@@ -445,18 +437,19 @@ func callInbox(ctx context.Context, c *caller, _ arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.choices.DeclineP3 {
-		out := make([]todaysDelivery, 0, len(answer.Messages))
-		for _, m := range answer.Messages {
-			out = append(out, todaysDelivery{EventID: m.ID, At: m.At, From: strings.TrimPrefix(m.From, "agent:"), Summary: m.Text})
-		}
-		return out, nil
-	}
-	out := make([]delivery, 0, len(answer.Messages))
+	var out []any
 	for _, m := range answer.Messages {
-		out = append(out, delivery{EventID: m.ID, At: m.At, From: m.From, Summary: m.Text, Topic: m.Topic, State: m.State})
+		from := m.From
+		if c.choices.DeclineP3a {
+			from = strings.TrimPrefix(from, "agent:")
+		}
+		if c.choices.DeclineP3b {
+			out = append(out, todaysDelivery{EventID: m.ID, At: m.At, From: from, Summary: m.Text})
+		} else {
+			out = append(out, delivery{EventID: m.ID, At: m.At, From: from, Summary: m.Text, Topic: m.Topic, State: m.State})
+		}
 	}
-	return out, nil
+	return list(out), nil
 }
 
 func callSend(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -470,9 +463,6 @@ func callSend(ctx context.Context, c *caller, a arguments) (any, error) {
 		case "KEPT":
 			if refusal.Kept == nil || refusal.Kept.EventID == "" {
 				return nil, &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener kept the message, and its receipt could not be read", Status: refusal.Status, Applied: listenerclient.AppliedAnswerLost, IdempotencyKey: refusal.IdempotencyKey}
-			}
-			if c.choices.DeclineP7 {
-				return sentOf(result.Value, target), nil
 			}
 			return keptOf(*refusal.Kept, target), nil
 		}

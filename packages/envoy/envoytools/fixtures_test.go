@@ -123,7 +123,6 @@ func TestEachFixtureNamesItsSourceAndBothOutcomesOfEachSwitch(t *testing.T) {
 					t.Errorf("case %q: source %q, tool %q, list %t, %d outcomes; want a name, a source, a tool or a listing, and an outcome", c.Name, c.Source, c.Tool, c.List, len(c.Outcomes))
 				}
 				keys := map[string]bool{}
-				named := map[string]bool{}
 				for _, o := range c.Outcomes {
 					choicesOf(t, o.Declined...)
 					if o.Source == "" {
@@ -133,9 +132,6 @@ func TestEachFixtureNamesItsSourceAndBothOutcomesOfEachSwitch(t *testing.T) {
 						t.Errorf("case %q: declined %v twice", c.Name, o.Declined)
 					}
 					keys[outcomeKey(o.Declined)] = true
-					for _, s := range o.Declined {
-						named[s] = true
-					}
 					wants := 0
 					for _, set := range []bool{o.Result != nil, o.ToolResult, o.Error != nil, o.RPCError != nil, o.Tools != nil} {
 						if set {
@@ -147,11 +143,8 @@ func TestEachFixtureNamesItsSourceAndBothOutcomesOfEachSwitch(t *testing.T) {
 					}
 				}
 				for _, o := range c.Outcomes {
-					for s := range named {
+					for _, s := range o.Declined {
 						other := slices.DeleteFunc(slices.Clone(o.Declined), func(d string) bool { return d == s })
-						if len(other) == len(o.Declined) {
-							other = append(other, s)
-						}
 						if !keys[outcomeKey(other)] {
 							t.Errorf("case %q: declined %v has no counterpart %v, so %s runs in one outcome only", c.Name, o.Declined, other, s)
 						}

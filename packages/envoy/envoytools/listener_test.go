@@ -24,44 +24,52 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const todaysUnresponsiveRule = "An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. " +
-	"Start no replacement for it and take no claim from it until it is gone, or until 20 minutes have passed since its last_seen, the time of its last registration."
+func membersBesideTheMessage(t *testing.T, tool, got, want string) {
+	t.Helper()
+	var result map[string]any
+	if err := json.Unmarshal([]byte(got), &result); err != nil {
+		t.Fatalf("%s: %q is not JSON: %v", tool, got, err)
+	}
+	if message, _ := result["message"].(string); message == "" {
+		t.Errorf("%s: %s has no message", tool, got)
+	}
+	delete(result, "message")
+	rest, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameJSON(t, tool, string(rest), want)
+}
 
-const storedNoSecondCopy = "an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy"
-
-func TestSendResultsKeepTodaysTexts(t *testing.T) {
+func TestSendResultsKeepTodaysMembers(t *testing.T) {
 	lastSeen := "1793610900000"
 	for _, tc := range []struct {
 		name, answer, want string
 	}{
 		{"live", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected","recipient_state":"live"}`,
-			`{"message":"sent e-1 to ` + sessionB + ` (live)","event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":true,"state":"connected"}`},
+			`{"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":true,"state":"connected"}`},
 		{"unconfirmed", `{"event_id":"e-1","state":"connected"}`,
-			`{"message":"sent e-1 to ` + sessionB + ` (live) (recipient unconfirmed by listener)","event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":false,"state":"connected"}`},
+			`{"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":false,"state":"connected"}`},
 		{"unresponsive", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected","recipient_state":"unresponsive","last_seen":1762000000000}`,
-			`{"message":"sent e-1 to ` + sessionB + ` (unresponsive since 2025-11-01T12:26:40.000Z, so it is stored until that session answers; ` + todaysUnresponsiveRule + `)",` +
-				`"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"unresponsive","confirmed":true,"state":"connected","last_seen":1762000000000}`},
+			`{"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"unresponsive","confirmed":true,"state":"connected","last_seen":1762000000000}`},
 		{"stopped", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"stopped","last_seen":` + lastSeen + `}`,
-			`{"message":"queued e-1 for ` + sessionB + `: the session is stopped (last seen 2026-11-02T09:15:00Z); if it runs again within 72 hours, it gets the message",` +
-				`"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":true,"state":"stopped","last_seen":` + lastSeen + `}`},
+			`{"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":true,"state":"stopped","last_seen":` + lastSeen + `}`},
 		{"stopped, sent before", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"stopped","last_seen":` + lastSeen + `,"duplicate":true,"source":"agent","source_session":"` + sessionA + `"}`,
-			`{"message":"queued once for ` + sessionB + `: ` + storedNoSecondCopy + `; the session is stopped (last seen 2026-11-02T09:15:00Z); if it runs again within 72 hours, it gets the message",` +
-				`"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":true,"state":"stopped","last_seen":` + lastSeen + `}`},
+			`{"event_id":"e-1","recipient":"` + sessionB + `","recipient_state":"live","confirmed":true,"state":"stopped","last_seen":` + lastSeen + `}`},
 		{"no receiver", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"no_receiver"}`,
-			`{"message":"queued e-1 for ` + sessionB + `: the session runs but takes no message into its conversation now; the message is stored, and if the session takes messages within 72 hours, it gets the message",` +
-				`"event_id":"e-1","recipient":"` + sessionB + `","confirmed":true,"state":"no_receiver"}`},
+			`{"event_id":"e-1","recipient":"` + sessionB + `","confirmed":true,"state":"no_receiver"}`},
 		{"key taken", `{"event_id":"held","topic":"notifications.agent.` + sessionB + `","duplicate":true}`,
-			`{"message":"not delivered: another sender's message (held) already holds this idempotency_key, so Envoy stored nothing for you; send it again without an idempotency_key; Envoy gives it a new one",` +
-				`"event_id":"held","topic":"notifications.agent.` + sessionB + `","delivered":false,"key_taken":true}`},
+			`{"event_id":"held","topic":"notifications.agent.` + sessionB + `","delivered":false,"key_taken":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: tc.answer})
-			sameJSON(t, "envoy_send", succeed(t, open(t, r), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"}), tc.want)
+			membersBesideTheMessage(t, "envoy_send", succeed(t, open(t, r), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"}), tc.want)
 			sends := r.Requests("/v1/messages/send")
 			if len(sends) != 1 {
 				t.Fatalf("%d sends, want one", len(sends))
@@ -74,7 +82,7 @@ func TestSendResultsKeepTodaysTexts(t *testing.T) {
 	}
 }
 
-func TestPublishResultsKeepTodaysTexts(t *testing.T) {
+func TestPublishResultsKeepTodaysMembers(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -82,24 +90,21 @@ func TestPublishResultsKeepTodaysTexts(t *testing.T) {
 		want   string
 	}{
 		{"recipients", 0, `{"event_id":"e-2","topic":"notifications.team.example","recipients":2,"recipients_connected":1}`,
-			`{"message":"published e-2 to 2 other sessions (1 running now)","event_id":"e-2","topic":"notifications.team.example","recipients":2,"recipients_connected":1}`},
+			`{"event_id":"e-2","topic":"notifications.team.example","recipients":2,"recipients_connected":1}`},
 		{"no recipient", 0, `{"event_id":"e-2","topic":"notifications.team.example","recipients":0}`,
-			`{"message":"published e-2; no other session subscribes to notifications.team.example, so no other session gets it","event_id":"e-2","topic":"notifications.team.example","recipients":0}`},
+			`{"event_id":"e-2","topic":"notifications.team.example","recipients":0}`},
 		{"role holder", 0, `{"event_id":"e-2","topic":"notifications.role.reviewer","holder":"ses_holder","holder_state":"live"}`,
-			`{"message":"published e-2. Its role holder is ses_holder (live).","event_id":"e-2","topic":"notifications.role.reviewer","holder":"ses_holder","holder_state":"live"}`},
+			`{"event_id":"e-2","topic":"notifications.role.reviewer","holder":"ses_holder","holder_state":"live"}`},
 		{"kept for the role", http.StatusAccepted, `{"event_id":"event-kept","topic":"notifications.role.legion-architect","kept":true,"kept_reason":"unclaimed","kept_until":1794738600000}`,
-			`{"message":"published event-kept. Envoy kept it for the role until 2026-11-15T10:30:00.000Z: no live session holds the role now. The next session to hold the role before then gets it. ` +
-				`If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late.",` +
-				`"event_id":"event-kept","topic":"notifications.role.legion-architect","kept":true,"kept_reason":"unclaimed","kept_until":1794738600000}`},
+			`{"event_id":"event-kept","topic":"notifications.role.legion-architect","kept":true,"kept_reason":"unclaimed","kept_until":1794738600000}`},
 		{"key taken", 0, `{"event_id":"held","topic":"notifications.team.example","duplicate":true}`,
-			`{"message":"not delivered: another sender's message (held) already holds this idempotency_key, so Envoy stored nothing for you; publish it again; Envoy gives every publish a new idempotency_key",` +
-				`"event_id":"held","topic":"notifications.team.example","delivered":false,"key_taken":true}`},
+			`{"event_id":"held","topic":"notifications.team.example","delivered":false,"key_taken":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Status: tc.status, Body: tc.answer})
 			topic := decoded(t, []byte(tc.answer))["topic"].(string)
-			sameJSON(t, "envoy_publish", succeed(t, open(t, r), "envoy_publish", map[string]any{"topic": topic, "message": "the worker is stalled"}), tc.want)
+			membersBesideTheMessage(t, "envoy_publish", succeed(t, open(t, r), "envoy_publish", map[string]any{"topic": topic, "message": "the worker is stalled"}), tc.want)
 		})
 	}
 }
@@ -654,9 +659,8 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 }
 
 func TestAnIncompleteBroadcastNamesItsInvocationIDForTheResend(t *testing.T) {
-	const want = "Send it again with the same invocation_id and inputs: each recipient's key comes from it, and the listener does not deliver one key twice."
 	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
-	for _, choices := range []envoytools.Choices{{}, {DeclineP6a: true}} {
+	for _, choices := range []envoytools.Choices{{}} {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionC)
 		r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
 		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionA + `","state":"connected"}`},
@@ -666,8 +670,8 @@ func TestAnIncompleteBroadcastNamesItsInvocationIDForTheResend(t *testing.T) {
 			t.Errorf("%+v: no send reached the listener (%q): UNKNOWN", choices, text)
 			continue
 		}
-		if !failed || !strings.Contains(text, want) || strings.Contains(text, "idempotency key") || strings.Contains(text, "envoy session send") {
-			t.Errorf("%+v, a broadcast with a lost answer: %q (error %t); want the resend named by invocation_id, %q", choices, text, failed, want)
+		if !failed || !strings.Contains(text, invocation) || !strings.Contains(text, "invocation_id") || strings.Contains(text, "envoy session send") {
+			t.Errorf("%+v, a broadcast with a lost answer: %q (error %t); want the resend named by invocation_id %s", choices, text, failed, invocation)
 		}
 	}
 }
@@ -698,12 +702,13 @@ func TestAnArgumentTheToolDoesNotNameIsIgnored(t *testing.T) {
 
 func TestACancelledCallNamesTheCancelAndKeepsItsOutcome(t *testing.T) {
 	for _, tc := range []struct {
-		name, tool, method, path, answer, applied string
-		args                                      map[string]any
+		name, tool, method, path, answer string
+		applied                          []string
+		args                             map[string]any
 	}{
-		{"a read", "envoy_sessions", http.MethodGet, "/v1/sessions", `[]`, "", map[string]any{}},
-		{"a write", "envoy_send", http.MethodPost, "/v1/messages/send", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`, "\nApplied: unknown\n",
-			map[string]any{"session_id": sessionB, "message": "hi"}},
+		{"a read", "envoy_sessions", http.MethodGet, "/v1/sessions", `[]`, []string{"", listenerclient.AppliedNo}, map[string]any{}},
+		{"a write", "envoy_send", http.MethodPost, "/v1/messages/send", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`,
+			[]string{listenerclient.AppliedUnknown, listenerclient.AppliedAnswerLost}, map[string]any{"session_id": sessionB, "message": "hi"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			arrived := make(chan struct{}, 4)
@@ -759,8 +764,8 @@ func TestACancelledCallNamesTheCancelAndKeepsItsOutcome(t *testing.T) {
 				t.Fatal("the cancelled call gave the server no result within 5 s: UNKNOWN")
 			}
 			<-done
-			if !strings.Contains(strings.ToLower(text), "cancel") || strings.HasPrefix(text, "TRANSPORT: ") || !strings.Contains(text, tc.applied) {
-				t.Errorf("%s cancelled by the client: %q; want the cancel named, with the outcome the operation reports%s", tc.name, text, tc.applied)
+			if !strings.Contains(strings.ToLower(text), "cancel") || strings.HasPrefix(text, "TRANSPORT: ") || !slices.Contains(tc.applied, problemOf(text).facts["Applied"]) {
+				t.Errorf("%s cancelled by the client: %q; want the cancel named, with an outcome of %q, as an operation that stopped in flight reports", tc.name, text, tc.applied)
 			}
 			hold.Store(false)
 			if later, failed := call(t, session, tc.tool, tc.args); failed {

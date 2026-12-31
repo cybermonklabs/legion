@@ -15,7 +15,9 @@ import (
 
 const copiedLength = 25
 
-var independentLiterals = map[string]string{}
+var independentLiterals = map[string]string{
+	"%s was not called: %d problem": "frozen spec.md R17 row P6 part (a), line 579: a bad input gives `<tool> was not called: N problems`",
+}
 
 type literal struct {
 	text  string
