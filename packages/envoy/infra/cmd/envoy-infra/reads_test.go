@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -187,6 +190,20 @@ func testReadCommand(t *testing.T, name string) {
 	require.Equal(t, 1, run(t.Context(), args, &out, &diagnostic, noStore(t), noHub(t), refused))
 	require.Empty(t, out.String())
 	require.Contains(t, diagnostic.String(), "job_failed")
+}
+
+func runBinary(t *testing.T, binary string, env []string, args ...string) (string, string, int) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Env = env
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("%s %s: %v", binary, strings.Join(args, " "), err)
+	}
+	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
 }
 
 func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
