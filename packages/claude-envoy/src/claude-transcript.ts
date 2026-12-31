@@ -22,7 +22,8 @@ import {
   type StreamInput,
   writtenCardText,
 } from "./agent-stream-claude"
-import { rememberBoundedEntry } from "./bounded-set"
+import { WORK_ROWS_MAX } from "./agent-work"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { ClaudePlan, claudePromptTurn, PLAN_TOOLS, type PlanView } from "./claude-plan"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
@@ -217,10 +218,17 @@ function indexingFailure(state: Exclude<VersionState, "current">): Error {
     : new Error("the transcript changed during indexing")
 }
 
+interface IndexWalk<Row> {
+  begin(previous: JsonlIndex<Row> | undefined): void
+  row(row: Row, data: JsonObject, replaced: Row | undefined): void
+  end(index: JsonlIndex<Row>): void
+}
+
 async function refreshIndex<Row>(
   path: string,
   cached: JsonlIndex<Row> | undefined,
   describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
+  walk?: IndexWalk<Row>,
 ): Promise<JsonlIndex<Row>> {
   const file = await open(path, READ_FLAGS)
   try {
@@ -238,6 +246,7 @@ async function refreshIndex<Row>(
       }
     }
     const anchors = await captureAnchors(file, stamp.size)
+    walk?.begin(previous)
     const updates = new Map<string, Row>()
     let leaf = previous?.leaf
     let complete = previous?.complete ?? 0
@@ -263,6 +272,7 @@ async function refreshIndex<Row>(
           if (data === undefined) continue
           const row = describe(data, range, body)
           if (row === undefined) continue
+          walk?.row(row[1], data, updates.get(row[0]) ?? previous?.rows.get(row[0]))
           updates.set(row[0], row[1])
           leaf = row[0]
         }
@@ -274,9 +284,10 @@ async function refreshIndex<Row>(
       offset === stamp.size ? await versionState(path, version, file, previous) : "stale"
     if (state !== "current") throw indexingFailure(state)
     const rows = previous?.rows
-    if (rows === undefined) return { ...version, complete, leaf, rows: updates }
-    for (const [uuid, row] of updates) rows.set(uuid, row)
-    return { ...version, complete, leaf, rows }
+    if (rows !== undefined) for (const [uuid, row] of updates) rows.set(uuid, row)
+    const index = { ...version, complete, leaf, rows: rows ?? updates }
+    walk?.end(index)
+    return index
   } finally {
     await file.close()
   }
@@ -304,10 +315,11 @@ async function refreshIndexAcrossAppends<Row>(
   cached: JsonlIndex<Row> | undefined,
   describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
   wait: ChangeWait,
+  walk?: IndexWalk<Row>,
 ): Promise<JsonlIndex<Row>> {
   for (;;) {
     try {
-      return await refreshIndex(path, cached, describe)
+      return await refreshIndex(path, cached, describe, walk)
     } catch (error) {
       if (!(error instanceof TranscriptChanged)) throw error
     }
@@ -974,50 +986,169 @@ async function assistantParts(
 const PLAN_EDITS: ReadonlySet<string | undefined> = new Set(["TaskCreate", "TaskUpdate"])
 const PLAN_ANSWERS_KEPT = AGENT_STREAM_LIMITS.historyMessages + 2
 
-interface PlanRows {
-  readonly rows: readonly NativeRow[]
-  readonly at: ReadonlyMap<NativeRow, number>
+export const PLAN_CHECKPOINT_ROWS = 64
+export const PLAN_CHECKPOINTS_MAX = 256
+
+interface PlanCheckpoint {
+  readonly at: number
+  readonly plan: ClaudePlan
 }
 
-function planRows(native: JsonlIndex<NativeRow>): PlanRows {
-  const calls = new Set<string>()
-  const rows: NativeRow[] = []
-  const at = new Map<NativeRow, number>()
-  for (const row of native.rows.values()) {
+interface PlanMark {
+  readonly rows: number
+  readonly checkpoints: readonly PlanCheckpoint[]
+  readonly every: number
+  readonly plan: ClaudePlan
+  readonly calls: ReadonlySet<string>
+  readonly broken: boolean
+}
+
+export class PlanIndex {
+  readonly rows: NativeRow[] = []
+  of: ReadonlyMap<string, NativeRow> | undefined
+  broken = false
+  #checkpoints: PlanCheckpoint[] = [{ at: 0, plan: new ClaudePlan() }]
+  #calls = new Set<string>()
+  #plan = new ClaudePlan()
+  #every: number
+  readonly #most: number
+  readonly #at: Map<NativeRow, number> | undefined
+  #mark: PlanMark | undefined
+
+  constructor(
+    options: { readonly every?: number; readonly most?: number; readonly anyOrder?: true } = {},
+  ) {
+    this.#every = options.every ?? PLAN_CHECKPOINT_ROWS
+    this.#most = options.most ?? PLAN_CHECKPOINTS_MAX
+    this.#at = options.anyOrder ? new Map() : undefined
+  }
+
+  get every(): number {
+    return this.#every
+  }
+
+  get checkpoints(): readonly PlanCheckpoint[] {
+    return this.#checkpoints
+  }
+
+  take(row: NativeRow): boolean {
     let planned = row.turnStart === true
-    for (const [id, name] of row.assistant?.calls ?? []) {
-      if (name === undefined || !PLAN_TOOLS.has(name)) continue
-      calls.add(id)
+    const calls = row.assistant?.calls?.filter(
+      ([, name]) => name !== undefined && PLAN_TOOLS.has(name),
+    )
+    const results = row.append?.results?.filter(({ toolCallId }) => this.#calls.has(toolCallId))
+    if (!planned && !calls?.length && !results?.length) return false
+    this.#markOnce()
+    for (const [id] of calls ?? []) {
+      rememberBounded(this.#calls, id, WORK_ROWS_MAX)
       planned = true
     }
-    for (const { toolCallId } of row.append?.results ?? []) {
-      if (calls.delete(toolCallId)) planned = true
+    for (const { toolCallId } of results ?? []) {
+      this.#calls.delete(toolCallId)
+      planned = true
     }
-    if (!planned) continue
-    at.set(row, rows.length)
-    rows.push(row)
+    return planned
   }
-  return { at, rows }
+
+  fold(row: NativeRow, data: JsonObject | undefined): void {
+    this.#markOnce()
+    const at = this.rows.length
+    if (at > 0 && at % this.#every === 0) this.#checkpoint(at)
+    this.rows.push(row)
+    this.#at?.set(row, at)
+    if (row.turnStart === true) this.#plan.turnStarted()
+    else if (data !== undefined) this.#plan.row(data)
+  }
+
+  position(row: NativeRow): number | undefined {
+    if (this.#at !== undefined) return this.#at.get(row)
+    let low = 0
+    let high = this.rows.length - 1
+    while (low <= high) {
+      const middle = (low + high) >>> 1
+      const found = this.rows[middle]
+      if (found === undefined) return undefined
+      if (found.start === row.start) return found === row ? middle : undefined
+      if (found.start < row.start) low = middle + 1
+      else high = middle - 1
+    }
+    return undefined
+  }
+
+  from(target: number): PlanCheckpoint {
+    let low = 0
+    let high = this.#checkpoints.length - 1
+    while (low < high) {
+      const middle = (low + high + 1) >>> 1
+      if ((this.#checkpoints[middle]?.at ?? Number.POSITIVE_INFINITY) <= target) low = middle
+      else high = middle - 1
+    }
+    return this.#checkpoints[low] ?? { at: 0, plan: new ClaudePlan() }
+  }
+
+  commit(of: ReadonlyMap<string, NativeRow>): void {
+    this.of = of
+    this.#mark = undefined
+  }
+
+  rollback(): void {
+    const mark = this.#mark
+    if (mark === undefined) return
+    this.rows.length = mark.rows
+    this.#checkpoints = [...mark.checkpoints]
+    this.#every = mark.every
+    this.#plan = mark.plan
+    this.#calls = new Set(mark.calls)
+    this.broken = mark.broken
+    this.#mark = undefined
+  }
+
+  #markOnce(): void {
+    this.#mark ??= {
+      broken: this.broken,
+      calls: new Set(this.#calls),
+      checkpoints: [...this.#checkpoints],
+      every: this.#every,
+      plan: this.#plan.clone(),
+      rows: this.rows.length,
+    }
+  }
+
+  #checkpoint(at: number): void {
+    this.#checkpoints.push({ at, plan: this.#plan.clone() })
+    if (this.#checkpoints.length <= this.#most) return
+    this.#every *= 2
+    this.#checkpoints = this.#checkpoints.filter((checkpoint) => checkpoint.at % this.#every === 0)
+  }
 }
 
-function planFold(file: FileHandle, native: JsonlIndex<NativeRow>) {
-  let listed: PlanRows | undefined
-  let plan = new ClaudePlan()
+async function rebuiltPlans(file: FileHandle, native: JsonlIndex<NativeRow>): Promise<PlanIndex> {
+  const plans = new PlanIndex({ anyOrder: true })
+  for (const row of native.rows.values()) {
+    if (!plans.take(row)) continue
+    plans.fold(row, row.turnStart === true ? undefined : await readRow(file, row))
+  }
+  plans.commit(native.rows)
+  return plans
+}
+
+function planFold(file: FileHandle, plans: PlanIndex) {
+  let plan: ClaudePlan | undefined
   let next = 0
-  let answers = new Map<string, PlanView | null>()
+  const answers = new Map<string, PlanView | null>()
   const answer = (id: string, view: PlanView | undefined): void =>
     rememberBoundedEntry(answers, id, view ?? null, PLAN_ANSWERS_KEPT)
   return async (row: NativeRow, toolCallId: string): Promise<PlanView | undefined> => {
-    listed ??= planRows(native)
-    const target = listed.at.get(row)
+    if (answers.has(toolCallId)) return answers.get(toolCallId) ?? undefined
+    const target = plans.position(row)
     if (target === undefined) return undefined
-    if (target < next && !answers.has(toolCallId)) {
-      plan = new ClaudePlan()
-      next = 0
-      answers = new Map()
+    if (plan === undefined || target < next || target - next > plans.every) {
+      const checkpoint = plans.from(target)
+      plan = checkpoint.plan.clone()
+      next = checkpoint.at
     }
     for (; next <= target; next += 1) {
-      const planned = listed.rows[next]
+      const planned = plans.rows[next]
       if (planned === undefined) break
       if (planned.turnStart === true) {
         plan.turnStarted()
@@ -1036,9 +1167,9 @@ function indexedBodies(
   file: FileHandle,
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
-  native: JsonlIndex<NativeRow>,
+  plans: PlanIndex | undefined,
 ) {
-  const planned = options.child === undefined ? planFold(file, native) : undefined
+  const planned = plans === undefined ? undefined : planFold(file, plans)
   let lastAppend:
     | {
         readonly row: NativeRow
@@ -1211,6 +1342,42 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   let native: JsonlIndex<NativeRow> | undefined
   let identities: JsonlIndex<ClaudeRowIdentity> | undefined
   let identitiesInFlight: ReadonlyMap<string, ClaudeRowIdentity> | undefined
+  let plans: PlanIndex | undefined
+  let planCommits = 0
+  const planWalk: IndexWalk<NativeRow> | undefined =
+    child !== undefined
+      ? undefined
+      : {
+          begin(previous) {
+            if (previous === undefined || plans?.of !== previous.rows) plans = new PlanIndex()
+            else plans.rollback()
+          },
+          row(row, data, replaced) {
+            const current = plans
+            if (current === undefined || current.broken) return
+            const was = replaced !== undefined && current.position(replaced) !== undefined
+            const planned = current.take(row)
+            if (replaced !== undefined && (was || planned)) current.broken = true
+            else if (planned) current.fold(row, data)
+          },
+          end(index) {
+            plans?.commit(index.rows)
+            planCommits += 1
+          },
+        }
+
+  async function plansFor(
+    file: FileHandle,
+    snapshot: JsonlIndex<NativeRow>,
+  ): Promise<PlanIndex | undefined> {
+    if (child !== undefined) return undefined
+    const current = plans
+    if (current !== undefined && current.of === snapshot.rows && !current.broken) return current
+    const commits = planCommits
+    const rebuilt = await rebuiltPlans(file, snapshot)
+    if (commits === planCommits && native?.rows === snapshot.rows) plans = rebuilt
+    return rebuilt
+  }
 
   const identityIn = (
     uuid: string,
@@ -1339,6 +1506,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       native,
       (data, range, body) => describeNativeRow(data, range, body, options, tagOf),
       wait,
+      planWalk,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") path = undefined
       native = undefined
@@ -1384,7 +1552,9 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
             if (!sameFile(await file.stat(), snapshot.stamp)) return rejectSnapshot()
             const before = await stateAcrossAppends(source, snapshot, wait, file)
             if (before !== "current") return refuseSnapshot(before)
-            const result = await use(indexedBodies(file, options, tagOf, snapshot))
+            const result = await use(
+              indexedBodies(file, options, tagOf, await plansFor(file, snapshot)),
+            )
             if (annotations !== undefined) {
               const state = await stateAcrossAppends(index, annotations, wait)
               if (state === "stale") return undefined

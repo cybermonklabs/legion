@@ -146,10 +146,19 @@ function taskEdit(input: Fields | undefined): TaskEdit {
 }
 
 export class ClaudePlan {
-  readonly #calls = new Map<string, PlanCall>()
+  #calls = new Map<string, PlanCall>()
   #tasks = new Map<string, Task>()
   #todos: readonly AgentStreamPlanEntry[] = []
   #family: "tasks" | "todos" = "tasks"
+
+  clone(): ClaudePlan {
+    const copy = new ClaudePlan()
+    copy.#calls = new Map(this.#calls)
+    copy.#tasks = new Map(this.#tasks)
+    copy.#todos = this.#todos
+    copy.#family = this.#family
+    return copy
+  }
 
   entries(): readonly AgentStreamPlanEntry[] {
     return this.#family === "todos" ? this.#todos : taskPlan(this.#tasks)
@@ -184,7 +193,8 @@ export class ClaudePlan {
         answered?.(id, undefined)
         continue
       }
-      const edits = call.name === "TaskCreate" || call.name === "TaskUpdate"
+      const edits =
+        answered !== undefined && (call.name === "TaskCreate" || call.name === "TaskUpdate")
       const before = edits ? taskPlan(this.#tasks) : undefined
       changed = this.#result(call, outcome) || changed
       const after = before === undefined ? undefined : taskPlan(this.#tasks)

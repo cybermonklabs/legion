@@ -37,10 +37,12 @@ import {
   type ClaudeAgentStreamDeps,
   createClaudeAgentStream,
 } from "./agent-stream-claude"
+import { ClaudePlan } from "./claude-plan"
 import type { ClaudeToolRecord } from "./claude-tool-kinds"
 import {
   type ClaudeTranscriptRead,
   createClaudeTranscript,
+  PlanIndex,
   pruneClaudeTranscriptAnnotations,
   TRANSCRIPT_READ_FAILED,
   type TranscriptClock,
@@ -3048,7 +3050,7 @@ function resultDetails(body: unknown): ClaudeToolRecord | undefined {
     : undefined
 }
 
-test("a page of TaskUpdate results reads each plan row of the transcript once, however many results it holds", async () => {
+test("each page of TaskUpdate results reads a bounded number of plan rows besides its own, however long the transcript", async () => {
   const rows = taskRows(1_025)
   const { configDir, path } = await writeRows(rows)
   const planStarts = new Set<number>()
@@ -3060,32 +3062,92 @@ test("a page of TaskUpdate results reads each plan row of the transcript once, h
   }
   const read = await planReader(configDir).read()
   if (read === undefined) throw new Error("Expected the native transcript")
-  const page = read.messages.slice(-50)
   const probe = await fs.open(path, "r")
   const handle = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => unknown }
   await probe.close()
   const spy = spyOn(handle, "read")
   try {
-    const counted = await read.withMessageBodies(async (body) => {
-      const from = spy.mock.calls.length
-      const views = []
-      for (const message of page.toReversed()) {
-        const drawn = await body(message)
-        if (message.role === "toolResult") views.push(resultDetails(drawn)?.view)
-      }
-      const reads = spy.mock.calls.slice(from).filter((args) => planStarts.has(args[3] as number))
-      return { reads: reads.length, views }
-    })
-    expect(counted?.views).toHaveLength(25)
-    expect(counted?.views.slice(0, 2)).toMatchObject([
-      { changes: [{ content: "Write the summary", from: "in_progress", to: "pending" }] },
-      { changes: [{ content: "Write the summary", from: "pending", to: "in_progress" }] },
-    ])
-    expect(counted?.reads).toBeGreaterThanOrEqual(planStarts.size)
-    expect(counted?.reads).toBeLessThanOrEqual(planStarts.size + page.length)
+    const counted = []
+    for (const page of [read.messages.slice(-50), read.messages.slice(-998, -948)]) {
+      counted.push(
+        await read.withMessageBodies(async (body) => {
+          const from = spy.mock.calls.length
+          const views = []
+          for (const message of page.toReversed()) {
+            const drawn = await body(message)
+            if (message.role === "toolResult") views.push(resultDetails(drawn)?.view)
+          }
+          const reads = spy.mock.calls
+            .slice(from)
+            .filter((args) => planStarts.has(args[3] as number))
+          return { reads: reads.length, views }
+        }),
+      )
+    }
+    for (const pageCount of counted) {
+      expect(pageCount?.views).toHaveLength(25)
+      expect(pageCount?.views.slice(0, 2)).toMatchObject([
+        { changes: [{ content: "Write the summary", from: "in_progress", to: "pending" }] },
+        { changes: [{ content: "Write the summary", from: "pending", to: "in_progress" }] },
+      ])
+      expect(pageCount?.reads).toBeGreaterThanOrEqual(25)
+      expect(pageCount?.reads).toBeLessThanOrEqual(50 + 128)
+    }
   } finally {
     spy.mockRestore()
   }
+})
+
+type PlanRow = Parameters<PlanIndex["take"]>[0]
+
+function planIndexRows(pairs: number): { row: PlanRow; data: Record<string, unknown> }[] {
+  const indexed: { row: PlanRow; data: Record<string, unknown> }[] = []
+  for (const [at, data] of taskRows(pairs).slice(1).entries()) {
+    const index = Math.floor(at / 2)
+    const id = `toolu_${index}`
+    const facts =
+      at % 2 === 0
+        ? { assistant: { calls: [[id, index === 0 ? "TaskCreate" : "TaskUpdate"]] } }
+        : { append: { results: [{ index: 0, toolCallId: id }] } }
+    const row = { bytes: 1, digest: "", start: at, takesPlace: true, uuid: `${at}`, ...facts }
+    indexed.push({ data: data as Record<string, unknown>, row: row as unknown as PlanRow })
+  }
+  return indexed
+}
+
+test("the plan index keeps at most its most checkpoints, each the plan as a fold from the start leaves it, and a failed walk's rows go", () => {
+  const plans = new PlanIndex({ every: 4, most: 8 })
+  const rows = planIndexRows(1_000)
+  for (const { row, data } of rows) if (plans.take(row)) plans.fold(row, data)
+  plans.commit(new Map())
+  expect(plans.rows).toHaveLength(2_000)
+  expect(plans.checkpoints.length).toBeLessThanOrEqual(9)
+  expect(plans.every).toBe(256)
+  const fromStart = new ClaudePlan()
+  let folded = 0
+  for (const target of [0, 255, 256, 999, 1_500, 1_999]) {
+    for (; folded < target; folded += 1) {
+      const data = rows[folded]?.data
+      if (data !== undefined) fromStart.row(data)
+    }
+    const checkpoint = plans.from(target)
+    const forward = checkpoint.plan.clone()
+    for (let at = checkpoint.at; at < target; at += 1) {
+      const data = rows[at]?.data
+      if (data !== undefined) forward.row(data)
+    }
+    expect(checkpoint.at).toBeLessThanOrEqual(target)
+    expect(target - checkpoint.at).toBeLessThan(plans.every)
+    expect(forward.entries()).toEqual(fromStart.entries())
+  }
+  const kept = plans.checkpoints.map(({ at }) => at)
+  for (const { row, data } of planIndexRows(1_200).slice(2_000)) {
+    if (plans.take(row)) plans.fold(row, data)
+  }
+  expect(plans.rows.length).toBeGreaterThan(2_000)
+  plans.rollback()
+  expect(plans.rows).toHaveLength(2_000)
+  expect(plans.checkpoints.map(({ at }) => at)).toEqual(kept)
 })
 
 test("a TaskUpdate result whose earlier plan row changes during the read gives no body", async () => {
