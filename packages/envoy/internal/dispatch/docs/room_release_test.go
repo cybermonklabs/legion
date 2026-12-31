@@ -141,7 +141,7 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 		t.Fatalf("%d of %d closed documents still owe their settlement, want all", owed, len(ids))
 	}
 	for _, id := range ids {
-		service.SettleNow(id)
+		armSettlement(service, id)
 		waitForNoPendingSettlement(t, service, id, "the settlement after the close")
 	}
 	waitForStateToFollowLiveRooms(t, service)
