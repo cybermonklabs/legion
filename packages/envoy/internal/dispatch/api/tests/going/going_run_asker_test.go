@@ -89,16 +89,7 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 		projects []string
 	}{{"the private project", []string{apitest.PrivateTestProject}}, {"the public project", []string{apitest.BrokerTestProject}}, {"no project", nil}}
 	for at, token := range []*goingCaller{&w.hidden, &w.open, &w.unlisted} {
-		minted := w.member.send(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
-			map[string]any{"name": lists[at].name, "scopes": []string{model.ScopePerson}, "projects": lists[at].projects})
-		apitest.RequireTaken(t, "mint a token", minted, http.StatusCreated)
-		plaintext := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
-		*token = goingCaller{"the personal token that lists " + lists[at].name, func(t *testing.T, method, path string, body any) *http.Request {
-			t.Helper()
-			request := apitest.NewDispatchRequest(t, method, path, body, "")
-			request.Header.Set("Authorization", "Bearer "+plaintext)
-			return request
-		}}
+		*token = w.mintToken(t, w.member, "the personal token that lists "+lists[at].name, lists[at].projects...)
 	}
 	for _, list := range lists {
 		caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
@@ -118,6 +109,20 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	w.client = agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	return w
+}
+
+func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, projects ...string) goingCaller {
+	t.Helper()
+	minted := person.send(t, w.rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": name, "scopes": []string{model.ScopePerson}, "projects": projects})
+	apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)
+	plaintext := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
+	return goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, method, path, body, "")
+		request.Header.Set("Authorization", "Bearer "+plaintext)
+		return request
+	}}
 }
 
 func (w goingWorld) tokens() []goingCaller { return []goingCaller{w.hidden, w.open, w.unlisted} }
