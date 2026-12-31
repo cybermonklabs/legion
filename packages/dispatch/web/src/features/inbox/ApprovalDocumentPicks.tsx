@@ -24,17 +24,19 @@ export function DocumentTabs({
   documents,
   onPick,
   shown,
+  shownVersion,
 }: {
   documents: readonly AskApprovalDocument[];
   onPick: (artifactId: string) => void;
   shown: string;
+  shownVersion?: number | undefined;
 }): ReactNode {
   if (documents.length < 2) return null;
   return (
     <Tabs value={shown}>
       <TabList aria-label={REQUEST_DOCUMENTS_LABEL} className="mb-2 border-b-0">
         {documents.map((document) => {
-          const version = ` v${document.version}`;
+          const version = ` v${document.artifact_id === shown ? (shownVersion ?? document.version) : document.version}`;
           return (
             <Tab
               className="max-w-full"
@@ -59,15 +61,24 @@ export function DocumentTabs({
 }
 
 export function VersionControl({
+  named,
   onPick,
   shown,
   versions,
 }: {
+  named?: number | undefined;
   onPick: (version: number) => void;
   shown: number;
   versions: readonly Version[];
 }): ReactNode {
   if (versions.length === 0) return null;
+  const numbers = [
+    ...new Set([
+      shown,
+      ...(named === undefined ? [] : [named]),
+      ...versions.map(({ number }) => number),
+    ]),
+  ].sort((left, right) => right - left);
   return (
     <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
       {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}
@@ -78,9 +89,9 @@ export function VersionControl({
         onChange={(event) => onPick(Number(event.target.value))}
         value={shown}
       >
-        {versions.map((version) => (
-          <option key={version.number} value={version.number}>
-            {`Version ${version.number}`}
+        {numbers.map((number) => (
+          <option key={number} value={number}>
+            {`Version ${number}`}
           </option>
         ))}
       </select>
