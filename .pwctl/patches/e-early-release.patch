@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index c855be33ac2d9ceba8c57a61b48bdad62ccfc5ba..81a86d03ff97eef4a0ee9d52893da6ef1e1aeb13 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -36,7 +36,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
+ 	if err != nil {
+ 		return err
+ 	}
+-	if pending || slot.Ready {
++	if pending || slot.Ready || slot.Attempt == "" && slot.Child == nil {
+ 		if !pending {
+ 			var basis string
+ 			if len(slot.DependencyInputs) != 0 {
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 46ca7c656302e6557114093f0693310a3fc7249d..28b121608e4141703e58d8b86fe1651abb9dc339 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2374,7 +2374,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 		task := definitions[slot.ID]
+ 		facts.Slots = append(facts.Slots, taskgraph.Slot{
+ 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
+-			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
++			Ready: slot.Ready || slot.Attempt == "" && slot.Child == nil, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
+ 			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
+ 		})
+ 		slots[slot.Key] = slot
