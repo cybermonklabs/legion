@@ -245,10 +245,6 @@ func seedMoveBackWorkflows(r *idleWakeRig) {
 		if run.Mark != record.RunOpen || run.Claim != worker || run.Kept.ID == "" {
 			t.Fatalf("retained implementation of %s = %+v, want an open V34 run of %s", key, run, worker)
 		}
-		legacy, err := store.ReadTaskImportPreparedBasis(ctx, r.pool, key, generation)
-		if err != nil {
-			t.Fatalf("read the retained V34 rows of %s: %v", key, err)
-		}
 		tasks, err := json.Marshal([]legacyTaskDefinition{{
 			WorkflowTask: dispatch.WorkflowTask{ID: task.Task, Role: step.Role, Type: string(step.Type),
 				Agent: step.AgentKey, Needs: []string{}, Merges: new(true)},
@@ -259,9 +255,17 @@ func seedMoveBackWorkflows(r *idleWakeRig) {
 		}
 		fixture := &moveBackTaskWorkflow{attempt: run.Kept.ID, agentKey: bindingAgent}
 		if err := r.pool.QueryRow(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-			values ($1, $2, gen_random_uuid(), $3, $4, $5) returning import_id::text`,
-			key, r.cfg.Project, generation, tasks, legacy).Scan(&fixture.importID); err != nil {
+			values ($1, $2, gen_random_uuid(), $3, $4, '{}') returning import_id::text`,
+			key, r.cfg.Project, generation, tasks).Scan(&fixture.importID); err != nil {
 			t.Fatalf("stage the V34 import of %s: %v", key, err)
+		}
+		legacy, err := store.ReadTaskImportPreparedBasis(ctx, r.pool, key, generation)
+		if err != nil {
+			t.Fatalf("read the retained V34 rows of %s: %v", key, err)
+		}
+		if _, err := r.pool.Exec(ctx, `update task_workflow_imports set legacy = $3 where issue = $1 and import_id = $2::uuid`,
+			key, fixture.importID, legacy); err != nil {
+			t.Fatalf("stage the retained V34 rows of %s in its import: %v", key, err)
 		}
 		fixture.team, err = st.EnsureAdmittedTaskTeamRun(ctx, r.cfg.Project, key)
 		if err != nil || fixture.team == "" {
