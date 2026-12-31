@@ -92,6 +92,7 @@ func (s *server) readGoingRequest(ctx context.Context, id string) (goingRequest,
 
 // readLiveGoingRun is the run id names as a write made for it reads it (withinGoingRun): its
 func (s *server) readLiveGoingRun(ctx context.Context, id string) (model.Actor, bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	var stored []byte
 	var live bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `
@@ -325,7 +326,7 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 	for _, key := range counted {
 		kinds, ids = append(kinds, "issue"), append(ids, key)
 	}
-	_, err := s.Deps.Store.Pool.Exec(ctx, `
+	return s.ExecRecord(ctx, `
 		with sources as (
 			insert into going_request_sources (request_id, kind, item_id)
 			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
@@ -336,7 +337,6 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		union all
 		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
 	`, requestID, kinds, ids, comments, messages)
-	return err
 }
 
 func scanGoingRequest(row pgx.Row) (goingRequest, error) {

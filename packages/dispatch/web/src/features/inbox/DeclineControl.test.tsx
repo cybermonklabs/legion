@@ -10,7 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { pressArms } from "../../__tests__/armed-press";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -411,6 +411,7 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     expect(decline).toHaveAccessibleDescription(reason);
     await user.click(decline);
     expect(decline).toHaveFocus();
+    expect(await tabComesBackTo(user, decline)).toBe(false);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
@@ -418,6 +419,7 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     // `sent` before it.
     fireEvent.change(field, { target: { value: "short" } });
     expect(within(dialog).getByText(`${DISPATCH_EVENT_BODY_MAX - 5} characters left`)).toBeTruthy();
+    expect(await tabComesBackTo(user, decline)).toBe(true);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
 

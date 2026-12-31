@@ -31,7 +31,10 @@ import {
   isTypableCommandName,
   type TranscriptSources,
 } from "@legion/contracts";
-import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import type {
+  AgentStreamBackgroundJob,
+  AgentStreamEventKind,
+} from "@legion/contracts/agent-stream";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
   type AgentStreamHistoryRead,
@@ -111,6 +114,7 @@ export interface AgentStreamEvent {
   readonly knownHidden?: () => boolean;
   readonly sourceEntryId?: string;
   readonly content?: unknown;
+  readonly eventKind?: AgentStreamEventKind;
 }
 
 export interface AgentStreamPosition {
@@ -1208,35 +1212,37 @@ export class AgentStreamPublisher {
     this.#fitCommands(subject);
   }
 
-  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[]): void {
-    const kept = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
-    const omitted = entries.length - kept.length;
-    const json = JSON.stringify([kept, omitted]);
+  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[], kept = false): void {
+    const listed = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
+    const omitted = entries.length - listed.length;
+    const json = JSON.stringify([listed, omitted]);
     if (json === this.#planJson) return;
     this.#planJson = json;
     this.#seq += 1;
     this.#plan = {
-      entries: kept,
+      entries: listed,
       kind: "plan",
       ...(omitted > 0 && { omitted }),
+      ...(kept && { kept }),
       seq: this.#seq,
       v: AGENT_STREAM_PROTOCOL,
     };
     if (this.watched) this.#publishState(subject, this.#plan);
   }
 
-  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
-    const kept = keptSubagents(subagents).map(workSubagent);
-    const omitted = subagents.length - kept.length;
-    const json = JSON.stringify([kept, omitted]);
+  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
+    const listed = keptSubagents(subagents).map(workSubagent);
+    const omitted = subagents.length - listed.length;
+    const json = JSON.stringify([listed, omitted]);
     if (json === this.#subagentsJson) return;
     this.#subagentsJson = json;
     this.#seq += 1;
     this.#subagents = {
       kind: "subagents",
       ...(omitted > 0 && { omitted }),
+      ...(kept && { kept }),
       seq: this.#seq,
-      subagents: kept,
+      subagents: listed,
       v: AGENT_STREAM_PROTOCOL,
     };
     if (this.watched) this.#publishState(subject, this.#subagents);
@@ -2587,7 +2593,7 @@ export class AgentStreamPublisher {
   replay(sessionID: string): AgentStreamReplay {
     if (!this.watched) return this.#emptyReplay(sessionID);
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    return this.#replay(sessionID, history);
+    return { ...this.#replay(sessionID, history), seq: this.#seq };
   }
 
   #replayReply(sessionID: string): string | undefined {

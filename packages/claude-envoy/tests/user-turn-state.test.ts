@@ -1,17 +1,19 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test"
-import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
 import { DELIVERY_DEDUPE_KEY_LIMIT } from "@legion/envoy-client/delivery"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
+  markCommandStarted,
   pruneStaleSessionTurns,
   readUserTurnState,
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
+import { blockedPaths } from "./blocked-paths"
 
 const commandState = temporaryDirectories("claude-envoy-command-state")
 
@@ -38,6 +40,20 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("a command's start is saved over a damaged record, and is refused while the record cannot be read", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, '{"handled":')
+  expect(await readUserTurnState(file)).toEqual({ handled: [], commands: [], rows: [] })
+  await markCommandStarted(file, "m1#1")
+
+  const disk = blockedPaths()
+  disk.block(file)
+  await expect(markCommandStarted(file, "m2#1")).rejects.toThrow()
+  disk.release()
+  expect((await readUserTurnState(file)).commands).toEqual([["m1#1", "started"]])
 })
 
 test("both callers see the failure to persist the same delivered row", async () => {
@@ -176,19 +192,19 @@ test("an undated legacy entry does not hide an expired dated entry after restore
     await Bun.write(
       file,
       JSON.stringify({
-        handled: ["legacy", "expired"],
+        handled: ["legacy#1", "expired#1"],
         commands: [
-          ["legacy", "answered"],
-          ["expired", "started"],
+          ["legacy#1", "answered"],
+          ["expired#1", "started"],
         ],
-        handled_at: { expired: now - DELIVERY_DUPLICATE_WINDOW_MS - 1 },
+        handled_at: { "expired#1": now - DELIVERY_DUPLICATE_WINDOW_MS - 1 },
       }),
     )
     const restored = userTurnState(file, await readUserTurnState(file))
-    expect(restored.handled("expired")).toBe(false)
-    expect(restored.command("expired")).toBeUndefined()
-    expect(restored.handled("legacy")).toBe(true)
-    expect(restored.command("legacy")).toBe("answered")
+    expect(restored.handled("expired#1")).toBe(false)
+    expect(restored.command("expired#1")).toBeUndefined()
+    expect(restored.handled("legacy#1")).toBe(true)
+    expect(restored.command("legacy#1")).toBe("answered")
   } finally {
     setSystemTime()
   }

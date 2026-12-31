@@ -1,9 +1,10 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { hostRecord } from "@legion/envoy-client/host/records";
 import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { createEntryRecords, hostRecord } from "./host-records";
+import { createEntryRecords } from "./host-records";
 
 const SESSION = "ses_taken";
 const MESSAGE = "019c0000-0000-7000-8000-00000000a001";

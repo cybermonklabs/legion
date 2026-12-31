@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslevel",
@@ -32,6 +33,7 @@ go_test(
     size = "small",
     srcs = [
         "census_test.go",
+        "file_entry_test.go",
         "fixture_test.go",
         "level_test.go",
         "read_test.go",
@@ -43,6 +45,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/natslayout",

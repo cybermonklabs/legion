@@ -79,7 +79,7 @@ type goingToolRoute struct {
 	Route        core.RouteRef
 	Path         map[string]string
 	WhenArgument string
-	WhenValue    any
+	WhenValue    goingtools.Guard
 	Relations    []string
 	Members      map[string]goingtools.Member
 }
@@ -92,12 +92,12 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_issue_update": {
 		{
 			Route: routePostV1IssuesKeyStatusChange,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionIncludeChildren, WhenValue: true,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionIncludeChildren, WhenValue: goingtools.GuardTrue{},
 			Relations: []string{"child_of"},
 		},
 		{
 			Route: routePostV1IssuesKeyStatusChange,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionUnlinkChildren, WhenValue: true,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionUnlinkChildren, WhenValue: goingtools.GuardTrue{},
 			Relations: []string{"child_of"},
 		},
 		{
@@ -110,7 +110,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_claim": {
 		{
 			Route: routeDeleteV1IssuesKeyClaim,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: true,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: goingtools.GuardTrue{},
 		},
 		{
 			Route: routePostV1IssuesKeyClaim,
@@ -353,13 +353,6 @@ func goingPlaceholders(pattern string) []string {
 	}
 }
 
-// BuildGoingCatalogue is the /api/v1 catalogue of the server's own route table, with no test
-// hooks: what `envoy-dispatch` serves and what a caller outside a request builds. register builds
-// the server's two from the table it mounts.
-func BuildGoingCatalogue() (core.GoingCatalogue, error) {
-	return buildGoingCatalogue((&server{Server: &core.Server{}}).routes(), core.ApiV1)
-}
-
 func buildGoingCatalogue(routes []core.ApiRoute, version core.ApiVersion) (core.GoingCatalogue, error) {
 	if version == core.ApiV2 {
 		return buildGoingCatalogueWith(routes, version, goingtools.WritesV2(), nil)
@@ -407,7 +400,6 @@ func buildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
 		ByAction:      make(map[string]int, len(table)),
-		Version:       version,
 	}
 	awaiting := map[string]bool{}
 	for _, tool := range toolspec.DispatchTools {
@@ -463,10 +455,8 @@ func buildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 						"joins it to no object's member, or sends it as a list at no member", tool.Name, name, argument))
 				}
 			}
-			for member := range row.Body {
-				if takes[member] {
-					refusals = append(refusals, fmt.Sprintf("%s: %s fixes the body member %q, which is an argument of the tool", tool.Name, name, member))
-				}
+			if row.State != "" && takes["state"] {
+				refusals = append(refusals, fmt.Sprintf("%s: %s fixes the body member \"state\", which is an argument of the tool", tool.Name, name))
 			}
 			for _, relation := range row.Relations {
 				if !slices.Contains(families, relation) {
@@ -483,7 +473,7 @@ func buildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 				Path:         row.Path,
 				WhenArgument: row.WhenArgument,
 				WhenValue:    row.WhenValue,
-				Body:         row.Body,
+				State:        row.State,
 				Members:      row.Members,
 			})
 		}
@@ -520,7 +510,10 @@ func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
 	for index, action := range catalogue.ActionsForAPI {
 		routes := make([]core.GoingRouteV2, len(action.Routes))
 		for at, route := range action.Routes {
-			routes[at] = core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern, Body: route.Body}
+			routes[at] = core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern}
+			if route.State != "" {
+				routes[at].Body = goingtools.Arguments{"state": goingtools.ArgumentString(string(route.State))}
+			}
 		}
 		actions[index] = core.GoingActionV2{
 			Action: action.Action, Description: action.Description, Routes: routes,

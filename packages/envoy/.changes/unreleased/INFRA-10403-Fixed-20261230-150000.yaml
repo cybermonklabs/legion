@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Rebuilding a document whose history cannot load no longer ends with `DOCUMENT_LIVE` when only
+  the server that rebuilds it took the document, or gave it up, in the background.
+time: 2026-12-30T15:00:00Z
+custom:
+    Issue: INFRA-10403

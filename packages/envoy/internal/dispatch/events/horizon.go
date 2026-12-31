@@ -44,168 +44,33 @@
 // the database's clock, after its migrations, and that clock does not go back; and the first process
 // that writes after the restore runs this build.
 //
-// Nothing else may draw an event id or move the sequence. Two tests check the migrations for the
-// conditions below, and for no others; semantic review covers every other route outside that
-// default and RaiseIDs.
+// Nothing else may draw an event id or move the sequence. The proof also needs events to stay a
+// plain table with no child or partition, and events_id_seq to keep CACHE 1, INCREMENT 1 and NO
+// CYCLE. TestEventIDSequenceCachesOneValue holds CACHE 1; no test holds the rest, so review covers it
+// (packages/envoy/AGENTS.md).
 //
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the migrations the store runs,
-// each *.up.sql but a migration baseline (below). It fails when it reads none, and otherwise
-// parses each one with libpg_query (eventidtest.Analyze), which reads SQL text as PostgreSQL does
-// under its default settings. It walks each statement's tree, with the bodies of SQL and PL/pgSQL
-// routines and DO blocks (each PL/pgSQL expression read as SQL), constant EXECUTE strings, the
-// statement an EXECUTE's integer format() call (defined below) runs, read with 0 in each %s and
-// '0' in each %L, the statement an EXECUTE's session-name format() call (defined below) runs, read
-// with each literal as %L writes it and the placeholder text in each %I, and the constant query of
-// a direct ts_stat or ts_rewrite call.
-// Here a name is a String node of that tree, compared whole: a part of a name list (a type,
-// operator, collation or column reference, or an object that a CREATE FUNCTION, DROP, COMMENT or
-// other statement names by a name list), an enum label of a CREATE TYPE ... AS ENUM, or an option's
-// value written as a word or a string. A called function's name is not a name: the rules below
-// match a call by the last part of its name, and read the rest only where they say so. A relation
-// held in a RangeVar node (the table of a CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, ALTER TABLE,
-// INSERT or FROM, say; a DROP names its objects by name lists), a column definition's or index's
-// name, an INSERT or UPDATE target column, a select-list alias, a CREATE EXTENSION's name and an
-// option's name are plain fields of their nodes, not names. A string constant is an A_Const string,
-// searched as text; a routine or DO block body is parsed and read as code, not searched, but for
-// the word alias, which the integer format() rule below searches the whole body for, comments and
-// strings included. ALTER TABLE below means every statement libpg_query parses as one: ALTER
-// FOREIGN TABLE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER INDEX and ALTER SEQUENCE ... OWNER TO
-// among them. Each comparison a refusal below rests on ignores case, but for extension names and a
-// double-quoted part of a sequence name, which are compared as written; the exempt spellings below
-// must match exactly. White space is PostgreSQL's: a space, tab, newline, carriage return, form
-// feed or vertical tab (eventidtest's whiteSpace). It refuses:
-//   - a call of nextval or setval unless it is spelled bare or as pg_catalog's (what a bare name
-//     resolves to is the catalog guard's check) and its first argument is one string constant,
-//     with no cast, holding a sequence name with or without its schema, each part a plain
-//     identifier (a letter, _ or non-ASCII character, then letters, digits, _, $ or non-ASCII
-//     characters) or a double-quoted one (letters, digits, _, ., $, white space and non-ASCII
-//     characters), with white space allowed around each part, whose last part, an unquoted one
-//     folded to lower case, is not events_id_seq; so an OID, a three-part name, any other
-//     character, and events_id_seq in any schema are refused; and a call of currval other than
-//     pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'));
-//   - nextval or setval as a name, or anywhere in a string constant;
-//   - a routine a statement creates or renames under the name format, in any schema: a CREATE
-//     FUNCTION, CREATE PROCEDURE or CREATE AGGREGATE of that name, or an ALTER FUNCTION,
-//     PROCEDURE, ROUTINE or AGGREGATE ... RENAME TO format;
-//   - an ALTER SEQUENCE, an ALTER TABLE, a rename or a SET SCHEMA whose relation is named
-//     events_id_seq, in any schema; an ALTER TABLE of events (no schema, or public) that sets or
-//     drops column id's default or identity; and every TRUNCATE ... RESTART IDENTITY;
-//   - an INSERT, MERGE or COPY FROM into events (no schema, or public) that lists no columns, and
-//     an INSERT (its ON CONFLICT DO UPDATE included), MERGE, UPDATE or COPY FROM of events (no
-//     schema, or public) that writes column id;
-//   - a CREATE TABLE or CREATE FOREIGN TABLE that inherits from events (no schema, or public), is
-//     a partition of it or copies it with LIKE; an ALTER TABLE ... INHERIT of it; and an ALTER
-//     TABLE of it that attaches a partition;
-//   - standard_conforming_strings, backslash_quote or client_encoding
-//     (eventidtest.TextReadingSettings) as a name, a called function's name or anywhere in a
-//     string constant; RESET ALL; DISCARD ALL; a call of set_config whose first argument is
-//     missing or is not one string constant with no cast; set_config as a name or anywhere in a
-//     string constant; pg_reload_conf, lo_export and adminpack's pg_file_write, pg_file_rename,
-//     pg_file_unlink and pg_file_sync as a name, a called function's name or anywhere in a string
-//     constant; any setting or function this bullet names (but adminpack itself), or any function
-//     the dblink and query-function bullet below names (but its extensions), as the setting a SET
-//     (SET NAMES included), SET LOCAL, RESET, routine SET clause, or ALTER DATABASE, ALTER ROLE,
-//     ALTER SYSTEM, ALTER FUNCTION, ALTER PROCEDURE or ALTER ROUTINE ... SET or RESET names; and
-//     COPY TO a server file;
-//   - an INSERT, UPDATE, DELETE, MERGE or COPY FROM of a relation in pg_catalog or named pg_*, in
-//     any schema; and a view, a materialized view or a rule action whose query names one, at any
-//     depth;
-//   - dblink, dblink_exec, dblink_send_query, dblink_open, query_to_xml, query_to_xmlschema and
-//     query_to_xml_and_xmlschema as a name, a called function's name, or a whole identifier in a
-//     string constant, that is, with no ASCII letter, digit or _ on either side; ts_stat and
-//     ts_rewrite the same, except that a direct call's query is parsed and read when it is one
-//     string constant with no cast (ts_rewrite's three-tsquery form runs none and passes); a
-//     PL/pgSQL FOR ... IN EXECUTE, OPEN ... FOR EXECUTE or RETURN QUERY EXECUTE whose query is not
-//     one string constant with no cast, and an EXECUTE whose query is not that, an integer format()
-//     call or a session-name format() call, a query being read as any of them only where it is the
-//     one target of a SELECT with nothing else (no FROM, WHERE, GROUP BY, HAVING, WINDOW, ORDER BY,
-//     LIMIT, OFFSET, DISTINCT, locking clause or set operation); COPY with PROGRAM; and a CREATE
-//     EXTENSION of anything but btree_gin, pg_textsearch and vector. An integer format() call calls
-//     format, spelled bare or as pg_catalog's, with no VARIADIC and no aggregate or window clause
-//     (ORDER BY, FILTER, WITHIN GROUP, OVER, DISTINCT); its first argument is one string constant
-//     with no cast, its template, and it has at least one other, each an integer literal or a
-//     variable named by one bare name, where every variable of that name in the routine is declared
-//     in a DECLARE section as smallint, integer, bigint or int, written unquoted in ASCII letters
-//     of either case with nothing around it but white space (a variable PL/pgSQL declares itself,
-//     such as a parameter or a FOR loop's, is not, nor is one declared with %TYPE, whatever type
-//     that names), and the routine's body holds no word alias; the rule takes those keywords, which
-//     the grammar maps to pg_catalog's int2, int4 and int8 on any search path, to mean those types
-//     as Postgres made them: the catalog guard checks them only after the last migration, and a
-//     migration that renames a type or domain in pg_catalog, moves one into or out of pg_catalog
-//     with SET SCHEMA, or creates one in pg_catalog, and puts the integer types back before the
-//     last migration ends, is covered by review, not by either guard; its template holds no $,
-//     backslash, -- or /*, and no % but one %s or %L for each other argument, each outside every
-//     quote, with the template's edge, white space, ( or , before it and the template's edge, white
-//     space, ) or , after it (what a bare format resolves to is kept pg_catalog's by the routine
-//     rule above and by the catalog guard). A session-name format() call calls format spelled and
-//     shaped as above (bare or as pg_catalog's, no VARIADIC and no aggregate or window clause, a
-//     template of one string constant with no cast and at least one other argument), its template
-//     following the same rules with one %L or %I in place of each %s or %L, one for each other
-//     argument, where a %L writes one string constant with no cast that holds no backslash, as
-//     format() does, and a %I writes a name of the session the statement runs in (current_user,
-//     session_user, current_role or current_catalog, or current_database() spelled bare or as
-//     pg_catalog's, with no argument and no clause); its formatted statement holds the placeholder
-//     text eventidtest_session_name where each %I stands, and that text (compared as written)
-//     nowhere in its parse tree but as the role or the IN DATABASE database of an ALTER ROLE (or
-//     ALTER USER) ... SET or RESET, or as the database of an ALTER DATABASE ... SET or RESET: there
-//     the statement changes that name's default while it reads and runs nothing by it, so any name
-//     is harmless (why a bare current_database(), which may be a migration's own function, may
-//     stand), and the formatted statement is walked as a constant EXECUTE string, which judges the
-//     setting it names;
-//   - a routine or DO block in a language other than sql or plpgsql, a routine with a
-//     SQL-standard body in a language other than sql, or a routine or DO block whose body the
-//     guard does not find or libpg_query cannot parse; a constant EXECUTE string, constant query
-//     or PL/pgSQL expression libpg_query cannot parse; a PL/pgSQL EXECUTE, FOR ... IN EXECUTE,
-//     OPEN or RETURN QUERY node, or the dynamic query of one, of a shape the guard does not
-//     expect; a PL/pgSQL record variable (each PLpgSQL_rec with a line number, but a cursor FOR
-//     loop's variable) whose line holds no token other than comments, or holds a :=, = or
-//     DEFAULT token on that line or, where the line does not end with ';', up to the next ';';
-//     the body of a PL/pgSQL routine or DO block with such a variable, where libpg_query's
-//     scanner cannot read it though its parser accepted it; and a migration libpg_query cannot
-//     parse, or whose parse tree the guard cannot decode, a parser panic in any text it reads
-//     included.
-//
-// store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads the catalog the migrations build,
-// under search_path pg_catalog, pg_temp, with events and events_id_seq meaning public's, and
-// refuses it unless: only events.id's own default depends on events_id_seq in pg_depend (a body
-// written as a string, in SQL or PL/pgSQL, a DO block, an operator or a cast records no
-// dependency, so this check does not see a draw there); that default's text is
-// nextval('public.events_id_seq'::regclass); public.events has no child or partition and is a
-// plain table; events_id_seq has CACHE 1, INCREMENT 1 and NO CYCLE; no function but Postgres's
-// own has the name, oid or C function of currval, nextval, setval, lastval or
-// pg_get_serial_sequence, or the name or C function of set_config, pg_reload_conf, lo_export or
-// format; pg_catalog's int2, int4 and int8 are Postgres's own base types (oids 21, 23 and 20); no
-// function's SET clause sets one of eventidtest.TextReadingSettings; and each function in a
-// language other than sql or plpgsql was made by initdb or belongs to an extension.
-//
-// Four writers move events_id_seq on purpose, outside these checks. RaiseIDs raises events_id_seq
-// to the database's clock in milliseconds before a server or command writes events, serialized with
-// other raisers by an advisory lock and moving only upward past a 60,000 margin. The offline
-// seed copies events with explicit ids and setvals events_id_seq past them
+// Four writers move events_id_seq on purpose. RaiseIDs raises it to the database's clock in
+// milliseconds before a server or command writes events, serialized with other raisers by an
+// advisory lock and moving only upward past a 60,000 margin. The offline seed copies events with
+// explicit ids and setvals events_id_seq past them
 // (packages/envoy/cmd/dispatch-seed/write_events.go), into an empty database it migrated, which
 // no server is expected to serve while it runs; the seed does not enforce that. The E2E reset
 // deletes the events and restarts their sequence between browser scenarios
 // (packages/dispatch/e2e/reset.ts). An operator's log reset, truncate events restart identity,
 // restarts it the same way, and the readers of packages/envoy/internal/dispatch/events/reset.go
 // tell either reset from a quiet log. A migration's down file (*.down.sql) is a rollback an
-// operator runs by hand, which the store never runs (pgmigrate keeps it as text alone), so it is
-// outside these checks too, and review covers it. A migration baseline (a file whose first line is
-// -- pgmigrate:baseline, internal/pgmigrate/baseline.go) is outside
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault. The store runs its statements only on
-// a database whose version table records nothing (Store.executeBaselineWith). They create events
-// and events_id_seq in the transaction that records the baseline, so no other transaction sees
-// either before it commits; they insert no event; and their setval('public.events_id_seq', 1,
-// false) leaves the sequence as its CREATE SEQUENCE made it. The rest is pg_dump's text of what the
-// files it covers built, each of which that test reads, with the cut's UPDATE statements and a
-// covered file's guard statements. cmd/baseline's proof (baseline_prove_test, in every merge group)
-// holds a database the baseline builds equal to one its files build, sequence states included. The
-// store package's template ladder (openMigratedTestStore) applies each file and only records the
-// baseline, so store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads what the files built;
-// storetest.Open's template runs the baseline. Go statements must keep the same writer invariant
-// and id-draw rule. The Go insert guard, the analyzer internal/lint/eventinsert, counts INSERT
-// spelling, not COPY or UPDATE; Go review also covers indirect writer forms outside the SQL
-// guards' stated coverage. LatestEventID reads the insert's currval through pg_catalog's own
-// functions and draws nothing.
+// operator runs by hand, which the store never runs (pgmigrate keeps it as text alone).
+//
+// A migration baseline (a file whose first line is -- pgmigrate:baseline,
+// internal/pgmigrate/baseline.go) moves the sequence too, and no reader can see it: the store runs
+// its statements only on a database whose version table records nothing
+// (Store.executeBaselineWith). They create events and events_id_seq in the transaction that
+// records the baseline, so no other transaction sees either before it commits; they insert no
+// event; and their setval('public.events_id_seq', 1, false) leaves the sequence as its CREATE
+// SEQUENCE made it. cmd/baseline's proof (baseline_prove_test, in every merge group) holds a
+// database the baseline builds equal to one its files build, sequence states included.
+//
+// LatestEventID reads the insert's currval through pg_catalog's own functions and draws nothing.
 //
 // Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
 // maintenance lock of another mode alone holds no event id. A lock whose transaction id is not
@@ -472,6 +337,11 @@ type horizonQueries interface {
 // their caller's context and run their statements past any caller's cancellation (observe,
 // Mark), and its callers pass over an observation whose statements have run past
 // horizonObservationBound, which runs on beside the one they start and records nothing.
+//
+// Callers share an observation by a flight of its own and not by singleflight, which joins a caller to
+// whichever call runs: a caller here takes only an observation numbered after its own point, and none
+// that its starter abandoned or that ran past its bound, and Safe answers no horizon from one that
+// began before a Reset.
 type Horizon struct {
 	db      horizonQueries
 	acquire func(ctx context.Context) (HorizonConn, error)
@@ -487,29 +357,7 @@ type Horizon struct {
 	stallAfter time.Duration
 	warnEvery  time.Duration
 	logger     *slog.Logger
-	// afterObservationParked runs, outside the lock, each time a caller finds an observation
-	// already in flight and parks on it rather than starting one of its own, before it waits on
-	// it. Nothing in production sets it; the package's tests wait on it instead of sleeping for
-	// callers to arrive, and some hold a caller in it, so that it waits only once later
-	// observations have ended.
-	afterObservationParked func()
-	// afterObservationBoundary runs, outside the lock, each time Safe or Await has read the count
-	// of observations started at its call (observationBoundary), before it looks for one. Nothing
-	// in production sets it; the package's tests hold a caller in it to have it look only after
-	// another caller has run an observation to its end.
-	afterObservationBoundary func()
-	// afterObservationStarted runs, outside the lock, each time a caller has started an
-	// observation, before it waits for the whole of its run (finished). Nothing in production
-	// sets it; the package's tests release a persist write they hold in it, so that a caller that
-	// waited only for its observation's end (done), as each caller that joins one does, would
-	// return while that write was still held. Some tests also hold the starter in it until its
-	// observation has gone past its bound and ended (startOverdueStarter).
-	afterObservationStarted func()
-	// beforeOwnRunAwaited runs, outside the lock, each time a caller about to return finds that an
-	// observation it started stood as h.ended and its run has not ended, before it waits for that run
-	// (finished). Nothing in production sets it; the package's tests wait on it to know the caller
-	// holds its return for a persist write they hold.
-	beforeOwnRunAwaited func()
+	horizonHooks
 
 	mu sync.Mutex
 	// generation counts Resets. An observation records only into the generation it started in,

@@ -3,8 +3,8 @@ import { existsSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
-import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import pane from "../../contracts/fixtures/claude-pane/argv.json"
@@ -46,7 +46,7 @@ async function askedUntilComplete(
 ): Promise<TranscriptSources> {
   let answer = served(transcriptId, transcriptId)
   for (let asked = 1; answer.kind === "incomplete" && asked < ASKS; asked += 1) {
-    await turn()
+    await nextTurn()
     answer = served(transcriptId, transcriptId)
   }
   return answer
@@ -703,13 +703,13 @@ test("the server searches for a list until the transcript stands beside it, and 
   expect(server(NEW, NEW)).toEqual(NONE)
 
   await keep(two, false, [OTHER])
-  await turn()
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeRows(two, [OWN_ROW])
-  await turn()
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
   await writeRows(three, [OWN_ROW])
-  await turn()
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
   expect(claudeTranscriptSources(configDir)(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
 })
@@ -726,6 +726,7 @@ test("a row of a cloud session counts in a file that took the transcript's place
   await rename(`${transcript}.new`, transcript)
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await rm(transcript)
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeRows(transcript, [OWN_ROW])
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
@@ -804,7 +805,7 @@ test("a transcript that moved to another folder is read beside its new place, an
 
   await mkdir(dirname(moved), { recursive: true })
   await rename(there, moved)
-  await turn()
+  await nextTurn()
   expect(served(first.session_id, first.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeFile(there, await readFile(moved, "utf8"))
   expect(claudeTranscriptSources(config)(first.session_id, first.session_id)).toEqual(

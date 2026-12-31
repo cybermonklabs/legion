@@ -22,6 +22,7 @@ const (
 )
 
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
+	ctx = bus.ShareLeaderAsks(ctx)
 	key := Key(identity.Owner, identity.Repo, identity.Number, identity.SHA)
 	deadline := s.clock.Now().Add(recordBudget)
 	var retryErr error
@@ -38,7 +39,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			slog.String("error", err.Error()))
 		return err
 	}
-	fromLeader := false
+	fromLeader, refused := false, false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
 			if s.clock.Now().After(deadline) {
@@ -51,7 +52,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		kv := s.kv()
 		read := kv.Get
 		if fromLeader {
-			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
+			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) }
 		}
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
 		if !fromLeader {
@@ -61,10 +62,16 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		switch {
 		case err == nil:
 			rev = entry.Revision()
-		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader && b.hasHeldOnlyMutation():
+		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader:
 			fromLeader = true
 			continue
 		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return err
+		case errors.Is(err, bus.ErrNoLeaderAnswered) && !refused && !b.heldOnly():
+		case errors.Is(err, bus.ErrNoLeaderAnswered):
+			fromLeader, retryErr = false, err
+			continue
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
 		case errors.Is(err, bus.ErrTooLarge):
@@ -102,10 +109,15 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
-			if b.strictBounds {
-				return err
+			if b.fitHeadEvidence {
+				now := s.clock.Now()
+				end, _ := ctx.Deadline()
+				cutoff := now.Add(end.Sub(now) / 2)
+				bounded, err = s.atHeadEvidenceBounds(ctx, cutoff, key, stored, rev != 0, b)
+			} else {
+				bounded, err = s.atBounds(key, stored, rev != 0, b, true)
 			}
-			if bounded, err = s.atBounds(key, stored, rev != 0, b); err != nil {
+			if err != nil {
 				return err
 			}
 			if bounded.buf == nil {
@@ -116,9 +128,15 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		} else if err != nil {
 			return err
 		}
-		if s.casHook != nil {
-			s.casHook(key)
+		if rev == 0 {
+			_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
+				return kv.GetListedFromLeader(ctx, pendingJobsKey(identity.Owner, identity.Repo, identity.SHA))
+			})
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				return err
+			}
 		}
+		s.beforeSwap(key)
 		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
@@ -128,10 +146,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		switch {
 		case err == nil:
 			b.created = rev == 0
+			b.written = true
 			bounded.warn(s.logger, identity)
 			return bounded.refused
-		case b.strictBounds && errors.Is(err, bus.ErrTooLarge):
-			return err
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
 		case errors.Is(err, bus.ErrTooLarge):
@@ -139,6 +156,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
+			fromLeader, refused = true, true
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
 			retryErr = err
@@ -173,20 +191,27 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 	return buf, nil
 }
 
+type evidenceRefusal struct {
+	message string
+	item    slog.Attr
+	err     error
+}
+
 type boundWrite struct {
-	buf             []byte
-	refused         error
-	refusedStatuses []string
-	refusedNotes    []string
-	refusedFor      error
-	dropped         int
-	droppedFor      error
-	trimmedSuites   int
-	trimmedRuns     int
+	buf              []byte
+	refused          error
+	evidenceRefusals []evidenceRefusal
+	refusedStatuses  []string
+	refusedNotes     []string
+	refusedFor       error
+	dropped          int
+	droppedFor       error
+	trimmedSuites    int
+	trimmedRuns      int
 }
 
 func (w boundWrite) warn(logger *logging.Logger, head State) {
-	if len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 && w.trimmedSuites == 0 {
+	if len(w.evidenceRefusals) == 0 && len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 && w.trimmedSuites == 0 {
 		return
 	}
 	attrs := []slog.Attr{
@@ -198,6 +223,9 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	if w.trimmedSuites > 0 {
 		logger.Info("ci record trimmed the runs of superseded check suites to stay within its bound",
 			append(attrs, slog.Int("suites", w.trimmedSuites), slog.Int("runs", w.trimmedRuns))...)
+	}
+	for _, refusal := range w.evidenceRefusals {
+		logger.Warn(refusal.message, append(attrs, refusal.item, slog.String("error", refusal.err.Error()))...)
 	}
 	for _, name := range w.refusedStatuses {
 		logger.Warn("ci record refused a commit status past its bound",
@@ -213,7 +241,7 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	}
 }
 
-func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch) (boundWrite, error) {
+func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, markOverflow bool) (boundWrite, error) {
 	var bounded boundWrite
 	fit := func(statuses, drop bool) ([]byte, error) {
 		bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
@@ -272,18 +300,21 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 	}
 	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
 	bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
+	if markOverflow {
+		bounded.buf, err = encodeOverflowedRecord(st)
+	}
+	return bounded, err
+}
+
+func encodeOverflowedRecord(st State) ([]byte, error) {
 	st.Overflowed = true
 	st.RunsWhole = false
-	if bounded.buf, err = encodeRecord(&st); err != nil {
-		return boundWrite{}, err
+	buf, err := encodeRecord(&st)
+	if err != nil || len(buf) <= maxRecordBytes {
+		return buf, err
 	}
-	if len(bounded.buf) > maxRecordBytes {
-		st.Runs, st.JobAttempts, st.DroppedRuns = nil, nil, nil
-		if bounded.buf, err = encodeRecord(&st); err != nil {
-			return boundWrite{}, err
-		}
-	}
-	return bounded, nil
+	st.Runs, st.JobAttempts, st.DroppedRuns = nil, nil, nil
+	return encodeRecord(&st)
 }
 
 func boundsRefusal(key string, record, settlement int) error {
@@ -419,5 +450,5 @@ var lastingKVErrors = []error{
 	nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrPermissionViolation,
 	nats.ErrBucketNotFound,
 	nats.ErrJetStreamNotEnabled, nats.ErrJetStreamNotEnabledForAccount,
-	nats.ErrMaxPayload, bus.ErrRefused,
+	nats.ErrMaxPayload, bus.ErrRefused, bus.ErrUnreadableSubject,
 }

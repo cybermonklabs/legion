@@ -2,6 +2,7 @@ package asking
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -41,6 +42,8 @@ type Showing struct {
 	// its trees where Trees is set.
 	AskAt, ThreadAt func(index int) string
 	Trees           bool
+	// WithoutRoutes leaves the routes of the threads out. Snapshot tells its read so.
+	WithoutRoutes bool
 }
 
 // Shown are the asks of a case.
@@ -69,7 +72,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		}
 	}
 	shown := Shown{UndatedBlocks: map[string]bool{}}
-	leaveOut := func(asks.Ask, string) bool { return false }
+	leaveOut := func(model.Ask, string) bool { return false }
 	var err error
 	shown.Answer, err = reads.ReadWith(ctx, first, reader, c, func(b *store.ReadBatch, answer *asks.Answer, ids []string) {
 		if show.Threads {
@@ -89,11 +92,11 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	}
 	if show.AskAt != nil {
 		for index, ask := range shown.Asks {
-			shown.UndatedBlocks[ask.ID] = leaveOut(ask.Ask, show.AskAt(index))
+			shown.UndatedBlocks[ask.ID] = leaveOut(ask.Wire(), show.AskAt(index))
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, tx, reader.Who, shown.Threads, c.IsOne(), show)
+		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
 }
@@ -124,9 +127,9 @@ func (t *Threads) GiveReach(ctx context.Context, reach *displaymodel.AskReach) {
 	}
 }
 
-// EndedTransaction says that the look-up of the routes failed and ended the read's transaction with
+// endedTransaction says that the look-up of the routes failed and ended the read's transaction with
 // it. All else was read by then, so the read stands although the transaction cannot commit.
-func (t *Threads) EndedTransaction() bool {
+func (t *Threads) endedTransaction() bool {
 	return t != nil && t.routes != nil && t.routes.Failed()
 }
 
@@ -153,9 +156,46 @@ func (r *Replies) Of(id string) []model.Comment {
 	return r.All[span[0]:span[1]:span[1]]
 }
 
+// RoutesRefused is a look-up of the routes that PostgreSQL does not prepare. None of its round trip
+// ran then, and a transaction that it was sent in has ended.
+type RoutesRefused struct{ Err error }
+
+func (e *RoutesRefused) Error() string { return e.Err.Error() }
+
+func (e *RoutesRefused) Unwrap() error { return e.Err }
+
+func againWithoutRefusedRoutes(read func(withoutRoutes bool) error) error {
+	err := read(false)
+	if _, refused := errors.AsType[*RoutesRefused](err); !refused {
+		return err
+	}
+	return read(true)
+}
+
+// Snapshot runs read, which shows asks in tx, over one snapshot of the database. Where PostgreSQL
+// does not prepare the look-up of the routes, read runs again over a new snapshot without them, so
+// that all it answers is of one time.
+func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, withoutRoutes bool) (Shown, error)) (Shown, error) {
+	var shown Shown
+	err := againWithoutRefusedRoutes(func(withoutRoutes bool) error {
+		return a.Reads.Snapshot(ctx, func(tx store.Tx) error {
+			var err error
+			shown, err = read(tx, withoutRoutes)
+			return err
+		})
+	})
+	if shown.Threads.endedTransaction() {
+		err = nil
+	}
+	return shown, err
+}
+
 // Completing says how the replies to asks are completed.
 type Completing struct {
 	Who model.Actor
+	// Viewer, where it is not nil, is the access that chose the asks. The replies are shown by it, and
+	// otherwise by what the request read of its caller.
+	Viewer *model.Viewer
 	// OfOne says that the replies are those to one ask. Then nothing is read where there is none. A
 	// list reads all the same, so that what it sends does not follow from what it holds.
 	OfOne bool
@@ -166,9 +206,10 @@ type Completing struct {
 	Trees bool
 }
 
-func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor, threads *Threads, ofOne bool, show Showing) (err error) {
+func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Completing, threads *Threads, show Showing) (err error) {
 	threads.of = threads.histories()
-	completing := Completing{Who: who, OfOne: ofOne, Trees: show.Trees, At: func(int) string { return "" }}
+	completing.At = func(int) string { return "" }
+	routed := false
 	if _, past := asof.CutFrom(ctx); past && show.ThreadAt != nil {
 		places := make([]string, len(threads.Replies.All))
 		for index, id := range threads.ids {
@@ -182,11 +223,18 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor
 		completing.At = func(index int) string { return places[index] }
 	} else if !past {
 		for _, history := range threads.of {
-			completing.Routed = completing.Routed || history.Route != nil
+			routed = routed || history.Route != nil
 		}
 	}
-	threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
-	return err
+	complete := func(withoutRoutes bool) error {
+		completing.Routed = routed && !withoutRoutes
+		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
+		return err
+	}
+	if tx != nil {
+		return complete(show.WithoutRoutes)
+	}
+	return againWithoutRefusedRoutes(complete)
 }
 
 // PositionOf is docs.PositionOf for the anchor of an ask.

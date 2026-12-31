@@ -23,11 +23,13 @@ type RequirementHasChecksBody struct {
 func writeNodeRefusal(w http.ResponseWriter, r *http.Request, refusal *conversationnodes.Refusal) {
 	switch refusal.Code {
 	case apicode.NodeChanged:
-		code, status := RefusalPair(r, refusal.Code)
-		WriteJSON(w, status, NodeChangedBody{Code: code, Error: refusal.Detail, Node: refusal.Node, CurrentRevision: refusal.CurrentRevision})
+		WriteBody(w, r, refusal.Code, 0, func(name string) any {
+			return NodeChangedBody{Code: name, Error: refusal.Detail, Node: refusal.Node, CurrentRevision: refusal.CurrentRevision}
+		})
 	case apicode.RequirementHasChecks:
-		code, status := RefusalPair(r, refusal.Code)
-		WriteJSON(w, status, RequirementHasChecksBody{Code: code, Error: refusal.Detail, Checks: refusal.Checks})
+		WriteBody(w, r, refusal.Code, 0, func(name string) any {
+			return RequirementHasChecksBody{Code: name, Error: refusal.Detail, Checks: refusal.Checks}
+		})
 	default:
 		WriteError(w, r, refusal.Code, refusal.Detail)
 	}

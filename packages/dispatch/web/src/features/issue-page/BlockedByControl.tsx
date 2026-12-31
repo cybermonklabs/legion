@@ -2,13 +2,14 @@ import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } fro
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
+import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
-import { FormActions } from "./IssueFieldForms";
+import { FormActions, formHelp } from "./IssueFieldForms";
 import { PageButton } from "./PageButton";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
@@ -49,6 +50,7 @@ export function BlockedByControl({
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const isClosed = issue.closed_at !== null;
+  const closedId = isClosed ? "issue-blocked-by-closed" : undefined;
   useEffect(() => {
     if (editing) input.current?.focus();
   }, [editing]);
@@ -107,7 +109,8 @@ export function BlockedByControl({
           ref={editorLeft}
         >
           <PageField
-            describedBy="issue-blocked-by-help"
+            {...heldField(isClosed)}
+            describedBy={formHelp("issue-blocked-by-help", closedId)}
             label={`Issues ${issue.key} waits on`}
             onChange={(event) => onDraft(event.target.value)}
             placeholder={`${issue.project}-12 ${issue.project}-13`}
@@ -116,6 +119,7 @@ export function BlockedByControl({
           />
           <FormActions
             cancel={close}
+            closedId={closedId}
             saveLabel={write.pending ? ANSWER_LINES.saving_field : CONTROL_LABELS.save_blocked_by}
             saving={write.pending}
             waiting={write.pending}

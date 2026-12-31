@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -215,7 +216,7 @@ func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
 		{name: "JetStream temporarily unavailable", err: &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}, retry: true},
 		{name: "the server ended the handshake at its auth timeout", err: serverProtocolError("Authentication Timeout"), retry: true},
 		{name: "the version read found the connection closed", err: closedVersion, retry: true},
-		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, errors.New("nats: key-value requires at least server version 2.6.2")), retry: true},
+		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, bus.ErrNoServerVersion), retry: true},
 		{name: "a refused credential", err: natsgo.ErrAuthorization},
 		{name: "a remote NATS refused", err: fmt.Errorf("%w: nats.example.test", bus.ErrRemoteNATS)},
 		{name: "a JetStream refusal", err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}},
@@ -3042,6 +3043,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	met := metrics.New()
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
+		requireNoLogText(t, map[string]string{"own logger": logs.String()})
 		if t.Failed() {
 			t.Logf("listener log:\n%s", logs.String())
 		}
@@ -3056,7 +3058,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		machineID:             "test-machine",
 		dedupeCache:           dedupeCache,
 		attemptCache:          attemptCache,
-		logger:                logging.NewWithWriter("test", logs),
+		logger:                logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)),
 		messagesReceived:      met.NewCounter("test_messages_received", "test"),
 		messagesDelivered:     met.NewCounter("test_messages_delivered", "test"),
 		messagesNAKed:         met.NewCounter("test_messages_naked", "test"),
@@ -3078,6 +3080,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		deferredUnplaceable:   newUnplaceableDeferrals(0),
 		roleKeepDrains:        newRoleKeepGuards(),
 		followedWakes:         &followedWakeMemo{},
+		reports:               newTestReportKeeper(t, held),
 		undecided:             newUndecidedMessages(&firstReadiness{}),
 		now:                   time.Now,
 		takeoverFaults:        &takeoverFaultHooks{},
@@ -3143,7 +3146,9 @@ func onItsTopic(t *testing.T, handler natsgo.MsgHandler) natsgo.MsgHandler {
 
 func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
 	t.Helper()
-	return wireRoleForwarder(cfg)
+	cfg = wireRoleForwarder(cfg)
+	t.Cleanup(func() { cfg.roleForwards.settled(t) })
+	return cfg
 }
 
 func (f *roleForwarder) settled(t *testing.T) {
@@ -3203,7 +3208,8 @@ func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {
 		Topic:          topic,
 		DedupeKey:      dedupeKey,
 		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "listener test notification",
+		PayloadSummary: "a summary of " + logTextWords,
+		Payload:        `{"text":"` + logTextWords + `"}`,
 		TraceID:        id.New(),
 	}
 }
@@ -3597,71 +3603,56 @@ func TestRunSelfHealthMonitor_RetriesPastTransientFailures(t *testing.T) {
 	})
 }
 
-func TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection(t *testing.T) {
+func TestRunSelfHealthMonitor_KeepsADisconnectedListenerRunning(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
-		stuck := errors.New("nats: outbound buffer limit exceeded")
-		var probes atomic.Int32
-		probe := func() error { probes.Add(1); return stuck }
-		isUnrecoverable := func(error) bool { return false }
-		connected := func() bool { return false }
-		var rebuilds atomic.Int32
-		rebuild := func() error { rebuilds.Add(1); return nil }
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		terminatedAt := make(chan int32, 1)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isUnrecoverable, connected, rebuild,
-				func() { terminatedAt <- probes.Load() }, monitorTestInterval, 3)
-		}()
-		if got := testwait.Receive(t, "the monitor to terminate a disconnection that never recovered", terminatedAt); got != 20 {
-			t.Fatalf("the monitor terminated after %d disconnected probes, want exactly 20", got)
-		}
-		testwait.Receive(t, "the monitor to return after terminating", done)
-		if got := rebuilds.Load(); got != 0 {
-			t.Fatalf("rebuilds = %d, want 0: a disconnected client is never rebuilt", got)
-		}
-	})
-}
-
-func TestRunSelfHealthMonitor_CountsADisconnectedProbeAfterARebuild(t *testing.T) {
-	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
-		terminal := errors.New("interest watcher stopped")
-		outage := errors.New("interest kv: nats: outbound buffer limit exceeded")
-		var calls, disconnectedProbes atomic.Int32
-		var disconnected atomic.Bool
-		probe := func() error {
-			if calls.Add(1) == 1 {
-				return terminal
-			}
-			disconnected.Store(true)
-			disconnectedProbes.Add(1)
-			return outage
-		}
-		var rebuilds atomic.Int32
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		terminatedAt := make(chan int32, 1)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe,
-				func(err error) bool { return errors.Is(err, terminal) },
-				func() bool { return !disconnected.Load() },
-				func() error { rebuilds.Add(1); return nil },
-				func() { terminatedAt <- disconnectedProbes.Load() }, monitorTestInterval, 100)
-		}()
-		if got := testwait.Receive(t, "the monitor to terminate a disconnection that began on the probe after a rebuild", terminatedAt); got != 20 {
-			t.Fatalf("the monitor terminated after %d disconnected probes, the post-rebuild probe among them, want exactly 20", got)
-		}
-		testwait.Receive(t, "the monitor to return after terminating", done)
-		if got := rebuilds.Load(); got != 1 {
-			t.Fatalf("rebuilds = %d, want 1", got)
-		}
-	})
+	const outageTicks = 100
+	fault := errors.New("interest watcher stopped")
+	for _, row := range []struct {
+		name           string
+		connectedProbe func(probe int32) bool
+		rebuilds       int32
+	}{
+		{"every probe of the outage reads no connection", func(int32) bool { return false }, 0},
+		{"the connection is lost at the probe after each rebuild", func(probe int32) bool { return probe%2 == 1 }, outageTicks},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				var probes, rebuilds atomic.Int32
+				var connected, over atomic.Bool
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				terminatedAt := make(chan int32, 1)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"),
+						func() error {
+							connected.Store(over.Load() || row.connectedProbe(probes.Add(1)))
+							return fault
+						},
+						func(error) bool { return true },
+						connected.Load,
+						func() error { rebuilds.Add(1); return nil },
+						func() { terminatedAt <- rebuilds.Load() }, monitorTestInterval, 3)
+				}()
+				testwait.Idle(t, outageTicks*monitorTestInterval+monitorTestInterval/2, "the monitor's ticker: a tick for each probe of the outage")
+				select {
+				case at := <-terminatedAt:
+					t.Fatalf("the monitor ended a listener without a connection after %d probes and %d rebuilds; a restart gains it nothing and loses what it keeps", probes.Load(), at)
+				default:
+				}
+				if got := rebuilds.Load(); got != row.rebuilds {
+					t.Fatalf("rebuilds = %d in %d ticks of the outage, want %d", got, outageTicks, row.rebuilds)
+				}
+				over.Store(true)
+				if got := testwait.Receive(t, "the monitor to end the listener for a fault that outlasts the outage", terminatedAt); got != row.rebuilds+3 {
+					t.Fatalf("the monitor ended the listener after %d rebuilds with a connection, want 3", got-row.rebuilds)
+				}
+				testwait.Receive(t, "the monitor to return after terminating", done)
+			})
+		})
+	}
 }
 
 func TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure(t *testing.T) {
@@ -3683,79 +3674,19 @@ func TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailu
 			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isUnrecoverable, connected, nil,
 				func() { terminated <- struct{}{} }, monitorTestInterval, 3)
 		}()
-		testwait.Idle(t, 2*disconnectedFailureThreshold*monitorTestInterval,
-			"the monitor's ticker: twice the disconnected bound's count of ticks, each a failure read while connected")
+		const ticks = 40
+		testwait.Idle(t, ticks*monitorTestInterval, "the monitor's ticker: ticks that each read a failure while connected")
 		select {
 		case <-terminated:
-			t.Fatalf("the monitor terminated after %d connected, non-terminal failures: the disconnected threshold must not count these", probeCalls.Load())
+			t.Fatalf("the monitor terminated after %d connected, non-terminal failures, which it must not count", probeCalls.Load())
 		default:
 		}
-		if got := probeCalls.Load(); got < disconnectedFailureThreshold*2 {
-			t.Fatalf("probe calls = %d, want at least %d", got, disconnectedFailureThreshold*2)
+		if got := probeCalls.Load(); got < ticks {
+			t.Fatalf("probe calls = %d, want at least %d", got, ticks)
 		}
 		cancel()
 		testwait.Receive(t, "the monitor to stop after shutdown", done)
 	})
-}
-
-func TestRunSelfHealthMonitor_DisconnectedFailuresDoNotAccumulateAcrossRecoveries(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		between error
-	}{
-		{name: "a healthy probe ends each outage", between: nil},
-		{name: "a failure while connected ends each outage", between: errors.New("interest kv: context deadline exceeded")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
-				outage := errors.New("interest kv: nats: outbound buffer limit exceeded")
-				const outages = 3
-				cycle := disconnectedFailureThreshold
-				var calls atomic.Int32
-				var disconnected atomic.Bool
-				probe := func() error {
-					n := int(calls.Add(1))
-					if n > outages*cycle {
-						disconnected.Store(false)
-						return nil
-					}
-					if n%cycle == 0 {
-						disconnected.Store(false)
-						return tc.between
-					}
-					disconnected.Store(true)
-					return outage
-				}
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				terminated := make(chan struct{}, 1)
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe,
-						func(error) bool { return false },
-						func() bool { return !disconnected.Load() },
-						nil,
-						func() { terminated <- struct{}{} }, monitorTestInterval, 3)
-				}()
-				testwait.Idle(t, time.Duration(outages*cycle+1)*monitorTestInterval,
-					"the monitor's ticker: a tick for each probe of the outages, each a bound's worth less one of disconnected failures and the connected probe that ends it, and one for the probe after them")
-				select {
-				case <-terminated:
-					t.Fatalf("the monitor terminated after %d probes: %d outages of %d disconnected failures each, every one ended by a connected probe, must not add up to the bound",
-						calls.Load(), outages, disconnectedFailureThreshold-1)
-				default:
-				}
-				if got := calls.Load(); got <= int32(outages*cycle) {
-					t.Fatalf("probe calls = %d, want more than %d", got, outages*cycle)
-				}
-				cancel()
-				testwait.Receive(t, "the monitor to stop after shutdown", done)
-			})
-		})
-	}
 }
 
 func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *testing.T) {
@@ -4577,8 +4508,8 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 	if err != nil {
 		t.Fatalf("consumer info: %v", err)
 	}
-	if info.Config.AckWait != consumerAckWait || info.Config.MaxDeliver != durableMaxDeliver {
-		t.Fatalf("corrected durable: ack wait %s, max deliver %d, want %s and %d", info.Config.AckWait, info.Config.MaxDeliver, consumerAckWait, durableMaxDeliver)
+	if info.Config.AckWait != consumerAckWait || info.Config.MaxDeliver != -1 {
+		t.Fatalf("corrected durable: ack wait %s, max deliver %d, want %s and -1", info.Config.AckWait, info.Config.MaxDeliver, consumerAckWait)
 	}
 	bind(drifted)
 	settle(creates, 0, "second start on the corrected durable")

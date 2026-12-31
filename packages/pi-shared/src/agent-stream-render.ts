@@ -14,7 +14,11 @@ import {
   formatAgentStreamPiCardText,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
-import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import {
+  type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
+  readAgentStreamEventKind,
+} from "@legion/contracts/agent-stream";
 import { CARD_HEAD_CAP, readInboundCardHead } from "@legion/envoy-client/inbound-card";
 import { historyTie, JSON_ARRAY_BYTES, jsonBytes } from "./agent-stream-history";
 import {
@@ -59,6 +63,7 @@ export interface HostMessage {
   readonly id?: unknown;
   readonly origin?: unknown;
   readonly readBackgroundJobs?: () => Iterable<AgentStreamBackgroundJob>;
+  readonly eventKind?: unknown;
   readonly hiddenWhenEmpty?: unknown;
   readonly knownHidden?: () => boolean;
   readonly sourceEntryId?: unknown;
@@ -282,6 +287,7 @@ interface TextsData extends MessageData {
   readonly sender?: string | undefined;
   readonly jobs?: readonly AgentStreamBackgroundJob[] | undefined;
   readonly jobsTruncated?: true | undefined;
+  readonly eventKind?: AgentStreamEventKind | undefined;
 }
 
 interface ResultData extends AgentStreamToolResultFields {
@@ -392,7 +398,7 @@ function textsFrame(
     readonly backgroundJobsTruncated?: true;
   }
 ): RowFrame {
-  const { dispatchMessageId, id, sender, supersedes } = body;
+  const { dispatchMessageId, eventKind, id, sender, supersedes } = body;
   return {
     kind: "message",
     message: {
@@ -403,6 +409,7 @@ function textsFrame(
       parts,
       role: "user",
       ...(sender !== undefined && { sender }),
+      ...(eventKind !== undefined && { eventKind }),
       streaming: false,
       ...images,
       ...jobs,
@@ -1185,6 +1192,7 @@ function renderTexts(
   const reached: number[] = [];
   if (role === "event") {
     const heading = `${host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+    const eventKind = readAgentStreamEventKind(host.eventKind);
     origins.push(-1);
     const body = eventTexts(content, origins);
     const first = body.next();
@@ -1197,7 +1205,7 @@ function renderTexts(
     const pictures = scan(reachedParts(eventTexts(content, reached), reached));
     return fittedTexts(
       "event",
-      { ...base, heading },
+      { ...base, heading, ...(eventKind !== undefined && { eventKind }) },
       texts,
       host.readBackgroundJobs?.(),
       pictures,
