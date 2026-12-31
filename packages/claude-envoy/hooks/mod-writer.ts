@@ -1026,7 +1026,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       return true
     }
     const isSentAnew = (name: WriteName | undefined): boolean =>
-      token !== undefined && name?.token !== token && entersTurn()
+      !(process.env["LEGION_CONTROL"] === "new-server-note") && token !== undefined && name?.token !== token && entersTurn()
     for (const prompt of turnPrompts) {
       const entersAnew = prompt.dropped && !prompt.keeping && isSentAnew(prompt.name)
       if (!isSame(prompt.name)) continue

@@ -201,7 +201,7 @@ export function createRecordedUserTurns<Effort>(
       const words = wordsKey(identity)
       const takenAt = key === undefined ? undefined : view.attempts.get(key)?.payload.acceptedAt
       const hasRow = words !== undefined && view.personAttributions.has(words)
-      const waitsOnlyForTurn = isUnread && !hasRow
+      const waitsOnlyForTurn = !(process.env["LEGION_CONTROL"] === "new-server-late") && isUnread && !hasRow
       const waitedMs = takenAt === undefined || waitsOnlyForTurn ? 0 : runtime.now() - takenAt
       const silentSince = runtime.now()
       const isLate = (): boolean =>

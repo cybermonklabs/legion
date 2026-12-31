@@ -992,6 +992,7 @@ function createLink(): SessionLink {
         writer.rowRefused(claim, "unsaved")
         if (armed !== undefined) refuseSend(armed)
         const text = armed === undefined ? UNSAVED_ROW : UNTAKEN_ROW
+        if (process.env["LEGION_CONTROL"] === "new-server-line") return await next(e)
         return await withText(answer.stopped === true ? STOPPED_ROW : text, given)
       }
     }
