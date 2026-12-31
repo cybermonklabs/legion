@@ -51,8 +51,10 @@ func (b jobStorage) operations(kind jobspec.Kind, generation, jobName, podUID st
 		maintain: func(ctx context.Context, bucket string) error {
 			now := time.Now().UTC()
 			switch kind {
+			case jobspec.InitializeIndex:
+				return b.store.InitializeIndex(ctx, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine)
 			case jobspec.Withdraw:
-				return b.store.Withdraw(ctx, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine, b.request.WithdrawGeneration)
+				return b.store.WithdrawFromExistingIndex(ctx, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine, b.request.WithdrawGeneration)
 			case jobspec.BucketGC:
 				remaining, err := BucketGC(ctx, b.store, bucket, b.request.Repo, b.request.RepositoryID, b.request.Engine, now)
 				if err == nil {

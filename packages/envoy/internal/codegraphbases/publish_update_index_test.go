@@ -50,7 +50,7 @@ func TestUpdateIndexDistinguishesAbsenceAfterCreateConflict(t *testing.T) {
 			}
 
 			var editedEntries []int
-			err := store.UpdateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, func(index *Index) (bool, error) {
+			err := store.updateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, true, func(index *Index) (bool, error) {
 				editedEntries = append(editedEntries, len(index.Entries))
 				return true, nil
 			})
@@ -106,5 +106,27 @@ func TestUpdateIndexDistinguishesAbsenceAfterCreateConflict(t *testing.T) {
 			}
 			t.Logf("UpdateIndex wrote the selected live index: statuses=%v requests=%v generation=%d", actualStatuses, requests, live)
 		})
+	}
+}
+
+func TestUpdateIndexRefusesAbsentIndex(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	name := objectTestIndexName()
+	edits := 0
+	edit := func(*Index) (bool, error) {
+		edits++
+		return true, nil
+	}
+	err := store.UpdateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), edit)
+	read := storageTestRequest{kind: "media", name: name}
+	if requests := fake.history(); !errors.Is(err, storage.ErrObjectNotExist) || edits != 0 || !slices.Equal(requests, []storageTestRequest{read}) {
+		t.Fatalf("UpdateIndex on an absent index = %v after %d edits and requests %v, want refusal after one read", err, edits, requests)
+	}
+	// Control: the create path accepts the same absent index, so the refusal above is not a fixture failure.
+	if err := store.updateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), true, edit); err != nil || edits != 1 {
+		t.Fatalf("create path on the same absent index = %v after %d edits", err, edits)
+	}
+	if _, generation, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash); err != nil || generation <= 0 {
+		t.Fatalf("create path left no readable index: generation %d, error %v", generation, err)
 	}
 }
