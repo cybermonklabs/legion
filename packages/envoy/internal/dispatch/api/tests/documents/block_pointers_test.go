@@ -46,7 +46,7 @@ func claimMarkdown(id, serves string) string {
 
 func uploadChecks(t *testing.T, handler http.Handler, issueKey, content string) *httptest.ResponseRecorder {
 	t.Helper()
-	owner := "/api/v1/issues/" + issueKey + "/artifacts"
+	owner := "/api/v2/issues/" + issueKey + "/artifacts"
 	return apitest.DispatchRequest(t, handler, http.MethodPost, owner, map[string]any{
 		"name": "checks.md", "content": content,
 		"precondition": apitest.UploadBaseNamed(t, handler, owner, "checks.md"),
@@ -160,7 +160,7 @@ func testAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped(t *testing.T) {
 		t.Fatalf("a replacement keeping the pointer: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
-	inserted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/checks-md/edits", map[string]any{
+	inserted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, issue.Key, "checks-md")+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": claimMarkdown("c2", r1)}},
 	}, "alice")
 	apitest.ExpectRefusal(t, "a new pointer to the retyped target", inserted, http.StatusBadRequest, "INVALID_OP", `"serves"`, `"callout"`, "requirement")
@@ -487,12 +487,14 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	other := newIssue("CORE", "Separate root", "")
 	hidden := newIssue("HIDE", "Later private child", root.Key)
 
-	planPath := func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts/plan-md" }
+	planPath := func(issue model.Issue) string {
+		return "/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, issue.Key, "plan-md")
+	}
 	taskRef := func(issue model.Issue, block string) string {
 		return "dispatch://" + issue.Key + "/artifact/plan-md#b-" + block
 	}
 	for _, issue := range []model.Issue{root, child, sibling, other, hidden} {
-		path := "/api/v1/issues/" + issue.Key + "/artifacts"
+		path := "/api/v2/issues/" + issue.Key + "/artifacts"
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 			"name": "plan.md", "precondition": apitest.UploadBaseNamed(t, handler, path, "plan.md"),
 			"content": ":::plan_task{#build}\nBuild the part.\n:::\n\n:::requirement{#rule}\nThe part holds.\n:::\n",
@@ -517,7 +519,7 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	}
 	readNeeds := func(issue model.Issue, version int, needs string) {
 		t.Helper()
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, planPath(issue)+"/versions/"+strconv.Itoa(version)+"?blocks=true", nil, "bob")
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, planPath(issue)+"/versions/"+strconv.Itoa(version)+"?include=blocks", nil, "bob")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read saved version: status=%d body=%s", read.Code, read.Body.String())
 		}
@@ -624,7 +626,7 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 	private := apitest.CreateSpecIssue(t, handler, "HIDE", "# Private dependency\n")
 	publish := func(issue model.Issue, name, markdown, author string) *httptest.ResponseRecorder {
 		t.Helper()
-		path := "/api/v1/issues/" + issue.Key + "/artifacts"
+		path := "/api/v2/issues/" + issue.Key + "/artifacts"
 		return apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 			"name": name, "precondition": apitest.UploadBaseNamed(t, handler, path, name), "content": markdown,
 		}, author)
@@ -700,7 +702,7 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 	} {
 		t.Run(row.slug, func(t *testing.T) {
 			apitest.WantStatus(t, "publish the qualified need", publish(source, row.name, task(authored, "needs", row.need), "bob"), http.StatusCreated)
-			path := "/api/v1/issues/" + source.Key + "/artifacts/" + row.slug + "/versions/1?blocks=true"
+			path := "/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, source.Key, row.slug) + "/versions/1?include=blocks"
 			read := apitest.WantStatus(t, "read the published task", apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
 			saved := apitest.DecodeBody[apitest.VersionBlocksAnswer](t, read)
 			apitest.RequireTaskAttribute(t, row.name, saved, "needs", pmdoc.BlockAttributeBlockList, map[string]string{"work": row.need})
@@ -719,7 +721,7 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 	revised := testserver.EditIssueDocumentAs(t, handler, source.Key, "mixed-md", "bob", []map[string]any{
 		{"op": "insert", "after": "end", "markdown": "Notes."},
 	})
-	path := "/api/v1/issues/" + source.Key + "/artifacts/mixed-md/versions/" + strconv.Itoa(revised.Number) + "?blocks=true"
+	path := "/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, source.Key, "mixed-md") + "/versions/" + strconv.Itoa(revised.Number) + "?include=blocks"
 	read := apitest.WantStatus(t, "the current reader keeps all stored forms", apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
 	apitest.RequireTaskAttribute(t, "stored mixed needs", apitest.DecodeBody[apitest.VersionBlocksAnswer](t, read), "needs", pmdoc.BlockAttributeBlockList,
 		map[string]string{"work": block + " " + whole + " " + defaultTask})

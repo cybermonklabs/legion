@@ -22,7 +22,7 @@ import (
 // version's number.
 func UploadFileVersion(t *testing.T, handler http.Handler, issueKey, name, contentType string, content []byte) (string, int) {
 	t.Helper()
-	response := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{"name": name}, name, contentType, content, "alice")
+	response := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issueKey+"/artifacts", map[string]string{"name": name}, name, contentType, content, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s: status=%d body=%s", name, response.Code, response.Body.String())
 	}

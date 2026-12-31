@@ -23,13 +23,15 @@ func listedFilesPath(session string) string {
 	return "/api/v1/agents/" + session + "/artifacts"
 }
 
+const listedSessionFiles = "/api/v2/agents/" + apitest.ListedSession + "/artifacts"
+
 func TestAnAgentsConversationListsItsFilesNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	const other = "01a1058e-f14f-7684-87eb-3dc885955552"
 	upload := func(session, name, contentType string, content []byte) {
 		t.Helper()
-		response := apitest.MultipartRequest(t, handler, listedFilesPath(session), map[string]string{"name": name},
+		response := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+session+"/artifacts", map[string]string{"name": name},
 			name, contentType, content, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("upload %s to %s: status=%d body=%s", name, session, response.Code, response.Body.String())
@@ -123,7 +125,7 @@ func TestAgentFileListAdmitsExactlyTheCallersTheConversationReadAdmits(t *testin
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	apitest.SeedListedFile(t, rig.Database)
-	expectSameCallersAsConversationRead(t, rig, "the file list", apitest.ListedSession, listedFilesPath(apitest.ListedSession))
+	expectSameCallersAsConversationRead(t, rig, "the file list", apitest.ListedSession, listedSessionFiles)
 }
 
 func TestAgentFileListRefusesACallerTheConversationReadRefuses(t *testing.T) {
@@ -136,7 +138,7 @@ func TestAgentFileListRefusesACallerTheConversationReadRefuses(t *testing.T) {
 		"a person's token holding no scope": testserver.PersonalTokenHolding(t, database),
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, path := range []string{"/api/v1/agents/" + apitest.ListedSession + "/messages", listedFilesPath(apitest.ListedSession)} {
+			for _, path := range []string{"/api/v1/agents/" + apitest.ListedSession + "/messages", listedSessionFiles} {
 				request := httptest.NewRequest(http.MethodGet, path, nil)
 				request.Header.Set("Authorization", "Bearer "+token)
 				response := httptest.NewRecorder()
@@ -151,11 +153,7 @@ func TestAgentFileListRefusesACallerTheConversationReadRefuses(t *testing.T) {
 		})
 	}
 
-	admitted := apitest.DispatchRequest(t, handler, http.MethodGet, listedFilesPath(apitest.ListedSession), nil, "alice")
-	if admitted.Code != http.StatusOK {
-		t.Fatalf("the person's browser: status=%d body=%s, want 200", admitted.Code, admitted.Body.String())
-	}
-	if got := apitest.DecodeBody[[]model.Artifact](t, admitted); len(got) != 1 || got[0].Name != apitest.ListedFile {
+	if got := apitest.EveryRow[model.Artifact](t, handler, listedSessionFiles, "alice"); len(got) != 1 || got[0].Name != apitest.ListedFile {
 		t.Fatalf("the person's browser is answered %+v, want %s alone", got, apitest.ListedFile)
 	}
 }
