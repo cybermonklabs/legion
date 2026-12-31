@@ -47,7 +47,11 @@ _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE
+_NEXT_CHANGE_DOORS = [
+    "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE + _NEXT_CHANGE_DOORS
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     for case in [
@@ -152,6 +156,23 @@ def daemon_test_parts(daemon_test_env):
         deadline = 60,
         images = [],
         services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_next_change_doors_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_NEXT_CHANGE_DOORS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
