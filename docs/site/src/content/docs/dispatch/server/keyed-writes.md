@@ -110,11 +110,11 @@ A new sign-in or token of the same person can read them with `GET /api/v2/me/inv
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
 Where the steps would take the refusal past that size, which takes several thousand of them, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
 Before a step changes something outside Dispatch's database, such as a revoke in the secrets broker or a stop of a session's turn, the server stores a recovery point for it.
-The route asks for that point with `beforeOutsideWrite`, before the outside change.
+The route asks for that point with `core.BeforeOutsideWrite`, before the outside change.
 A stored success removes the point.
 A stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside, because the refusal of a repeat tells nothing of what an earlier attempt did.
 So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision or a stop that succeeded.
-The route calls `outsideWriteMayStand` before each such refusal.
+The route calls `core.OutsideWriteMayStand` before each such refusal.
 A step whose process died, or that the broker did not answer, keeps its point: it may have landed.
 While nothing of it is committed in Dispatch's database, it reads as `recovered`, and the same step sent again under its key asks again and gets its answer.
 Where that answer is a refusal, the step reads as `answered` with the refusal's status, and a later refusal still names it.
