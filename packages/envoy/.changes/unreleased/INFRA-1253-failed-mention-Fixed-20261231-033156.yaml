@@ -1,0 +1,5 @@
+kind: Fixed
+body: The conversation tree, the Threads tab of both issue pages and the Inbox say when a mention of an agent session in a comment, or in a reply to a question, failed to reach it, and offer Retry on the post. The Threads tab of the first issue page and the Inbox do so in the words of the old Conversation; the tree and the new issue page give the session, the reason and Retry. The tree read (`GET /api/v2/issues/{key}/tree?view=conversation`) carries `failed_deliveries` on a comment that is not deleted where the newest delivery attempt to one of its mentions failed, as the comment's own read gives that attempt. Before, all of them showed such a post as if it was sent.
+time: 2026-12-31T03:31:56Z
+custom:
+  Issue: INFRA-1253

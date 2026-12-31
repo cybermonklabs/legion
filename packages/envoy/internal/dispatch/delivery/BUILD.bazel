@@ -3,9 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
-# keep
-UNIQUE_STRINGS = ["TestUniqueStringsAnswersAsTheScanDid"]
-
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
@@ -192,6 +189,7 @@ go_test(
     srcs = [
         "agents_test.go",
         "attribution_after_merge_test.go",
+        "attribution_batch_wait_test.go",
         "attribution_binding_identity_test.go",
         "attribution_cited_unheld_test.go",
         "attribution_edit_race_test.go",
@@ -326,7 +324,6 @@ go_test(
         "merges_read_only_test.go",
         "merges_test.go",
         "nohooks_test.go",
-        "old_end_test.go",
         "open_head_marks_test.go",
         "owed_deliveries_test.go",
         "parent_agent_test.go",
@@ -414,6 +411,7 @@ go_test(
         "window_link_issue_test.go",
         "window_link_parking_test.go",
         "window_link_test.go",
+        "window_link_wait_test.go",
         "window_mergeable_test.go",
         "window_native_cost_test.go",
         "window_new_subject_test.go",
@@ -438,13 +436,14 @@ go_test(
         "window_subjects_test.go",
         "window_sweep_test.go",
         "window_task_readiness_test.go",
+        "window_uncomputed_test.go",
         "window_unread_test.go",
         "window_unread_ways_test.go",
         "xid_window_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT),
+        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -467,7 +466,6 @@ go_test(
     tools = ["git"],  # keep
     # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
-        "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",  # keep
@@ -586,20 +584,6 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "delivery_unique_strings_test",
-    size = "small",
-    timeout = "short",
-    of = "delivery_test",
-    args = [
-        "-test.run",
-        anchored(UNIQUE_STRINGS),
-    ],
-    deadline = 60,
-    shared = True,
-)
-
-# keep
-go_test_part(
     name = "delivery_window_census_test",
     size = "small",
     timeout = "short",
@@ -642,6 +626,24 @@ go_test_part(
         "cpu:2",
         "resources:memory:384",
     ],
+)
+
+# keep
+go_test_part(
+    name = "delivery_postgres17_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestARecordedTipMovesOnlyWhenItsCommitChanges",
+            "TestASweepWaitsForTheSweepThatReadTheTipBeforeIt",
+        ]),
+    ],
+    deadline = 60,
+    services = ["postgres17"],
+    shared = True,
 )
 
 # keep

@@ -187,6 +187,8 @@ rate reading below. It reads no merge state, no merge queue, no conflict of a pu
 blocker's pull request.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
 Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
+When GitHub's rate limit refuses that head read, the daemon reads the head again only once the limit ends or a push clears it, as above.
+The daemon takes the limit to end after the wait GitHub's `Retry-After` names (at most a day); with no requests left, at the `X-RateLimit-Reset` time (at most an hour away); otherwise after a minute.
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
@@ -619,8 +621,9 @@ Dispatch read them, delete the files, then install every App from
   under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
   the daemon has started rather than the pods. An issue can keep its pod with no slot through
   `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
-  to wait on another issue
+  a slot, in `verifying` from its merge on to its own close, or on the two paths that do not yet
+  keep a slot through a wait: outside the task path, a declared wait once no other step of the
+  issue has work, or a wait on another issue; and a parent in `awaiting_children`
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
@@ -740,7 +743,11 @@ What each part is for:
   and exits 0. Remove the key.
 - **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
   on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
-  merger asks for a fresh approval after merging the base where the repository requires it. With
+  merger asks for a fresh approval after merging the base where the repository requires it. Where
+  GitHub still counts the earlier approval and it covers the pull request's changes, nobody asks for
+  a new one, and a clean merge needs no separate review. The reviewer checks a conflict resolved by
+  hand: it posts `COMMENT` when the resolution is correct and `REQUEST_CHANGES` when it has a
+  defect. With
   `comment`, the reviewer submits a `COMMENT` review and the merger asks the reviewer for no approval.
   In both modes the reviewer's Dispatch task report supplies the `pass` or `fail` verdict for the
   reviewed revision. GitHub's review continues to serve the repository's merge rules.
@@ -915,8 +922,7 @@ What each part is for:
   The owner of a `default` or `owner-alone` issue can change only the text of its work task:
   `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
   `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
-  refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
-  default work task's text to change".
+  refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
@@ -1280,7 +1286,7 @@ What each part is for:
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
-  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the registered controller, default 6. An invalid value uses the default and logs a warning),
+  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the root's architect, default 6. An invalid value uses the default and logs a warning),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
@@ -2301,7 +2307,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   that place came from and what it means for the slot the issue waits for:
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
-  issue that gave its slot back to wait on another issue,
+  issue that gave its slot back outside the task path for a declared wait, which `waitingOn` names, or for a wait on another issue;
+  or an issue that holds no slot, is owed a start and has a standing wait,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
   A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.
