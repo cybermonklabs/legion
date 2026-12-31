@@ -114,6 +114,17 @@ test("a Dispatch reference drawn as a chip posts as the reference", () => {
   ).toEqual(["As dispatch://PANE-5/spec says"]);
 });
 
+test("a Dispatch reference that opens no page keeps the words the reader selected", () => {
+  const html =
+    '<p>As <a role="link" data-dispatch-ref="dispatch://requirement/1f4a7c2e"><span>each [first] reader waits</span></a>.</p>';
+  expect(markdownOf(html)).toEqual([
+    "As [each \\[first\\] reader waits](dispatch://requirement/1f4a7c2e).",
+  ]);
+  expect(markdownOf(html, (root) => between(root, "reader", "waits"))).toEqual([
+    "[reader waits](dispatch://requirement/1f4a7c2e)",
+  ]);
+});
+
 test("a picture keeps its description and its address", () => {
   expect(
     markdownOf('<p><img alt="The [first] chart" src="https://example.com/c.png"></p>')

@@ -154,8 +154,8 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountToken,
 	})
-	signIn := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary, Env: signInEnv})
-	header := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary})
+	signIn := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary, EarlierBuild: binary != "", Env: signInEnv})
+	header := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary, EarlierBuild: binary != ""})
 	signIn.waitHealthy(t)
 	header.waitHealthy(t)
 	const whoami = "/api/v1/whoami"

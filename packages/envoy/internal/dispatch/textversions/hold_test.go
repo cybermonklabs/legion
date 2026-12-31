@@ -1,6 +1,7 @@
 package textversions
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -439,7 +441,7 @@ func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		atGate := make(chan struct{})
 		fill := startFillWith(t, storetest.SecondProcess(t, database), nil, false, func(config *Config) {
-			config.awaitingServing = func() { close(atGate) }
+			setBeforeServing(t, config, func() { close(atGate) })
 		})
 		fill.Wake()
 		testwait.Receive(t, "the fill's Run to reach its gate on Serving", atGate)
@@ -462,7 +464,7 @@ func requireNothingWritten(t testing.TB, database *store.Store, when string) {
 	if err := database.Pool.QueryRow(t.Context(), `
 		select (select count(*) from search_text_versions), (select count(*) from search_text_versions_fill),
 		       (select count(*) from duty_holds where name = $1)
-	`, fillHoldName).Scan(&rows, &cursors, &holds); err != nil {
+	`, HoldName).Scan(&rows, &cursors, &holds); err != nil {
 		t.Fatalf("read the keyword rows, the cursor row and the hold: %v", err)
 	}
 	if rows != 0 || cursors != 0 || holds != 0 {
@@ -492,7 +494,7 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 
 // caughtUpWatch is what requireQuiet reads of a fill that startWatchedFill runs: its statements
 // (renewalsApart), the fake clock it runs on, the database it runs against, and waited, its last
-// report that it waits for its next pass (Config.waiting): the wait due then, whether a wake it had
+// report that it waits for its next pass (fillHooks.beforeWait): the wait due then, whether a wake it had
 // not taken yet stood on its events channel, which ends that wait at once, and how many statements
 // other than the renewals it had sent by then.
 type caughtUpWatch struct {
@@ -517,11 +519,11 @@ func startWatchedFill(t testing.TB, database *store.Store) (*fillProcess, *caugh
 		config.Clock = watch.fake
 		// config is startFillWith's Config, whose Events the fill's goroutine sets before it runs
 		// Run on it, and the hook runs on that goroutine.
-		config.waiting = func(due time.Duration) {
+		setBeforeWait(t, config, func(due time.Duration) {
 			watch.waited.Lock()
 			defer watch.waited.Unlock()
 			watch.waited.seen, watch.waited.woken, watch.waited.due, watch.waited.others = true, len(config.Events) > 0, due, watch.tracer.others.Count()
-		}
+		})
 	})
 	return fill, watch
 }
@@ -624,7 +626,7 @@ const (
 // The left rows come before that version in the key's order, in which the round reads its issue's
 // rows (sweepKeysQuery), and there are more of them than a batch takes: a round that took them
 // would fill each batch with them, take them again in the next, and never mark the version or
-// end. Each batch of the pass tells the test what it did before it commits (Config.sweepWritten),
+// end. Each batch of the pass tells the test what it did before it commits (fillHooks.beforeSweepCommit),
 // and a batch over the kept keys that left a row for a later sweep raises leftBehind, which the
 // wait for the mark reads at each try: such a round fails the test at its first batch, naming it.
 // The test also counts the batches of the pass once the first sweep has ended, and the wait for
@@ -633,7 +635,7 @@ const (
 // count that reaches keptRoundBatches, which a round that ends never does, fails the test there.
 // A round that marks the version and goes on, its batches taking no row, would never end either.
 // Once the mark is read, the test waits until the fill reports that it waits for its next pass
-// (Config.waiting) with no batch since the last it counted, which a fill whose round does not end
+// (fillHooks.beforeWait) with no batch since the last it counted, which a fill whose round does not end
 // never does, or until that count reaches keptRoundBatches. On the fake, which never moves, a
 // round that does not end runs its batches one after another with no rest, and reaches that count
 // at once, in either wait. The left rows stay unmarked, and no batch over the kept keys took one.
@@ -659,7 +661,7 @@ func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 		fill = startFillFor(t, parent, database, nil, true, func(config *Config) {
 			config.Clock = clocktest.New(fakeStart)
 			config.sweepRows = keptRoundRows
-			config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
+			setBeforeSweepCommit(t, config, func(_ context.Context, _ pgx.Tx, result sweepResult) {
 				if result.keys == 0 && result.left > 0 {
 					leftBehind.Add(1)
 				}
@@ -667,8 +669,8 @@ func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 					keptBatches.Add(1)
 				}
 				sweptAll = sweptAll || result.done
-			}
-			config.waiting = func(time.Duration) { restedAfter.Store(keptBatches.Load()) }
+			})
+			setBeforeWait(t, config, func(time.Duration) { restedAfter.Store(keptBatches.Load()) })
 		})
 		// The fake never moves to the hold's renewals, so the hold is kept live on the database's
 		// clock however long the test takes.
@@ -790,6 +792,8 @@ func startFill(t *testing.T, db *store.Store, released <-chan struct{}, serving 
 	return startFillWith(t, db, released, serving, func(*Config) {})
 }
 
+var testPauseLines = PauseLines{Paused: "the fill paused", Continues: "the fill continues", ReadError: "the fill could not read database load"}
+
 // startFillWith is startFill with configure's change to the Config the fill runs with: the clock
 // its standby's ticker, its hold and its waits run on (Config.Clock), or a hook that reports its
 // state to the test.
@@ -817,16 +821,17 @@ func startFillFor(t, owner testing.TB, db *store.Store, released <-chan struct{}
 		t.Fatalf("reserve the keyword fill's lease-pool connections: %v", err)
 	}
 	config := Config{
-		Leases:        leases,
-		Horizon:       events.NewHorizon(db.Pool),
-		LoadSignal:    NewLoadSignal(leases),
-		PauseBackends: DefaultPauseBackends,
-		Serving:       process.serving,
-		Released:      released,
+		Leases:   leases,
+		Horizon:  events.NewHorizon(db.Pool),
+		Serving:  process.serving,
+		Released: released,
 	}
 	configure(&config)
 	process.Fill = textversionstest.StartFill(owner, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
+		if config.Pause == nil {
+			config.Pause = NewPause(NewLoadSignal(leases), DefaultPauseBackends, cmp.Or(config.Clock, clock.Real()), logger, testPauseLines)
+		}
 		return Run(ctx, config)
 	})
 	return process
@@ -843,7 +848,7 @@ func releasedWake(t *testing.T, db *store.Store) <-chan struct{} {
 	hub := &pglisten.Hub{Owner: "textversions test", Dial: db.Pool.Listener}
 	wake := make(chan struct{}, 1)
 	hub.Handle(duty.HoldReleasedChannel, func(payload string) {
-		if payload != fillHoldName {
+		if payload != HoldName {
 			return
 		}
 		select {
@@ -874,7 +879,7 @@ func liveHolder(t testing.TB, database *store.Store) string {
 	var holder string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select coalesce((select holder::text from duty_holds where name = $1 and expires_at > now()), '')
-	`, fillHoldName).Scan(&holder); err != nil {
+	`, HoldName).Scan(&holder); err != nil {
 		t.Fatalf("read the fill's hold: %v", err)
 	}
 	return holder
@@ -894,7 +899,7 @@ func takeOverHolder(t testing.TB, database *store.Store, firstHolder string, bef
 	var holder string
 	var expires, read time.Time
 	err := database.Pool.QueryRow(t.Context(),
-		`select holder::text, expires_at, clock_timestamp() from duty_holds where name = $1`, fillHoldName).Scan(&holder, &expires, &read)
+		`select holder::text, expires_at, clock_timestamp() from duty_holds where name = $1`, HoldName).Scan(&holder, &expires, &read)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return ""
@@ -973,7 +978,7 @@ func holdRow(t testing.TB, database *store.Store) string {
 	if err := database.Pool.QueryRow(t.Context(), `
 		select coalesce((select format('duty_holds names holder %s, expiring %s after now()', holder, expires_at - now())
 			from duty_holds where name = $1), format('duty_holds has no row for %s', $1::text))
-	`, fillHoldName).Scan(&row); err != nil {
+	`, HoldName).Scan(&row); err != nil {
 		t.Fatalf("read the fill's hold row: %v", err)
 	}
 	return row
@@ -987,7 +992,7 @@ func plantHoldExpiry(t testing.TB, database *store.Store, holder string, left ti
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(),
 		`update duty_holds set expires_at = now() + make_interval(secs => $3) where name = $1 and holder::text = $2`,
-		fillHoldName, holder, left.Seconds())
+		HoldName, holder, left.Seconds())
 	if err != nil {
 		t.Fatalf("plant the fill's hold's expiry %v after now() for holder %s: %v", left, holder, err)
 	}

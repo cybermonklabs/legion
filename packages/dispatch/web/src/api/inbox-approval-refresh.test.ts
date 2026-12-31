@@ -179,6 +179,18 @@ for (const type of ["artifact.approved", "artifact.changes_requested"] as const)
     expect(refreshed(review(type, ISSUE_KEY))).toMatchObject(MOVED);
     expect(refreshed(review(type, "CORE-2"))).toMatchObject(UNCHANGED);
   });
+
+  test(`${type} refreshes the document's reviews, which name the version it was last approved at`, () => {
+    expect(eventRefreshTargets(review(type, ISSUE_KEY))).toContainEqual({
+      queryKey: ["artifact-reviews", `${ISSUE_KEY}-spec`],
+    });
+  });
+
+  test(`${type} of a project's document refreshes its reviews`, () => {
+    expect(eventRefreshTargets({ ...review(type, ISSUE_KEY), issue_key: null })).toContainEqual({
+      queryKey: ["artifact-reviews", `${ISSUE_KEY}-spec`],
+    });
+  });
 }
 
 test("artifact.version of a gate document refreshes both reads of rows that hold a row of its issue, and neither for another issue", () => {

@@ -1,0 +1,109 @@
+package roleservice_test
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func chainOf(session string) native.RoleChainRequest {
+	return native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: session}
+}
+
+func (s *passScene) chain(ask native.RoleChainRequest) native.RoleChainAnswer {
+	s.Helper()
+	answer := s.engine.Chain(s.Context(), ask)
+	if _, err := native.EncodeRoleChainAnswer(answer, ask); err != nil {
+		s.Fatalf("the answer %+v: %v", answer, err)
+	}
+	return answer
+}
+
+func TestTheChainNamesEverySessionThatWasReplaced(t *testing.T) {
+	s := newPassScene(t)
+	for _, pair := range [][3]string{{"ses_d", "ses_c", "person-1"}, {"ses_c", "ses_b", "person-1"}, {"ses_c", "ses_a", "person-1"}, {"ses_a", "ses_other", "person-2"}} {
+		link(t, s, pair[0], pair[1], pair[2])
+	}
+	s.world.Seen("ses_a", "p1")
+	s.world.Pass(2 * time.Hour)
+	s.world.Seen("ses_b", "p1")
+	s.world.Pass(10 * time.Minute)
+	s.world.Seen("ses_a", "p2")
+	want := []native.RoleChainRow{
+		{Successor: "ses_d", Predecessor: "ses_c", State: "gone"},
+		{Successor: "ses_c", Predecessor: "ses_a", State: "live"},
+		{Successor: "ses_c", Predecessor: "ses_b", State: "unresponsive"},
+	}
+	if got := s.chain(chainOf("ses_d")); got.Outcome != native.RoleChainOutcomePage || got.Continuation != "" || !reflect.DeepEqual(got.Rows, want) {
+		t.Errorf("the chain of ses_d = %+v, want %+v", got, want)
+	}
+	if got := s.chain(chainOf("ses_other")); got.Outcome != native.RoleChainOutcomePage || len(got.Rows) != 0 {
+		t.Errorf("the chain of a session that replaced nobody = %+v", got)
+	}
+}
+
+func TestAChainThatNobodyKnowsWholeIsUnavailable(t *testing.T) {
+	for _, row := range []struct {
+		what    string
+		prepare func(s *passScene)
+	}{
+		{"a link cannot be decoded", func(s *passScene) { put(s.T, &s.world.Links, "link.ses_b.ses_a", "{}") }},
+		{"the links cannot be listed", func(s *passScene) { s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys"))) }},
+		{"the presences cannot be read", func(s *passScene) { s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Presence.Known"))) }},
+		{"the presences were lost", func(s *passScene) { s.world.LosePresence() }},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := newPassScene(t)
+			link(t, s, "ses_c", "ses_b", "person-1")
+			link(t, s, "ses_b", "ses_a", "person-1")
+			row.prepare(s)
+			if got := s.chain(chainOf("ses_c")); got.Outcome != native.RoleChainOutcomeUnavailable {
+				t.Errorf("the chain = %+v, want unavailable", got)
+			}
+		})
+	}
+}
+
+func TestALongChainIsReadInPages(t *testing.T) {
+	s := newPassScene(t)
+	const length = 60
+	session := func(i int) string { return fmt.Sprintf("ses_%s_%03d", strings.Repeat("x", 1000), i) }
+	for i := range length {
+		link(t, s, session(i+1), session(i), "person-1")
+	}
+	ask := chainOf(session(length))
+	read := func() (rows []native.RoleChainRow, err error) {
+		for ask.Continuation = ""; ; {
+			page := s.chain(ask)
+			if page.Outcome != native.RoleChainOutcomePage {
+				return rows, errors.New(page.Outcome)
+			}
+			rows = append(rows, page.Rows...)
+			if ask.Continuation = page.Continuation; ask.Continuation == "" {
+				return rows, nil
+			}
+		}
+	}
+	rows, err := read()
+	if err != nil || len(rows) != length || rows[0].Predecessor != session(length-1) || rows[length-1].Predecessor != session(0) {
+		t.Fatalf("the pages hold %d rows (%v), want %d in the order of the chain", len(rows), err, length)
+	}
+	first := s.chain(chainOf(session(length)))
+	if first.Continuation == "" {
+		t.Fatal("the chain fits into one page, so nothing is read on")
+	}
+	lost := "link." + session(length) + "." + session(length-1)
+	if _, err := s.world.Links.Delete(t.Context(), lost, record(t, &s.world.Links, lost).Revision); err != nil {
+		t.Fatal(err)
+	}
+	ask.Continuation = first.Continuation
+	if got := s.chain(ask); got.Outcome != native.RoleChainOutcomeRestart {
+		t.Errorf("a chain without the row that the last page ended with goes on with %d rows, want a restart", len(got.Rows))
+	}
+}

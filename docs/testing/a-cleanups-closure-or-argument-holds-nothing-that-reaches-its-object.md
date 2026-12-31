@@ -15,7 +15,7 @@ Go's own detector finds a closure that reaches its object:
 
 ```sh
 cd packages/envoy
-GODEBUG=checkfinalizers=1 go test -tags testhooks -count=1 -timeout 34m ./internal/dispatch/docs/
+GODEBUG=checkfinalizers=1 go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -timeout 34m ./internal/dispatch/docs/
 ```
 
 It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable from cleanup or cleanup argument` line per site naming that site's file and line, and ends the run with `fatal error: detected possible issues with cleanups and/or finalizers`.
@@ -29,6 +29,8 @@ The same `env` reaches the package's plain Bazel test targets:
 - `docs_norace_test` checks settlement past ygo's default pending queue.
 
 - `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
+
+- `docs_norace_rebuild_past_cap_test`, `docs_norace_rebuild_past_cap_waiting_test` and `docs_norace_rebuild_unreadable_test` check document rebuilds past the cap of items.
 
 - `docs_norace_placement_test` and `docs_norace_conditional_placement_test` check insert placement past the decode cap.
 

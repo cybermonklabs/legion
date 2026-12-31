@@ -49,6 +49,13 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/refs/referenced-by-source-keys.test.ts": [
         "../envoy/internal/dispatch/refs/testdata/referenced-by-source-shapes.json",
     ],
+    "web/src/first-route.test.ts": [
+        "web/src/features/refs/markdown-engine-code.ts",
+        "web/src/first-route.ts",
+        "web/src/main.tsx",
+        "web/src/route-data.ts",
+        "web/src/route-loaders.ts",
+    ],
     "web/src/precompressed-assets.test.ts": [],
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
@@ -59,7 +66,6 @@ WEB_READS = WEB_WIDE_READS | {
     ],
     "web/src/theme/read-app-styles.ts": ["../design/src/theme.css", "web/src/styles.css"],
     "web/src/theme/theme-colours.test.ts": _STYLES + [
-        "web/src/features/issue-page/IssueActionsMenu.tsx",
         "web/src/features/issue-page/IssueHeader.tsx",
         "web/src/features/issue-page/contents-frame.tsx",
         "web/src/features/margin/Margin.tsx",

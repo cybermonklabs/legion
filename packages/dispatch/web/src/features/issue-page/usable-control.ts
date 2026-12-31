@@ -24,12 +24,11 @@ function ariaHiddenBelow(control: Element, bound: Element | null): boolean {
   return false;
 }
 
-export function usableControl(control: Element | null, within?: Element | null): boolean {
+export function usableControl(control: Element | null): boolean {
   if (control === null || control.matches(BUSY)) return false;
   const details = control.closest(`aside[${DETAILS_ATTRIBUTE}]`);
-  const bound = within ?? details;
-  if (bound?.hasAttribute("hidden") === true) {
-    return canHoldFocus(control, bound) && !ariaHiddenBelow(control, bound);
+  if (details?.hasAttribute("hidden") === true) {
+    return canHoldFocus(control, details) && !ariaHiddenBelow(control, details);
   }
   if (!canHoldFocus(control) || ariaHiddenBelow(control, details)) return false;
   return (

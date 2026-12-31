@@ -107,8 +107,12 @@ func (r *StreamInfoReplies) Detailed() int {
 
 // ExactAbsenceCase changes a real nine-sequence stream reply with hole 2 and target 4.
 type ExactAbsenceCase struct {
-	Name         string
-	Absent       bool
+	Name   string
+	Absent bool
+	// NewerStreamLacks says that a proof bound to the stream's epoch wraps bus.ErrNewerStreamLacksSequence.
+	NewerStreamLacks bool
+	// Cause, where set, is an error that the unresolved proof wraps.
+	Cause        error
 	PresenceOnly bool
 	CIOnly       bool
 	Change       func(map[string]any)
@@ -136,6 +140,7 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 		s := state(r)
 		s["first_seq"], s["messages"], s["num_deleted"], s["deleted"] = 5, 5, 0, []uint64{}
 	}
+	newer := func(r map[string]any) { r["created"] = "2200-01-01T00:00:00Z" }
 	return []ExactAbsenceCase{
 		{Name: "unreadable_target", Change: func(map[string]any) {}},
 		{Name: "genuine_deletion", Absent: true, Change: deleted},
@@ -181,9 +186,33 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 			r["config"].(map[string]any)["metadata"].(map[string]any)[bus.StreamIDMetadataKey] = ""
 		}},
 		{Name: "missing_epoch", CIOnly: true, Change: func(r map[string]any) { deleted(r); delete(r, "created") }},
-		{Name: "replaced_epoch", CIOnly: true, Change: func(r map[string]any) {
+		{Name: "older_epoch", CIOnly: true, Change: func(r map[string]any) {
 			deleted(r)
 			r["created"] = "2000-01-01T00:00:00Z"
+		}},
+		{Name: "newer_epoch_deleted_target", CIOnly: true, NewerStreamLacks: true, Change: func(r map[string]any) { deleted(r); newer(r) }},
+		{Name: "newer_epoch_preferred_nonleader", CIOnly: true, Cause: bus.ErrNotFromLeader, Change: func(r map[string]any) {
+			deleted(r)
+			r["cluster"] = map[string]any{"leader": "other", "replicas": []any{map[string]any{"name": "other", "current": true}}}
+			newer(r)
+		}},
+		{Name: "newer_epoch_empty_without_messages", CIOnly: true, Change: func(r map[string]any) {
+			s := state(r)
+			s["first_seq"], s["last_seq"], s["num_deleted"], s["deleted"] = 10, 9, 0, []uint64{}
+			delete(s, "messages")
+			newer(r)
+		}},
+		{Name: "newer_epoch_empty_without_first", CIOnly: true, Change: func(r map[string]any) {
+			s := state(r)
+			s["last_seq"], s["messages"], s["num_deleted"], s["deleted"] = 0, 0, 0, []uint64{}
+			delete(s, "first_seq")
+			newer(r)
+		}},
+		{Name: "newer_epoch_empty_without_last", CIOnly: true, Change: func(r map[string]any) {
+			s := state(r)
+			s["first_seq"], s["messages"], s["num_deleted"], s["deleted"] = 1, 0, 0, []uint64{}
+			delete(s, "last_seq")
+			newer(r)
 		}},
 		{Name: "receipt_above_final_tail", CIOnly: true, Change: func(r map[string]any) {
 			deleted(r)
@@ -233,6 +262,9 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 			s["first_seq"], s["last_seq"], s["messages"], s["num_deleted"], s["deleted"] = 0, json.Number("18446744073709551615"), 0, 0, []uint64{}
 		}},
 		{Name: "null_messages", Change: func(r map[string]any) { deleted(r); state(r)["messages"] = nil }},
+		{Name: "null_deleted_count", Change: func(r map[string]any) { prefix(r); state(r)["num_deleted"] = nil }},
+		{Name: "null_deleted_list", Change: func(r map[string]any) { prefix(r); state(r)["deleted"] = nil }},
+		{Name: "null_lost", Change: func(r map[string]any) { deleted(r); state(r)["lost"] = nil }},
 		{Name: "negative_deleted_count", Change: func(r map[string]any) { deleted(r); state(r)["num_deleted"] = -1 }},
 		{Name: "fractional_messages", Change: func(r map[string]any) { deleted(r); state(r)["messages"] = 7.5 }},
 		{Name: "invalid_lost_entries", Change: func(r map[string]any) {

@@ -108,7 +108,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
-	if err := refuseBlankFileSettings(env); err != nil {
+	if err := refuseBlankFileSettings(env, settings()); err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 2
 	}
@@ -179,7 +179,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
 	if *continuous {
 		if err := redeliverUntilComplete(ctx, sweeper, database, natsClient.Conn); err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
