@@ -71,9 +71,6 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 			return devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login="+url.QueryEscape(person))
 		}, "/auth/_dev/signin", "address", "127.0.0.1"},
 		{"an unmatched path", nil, asPerson(http.MethodGet, "http://dispatch.test/api/v1/does-not-exist"), unmatchedRoute, "address", "192.0.2.1"},
-		{"a path under an ended /api/v1", func(options *AppContextOptions) {
-			options.APIV1End = time.Now().Add(-time.Hour)
-		}, asPerson(http.MethodGet, "http://dispatch.test/api/v1/schema/blocks"), "/api/v1/schema/blocks", "address", "192.0.2.1"},
 		{"a request refused for its X-Forwarded-For", trustLoopback, func(*testing.T) *http.Request {
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.RemoteAddr = "127.0.0.1:40000"

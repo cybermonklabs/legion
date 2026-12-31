@@ -400,7 +400,9 @@ func TestANodeChangedCutsTheWordsOfABatchToOneEventBody(t *testing.T) {
 // What a write did to a node follows from its state and content before and after the write and
 // from its writer: an agent's delete of its own proposal, which it may make without approve, is
 // withdrawn, as a person's delete of what she wrote is, and a delete by a writer that holds
-// approve of another's node is rejected.
+// approve of another's node is rejected. A write that leaves a node in the state it held, with the
+// content it held, did nothing to it, whatever revision its ops wrote, and so does a write that
+// leaves a deleted node deleted.
 func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	t.Parallel()
 	agent := model.Actor{Kind: "session", ID: "ses_tree_writer01", Proven: true}
@@ -446,7 +448,13 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 		{"new words and a new parent", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Text, n.UnderID = "Reads see writes.", "m-2" }), agent, model.NodeActEdited},
 		{"a change of fields alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Fields = map[string]string{"when": "after_merge"} }), agent, model.NodeActEdited},
 		{"a change of serves alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Serves = []string{"r-1"} }), agent, model.NodeActEdited},
-		{"a new revision alone, as a change of informed_by writes", &proposal, with(func(*api.NodeSnapshotFieldsForTest) {}), agent, model.NodeActEdited},
+		{"a change of informed_by alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.InformedBy = []string{"comment/c-1"} }), agent, model.NodeActEdited},
+		{"a delete and a restore in one write", &proposal, with(func(*api.NodeSnapshotFieldsForTest) {}), alice, ""},
+		{"an undo of an accept and an accept in one write", &settledProposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, ""},
+		{"a restore and a delete of a deleted node in one write", new(with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Revision = graphstore.StateGone, "1" })),
+			with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), alice, ""},
+		{"a restore, an edit and a delete of a deleted node in one write", new(with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Revision = graphstore.StateGone, "1" })),
+			with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Text = graphstore.StateGone, "Reads see writes." }), alice, ""},
 	} {
 		if got := api.NodeActForTest(tc.was, tc.now, tc.writer); got != tc.want {
 			t.Errorf("%s: act %q, want %q", tc.name, got, tc.want)
@@ -459,6 +467,33 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	}
 	if got := api.NodeActForTest(&gone, settled, alice); got != model.NodeActRestored {
 		t.Errorf("an undo of a delete: act %q, want restored", got)
+	}
+}
+
+// A write that leaves a node in the state and with the content it held before names it in no
+// node.changed, though each of its ops wrote a tuple of it: a delete and a restore, an undo of an
+// accept and an accept, and a restore and a delete of a deleted node, each in one write. Control: a
+// write that does the same to a node and edits another names the other alone.
+func TestAWriteThatLeavesANodeAsItWasNamesItInNoNodeChanged(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	live, other := rig.requirement("alice", source), rig.requirement("alice", source)
+	gone := rig.write("alice deletes a third requirement", "alice", nodeOp("delete", rig.requirement("alice", source)))[0]
+	before := len(nodeChangedEvents(t, rig.database, rig.issue))
+	live = rig.write("alice deletes and restores a requirement in one write", "alice", nodeOp("delete", live), nodeOp("restore", live))[1]
+	live = rig.write("alice undoes her accept and accepts again in one write", "alice", nodeOp("unsettle", live), nodeOp("settle", live))[1]
+	rig.write("alice restores the deleted requirement and deletes it again in one write", "alice", nodeOp("restore", gone), nodeOp("delete", gone))
+	if logged := nodeChangedEvents(t, rig.database, rig.issue); len(logged) != before {
+		for _, row := range logged[before:] {
+			t.Errorf("a write that left its node as it was appended a node.changed naming %q, want none", describeAll(row.payload.Nodes))
+		}
+	}
+	rig.write("alice deletes and restores a requirement and edits another in one write", "alice",
+		nodeOp("delete", live), nodeOp("restore", live), nodeOp("text", other, "text", "Every write keeps its order."))
+	logged := nodeChangedEvents(t, rig.database, rig.issue)
+	if got, want := describeAll(logged[len(logged)-1].payload.Nodes), []string{"edited requirement settled->settled under " + source}; !slices.Equal(got, want) {
+		t.Errorf("control: the write that also edited another requirement names %q, want %q", got, want)
 	}
 }
 
@@ -623,5 +658,119 @@ func TestANodeChangedHearsWhoActedAndWhichSessionWroteTheNodeFromTheTokens(t *te
 	byAgent("the agent deletes its own proposal", nodeOp("delete", own.nodes[0]))
 	if got := lastEvent("the agent's delete").payload.Nodes[0].Act; got != model.NodeActWithdrawn {
 		t.Errorf("the agent's delete of its own proposal is %s, want withdrawn", got)
+	}
+}
+
+// A person's move of a comment, then of an ask, through the node operations route appends one
+// node.changed each, naming the post alone: its address and kind, the act moved, the node it now
+// stands under, the session that wrote it, its state before and after, and its words. The words
+// ride the event as a requirement's do: a move takes only a post every reader of the issue sees, so
+// they are no more private than the event. A move that leaves the post where it stands names it
+// nowhere. A move wakes nobody - not the claimant, not the post's author - and makes no Inbox entry
+// and no mention; a write that also accepts a proposal names both nodes in one event and wakes whom
+// the accept wakes alone.
+func TestAMoveOfACommentOrAnAskAppendsOneNodeChangedAndWakesNobody(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
+	}
+	issue := apitest.CreateInteractionIssue(t, handler, "TREE", "A conversation tree", "The quick brown fox jumps.\n")
+	rig := treeOrderRig{nodeOperationsRig{t: t, handler: handler, database: database, issue: issue.Key}}
+	const claimant, poster, words = "ses_tree_claimant", "session-0123456789abcdef", "Writes keep the order they were sent in."
+	claimIssueFor(t, database, issue.Key, claimant)
+	top := "dispatch://" + issue.Key
+	source := rig.source()
+	requirement := rig.rule(source, "")
+	question := rig.ask(top, "")
+	post := rig.comment(nodeOperationsAgent, map[string]any{"body": words})
+	proposal := rig.requirement(testserver.PersonalTokenOwnedBy(t, database, "alice"), source)
+
+	type written struct {
+		recipients model.WriteRecipients
+		logged     []nodeChangedRow
+	}
+	write := func(name string, ops ...map[string]any) written {
+		t.Helper()
+		was := len(nodeChangedEvents(t, database, issue.Key))
+		response := rig.send("alice", ops...)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s, want 200", name, response.Code, response.Body.String())
+		}
+		return written{apitest.DecodeBody[nodeWriteRecipients](t, response).Recipients, nodeChangedEvents(t, database, issue.Key)[was:]}
+	}
+	wantMoved := func(name string, got model.ChangedNode, address, kind, text, under string) {
+		t.Helper()
+		if want := "moved " + kind + " live->live under " + under; describeChanged(got) != want || got.Address != address ||
+			got.Text != text || got.TextCut || got.Author.ActingSession() != poster || got.Fields != nil || got.Serves != nil {
+			t.Errorf("%s names %s %s %q (cut %v) by %q, want %s %s %q whole by %s",
+				name, describeChanged(got), got.Address, got.Text, got.TextCut, got.Author.ActingSession(), want, address, text, poster)
+		}
+	}
+	wantQuiet := func(name string, got written) model.ChangedNode {
+		t.Helper()
+		if len(got.logged) != 1 || len(got.logged[0].payload.Nodes) != 1 {
+			t.Fatalf("%s appended %d node.changed events, want one that names one node", name, len(got.logged))
+		}
+		if event := got.logged[0]; event.notify || !event.quiet || len(got.recipients.Items) != 0 || len(got.recipients.EventIDs) != 1 {
+			t.Errorf("%s: notify %v, quiet %v, reaches %q from events %v; want quiet, reaching nobody, from one event",
+				name, event.notify, event.quiet, sessionsOf(got.recipients), got.recipients.EventIDs)
+		}
+		return got.logged[0].payload.Nodes[0]
+	}
+	inboxes := func() map[string]string {
+		t.Helper()
+		read := map[string]string{}
+		for _, login := range []string{"alice", "bob"} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, login)
+			apitest.WantStatus(t, login+" reads the Inbox", response, http.StatusOK)
+			read[login] = response.Body.String()
+		}
+		return read
+	}
+	mentions := func() int64 {
+		t.Helper()
+		return apitest.CountRows(t, database, `select (select count(*) from delivery_intents) + (select count(*) from comment_mentions)
+			+ (select count(*) from item_person_mentions)`)
+	}
+	inboxesBefore, mentionsBefore := inboxes(), mentions()
+	if !strings.Contains(inboxesBefore["alice"], addressedNode(question).ID) {
+		t.Fatalf("control: alice's Inbox does not hold the question, so it cannot show a move of it: %s", inboxesBefore["alice"])
+	}
+
+	wantMoved("the comment's move", wantQuiet("the comment's move", write("alice moves the agent's comment under its question", moveOp(post, question))),
+		post, "comment", words, question)
+	wantMoved("the question's move", wantQuiet("the question's move", write("alice moves the agent's question under the requirement", moveOp(question, requirement))),
+		question, "ask", "What next?", requirement)
+	if stays := write("alice moves the question under the requirement it stands under", moveOp(question, requirement)); len(stays.logged) != 0 || len(stays.recipients.EventIDs) != 0 {
+		t.Errorf("a move that leaves the question where it stands appended %d node.changed events (events %v), want none", len(stays.logged), stays.recipients.EventIDs)
+	}
+	if got := inboxes(); !maps.Equal(got, inboxesBefore) {
+		t.Errorf("the moves changed the Inboxes from\n%v\nto\n%v", inboxesBefore, got)
+	}
+	if got := mentions(); got != mentionsBefore {
+		t.Errorf("the moves left %d delivery intents and mentions, want the %d before them", got, mentionsBefore)
+	}
+
+	both := write("alice moves the comment back to the top and accepts a proposal in one write", moveOp(post, top), nodeOp("settle", proposal))
+	if len(both.logged) != 1 || len(both.logged[0].payload.Nodes) != 2 {
+		t.Fatalf("the write that moved a comment and accepted a proposal appended %d node.changed events, want one that names both", len(both.logged))
+	}
+	nodes := both.logged[0].payload.Nodes
+	wantMoved("the write's first node", nodes[0], post, "comment", words, top)
+	if got, want := describeChanged(nodes[1]), "accepted requirement proposed->settled under "+source; got != want || nodes[1].Address != proposal.Address {
+		t.Errorf("the write's second node is %s %s, want %s %s", got, nodes[1].Address, want, proposal.Address)
+	}
+	accepted := []string{claimant + " routed"}
+	if session := nodes[1].Author.ActingSession(); session != "" {
+		accepted = append(accepted, session+" routed")
+		slices.Sort(accepted)
+	}
+	if slices.Contains(accepted, poster+" routed") {
+		t.Fatalf("control: the proposal's author is the post's author %s, so this write cannot tell whether the move woke it", poster)
+	}
+	if event := both.logged[0]; !event.notify || event.quiet || !slices.Equal(sessionsOf(both.recipients), accepted) {
+		t.Errorf("the write that moved and accepted: notify %v, quiet %v, reaches %q; want it to notify and reach %q, and not the post's author %s",
+			event.notify, event.quiet, sessionsOf(both.recipients), accepted, poster)
 	}
 }

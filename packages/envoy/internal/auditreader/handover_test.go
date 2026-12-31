@@ -805,9 +805,9 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 		name, current, before, due string
 		held                       map[string]bool
 	}{
-		{"early limiting token", "420s", "119s", "121s", map[string]bool{"420s": false, "400s": false, "421s": true}},
-		{"token renewal boundary", "840s", "539s", "540s", map[string]bool{"840s": false, "620s": false, "841s": true}},
-		{"nominal renewal boundary", "840s", "539s", "600s", map[string]bool{"840s": false, "620s": false, "841s": true}},
+		{"early limiting token", "600s", "119s", "120s", map[string]bool{"600s": false, "580s": false, "601s": true}},
+		{"token renewal boundary", "840s", "287s", "288s", map[string]bool{"840s": false, "620s": false, "841s": true}},
+		{"nominal renewal boundary", "840s", "287s", "330s", map[string]bool{"840s": false, "620s": false, "841s": true}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for held, want := range row.held {
@@ -822,8 +822,8 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	}
 	t.Run("user life does not require a later token", func(t *testing.T) {
 		d := renewing(t, "0s", "0s", "960s", token("960s"))
-		require.False(t, d.renewsAt(t, "599s"))
-		require.True(t, d.renewsAt(t, "600s"))
+		require.False(t, d.renewsAt(t, "329s"))
+		require.True(t, d.renewsAt(t, "330s"), "the shortest draw ends at 630s, leaving the whole 300s handover margin")
 		d.presents(t, "960s")
 	})
 	t.Run("lame duck does not require a later token", func(t *testing.T) {
@@ -835,16 +835,16 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	})
 	t.Run("admission interval keeps an ambiguous token limiting", func(t *testing.T) {
 		d := renewing(t, "0s", "4s", "902s", token("902s"))
-		require.False(t, d.renewsAt(t, "598s"))
-		require.False(t, d.renewsAt(t, "600s"), "902 can limit a user admitted within 0..4")
+		require.False(t, d.renewsAt(t, "328s"))
+		require.False(t, d.renewsAt(t, "330s"), "902 can limit a user admitted within 0..4")
 		d.config.Token = token("903s")
-		require.True(t, d.renewsAt(t, "600s"))
+		require.True(t, d.renewsAt(t, "330s"))
 		d.presents(t, "903s")
 	})
 	t.Run("whole-second expiry schedules no later than the earliest feasible end", func(t *testing.T) {
 		d := renewing(t, "0.9s", "4s", "960s", token("960s"))
-		require.False(t, d.renewsAt(t, "599.9s"))
-		require.True(t, d.renewsAt(t, "600s"))
+		require.False(t, d.renewsAt(t, "329.9s"))
+		require.True(t, d.renewsAt(t, "330s"))
 		d.presents(t, "960s")
 	})
 	t.Run("the presented credential satisfies the limiting-token condition", func(t *testing.T) {
