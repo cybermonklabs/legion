@@ -138,6 +138,7 @@ func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
 // The launcher looks for a message for some seconds before it says that a stop dropped it, and lines of
 // the next turn can come first.
 func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -164,6 +165,7 @@ func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
 }
 
 func TestALineOfASubagentSaysNothingOfTheAgent(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -529,6 +531,36 @@ func TestARefusedMessageHoldsUpNoOther(t *testing.T) {
 	h.save()
 	r.wantSettled("m2", "m3")
 	r.wantNotSettled()
+}
+
+func TestMessagesWaitShortlyWhileAdmissionIsClosed(t *testing.T) {
+	for _, when := range []string{"before the steer", "before the prompt"} {
+		t.Run(when, func(t *testing.T) {
+			h := startHub(t)
+			asks := 3
+			if h.closed = when == "before the steer"; !h.closed {
+				asks++
+				h.idle = func() {
+					h.mu.Lock()
+					defer h.mu.Unlock()
+					h.closed = true
+				}
+			}
+			r := join(t, h)
+			began := time.Now()
+			r.put("m1", "m2", "m3")
+			h.awaitAsked(asks)
+			require.Greater(t, time.Since(began), closedWait, "one message asks for all of them")
+			r.wantNotSettled()
+			h.mu.Lock()
+			h.closed = false
+			h.mu.Unlock()
+			h.waitFor("m1", "m2", "m3")
+			require.Less(t, time.Since(began), longestWait)
+			h.save()
+			r.wantSettled("m1", "m2", "m3")
+		})
+	}
 }
 
 func TestADroppedMessageMissesAShortTurn(t *testing.T) {

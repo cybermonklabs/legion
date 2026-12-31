@@ -15,23 +15,24 @@ Dispatch has no page that shows this record. An old `/delivery` address opens th
 
 Dispatch records merges and deploy runs from GitHub webhook deliveries.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) requests failed deliveries again while GitHub keeps them.
-For a replayable merge, reopen or deploy-run delivery whose facts cannot be stored, intake normally retries a bounded number of times before saving the envelope for the five-minute reconcile to retry by pull request or run ID.
+A delivery whose facts cannot be stored goes back to NATS, or is kept in the database, as [the rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) says.
+The five-minute reconcile does the work of each kept delivery: a pull request's event, a push, a settlement of a pull request's checks, or a deploy run.
+Only a deploy run and a merge's row of this record need the settings, so without settings the reconcile does the rest, and a kept deploy run waits.
+While the settings cannot be read, or the App has no access to the deploy repository, the reconcile stores the head of each kept pull request's event, and a merge waits for its row of this record.
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
-If its head row or merged-head CI operation also fails, intake normally hands it back first, then saves it once only the label is missing or its retry budget is spent.
-A replayable delivery error that reports a GitHub rate limit is saved at once, unless a failed merge-window write still requires a handback.
-When merge-window handbacks reach their cap, intake first handles any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
-If that work requires a handback, intake parks nothing; otherwise it attempts to park the window event.
-A failed save is retried until twice the intake retry cap, except a data or integrity error stops retries at once.
-If intake cannot save the envelope within those limits, it logs the retention failure.
-A failed window park below its retry cap can still require a handback; otherwise intake acknowledges the delivery without the facts it could not save.
+If its head row or the CI of its head cannot be stored either, the delivery goes back to NATS first.
+An event that the merge window cannot apply is parked, for a repair that reads from GitHub what it names, only once the rest of its delivery has its last answer: if another part goes back, nothing is parked.
+If the park fails, the delivery goes back too, however often it has come.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
 For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
 Rate-limited attempts wait twice the reconcile interval without increasing the failure count.
 A failed saved delivery does not mark the reconcile failed.
-Dispatch logs an error and stops retrying saved deliveries after 28 days.
+Dispatch gives a saved delivery up when an attempt shows that nothing can apply it, or when it is 28 days old, and [logs and counts](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) each one.
 The reconcile does not search for merges or list deploy runs.
 With `DISPATCH_NATS_DISABLED=1`, Dispatch receives no deliveries, so it finds no new merges or deploy runs.
 Dispatch does not count a merge delivery superseded by a reopen with a later GitHub `updated_at`, even if the reopen arrives first.
+
+Dispatch stores the jobs of a deploy run when the run ends, so a deploy shows then and not when its production job finishes.
 
 A deploy run on `main` that concluded with success and holds no job named in **Production jobs**
 never counts as a deploy, and neither does one whose production job lists no step named in
@@ -157,20 +158,47 @@ when the subscription resumed from 0 or from an event the log still holds, and t
 within its bounds: Dispatch replays every event after it, so the page refreshes only what those
 events change. It is false with no resume, for a resume whose event the log does not hold (a log
 that was reset, or a database that was restored to before that event), and for a replay past its
-bounds, none of which can cover the gap: then the page
+bounds, none of which can cover the gap. It is also false for a resume from before the reader lost
+a project, since no event tells the reader so, and for each resume of a limited member, for whom
+Dispatch cannot tell whether they lost one. When it is false, the page
 refreshes everything it holds but the per-source question-map bindings, the
 `GET /api/v1/references/questions` read of an ask, a comment or a message, which says only which
 document a text no read named belongs to. The map of each shown document is refreshed, and so are
 the reader-specific reads that name each text's document (`question_document`), the comment, ask
 and message lists among them; a change of project access, whose own refresh names every
-question-map read, still reaches each binding. An agent subscription receives `agent` frames
+question-map read, still reaches each binding of a reader who sees the project. A reader who lost
+the project does not get that change, and keeps a binding until its own read refuses the document.
+An agent subscription receives `agent` frames
 whose `event` is `responder`, `replay`, or `frame`; their `data` is the session's JSON. Either kind
 may receive `ended` with `behind` or `dropped`; subscribe that view again at once. An events view
-that ends with no `events_start` since it was sent is one Dispatch could not start, which it ends a
-second after each subscription while its database does not answer: subscribe it again after a
-backoff from 1 s, doubling up to 30 s, as after an events `error`, and refresh what the page holds
-once, at the next `events_start`, unless that start says its replay is complete. An agent refusal
-is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or `STREAM_UNAVAILABLE`).
+also ends `behind` when its reader stops seeing a project. The `project.access_changed` of a private
+project goes only to those who see the project.
+
+While a project is private, and for a limited member at any time, an events view leaves out what its
+reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
+project of the second issue that a child or check-result event names. An event of a conversation with
+an agent needs a reader who may read that agent's conversation. A `user_agent_state.updated` needs a
+reader who sees the agent, and the person who made the mark always gets it, in the browser or with a
+token that holds the person scope. A limited member gets a `user_state.updated` or a
+`user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
+everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
+member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
+has no rule yet. An event that is left out does not make a replay incomplete.
+
+An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
+that is not `responding`, and no history. A token sees a private project only where its list names it,
+so that is also its answer for its own person's agent that worked in another one. When the answer
+changes for its reader, in either direction, an open agent view ends `behind`, and it ends `dropped`
+when Dispatch cannot read the answer. Both come within ten seconds of the change, or four seconds
+later while the database answers slowly. Only the first project that turns private and the first
+limited member can take longer, while the database gives Dispatch no answer at all.
+
+An events view that ends with no `events_start` since it was sent is one Dispatch could not start,
+which it ends a second after each subscription while its database does not answer: subscribe it again
+after a backoff from 1 s, doubling up to 30 s, as after an events `error`, and refresh what the page
+holds once, at the next `events_start`, unless that start says its replay is complete. An agent
+refusal is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or
+`STREAM_UNAVAILABLE`).
 
 A client that reconnects subscribes a delivery view again with `"resume": {"seq", "revs"}`, the
 last change it applied and the revisions it holds, and is sent a delta of what changed since; a

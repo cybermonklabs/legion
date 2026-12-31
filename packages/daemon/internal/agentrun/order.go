@@ -21,12 +21,22 @@ var errTooManyTurns = errors.New("the program started more turns than the journa
 func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
 
 func (r *runner) heard(signal Signal) {
-	if signal == (Signal{}) {
+	if !signal.says() {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.deaf {
+		return
+	}
+	if signal.ofJobs() {
+		if signal.Died {
+			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
+			r.notify()
+		}
+		for _, job := range signal.Ended {
+			r.add(job)
+		}
 		return
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
@@ -155,6 +165,7 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	if c, ok := r.program.(Compacter); ok && t.kind == journal.KindCompact && c.Compacted() {
 		t.compacting.status = acp.CompactionStatusCompleted
 	}
+	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
@@ -300,6 +311,7 @@ func (r *runner) saveEnd(t *turn) error {
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
+	r.saveRunning()
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err

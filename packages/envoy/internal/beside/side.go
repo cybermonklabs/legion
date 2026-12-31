@@ -51,7 +51,7 @@ func (e dispatchEvent) sideQuestion() bool {
 }
 
 func (e dispatchEvent) errand() Errand {
-	errand := Errand{Text: e.Payload.Body, Reply: "messages/" + url.PathEscape(e.Payload.ID) + "/replies", Attempt: e.Delivery.Attempt}
+	errand := Errand{Text: e.text(), Reply: "messages/" + url.PathEscape(e.Payload.ID) + "/replies", Attempt: e.Delivery.Attempt}
 	if e.Delivery.Comment == "" {
 		return errand
 	}
@@ -86,14 +86,17 @@ var errAgain = errors.New("the agent did not answer")
 // run does an errand and tells Dispatch the result. It answers false when the program ends before that:
 // the next one asks a side question again, and the launcher does not run a command again.
 func (l *link) run(ctx context.Context, errand Errand) bool {
-	do := l.sideQuestion
-	if errand.Command != "" {
-		do = l.command
+	do, most := l.command, ctx
+	if errand.Command == "" {
+		var stop context.CancelFunc
+		most, stop = context.WithTimeout(ctx, questionMost)
+		defer stop()
+		do = l.sideQuestion
 	}
 	var answer string
 	var err error
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
-		if answer, err = do(ctx, errand); ctx.Err() != nil {
+		if answer, err = do(most, errand); err != nil && ctx.Err() != nil {
 			return false
 		}
 		if !errors.Is(err, errAgain) {
@@ -101,22 +104,27 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 		}
 		l.Log.Warn("a side question or a command is asked again", "reply", errand.Reply, "error", err)
 		select {
-		case <-ctx.Done():
-			return false
+		case <-most.Done():
 		case <-time.After(wait):
 		}
 	}
-	reply := map[string]any{"actor": map[string]string{"kind": "session", "id": l.session}, "attempt": errand.Attempt}
+	reply := map[string]any{"actor": l.self(), "attempt": errand.Attempt}
 	if errand.Target != "" {
 		reply["target"] = errand.Target
 	}
-	if err != nil {
-		reason := []rune(err.Error())
-		reply["error"] = string(reason[:min(len(reason), faultMost)])
-	} else {
+	if err == nil {
 		reply["body"] = answer
+		told, refused := l.sent(http.MethodPost, l.DispatchURL+"/api/v2/"+errand.Reply, reply)
+		if refused == nil {
+			return told
+		}
+		delete(reply, "body")
+		err = fmt.Errorf("Dispatch does not take the answer: %w", refused)
 	}
-	return l.sent(ctx, http.MethodPost, l.DispatchURL+"/api/v2/"+errand.Reply, reply)
+	reason := []rune(err.Error())
+	reply["error"] = string(reason[:min(len(reason), faultMost)])
+	told, _ := l.sent(http.MethodPost, l.DispatchURL+"/api/v2/"+errand.Reply, reply)
+	return told
 }
 
 // lines takes the lines of one connection.
@@ -139,18 +147,20 @@ func (l *link) join(ctx context.Context, take func(acpclient.Update)) (*acpclien
 	return conn, conn.Session(acp.SessionId(joined.SessionID)), nil
 }
 
+// sideQuestion asks a copy of the conversation. The end of ctx is the end of the question's time.
 func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) {
-	ctx, stop := context.WithTimeout(ctx, questionMost)
-	defer stop()
+	tooLate := fmt.Errorf("the side question had no answer after %s", questionMost)
 	var mu sync.Mutex
 	var answer strings.Builder
+	var asked acp.SessionId
 	apart := false
 	conn, session, err := l.join(ctx, func(u acpclient.Update) {
-		if string(u.SessionID) == l.session {
-			return
-		}
 		mu.Lock()
 		defer mu.Unlock()
+		// The lines of the conversation and of its subagents come here too.
+		if asked == "" || u.SessionID != asked {
+			return
+		}
 		switch u.Kind {
 		case updateToolCall:
 			apart = answer.Len() > 0
@@ -172,13 +182,22 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 			answer.WriteString(line.Update.Content.Text)
 		}
 	})
-	if err != nil {
+	switch {
+	case ctx.Err() != nil:
+		if err == nil {
+			_ = conn.Close()
+		}
+		return "", tooLate
+	case err != nil:
 		return "", err
 	}
 	// Its end frees the copy at the launcher.
 	defer func() { _ = conn.Close() }()
 	side, err := session.Fork(ctx, l.Dir)
 	if err == nil {
+		mu.Lock()
+		asked = side.ID()
+		mu.Unlock()
 		request := acp.PromptRequest{Prompt: textBlocks(sideNote + errand.Text)}
 		if errand.Writer != "" {
 			if request.Meta, err = acp.NewMeta(map[string]any{legionacp.KeyActingFor: errand.Writer}); err != nil {
@@ -191,10 +210,8 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 	defer mu.Unlock()
 	switch {
 	case ctx.Err() != nil:
-		return "", fmt.Errorf("the side question had no answer after %s", questionMost)
-	case errors.Is(err, acpclient.ErrNotOffered):
-		return "", errors.New("this agent cannot answer a side question")
-	case errors.Is(err, acpclient.ErrLost):
+		return "", tooLate
+	case later(err):
 		return "", errors.Join(errAgain, err)
 	case err != nil:
 		return "", fmt.Errorf("the side question failed: %w", err)
@@ -204,13 +221,20 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 	return answer.String(), nil
 }
 
+// later reports whether the launcher may take the errand when it is asked again.
+func later(err error) bool {
+	reason := acpclient.Reason(err)
+	return errors.Is(err, acpclient.ErrLost) || reason == "shell_busy" || reason == legionacp.ReasonAdmissionClosed
+}
+
 func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	// Dispatch hears once that the launcher has the command, and always before the reply.
 	var saved sync.Once
 	report := func() {
 		message, _, _ := strings.Cut(errand.ID, "@")
-		l.reported(ctx, message, errand.Attempt, "")
+		l.reported(message, errand.Attempt, "")
 	}
+	defer saved.Do(func() {}) // waits for a report that is on its way
 	conn, _, err := l.join(ctx, func(u acpclient.Update) {
 		var line struct {
 			Update struct {
@@ -226,14 +250,14 @@ func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	}
 	// The end of the program closes the connection and cancels nothing: the command goes on, and the
 	// next program gets its answer.
-	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	defer context.AfterFunc(l.last, func() { _ = conn.Close() })()
 	defer func() { _ = conn.Close() }()
 	raw, err := conn.Call(context.WithoutCancel(ctx), methodShell, map[string]any{
 		"sessionId": l.session, "command": errand.Command,
 		"_meta": map[string]string{legionacp.KeyDeliveryID: errand.ID, legionacp.KeyActingFor: errand.Writer},
 	})
 	switch {
-	case errors.Is(err, acpclient.ErrLost), acpclient.Reason(err) == "shell_busy":
+	case later(err):
 		return "", errors.Join(errAgain, err)
 	case err != nil:
 		return "", fmt.Errorf("the command did not run: %w", err)

@@ -1,3 +1,5 @@
+//go:build linux
+
 package launcher
 
 import (
@@ -71,7 +73,8 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 				t.Fatal(err)
 			}
 			onlyMode := filepath.Join(dir, "mode.sock")
-			for _, path := range []string{settings.Clients, onlyMode} {
+			beside := filepath.Join(besideStateOf(settings), "envoy.sock")
+			for _, path := range []string{settings.Clients, onlyMode, beside} {
 				listener, err := net.Listen("unix", path)
 				if err != nil {
 					t.Fatal(err)
@@ -118,7 +121,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			}()
 			select {
 			case text := <-said:
-				want := []string{"mode.sock opened", "acp.sock refused", "acp.sock refused"}
+				want := []string{"mode.sock opened", "envoy.sock opened", "acp.sock refused", "acp.sock refused"}
 				if got := strings.Split(strings.TrimSpace(text), "\n"); !slices.Equal(got, want) {
 					t.Fatalf("the agent program found %q, want %q; the launcher's log: %s", got, want, r.m.log.stderr.(*lockedBuffer).String())
 				}

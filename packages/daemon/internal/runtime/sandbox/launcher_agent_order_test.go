@@ -234,10 +234,13 @@ func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
 	spec := agentOrderSpec(t)
 	spec.Generation = 2
 	spec.ResumeSessionFile = claudeTranscript(claim.RoleImplementer)
-	session := r.launchers.accept(spec.Claim, spec.Issue, time.Time{},
+	session := r.launchers.Accept(spec.Claim, spec.Issue, time.Time{},
 		shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "launcher-1", AgentPrograms: []string{shimwire.AgentProgramClaudeCode}})
-	session.state.LastExit = &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitConversationUnknown}
-	close(session.ready)
+	launcher, _ := serveLauncherPipe(t, session)
+	sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitConversationUnknown}})
+	if _, err := r.launchers.Await(t.Context(), spec.Claim, "pod-1"); err != nil {
+		t.Fatal(err)
+	}
 	prev := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation("pod-1", 1),
 		Sandbox: &runtime.SandboxLocator{Namespace: "test", PodUID: "pod-1", Generation: 1, Name: "old-pod", Container: "roles"}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -457,5 +460,40 @@ func TestACodexRunOfTheNewWayNeedsNoKeptVolumeAndGoesOnInANewPod(t *testing.T) {
 			t.Fatalf("the resume orders %+v, want the conversation %s", start.Agent, codexThread)
 		}
 		loc = next
+	}
+}
+
+func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, agent := range []bool{true, false} {
+		name := "the new way refuses before confirming"
+		if !agent {
+			name = "the old way still confirms"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := agentOrderSpec(t)
+			if !agent {
+				spec.AgentProgram = ""
+			}
+			g.launcher(spec.Claim)
+			var confirmed bool
+			refused := errors.New("the task confirmation refused")
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				confirmed = true
+				return refused
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if agent {
+				if confirmed || err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
+					t.Fatalf("unsupported program: confirmed %t, error %v; want refusal before confirmation", confirmed, err)
+				}
+			} else if !confirmed || !errors.Is(err, refused) {
+				t.Fatalf("legacy start: confirmed %t, error %v; want the confirmation refusal", confirmed, err)
+			}
+			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
+				t.Fatalf("a refused start sent commands %q", commands)
+			}
+		})
 	}
 }

@@ -94,8 +94,8 @@ func (p *agentProcess) End(ctx context.Context) error {
 		return errors.New("the agent program has no process, so nothing of it was ended")
 	}
 	_ = active.process.Signal(os.Interrupt)
-	if p.m.namespaced && p.m.cfg.MicroVM || p.m.cfg.ReapOrphans {
-		return p.m.sweep(active)
+	if p.m.seesTheEnd() {
+		return p.m.endScope(active.generation)
 	}
 	go func() { _ = p.Wait() }()
 	if p.m.namespaced {
@@ -181,17 +181,9 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 	h.active.pid, h.active.process, h.active.cmd = process.cmd.Process.Pid, process.cmd.Process, process.cmd
 	h.active.status, h.active.output, h.active.waited = process.status, process.output, running.Wait
 	if h.m.namespaced && h.m.cfg.MicroVM {
-		user, err := holdRoleNamespace(h.active.pid)
-		if err != nil {
+		if h.active.space, err = h.m.holdLocked(h.active.pid); err != nil {
 			h.active.unheld = true
-			_ = h.active.process.Signal(syscall.SIGSTOP)
-			swept := h.active.sweep()
-			if swept == nil {
-				h.active.release()
-				_ = running.Wait()
-				_ = process.status.Close()
-				flushRoleOutput(process.output)
-			}
+			h.m.child = h.active
 			h.m.mu.Unlock()
 			for _, held := range []any{process.cmd.Stdin, process.cmd.Stdout} {
 				if file, ok := held.(*os.File); ok {
@@ -199,9 +191,8 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 				}
 			}
 			_, _ = write.Close(), read.Close()
-			return nil, errors.Join(fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err), swept)
+			return nil, err
 		}
-		h.active.user = user
 	}
 	h.m.child = h.active
 	h.m.mu.Unlock()
@@ -429,7 +420,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	if state.Conversation == "" {
 		d.active.agentRun = nil
 	} else {
-		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn}
+		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -597,7 +588,7 @@ func (m *manager) agentSettings(
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients))
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := os.MkdirAll(each, 0o700); err != nil {
@@ -759,7 +750,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
-	m.startBeside(life, command, own, settings)
+	leave := m.startBeside(life, command, own, settings)
 	go func() {
 		err := m.agentRunner()(life, settings, program, host, daemon)
 		endRun()
@@ -770,6 +761,12 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			active.forcedExit = &code
 		}
 		m.mu.Unlock()
+		select {
+		case <-active.agentSpawned:
+			leave(besideLeaves)
+		default:
+			leave(0)
+		}
 		close(active.runEnded)
 		started <- err
 	}()

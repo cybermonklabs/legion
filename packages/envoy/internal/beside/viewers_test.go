@@ -2,7 +2,6 @@ package beside
 
 import (
 	"bufio"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -80,29 +79,24 @@ func TestDispatchHearsWhatBecameOfAPersonsMessage(t *testing.T) {
 	for _, row := range []struct {
 		name, never, at, want string
 	}{
-		{"saved", "", "PUT /api/v2/messages/d1/deliveries/1/state", `{"actor":{"kind":"session","id":"` + hubSession + `"},"state":"saved"}`},
-		{"never taken", "plan_mode", "POST /api/v2/messages/d1/replies", `{"actor":{"kind":"session","id":"` + hubSession + `"},"attempt":1,"error":"it begins with /plan, and an agent of Legion does not go into plan mode"}`},
+		{"saved", "", "PUT /api/v2/messages/d1/deliveries/2/state", `{"actor":{"kind":"session","id":"` + hubSession + `"},"state":"saved"}`},
+		{"never taken", "plan_mode", "POST /api/v2/messages/d1/replies", `{"actor":{"kind":"session","id":"` + hubSession + `"},"attempt":2,"error":"it begins with /plan, and an agent of Legion does not go into plan mode"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hers := stored("d1", "ana@example.com", "Please start.")
-			hers.Target = new("session:" + hubSession)
 			var mu sync.Mutex
 			var heard []string
 			answers := []int{http.StatusServiceUnavailable, http.StatusOK}
 			p := startPod(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method + " " + r.URL.Path {
-				case "GET /api/v1/messages/d1":
-					_ = json.NewEncoder(w).Encode(map[string]any{"message": hers, "replies": []any{}})
-				case row.at:
-					body, _ := io.ReadAll(r.Body)
-					mu.Lock()
-					defer mu.Unlock()
-					heard = append(heard, string(body))
-					w.WriteHeader(answers[min(len(heard), len(answers))-1])
-					_, _ = io.WriteString(w, "{}")
-				default:
+				if r.Method+" "+r.URL.Path != row.at {
 					http.NotFound(w, r)
+					return
 				}
+				body, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				defer mu.Unlock()
+				heard = append(heard, string(body))
+				w.WriteHeader(answers[min(len(heard), len(answers))-1])
+				_, _ = io.WriteString(w, "{}")
 			}))
 			if row.never != "" {
 				p.mu.Lock()
@@ -110,14 +104,7 @@ func TestDispatchHearsWhatBecameOfAPersonsMessage(t *testing.T) {
 				p.mu.Unlock()
 			}
 			p.begin()
-			js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
-			require.NoError(t, err)
-			e := fromPerson(t, "d1", "ana@example.com", "Please start.")
-			e.Topic = "notifications.agent." + hubSession
-			raw, err := json.Marshal(e)
-			require.NoError(t, err)
-			_, err = js.Publish(e.Topic, raw)
-			require.NoError(t, err)
+			p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer"))
 			if row.never == "" {
 				p.awaitWaiting(t, 1)
 				testwait.Span(t, 100*time.Millisecond, "a report would come at once, and nothing says that it does not")

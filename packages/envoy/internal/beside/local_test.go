@@ -262,6 +262,22 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	require.Equal(t, []string{team}, l.wants().Topics)
 }
 
+func TestTheAgentHearsWhoTookItsRole(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
+	p.server.Register(t, "session-2", "another agent")
+	p.server.Claim(t, "session-2", "lead")
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	p.awaitWaiting(t, 1)
+	require.Empty(t, p.described(t).Role)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Contains(t, p.hub.texts[p.waiting[0]], "This session no longer has the role lead, and the role's mail does not come here any more: lead is held by session session-2")
+}
+
 func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
@@ -543,27 +559,34 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	t.Parallel()
 	const issue = "notifications.dispatch.issue.INFRA-1.>"
 	var left []any
+	reported := make(chan map[string]any, 1)
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
-		if path == "/v1/interests/unsubscribe" {
+		switch path {
+		case "/v1/interests/unsubscribe":
 			left = body["topics"].([]any)
 			return http.StatusOK, listenerwire.UnsubscribeResponse{}
+		case "/api/v2/agents/" + ownSession + "/unsubscribe-requests/dispatch-1/report":
+			reported <- body
+			return http.StatusOK, nil
 		}
 		return http.StatusOK, registeredAnswer()
 	})
+	l.DispatchURL, l.last = l.ListenerURL, t.Context()
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
 	i := startMail(t)
-	i.cfg.Unfollowed = l.unfollowed
+	i.cfg.Unfollowed, i.cfg.Left = l.unfollowed, l.left
 	payload, err := json.Marshal(map[string]any{
 		"id": 1, "type": "subscription.removed", "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"},
 		"payload": map[string]any{"session_id": ownSession, "topics": []string{"notifications.dispatch.issue.INFRA-1", issue}},
 	})
 	require.NoError(t, err)
-	i.Receive(frame(t, 1, listenerwire.Envelope{EventID: "e1", Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: string(payload)}))
+	i.Receive(frame(t, 1, listenerwire.Envelope{EventID: "dispatch-1", Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: string(payload)}))
 	require.Equal(t, []string{team}, l.wants().Topics)
-	i.mu.Lock()
-	require.Len(t, i.put, 1)
-	require.True(t, i.put[0].Quiet)
-	i.mu.Unlock()
+	put := i.one()
+	require.True(t, put.Quiet)
+	i.settle[put.ID]("")
+	require.Equal(t, map[string]any{"actor": map[string]any{"kind": "session", "id": ownSession}}, testwait.Receive(t, "Dispatch to hear that the subscription ended", reported))
+	i.isSaved(put.ID)
 	require.Len(t, l.changed, 1, "the listener hears of it only at the next heartbeat")
 	require.NoError(t, l.register(t.Context()))
 	require.Equal(t, []any{"notifications.dispatch.issue.INFRA-1", issue}, left)
