@@ -14,10 +14,11 @@ const CopyAge = 72 * time.Hour
 const maxEpoch = native.JSONSequenceMax
 
 // Visibility is the projects that a session sees, each once and in bytewise order, where Known, and
-// unknown otherwise.
+// unknown otherwise. A session that is not Limited sees each public project beside them.
 type Visibility struct {
 	Known    bool
 	Projects []string
+	Limited  bool
 }
 
 // Holder is the session that holds a role. Principal is the last one that a claim of it named, as Claim
@@ -53,6 +54,7 @@ type holderWire struct {
 	Principal    *string   `json:"principal"`
 	Context      string    `json:"context"`
 	Sees         *[]string `json:"sees"`
+	Limited      bool      `json:"limited,omitempty"`
 	ClaimedAt    *int64    `json:"claimed_at"`
 	HandedBackAt *int64    `json:"handed_back_at"`
 }
@@ -110,6 +112,8 @@ func (l Lease) check() error {
 		return errors.New("the holder never claimed")
 	case h.Context != "" && !native.ValidContextID(h.Context):
 		return fmt.Errorf("%q is no context", h.Context)
+	case h.Sees.Limited && !h.Sees.Known:
+		return errors.New("a holder is limited to projects that nobody knows")
 	default:
 		return errors.Join(checkSession(h.Session, h.Process), checkProjects(h.Sees.Projects),
 			checkTimes(l.GapAt, l.GoneAt, h.ClaimedAt, h.HandedBackAt))
@@ -124,7 +128,7 @@ func EncodeLease(l Lease) ([]byte, error) {
 	}
 	if h := l.Holder; h != nil {
 		wire.Holder = &holderWire{
-			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context,
+			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context, Limited: h.Sees.Limited,
 			ClaimedAt: millis(h.ClaimedAt), HandedBackAt: millis(h.HandedBackAt),
 		}
 		if h.Sees.Known {
@@ -144,7 +148,7 @@ func DecodeLease(role Role, raw []byte) (Lease, error) {
 		if h := wire.Holder; h != nil {
 			l.Holder = &Holder{
 				Session: h.Session, Process: h.Process, Principal: orZero(h.Principal), Context: h.Context,
-				Sees:      Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees)},
+				Sees:      Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees), Limited: h.Limited},
 				ClaimedAt: instant(h.ClaimedAt), HandedBackAt: instant(h.HandedBackAt),
 			}
 		}

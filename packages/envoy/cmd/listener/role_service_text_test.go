@@ -34,7 +34,10 @@ type comparedEvent struct {
 
 type heardOfEvent struct{ what, text string }
 
-var issueKeyText = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9})-[0-9]+\b`)
+var (
+	issueKeyText = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9})-[0-9]+\b`)
+	projectText  = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
+)
 
 // A role's holder reads its mail from the listener today, and from the role service once the role's group has
 // moved. Both have to show the same text of one event, also where a project that it names is private.
@@ -42,6 +45,9 @@ var issueKeyText = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9})-[0-9]+\b`)
 // Three differences are allowed. The role service gives a role.undelivered that names no projects, which Dispatch
 // no longer writes. It shows a message whose projects cannot be read to nobody. While nobody can say which projects
 // are private, it may let a message wait that the listener judges.
+//
+// A limited member sees no public project beside those of its token. So whatever is private, it reads what the
+// listener shows a session while each other project is private.
 func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 	t.Parallel()
 	events := comparedEvents(t)
@@ -84,16 +90,27 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 				if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 					t.Fatal(err)
 				}
-				listener, service := heardFromTheListener(relays, event.data), heardFromTheRoleService(t, event.data, named, answers)
+				listener, service := heardFromTheListener(relays, event.data), heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named}, answers)
 				happened[listener.what] = true
 				if listener.what == "gives" && listener.text != string(event.data) {
 					happened["cuts"] = true
 				}
-				if s.unreadable && service.what == "keeps back" && heardFromTheRoleService(t, event.data, named, nil).what == "gives" {
+				if s.unreadable && service.what == "keeps back" && heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named}, nil).what == "gives" {
 					t.Errorf("%s: the role service passes over what it gives once it can say what is private", event.name)
 				}
 				if listener != service && !mayBeHeardOtherwise(event.name, s.unreadable, listener, service) {
 					t.Errorf("%s:\nthe listener %s %s\nthe service  %s %s", event.name, listener.what, listener.text, service.what, service.text)
+				}
+				elsewhere := []string{"SECRET"}
+				for _, word := range projectText.FindAllString(string(event.data), -1) {
+					if !slices.Contains(named, word) {
+						elsewhere = append(elsewhere, word)
+					}
+				}
+				listener = heardFromTheListener(&sessionRelays{sessions: rig.deps.sessions, private: listedCopy(elsewhere...)}, event.data)
+				service = heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named, Limited: true}, answers)
+				if listener != service && !mayBeHeardOtherwise(event.name, false, listener, service) {
+					t.Errorf("%s, for a limited member:\nthe listener %s %s\nthe service  %s %s", event.name, listener.what, listener.text, service.what, service.text)
 				}
 			}
 			if !happened["gives"] || !happened["cuts"] || !happened["keeps back"] || happened["waits"] != s.unreadable {
@@ -121,11 +138,14 @@ func heardFromTheListener(relays *sessionRelays, data []byte) heardOfEvent {
 	return heardOfEvent{what: "keeps back"}
 }
 
-func heardFromTheRoleService(t *testing.T, data []byte, named []string, private map[string]rolelease.Answer) heardOfEvent {
+func heardFromTheRoleService(t *testing.T, data []byte, sight rolelease.Caller, private map[string]rolelease.Answer) heardOfEvent {
 	t.Helper()
 	world := storetest.NewWorld(time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC))
 	engine := world.Engine()
-	by := rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: payloadSession, Projects: named, Context: strings.Repeat("c", 64)}
+	by := rolelease.Caller{
+		Kind: rolelease.CallerSession, Principal: "person-1", Session: payloadSession, Context: strings.Repeat("c", 64),
+		Projects: sight.Projects, Limited: sight.Limited,
+	}
 	world.Seen(payloadSession, "p")
 	held := engine.Claim(t.Context(), by, native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft})
 	if held.Result != native.RoleClaimResultHeld {

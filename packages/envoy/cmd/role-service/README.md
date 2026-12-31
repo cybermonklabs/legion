@@ -422,6 +422,15 @@ Neither of the last two hears an answer to `successors` yet:
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.
 
+What a session sees goes by the person behind it, whom its scope tells by the word `member`:
+
+- `full`: the projects that its token names, and each public one.
+
+- `limited`, or no word: the projects that its token names, and no other.
+  Such a session gets no role of another project, hears of no holder that has none of its projects, and reads a message as if each other project were private.
+
+Where a listener calls for a session, the scope never holds the word, and the session sees what a `full` one sees within the projects that the listener serves.
+
 | What the service meets | What the caller hears |
 | --- | --- |
 | A request or a header that it cannot read, or a scope that is not the session's or the listener's | `unavailable` with a wait of 60 seconds, and an error in the log. The caller keeps its role |

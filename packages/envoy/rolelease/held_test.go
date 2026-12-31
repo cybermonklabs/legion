@@ -103,6 +103,12 @@ func nobodyKnows(string) rolelease.Answer { return rolelease.Unknown }
 
 func everyoneSees(string) rolelease.Answer { return rolelease.Yes }
 
+func limited(id string, projects ...string) rolelease.Caller {
+	by := session(id, projects...)
+	by.Limited = true
+	return by
+}
+
 func session(id string, projects ...string) rolelease.Caller {
 	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "ann", Session: id, Context: ctxB, Projects: projects}
 }

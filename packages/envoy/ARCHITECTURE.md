@@ -1938,6 +1938,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The push that tells a running holder of its mail leaves on the role service's login for calls (`natsgrant.RoleService`).
   The login that writes the stores (`natsgrant.RoleStorage`) has no right on the live subject of a session.
 
+- What a role's holder reads goes by the person behind its session (`member` in its token), not by the listener that stands before it.
+  A session whose token lacks the word counts as a limited one: a word that is missing opens nothing.
+  The lease keeps the word beside the holder's projects (`rolelease.Visibility`), since the service also judges a push and a wake, which the holder does not ask for.
+
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   An answer counts only if it belongs to what was asked, by its subject or by the name of its stream (`bus.RefuseCrossed`).

@@ -320,6 +320,14 @@ func TestWhatACallerHears(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: unreadableMs}, garbled)
 
+	for member, want := range map[string]string{
+		native.TokenMemberFull: native.RoleClaimRefusalHeldByOther, native.TokenMemberLimited: native.RoleClaimRefusalNotAllowed, "": native.RoleClaimRefusalNotAllowed,
+	} {
+		elsewhere := named("CORE")
+		elsewhere.Member = member
+		require.Equal(t, want, s.claim(t, "ses_other", elsewhere, &elsewhere).Reason, "a session of a member %q claims a role of a public project that its token does not name", member)
+	}
+
 	read := func(kind, identity, project string, stated native.CanonicalScope) native.LeaseResult {
 		subject, err := native.RoleServiceSubject(native.RoleCallVerbRead, kind, identity, "")
 		require.NoError(t, err)
@@ -356,6 +364,7 @@ func TestWhatACallerHears(t *testing.T) {
 func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 	t.Parallel()
 	principal := func(session string, scope native.CanonicalScope) string {
+		scope.Member = native.TokenMemberFull
 		caller := callerOf(Caller{
 			Subject:  native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: session, ContextID: "context-1"},
 			Verified: native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope},

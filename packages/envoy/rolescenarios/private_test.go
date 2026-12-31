@@ -54,6 +54,38 @@ func holdsWord(copies []native.RoleMailCopy, word string) []bool {
 	return holds
 }
 
+// TestALimitedMemberSeesTheProjectsOfItsTokenAlone has no private project: what a limited member does not see here,
+// a full one does.
+func TestALimitedMemberSeesTheProjectsOfItsTokenAlone(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	a := r.agentOfMember(native.TokenMemberLimited, lovelace, "ses_a", "ACME").holds()
+	pushed := r.pushesTo(a)
+
+	r.dispatches("event-1", issueEvent(t, "CORE", "of another project"))
+	r.dispatches("event-2", issueEvent(t, "ACME", "of its own", "CORE-2", "ACME-3"))
+	testwait.Receive(t, "the push of its own project's event", pushed)
+	copies := a.reads()
+	if len(copies) != 1 || !strings.Contains(copies[0].Body, "of its own") || !strings.Contains(copies[0].Body, "ACME-3") || strings.Contains(copies[0].Body, "CORE") {
+		t.Errorf("a limited holder reads %+v, want the event of its own project without the issue of the other", copies)
+	}
+	r.pass()
+	if n := a.takes(pushed); n != 0 {
+		t.Errorf("%d more pushes tell the holder of a message that it does not see", n)
+	}
+
+	for member, want := range map[string]native.LeaseResult{native.TokenMemberLimited: native.LeaseResultNotAllowed, native.TokenMemberFull: native.LeaseResultLease} {
+		outsider := r.agentOfMember(member, lovelace, "ses_"+member, "CORE")
+		outsider.beat()
+		if got := outsider.asks(); got.Result != want || (got.Holder != nil) != (want == native.LeaseResultLease) {
+			t.Errorf("a %s member of another project asks who holds the role and hears %+v, want %s", member, got, want)
+		}
+		if got := outsider.claim(native.RoleClaimModeSoft); (got.Reason == native.RoleClaimRefusalNotAllowed) != (member == native.TokenMemberLimited) {
+			t.Errorf("a %s member of another project claims the role and hears %+v", member, got)
+		}
+	}
+}
+
 func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	t.Parallel()
 	t.Run("its projects cannot be read", nobodySeesWhatNobodyCanPlace)

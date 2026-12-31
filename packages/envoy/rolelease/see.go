@@ -24,5 +24,5 @@ func holderSees(m Mentions, h Holder, public Public) Answer {
 	if m.Placed && !h.Sees.Known {
 		return Yes
 	}
-	return MaySee(m, Caller{Projects: h.Sees.Projects}, public)
+	return MaySee(m, Caller{Projects: h.Sees.Projects, Limited: h.Sees.Limited}, public)
 }
