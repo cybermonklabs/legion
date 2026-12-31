@@ -45,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch records the reason on the close request and appends issue.closed with close {disposition: cancelled, request_id, actor}. " +
 			"A verified close instead records disposition verified. The event and record commit in one transaction. " +
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
-			"The refusal names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
+			"The refusal names only what the caller may read, and says without a number that something of another project is open. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
 		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},
