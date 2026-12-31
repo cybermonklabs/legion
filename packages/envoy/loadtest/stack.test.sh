@@ -4,7 +4,7 @@ set -euo pipefail
 
 cases=(migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers
   replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse
-  pg-statements step-name nats-module help)
+  pg-statements step-name nats-module nats-buckets help)
 case ${1:-} in
   -h | --help)
     printf 'usage: bash loadtest/stack.test.sh [CASE], from packages/envoy\n'
@@ -406,6 +406,21 @@ EOF
   [[ $("$BIN/nats-server" --version 2>&1) == 'fixture nats-server v2.15.4' ]] ||
     fail "$layout setup did not build the NATS version its module selects"
   [[ $(sha256sum <"$module_file") == "$checksum" ]] || fail "$layout setup changed module metadata"
+)
+
+case_nats_buckets() (
+  rig nats-buckets
+  running() { return 1; }
+  spawn() { :; }
+  wait_for() { :; }
+  set_pid() { :; }
+  cat >"$BIN/fixturebuckets" <<'BASH'
+#!/usr/bin/env bash
+printf 'fixturebuckets %s\n' "$*" >>"$(dirname -- "$(dirname -- "$0")")/trace"
+BASH
+  chmod +x -- "$BIN/fixturebuckets"
+  start_nats
+  expect_trace 'fixturebuckets -url nats://127.0.0.1:10006 -private-projects'
 )
 
 case_replay_reuse() (

@@ -48,7 +48,7 @@ func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame 
 			return reader.cut(sessionID, scope.readableText())
 		})
 	}
-	return privateFrameVerdict(held, m.private.current, m.private.present, scope)
+	return privateFrameVerdict(held, m.private.current, scope)
 }
 
 func (m *sessionRelays) privateScope(sessionID string) mailAccess {
@@ -89,9 +89,9 @@ func (m *sessionRelays) privateRecordAccess(held mailAccess, verdict frameVerdic
 	return privateEventVerdict(held, private, readable, checkEvent)
 }
 
-func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), present func() bool, scope copyScope) frameVerdict {
+func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope) frameVerdict {
 	if scope.refusal == "" {
-		if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass {
+		if verdict := privateListVerdict(privateOriginFamily(scope.origin), current); verdict.action != framePass {
 			return verdict
 		}
 	}
@@ -119,7 +119,7 @@ func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
 	}
 	current := func() ([]string, bool) { return nil, false }
 	if p != nil {
-		if verdict := privateListVerdict(privateOriginFamily(scope.origin), p.present); verdict.action != framePass {
+		if verdict := privateListVerdict(privateOriginFamily(scope.origin), p.current); verdict.action != framePass {
 			return verdict
 		}
 		current = p.current
@@ -157,8 +157,8 @@ func privateOriginFamily(origin string) string {
 	return otherOrigin
 }
 
-func privateListVerdict(originFamily string, present func() bool) frameVerdict {
-	if originFamily != otherOrigin && !present() {
+func privateListVerdict(originFamily string, current func() (private []string, readable bool)) frameVerdict {
+	if _, readable := current(); originFamily != otherOrigin && !readable {
 		return frameGivesBack()
 	}
 	return framePasses()

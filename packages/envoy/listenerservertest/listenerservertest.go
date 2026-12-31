@@ -72,6 +72,7 @@ type Option func(*settings)
 
 type settings struct {
 	keysStatus int
+	finished   bool
 }
 
 // WithKeysFailing has the issuer answer every read of its key set with status from before the
@@ -79,6 +80,14 @@ type settings struct {
 // with Retry-After 1 (listenerwire.CodeIdentityUnchecked) and never 401.
 func WithKeysFailing(status int) Option {
 	return func(s *settings) { s.keysStatus = status }
+}
+
+// WithFinishedPrivateProjects writes on the listener's NATS server, before the listener starts, a
+// finished list of private projects that names none (bustest.FinishPrivateProjects), as Dispatch's
+// writer leaves it where no project is private. Without it the listener knows no list, and answers
+// each act for a project its caller's token does not name 503 private_projects_unknown.
+func WithFinishedPrivateProjects() Option {
+	return func(s *settings) { s.finished = true }
 }
 
 // Server is one listener process the test started, with the NATS server and the issuer it runs
@@ -110,6 +119,9 @@ func Start(t *testing.T, options ...Option) *Server {
 	}
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
+	if set.finished {
+		bustest.FinishPrivateProjects(t, natsURL)
+	}
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: command, Dir: listenerDir(t)})
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)

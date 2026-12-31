@@ -76,13 +76,10 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 			t.Errorf("%s: the copy acts on %v, want no list", what, projects)
 		}
 	}
-	requireGauges := func(what string, copied *privateProjects, absent, unknown int64) {
+	requireUnknownGauge := func(what string, copied *privateProjects) {
 		t.Helper()
-		if got := copied.absent(); got != absent {
-			t.Errorf("%s: envoy_private_projects_absent reads %d, want %d", what, got, absent)
-		}
-		if got := copied.unknown(); got != unknown {
-			t.Errorf("%s: envoy_private_projects_unknown reads %d, want %d", what, got, unknown)
+		if got := copied.unknown(); got != 1 {
+			t.Errorf("%s: envoy_private_projects_unknown reads %d, want 1", what, got)
 		}
 	}
 
@@ -94,44 +91,44 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		copied.logger = logging.NewWithWriter("test", logs)
 		copied.refresh(t.Context())
 		copied.refresh(t.Context())
-		requireList("an absent bucket", copied, nil)
-		requireGauges("an absent bucket", copied, 1, 0)
-		if got := strings.Count(logs.String(), privateProjectsAbsentLine); got != 1 {
-			t.Errorf("two reads of an absent bucket logged the absent line %d times, want once", got)
+		requireNoList("a missing bucket", copied)
+		requireUnknownGauge("a missing bucket", copied)
+		if got := unknownLines(t, logs.String()); got != 1 {
+			t.Errorf("two reads of a missing bucket logged the unknown state %d times, want once", got)
 		}
 		on = refused
 		copied.refresh(t.Context())
-		requireNoList("a refused read after an absent reading", copied)
-		requireGauges("a refused read after an absent reading", copied, 0, 1)
+		requireNoList("a refused read after a missing bucket", copied)
+		requireUnknownGauge("a refused read after a missing bucket", copied)
 		var none *natsgo.Conn
 		unconnected := newCopy(&none, &clock)
 		unconnected.refresh(t.Context())
 		requireNoList("a read with no connection", unconnected)
-		requireGauges("a read with no connection", unconnected, 0, 1)
+		requireUnknownGauge("a read with no connection", unconnected)
 		on = writer
 		copied.refresh(t.Context())
-		requireList("an absent bucket again", copied, nil)
-		if got := strings.Count(logs.String(), privateProjectsAbsentLine); got != 2 {
-			t.Errorf("the change back into the absent state logged the absent line %d times in all, want twice", got)
+		requireNoList("a bucket still missing after a refused read", copied)
+		if got := unknownLines(t, logs.String()); got != 1 {
+			t.Errorf("read failures in one log interval logged the unknown state %d times, want once", got)
 		}
 		if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
 			t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 		}
 		copied.refresh(t.Context())
-		requireList("a bucket with no completion marker", copied, nil)
-		requireGauges("a bucket with no completion marker", copied, 1, 0)
+		requireNoList("a bucket with no completion marker", copied)
+		requireUnknownGauge("a bucket with no completion marker", copied)
 		if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
 			t.Fatal(err)
 		}
 		copied.refresh(t.Context())
-		requireList("a bucket deleted before a synced listing", copied, nil)
-		requireGauges("a bucket deleted before a synced listing", copied, 1, 0)
+		requireNoList("a bucket deleted before a synced listing", copied)
+		requireUnknownGauge("a bucket deleted before a synced listing", copied)
 		create()
 		on = refused
 		unlisted := newCopy(&on, &clock)
 		unlisted.refresh(t.Context())
 		requireNoList("a refused read", unlisted)
-		clock = clock.Add(privateProjectsStale + time.Second)
+		clock = clock.Add(documentedStaleBound + time.Second)
 		unlisted.refresh(t.Context())
 		requireNoList("the refusal's backoff past the stale bound", unlisted)
 	})
@@ -144,8 +141,8 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		on = refused
 		copied.refresh(t.Context())
 		requireNoList("a refused read after a synced listing", copied)
-		requireGauges("a refused read after a synced listing", copied, 0, 1)
-		clock = clock.Add(privateProjectsStale + time.Second)
+		requireUnknownGauge("a refused read after a synced listing", copied)
+		clock = clock.Add(documentedStaleBound + time.Second)
 		copied.refresh(t.Context())
 		requireNoList("the refusal's backoff past the stale bound", copied)
 	})
@@ -160,8 +157,8 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		}
 		copied.refresh(t.Context())
 		requireNoList("a missing bucket after a synced listing", copied)
-		requireGauges("a missing bucket after a synced listing", copied, 0, 1)
-		clock = clock.Add(privateProjectsStale + time.Second)
+		requireUnknownGauge("a missing bucket after a synced listing", copied)
+		clock = clock.Add(documentedStaleBound + time.Second)
 		copied.refresh(t.Context())
 		requireNoList("a missing bucket past the stale bound", copied)
 		create()
@@ -351,8 +348,8 @@ func TestAListenerWithNoListTakesNoStartingMembersAnswerForAMissingBucket(t *tes
 			copied.kvConn = conn
 			member.Misdirect(0, math.MaxInt, starting)
 			copied.refresh(t.Context())
-			if projects, ok := copied.current(); ok != (question.want != nil) || !slices.Equal(projects, question.want) || copied.absent() != 0 {
-				t.Errorf("the listener holds %v (usable %t, bucket absent %d), want %v and no absent bucket", projects, ok, copied.absent(), question.want)
+			if projects, ok := copied.current(); ok != (question.want != nil) || !slices.Equal(projects, question.want) {
+				t.Errorf("the listener holds %v (usable %t), want %v", projects, ok, question.want)
 			}
 			if question.keys == "" && asked.Load() < 2 || asked.Load() == 0 {
 				t.Errorf("the member was asked %d times, want each question of the row", asked.Load())
@@ -364,6 +361,19 @@ func TestAListenerWithNoListTakesNoStartingMembersAnswerForAMissingBucket(t *tes
 			}
 		})
 	}
+}
+
+// unknownLines counts the log's WARN lines whose whole message is documentedUnknownLine, so a
+// message that only contains it, or one at another level, is not counted.
+func unknownLines(t *testing.T, logged string) int {
+	t.Helper()
+	n := 0
+	for _, line := range logtest.JSONLines(t, logged) {
+		if line["level"] == "WARN" && line["msg"] == documentedUnknownLine {
+			n++
+		}
+	}
+	return n
 }
 
 func TestAPrivateProjectTheLeaderDoesNotReadIsNoPublicOne(t *testing.T) {
@@ -504,6 +514,57 @@ func TestAListenerKeepsItsListOnlyOnTheLeadersWord(t *testing.T) {
 			}
 			if view := copied.view.Load(); row.goesOn && !view.readAt.Equal(start.Add(asked)) {
 				t.Errorf("the list counts from %s, want %s, when the listener asked", view.readAt, start.Add(asked))
+			}
+		})
+	}
+}
+
+// TestAFinishedListThatNamesNoProjectStandsOnTheLeadersWord: Dispatch finished a list that names no private
+// project (bus.PrivateProjects.Sync), and each later full reading fails. Where the stream's leader answers that
+// nothing was written, the empty list goes on, and a project the caller does not name is still public. Where no
+// leader answers, the list ends 30 seconds after it was read, and that project waits for a list.
+func TestAFinishedListThatNamesNoProjectStandsOnTheLeadersWord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		states testnats.Answering
+		goesOn bool
+	}{
+		{name: "the leader answers the second question", states: testnats.AnswersFirst, goesOn: true},
+		{name: "no leader answers", states: testnats.AnswersAlone},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			bustest.FinishPrivateProjects(t, url)
+			unread := bustest.StartUnreadableCopies(t, url, bus.PrivateProjectsBucket)
+			member := testnats.StartLeaderlessMember(t, unread.URL(), "KV_"+bus.PrivateProjectsBucket)
+			conn := testnats.Connect(t, member.URL())
+			var elapsed atomic.Int64
+			start := time.Now()
+			copied := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.New("test"))
+			copied.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+			member.Before(func() { elapsed.Store(int64(time.Second)) })
+			copied.refresh(t.Context())
+			if projects, ok := copied.current(); !ok || len(projects) != 0 {
+				t.Fatalf("the finished list is %v (usable %t), want an empty one", projects, ok)
+			}
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey), -1)
+			member.Answers(row.states, testnats.AnswersNever)
+			asked := privateProjectsStale + privateProjectsRefresh
+			elapsed.Store(int64(asked))
+			member.Before(func() { elapsed.Store(int64(asked + time.Second)) })
+			copied.refresh(t.Context())
+			if projects, ok := copied.current(); ok != row.goesOn || ok && len(projects) != 0 {
+				t.Errorf("33 seconds after the empty list the listener holds %v (usable %t), want the empty list %t", projects, ok, row.goesOn)
+			}
+			hold := &privateHold{source: copied}
+			hidden, err := hold.refuses("PUB")
+			switch {
+			case row.goesOn && (err != nil || hidden):
+				t.Errorf("under the empty list a project the caller does not name is hidden=%t error=%v, want public", hidden, err)
+			case !row.goesOn && !errors.Is(err, errPrivateProjectsUnknown):
+				t.Errorf("past the empty list's 30 seconds a project the caller does not name is hidden=%t error=%v, want %v", hidden, err, errPrivateProjectsUnknown)
 			}
 		})
 	}

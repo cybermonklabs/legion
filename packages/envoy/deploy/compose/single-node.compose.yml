@@ -39,6 +39,7 @@ services:
       - --bucket=envoy_roles
       - --bucket=envoy_sessions
       - --bucket=envoy_known_sessions
+      - --empty-private-projects
 
   listener:
     image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}

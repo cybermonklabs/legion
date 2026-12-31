@@ -212,6 +212,18 @@ func startPassHubDeciding(t *testing.T, decide natscallout.DecideFunc, services 
 	return hub
 }
 
+func (h *passHub) provision(t *testing.T) {
+	t.Helper()
+	if err := bustest.Provision(h.Admin(t), 1); err != nil {
+		t.Fatalf("provision the hub's buckets: %v", err)
+	}
+	seed, err := os.ReadFile(h.AdminSeedFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bustest.FinishPrivateProjects(t, h.URL(), bus.WithEnvironment(testnats.SeedOnly(strings.TrimSpace(string(seed)))))
+}
+
 func (h *passHub) credential(t *testing.T, service string) string {
 	t.Helper()
 	path := filepath.Join(h.dir, passAccountName.Replace(service))
@@ -520,9 +532,7 @@ func TestAListenerTakesHandOversFromTheSignInThatGrantsThemAndIsReadyAllTheTime(
 func TestAListenerProcessTakesHandOversWithWebhooksAndWithout(t *testing.T) {
 	t.Parallel()
 	hub := startPassHub(t, "listener/pass-plain/*", "webhook-listener/pass-webhooks/*", passRoleService)
-	if err := bustest.Provision(hub.Admin(t), 1); err != nil {
-		t.Fatalf("provision the hub's buckets: %v", err)
-	}
+	hub.provision(t)
 	binary, service := cmdtest.Build(t, "envoy-listener"), hub.roleService(t)
 	for _, row := range []struct {
 		kind, machine, role string
@@ -587,9 +597,7 @@ func TestAListenerProcessWithoutTheHandOversGrantServesItsOtherRoutes(t *testing
 	t.Parallel()
 	const machine, role = "pass-refused", "legion-infra-infra-23-reviewer"
 	hub := startPassHubDeciding(t, testnatscallout.WithoutSubscription(native.RolePassSubject), "listener/"+machine+"/*", passRoleService)
-	if err := bustest.Provision(hub.Admin(t), 1); err != nil {
-		t.Fatalf("provision the hub's buckets: %v", err)
-	}
+	hub.provision(t)
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), hub.URL(), machine,
 		bus.ServiceTokenFileEnvVar+"="+hub.credential(t, "listener/"+machine+"/*"), bus.AllowRemoteEnvVar+"=1")
 	listener.waitHealthy(t)

@@ -269,7 +269,7 @@ func newRoleProfileRun(t *testing.T, copies ...roleProfileCopy) *roleProfileRun 
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
-		testbuild.ProvisionFixtureBuckets(t, r.natsURL)
+		testbuild.ProvisionFixtureBuckets(t, r.natsURL, "-private-projects-synced")
 	} else {
 		r.natsURL = r.startNATS()
 	}
@@ -335,7 +335,7 @@ func (r *roleProfileRun) startNATS() string {
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
 	}
-	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), "-private-projects-synced")
 	return "nats://" + address
 }
 

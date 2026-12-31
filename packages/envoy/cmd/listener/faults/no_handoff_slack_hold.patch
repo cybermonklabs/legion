@@ -4,7 +4,7 @@
  	}
  	current := func() ([]string, bool) { return nil, false }
  	if p != nil {
--		if verdict := privateListVerdict(privateOriginFamily(scope.origin), p.present); verdict.action != framePass {
+-		if verdict := privateListVerdict(privateOriginFamily(scope.origin), p.current); verdict.action != framePass {
 -			return verdict
 -		}
  		current = p.current

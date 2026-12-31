@@ -1231,7 +1231,7 @@ async function setup() {
   sharedMcp = ["codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 0.174.0"].includes(codexVersion)
   legacyCli = codexVersion === "codex-cli 0.164.0"
   try {
-    envoy = await startEnvoyStack({ work: envoyWork })
+    envoy = await startEnvoyStack({ work: envoyWork, privateProjectsSynced: true })
     dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
   } catch (error) {
     console.error("CODEX_SHARED_SETUP_FAILED")

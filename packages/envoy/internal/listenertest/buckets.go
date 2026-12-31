@@ -24,11 +24,40 @@ import (
 // deletes a bucket and starts a listener again on the same server finds the bucket still missing.
 // It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
 // one, and closes that connection before it returns, so the listener finds the server's
-// connections as the test left them.
+// connections as the test left them. It writes no list of private projects: a listener without a
+// seed then knows no list (ProvisionFinished).
 func Provision(t testing.TB, uri string, env []string) {
 	t.Helper()
-	replicas := 1
-	var seed string
+	replicas, seed := provisionSettings(t, env)
+	if seed == "" {
+		bustest.ProvisionURL(t, uri, replicas)
+		return
+	}
+	conn, err := testnats.ConnectSeed(t, uri, seed)
+	if err != nil {
+		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
+	}
+	defer conn.Close()
+	if err := bustest.Provision(conn, replicas); err != nil {
+		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
+	}
+}
+
+// ProvisionFinished is Provision for a test whose listener acts as one whose Dispatch has no private
+// project: where env names no nkey seed, it also writes a finished list of private projects that
+// names none (bustest.FinishPrivateProjects). A listener with a seed connects as a static NATS user,
+// which reads no list, so it gets none.
+func ProvisionFinished(t testing.TB, uri string, env []string) {
+	t.Helper()
+	Provision(t, uri, env)
+	if _, seed := provisionSettings(t, env); seed == "" {
+		bustest.FinishPrivateProjects(t, uri)
+	}
+}
+
+func provisionSettings(t testing.TB, env []string) (replicas int, seed string) {
+	t.Helper()
+	replicas = 1
 	for _, setting := range env {
 		name, value, _ := strings.Cut(setting, "=")
 		switch name {
@@ -42,18 +71,7 @@ func Provision(t testing.TB, uri string, env []string) {
 			seed = value
 		}
 	}
-	if seed == "" {
-		bustest.ProvisionURL(t, uri, replicas)
-		return
-	}
-	conn, err := testnats.ConnectSeed(t, uri, seed)
-	if err != nil {
-		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
-	}
-	defer conn.Close()
-	if err := bustest.Provision(conn, replicas); err != nil {
-		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
-	}
+	return replicas, seed
 }
 
 // OpenCIStore opens the listener's CI store and stops its watcher when the test ends.

@@ -40,7 +40,7 @@ func throughTheSharedRelay(t *testing.T, sessionID string) handedRoute {
 	const holds, lacks = "INFRA", "PRIV"
 	rig := newGateRig(t)
 	private := newPrivateProjects(nil, nil)
-	private.view.Store(&privateProjectsView{projects: []string{lacks}, readAt: private.now(), known: true})
+	private.view.Store(&privateProjectsView{projects: []string{lacks}, readAt: private.now()})
 	rig.relays.private = private
 	rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
 	standIn := startCopiesStandIn(t, rig.url, sessionID, answerDone)

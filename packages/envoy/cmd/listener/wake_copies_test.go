@@ -796,7 +796,7 @@ func TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone(
 			t.Parallel()
 			uri := testnats.URL(t)
 			reader := setupPublishTestClientOn(t, uri)
-			listener := startListenerProcess(t, binary, uri, row.machine, row.env...)
+			listener := startListenerProcessFinished(t, binary, uri, row.machine, row.env...)
 			listener.waitHealthy(t)
 			role := legionclaim.RoleToken(wakeRowProject, "ACME-1", "reviewer")
 			status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish",

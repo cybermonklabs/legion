@@ -140,7 +140,7 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 		}
 		return m.privateRecordAccess(held, verdict, recordedAsks(facts))
 	}
-	if verdict := privateListVerdict(facts.OriginFamily, m.private.present); verdict.action != framePass {
+	if verdict := privateListVerdict(facts.OriginFamily, m.private.current); verdict.action != framePass {
 		return verdict
 	}
 	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, recordedAsks(facts))
