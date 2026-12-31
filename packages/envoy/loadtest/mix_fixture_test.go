@@ -8,6 +8,10 @@ import (
 const (
 	mixFixtureFile  = "testdata/mix/mix-fixture.json"
 	copyFixtureFile = "testdata/mix/copy.json"
+
+	editAskMount       = "PATCH /api/v1/asks/{id}"
+	editCommentMount   = "PATCH /api/v1/comments/{id}"
+	retractResultMount = "POST /api/v1/results/{id}/retract"
 )
 
 func mixTestSetup(t *testing.T, o mixReplayOptions) *mixSetup {

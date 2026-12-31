@@ -4607,7 +4607,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals one-source "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown one-source "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
@@ -8701,9 +8701,9 @@ grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "start 
 # shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
 grep -qE -- '-public-projects /work/public-projects.json -private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 none$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id and its projects against --public-projects: $(cat "$fake/reuse-checks" 2>/dev/null)"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "start --reuse-copy did not scale the copy's Dispatch to 1"
-guard_at=$(grep -n 'copy -check-target' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-scale_at=$(grep -n 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+guard_at=$(line_of 'copy -check-target')
+check_at=$(line_of 'copy -check-complete')
+scale_at=$(line_of 'scale deployment dispatch --replicas 1')
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$guard_at" ] && [ -n "$check_at" ] && [ -n "$scale_at" ] && ((guard_at < check_at && check_at < scale_at)) ||
   fail "start --reuse-copy's order is not guard, completeness check, scale (lines $guard_at, $check_at, $scale_at)"
@@ -8712,8 +8712,8 @@ listener_up_before_dispatch 0 ||
 grep -q '^reuse-seed-finish sh -c' "$fake/runner-starts" || fail "start --reuse-copy started no runner job reuse-seed-finish: $(grep -oE '^[a-z-]+ sh -c' "$fake/runner-starts")"
 grep -qE '/work/loadgen seed-finish -pg-file ' "$fake/runner-starts" ||
   fail "start --reuse-copy's reuse-seed-finish is not loadgen seed-finish -pg-file: $(grep -- /work/loadgen "$fake/runner-starts")"
-healthz_at=$(grep -n 'http://127.0.0.1:8766/healthz' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-finish_at=$(grep -n 'sh reuse-seed-finish sh -c' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+healthz_at=$(line_of 'http://127.0.0.1:8766/healthz')
+finish_at=$(line_of 'sh reuse-seed-finish sh -c')
 waited_at=$(grep -n 'cat /work/logs/reuse-seed-finish.rc' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$healthz_at" ] && [ -n "$finish_at" ] && [ -n "$waited_at" ] && ((scale_at < healthz_at && healthz_at < finish_at && finish_at < waited_at)) ||
@@ -9209,9 +9209,9 @@ scheduled_start=$(grep '^replay-mix-tf ' "$fake/runner-starts")
   fail "tenfold without a schedule shaped its run: $scheduled_start"
 grep -q ':/work/steps/tf/db-cpu.json' "$fake/kubectl.log" || fail "tenfold's replay-mix wrote no db-cpu.json into the runner"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down (the lock is still there)"
-restore_at=$(grep -n 'exec -i restore-q8x4m -c restore' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-mult_at=$(grep -n 'copy-multiply' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-run_at=$(grep -n 'run -source mix' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+restore_at=$(line_of 'exec -i restore-q8x4m -c restore')
+mult_at=$(line_of 'copy-multiply')
+run_at=$(line_of 'run -source mix')
 down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$restore_at" ] && [ -n "$mult_at" ] && [ -n "$run_at" ] && [ -n "$down_at" ] && ((restore_at < mult_at && mult_at < run_at && run_at < down_at)) ||
@@ -9563,9 +9563,9 @@ grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy d
 in_order "reuse=$(kline 'copy -check-complete')" "private=$(kline '/work/loadgen copy -probe-visibility private ')" "check=$(kline '/work/loadgen copy -check-visibility private ')" "replay=$(kline 'run -source mix')"
 grep -q 'run -source mix' "$fake/kubectl.log" || fail "tenfold --reuse-copy's replay-mix did not run the mix"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --reuse-copy did not run down (the lock is still there)"
-check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-scale_at=$(grep -n 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-run_at=$(grep -n 'run -source mix' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+check_at=$(line_of 'copy -check-complete')
+scale_at=$(line_of 'scale deployment dispatch --replicas 1')
+run_at=$(line_of 'run -source mix')
 down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$check_at" ] && [ -n "$scale_at" ] && [ -n "$run_at" ] && [ -n "$down_at" ] &&
@@ -12477,7 +12477,7 @@ shape_prewarm_logs() {
 }
 
 shape_prewarm_later_files() {
-  local k=$1 sfx f own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+  local k=$1 sfx f own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
   sfx=${k#prewarm-} sfx=${sfx//./\\.}
   grep -qxE "$k [^ ]+ judge-input-$sfx\.json meta-$sfx\.json summary-$sfx\.json prewarm-log-$sfx\.txt prewarm-rate-$sfx\.json graphs-warm-$sfx\.json $(for f in $own; do printf '%s ' "$f-$sfx\\.json"; done | sed 's/ $//')" "$fake/job-files-runs" ||
     fail "the later step $k's job-files does not ship its judge, prewarm and graph wait files and its own files under its id: $(cat "$fake/job-files-runs")"
@@ -12505,7 +12505,7 @@ readonly prewarm_settings='DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PRE
 
 part_shape_prewarm_headroom() {
 
-local run_dir at f r s k batch own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+local run_dir at f r s k batch own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
 printf '{"version":3,"sample":1}\n' >"$tmp/shape-search-profile.json"
 shape_prewarm_run "$tmp/root-shape" 1.2,1.5 "" --search-profile "$tmp/shape-search-profile.json" --search-replace-missing
 [ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||
@@ -13761,6 +13761,41 @@ grep -qF -- " -deadline $by " "$fake/graph-runs" && grep -q '^replay-mix-shape '
 ! grep -qF -- '-unindexed-documents' "$fake/runner-starts" ||
   fail "a run on a dump's copy leaves documents without their block index: $(grep -F -- '-unindexed-documents' "$fake/runner-starts")"
 pass "shape takes the copy's build start and ready time from its --reuse-copy copy.json alone (no --copy-build-start or --copy-ready-at): it refuses a malformed --start-by by name, one before the copy's ready time, and one on a copy.json that names no ready time; records both times as the copy.json gives them, --start-by and the measured replay's warm-up start in shape.json; and bounds the measured graph wait at --start-by"
+}
+
+shape_targets_setup() {
+  shape_start_by_setup
+  start_args+=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
+    --merge-window-no-record "the test's merge window worker has no record of the day" --webhook-no-record "the test's day holds no delivery")
+  reuse_at "$built" "$ready"
+  reset_fake
+}
+
+part_shape_targets() {
+
+local targets
+shape_targets_setup
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-targets
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by"
+((RC == 0)) || fail "shape whose routes find their items exited $RC: $(tail -n 5 "$tmp/out")"
+targets=$(grep -A12 '^mix-targets ' "$fake/runner-starts" | grep -F -- '/work/loadgen mix-targets ') || fail "shape ran no loadgen mix-targets"
+for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m'; do
+  [[ "$targets " == *" $flag "* ]] || fail "loadgen mix-targets did not get the replay's $flag: $targets"
+done
+in_order "heads=$(grep -n '^pr-heads ' "$fake/runner-starts" | cut -d: -f1)" "targets=$(grep -n '^mix-targets ' "$fake/runner-starts" | cut -d: -f1)" "seed-finish=$(grep -n '^reuse-seed-finish ' "$fake/runner-starts" | cut -d: -f1)" \
+  "replay=$(grep -n '^replay-mix-shape ' "$fake/runner-starts" | cut -d: -f1)"
+pass "shape counts the planned requests that find no item on its clone after the pull request heads are written and before a Dispatch is up, with the replay's own flags and the warm-up at its bound"
+}
+
+part_shape_targets_refused() {
+
+shape_targets_setup
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-targets-refused
+FAKE_RC_FAIL_JOB=mix-targets run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by"
+{ ((RC != 0)) && grep -qF 'shape: loadgen mix-targets ended with ' "$tmp/out" && grep -qF 'no Dispatch was started' "$tmp/out"; } ||
+  fail "shape went on after loadgen mix-targets named a route with too few items (exit $RC): $(tail -n 5 "$tmp/out")"
+! grep -qE '^(reuse-seed-finish|replay-mix-shape) ' "$fake/runner-starts" || fail "shape brought up the copy's servers or its load after mix-targets failed: $(grep -oE '^[a-z-]+ ' "$fake/runner-starts" | tr -d '\n')"
+pass "shape starts no Dispatch and no load where loadgen mix-targets names a route with too few items"
 }
 
 part_shape_start_by_passed() {
@@ -15210,6 +15245,8 @@ source "$here/test-fleet.sh"
 source "$here/test-end-run.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-long-run.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-long-run.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-campaign-end.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-campaign-end.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

@@ -10,16 +10,6 @@ import (
 	"testing"
 )
 
-func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
-	t.Helper()
-	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))
-	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot", "-public-projects")
-	start = withCampaignArgs(t, start, "-up-args", "--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake"+testDigest,
-		"--github-fake-graphql-costs", testGraphQLCosts(t))
-	start = withCampaignArgs(t, start, "-replay-args", "--merges-per-day", "1450")
-	return seed.manifest, append(start, "-seed-manifest", seed.manifest, "-seed-issue", restoreTestSeedIssue)
-}
-
 // A campaign whose copies call the GitHub fake starts only with a readable cost table for its
 // GraphQL queries, and refuses a start without one, or with one the fake would refuse, before it
 // makes a Job.
@@ -50,17 +40,6 @@ func TestCampaignRefusesAGitHubFakeWithNoGraphQLCosts(t *testing.T) {
 			}
 		})
 	}
-}
-
-func testSeedCopyJobs(st *campaignState) []string {
-	var out []string
-	for _, j := range st.Jobs {
-		if j.Role == campaignRolePrepare {
-			out = append(out, j.Name)
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 // The dry run on a seed fetches the seed's parts once, into a directory of its state, before its

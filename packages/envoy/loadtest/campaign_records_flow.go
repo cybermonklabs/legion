@@ -74,7 +74,11 @@ func (c *campaign) restoreRecords(ctx context.Context, store campaignRecordsStor
 		if err != nil {
 			return err
 		}
-		if missing := missingCampaignInputs(st.Config); len(missing) > 0 {
+		cfg := st.Config
+		if c.googleLater {
+			cfg.Repo, cfg.RulesSeedDSNFile = "", ""
+		}
+		if missing := missingCampaignInputs(cfg); len(missing) > 0 {
 			return fmt.Errorf("the campaign needs inputs outside -state that are not on this pod, each at its path: %s", strings.Join(missing, "; "))
 		}
 		return writeCampaignRecordsMarker(restored, held)

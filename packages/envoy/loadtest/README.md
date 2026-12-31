@@ -666,6 +666,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Author-bound target pools use those registered authors without changing route rates.
      A comment's edit and a result's retraction that the day sent on a broker token go out as the item's author.
      The token then names that session and the person it is tied to, and `stub-broker` answers with them.
+     Each author's token is a look-up of its own, and *summary.json*'s `refusals.codes` counts the requests that Dispatch refused for too many of them (`BROKER_TOKEN_RATE_LIMITED`).
+     `shape` runs `loadgen mix-targets` on its clone after it wrote the pull request heads and before a Dispatch is up: it walks the planned load with the run's own draw, and ends the run where more than 5% of a route's requests by one kind of caller find no item. Its time and memory were measured on copies at 1 and at 2, not on a copy at 10.
      A plan with an empty eligible author pool is refused before load.
      Added ids come from distinct session actors in the copy's events, most recent first.
      A seed can fill a shortfall with generated ids, but a production copy cannot.

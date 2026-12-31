@@ -304,6 +304,7 @@ type fakeCampaignCluster struct {
 	deleteFails      int
 	cloneTakes       time.Duration
 	readCheck        func(rec map[string]any, args []string)
+	cutLogs          bool
 }
 
 // recallRecord gives the record of a check's Job as readCheck left it, so that a test can put the harness's own reader in the place of the simulated one.
@@ -650,6 +651,30 @@ func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRo
 		line(name, hard, hard-taken[name])
 	}
 	return room, nil
+}
+
+func (f *fakeCampaignCluster) FetchLog(ctx context.Context, name, dir string) error {
+	kept := f.t.TempDir()
+	if err := f.Fetch(ctx, name, time.Time{}, f.clock.now(), kept); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(kept)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	var log bytes.Buffer
+	if err := frameStepFiles(&log, kept, name, names); err != nil {
+		return err
+	}
+	lines := log.String()
+	if f.cutLogs {
+		lines = lines[strings.Index(lines, "\n")+1:]
+	}
+	return jobFilesOfLog(lines, name, dir)
 }
 
 func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, from, to time.Time, dir string) error {
@@ -1947,6 +1972,34 @@ func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion) string 
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, campaignDryRunCheckFile)
+}
+
+func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
+	t.Helper()
+	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))
+	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot", "-public-projects")
+	start = withCampaignArgs(t, start, "-up-args", "--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake"+testDigest,
+		"--github-fake-graphql-costs", testGraphQLCosts(t))
+	start = withCampaignArgs(t, start, "-replay-args", "--merges-per-day", "1450")
+	return seed.manifest, append(start, "-seed-manifest", seed.manifest, "-seed-issue", restoreTestSeedIssue)
+}
+
+func testSeedCopyJobs(st *campaignState) []string {
+	var out []string
+	for _, j := range st.Jobs {
+		if j.Role == campaignRolePrepare {
+			out = append(out, j.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func testNoCheckRehearsal(tc *testCampaign, why string) []string {
+	start := slices.DeleteFunc(testDryRunStart(tc.start), func(a string) bool { return a == "-recall-launcher" })
+	return append(dropFlags(start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
+		"-recall-root-issue", "-recall-time", "-depth-constant", "-schedule", "-schedule-full-count", "-neighbour-releases"),
+		"-rehearsal", why, "-floors", "none", "-no-recall-check")
 }
 
 func testDryRunStart(start []string) []string {

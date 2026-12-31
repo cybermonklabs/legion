@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-const (
-	editCommentMount   = "PATCH /api/v1/comments/{id}"
-	retractResultMount = "POST /api/v1/results/{id}/retract"
-)
-
 func authoredEntry(mount string, perSecond float64) *mixEntry {
 	method, route, _ := strings.Cut(mount, " ")
 	return &mixEntry{Name: mount, Method: method, Route: route, Kind: kindWrite, total: perSecond, rates: map[string]float64{"session": perSecond}}

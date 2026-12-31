@@ -164,6 +164,7 @@ var loadgenCommands = []struct {
 	{"replay-check-seed", "Compare a replay seed's documents with the bundle", runReplayCheckSeed},
 	{"replay-checksum", "Print row counts and content checksums for a replay seed", runReplayChecksum},
 	{"replay-logical-dump", "Dump replay documents and comments with IDs and timestamps masked", runReplayLogicalDump},
+	{"mix-targets", "Count by route and caller the requests of a saved-mix run that find no item on the copy, before a server is up", runMixTargets},
 	{"replay-plan", "Count what a replay or saved-mix run would send without a stack", runReplayPlanCommand},
 	{"schedule-check", "Check a saved-mix run's schedule against its mix and flags without a copy record or a stack", func(args []string) error { return runScheduleCheck(args, os.Stdout) }},
 }
