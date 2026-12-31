@@ -46,6 +46,7 @@ import {
   TASK,
   useOwnerCaseRig,
 } from "./owner-cases-rig-fixtures";
+import { cutWhoami } from "./rebuild";
 import { OWNER_CASES } from "./run-names/run-names";
 import { clauseOf, planOf } from "./scored-run-fixtures";
 import { ReplayRunRow, RunRow } from "./scored-runs-contracts";
@@ -593,16 +594,7 @@ describe("an owner-cases run, scored", () => {
       limit: 1,
       offset: 0,
     }),
-    capturedAnswer("/api/v1/whoami", {
-      kind: "agent",
-      owner: null,
-      service: null,
-      session: null,
-      project: null,
-      scopes: ["read"],
-      cut: AT,
-      sign_in_required: false,
-    }),
+    cutWhoami(AT),
   ];
   const messageLines = (messages: readonly (readonly [string, string])[]) =>
     messages

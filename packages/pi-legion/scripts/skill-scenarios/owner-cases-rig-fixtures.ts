@@ -193,7 +193,7 @@ const CAPTURED = [
   issueRead("INFRA-4896", null),
   capturedAnswer("/api/v1/issues/INFRA-4896/comments", []),
   issueRead("INFRA-7000", "INFRA-4896"),
-  capturedAnswer("/api/v1/whoami", { kind: "agent", cut: AT }),
+  cutWhoami(AT),
 ];
 export function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
   const staged = {
