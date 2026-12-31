@@ -8,9 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 )
 
@@ -23,14 +21,14 @@ type requiredSetAudit struct {
 	protectionError     error
 }
 
-func bindRequiredSet(root evidence.Value, legacy requiredSetTarget) (a requiredSetAudit, err error) {
-	if unread := evidence.Decision(func() { err = a.bind(root, legacy) }); unread != nil {
+func bindRequiredSet(root evidence.Value) (a requiredSetAudit, err error) {
+	if unread := evidence.Decision(func() { err = a.bind(root) }); unread != nil {
 		err = unread
 	}
 	return a, err
 }
 
-func (a *requiredSetAudit) bind(root evidence.Value, legacy requiredSetTarget) error {
+func (a *requiredSetAudit) bind(root evidence.Value) error {
 	a.root = root
 	a.repo = root.Field("repo").Text()
 	if !repoName.MatchString(a.repo) {
@@ -45,27 +43,10 @@ func (a *requiredSetAudit) bind(root evidence.Value, legacy requiredSetTarget) e
 	t := root.Field("target")
 	a.target = requiredSetTarget{
 		RulesetID: t.Field("ruleset_id").Positive(), Branch: t.Field("branch").Text(),
-		Workflow: t.Field("workflow").Text(), CIAppID: t.Field("ci_app_id").Positive(), MergeBotAppID: t.Field("merge_bot_app_id").Positive(),
-	}
-	if t.Field("ci_job").Missing() && t.Field("ci_check").Missing() &&
-		t.Field("merge_bot_check").Missing() && t.Field("ref_prefix").Missing() {
-		a.target.CIJob, a.target.CICheck = legacy.CIJob, legacy.CICheck
-		a.target.MergeBotCheck, a.target.RefPrefix = legacy.MergeBotCheck, legacy.RefPrefix
-	} else {
-		a.target.CIJob = t.Field("ci_job").Text()
-		a.target.CICheck = t.Field("ci_check").Text()
-		a.target.MergeBotCheck = t.Field("merge_bot_check").Text()
-		a.target.RefPrefix = t.Field("ref_prefix").Text()
+		CIAppID: t.Field("ci_app_id").Positive(), CICheck: t.Field("ci_check").Text(), MergeBotAppID: t.Field("merge_bot_app_id").Positive(),
 	}
 	if err := a.target.checkInputs(); err != nil {
 		return err
-	}
-	a.profile.from, a.profile.to = a.target.CICheck, a.target.CICheck
-	if a.profile.fromBot {
-		a.profile.from = a.target.MergeBotCheck
-	}
-	if a.profile.toBot {
-		a.profile.to = a.target.MergeBotCheck
 	}
 	now, before, branch := root.Field("ruleset"), root.Field("before"), root.Field("main_rules")
 	a.now = indexAuditRules(now.Field("rules").Items(false, "ruleset enumerated no rules"))
@@ -102,18 +83,6 @@ func (a *requiredSetAudit) bind(root evidence.Value, legacy requiredSetTarget) e
 		if branch := scope.Field("branch").Text(); branch != a.target.Branch {
 			return fmt.Errorf("%s.branch %q differs from target.branch %q", field, branch, a.target.Branch)
 		}
-	}
-	workflow := a.root.Field("ci_workflow")
-	text := workflow.Field("text").RequireText("the record holds no text for " + a.target.Workflow)
-	path, ref, sha := workflow.Field("path").Text(), workflow.Field("ref").Text(), workflow.Field("sha").Text()
-	if repo := workflow.Field("repo").Text(); !strings.EqualFold(repo, a.repo) {
-		return fmt.Errorf("ci_workflow.repo %q differs from recorded repo %q", repo, a.repo)
-	}
-	if path != a.target.Workflow || ref != a.target.Branch {
-		return fmt.Errorf("ci_workflow.path and ci_workflow.ref: the record holds %s at %s, not %s at %s", path, ref, a.target.Workflow, a.target.Branch)
-	}
-	if blob := gitBlobSHA(text); blob != sha {
-		return fmt.Errorf("ci_workflow.sha: recorded %s at %s whose git blob hash is %s, not its sha %s", path, ref, blob, sha)
 	}
 	return nil
 }
@@ -175,7 +144,7 @@ func (a requiredSetAudit) check() result {
 	var out result
 	target := a.target
 	out.summary = append(out.summary, fmt.Sprintf("ruleset: %d on %s (%s)", target.RulesetID, target.Branch, a.repo),
-		"profile: "+a.profileName, "workflow: "+target.Workflow)
+		"profile: "+a.profileName)
 	checks, checksRead := readAuditChecks(&out, "ruleset", a.now["required_status_checks"])
 	if checksRead && len(checks) > 0 {
 		names := make([]string, 0, len(checks))
@@ -211,38 +180,20 @@ func (a requiredSetAudit) check() result {
 	beforeChecks, beforeRead := readAuditChecks(&out, "the --before record", a.before["required_status_checks"])
 	applied := a.checkBranchRules(&out)
 	branchChecks, branchRead := readAuditChecks(&out, target.Branch, applied["required_status_checks"])
-	var dispatchApp int64
-	var currentVerification, branchVerification bool
-	checkSetsRead := judgeEvidence(&out, func() {
-		app := a.root.Field("dispatch_app_id")
-		switch {
-		case !app.Missing():
-			dispatchApp = app.Integer()
-			if dispatchApp <= 0 {
-				app.Unread(fmt.Sprintf("the record's dispatch_app_id %d is not an App id", dispatchApp))
-			}
-		case requiresAuditVerification(checks) || requiresAuditVerification(beforeChecks) || requiresAuditVerification(branchChecks):
-			app.Unread("recording is missing dispatch_app_id (DISPATCH_APP_ID for " + checknames.DispatchVerificationCheck + ")")
-		}
-		appText := "unset"
-		if dispatchApp > 0 {
-			appText = strconv.FormatInt(dispatchApp, 10)
-		}
-		out.summary = append(out.summary, fmt.Sprintf("expected Apps: --ci-app-id=%d --merge-bot-app-id=%d DISPATCH_APP_ID=%s", target.CIAppID, target.MergeBotAppID, appText))
-		after := target.wants(a.profile.to, dispatchApp)
-		if checksRead {
-			currentVerification = checkCutoverSet(&out, "ruleset", checks, after, dispatchApp)
-		}
-		if branchRead {
-			branchVerification = checkCutoverSet(&out, target.Branch, branchChecks, after, dispatchApp)
-		}
-		if beforeRead {
-			a.checkBeforeChecks(&out, beforeChecks, checks, checksRead, dispatchApp)
-		}
-	})
-	a.checkSettings(&out, currentVerification && branchVerification, checkSetsRead && checksRead && branchRead)
+	out.summary = append(out.summary, fmt.Sprintf("expected Apps: --ci-app-id=%d --merge-bot-app-id=%d", target.CIAppID, target.MergeBotAppID))
+	ci := a.ciChecks(&out)
+	if beforeRead {
+		a.checkBeforeChecks(&out, beforeChecks, checks, checksRead)
+	}
+	after := a.wants(ci)
+	if checksRead {
+		checkCutoverSet(&out, "ruleset", a.profileName, checks, after)
+	}
+	if branchRead {
+		checkCutoverSet(&out, target.Branch, a.profileName, branchChecks, after)
+	}
+	a.checkSettings(&out)
 	a.checkSnapshots(&out)
-	a.checkWorkflow(&out)
 	return out
 }
 
@@ -272,62 +223,77 @@ func readAuditChecks(out *result, source string, rules []evidence.Value) ([]requ
 	return checks, allRead
 }
 
-func requiresAuditVerification(checks []requiredCheck) bool {
-	return slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == checknames.DispatchVerificationCheck })
+// ciChecks names ci: the check --ci-check names, from --ci-app-id. The name comes from the flag,
+// not from the snapshots it judges, so a ruleset whose snapshots both lack ci cannot pass.
+func (a requiredSetAudit) ciChecks(out *result) []requiredCheck {
+	ci := []requiredCheck{{Context: a.target.CICheck, IntegrationID: &a.target.CIAppID}}
+	out.summary = append(out.summary, "ci: "+checkList(ci))
+	return ci
 }
 
-func (a requiredSetAudit) checkBeforeChecks(out *result, recorded, current []requiredCheck, currentRead bool, dispatchApp int64) {
-	checkCutoverSet(out, "the --before record", recorded, a.target.wants(a.profile.from, dispatchApp), dispatchApp)
+// wants names the checks the profile requires after the write: ci from --ci-app-id, and
+// Dispatch's checks from --merge-bot-app-id under cutover or none of them under its rollback.
+func (a requiredSetAudit) wants(ci []requiredCheck) map[string]cutoverCheck {
+	wants := make(map[string]cutoverCheck, len(ci)+len(dispatchChecks))
+	for _, check := range ci {
+		wants[check.Context] = cutoverCheck{app: a.target.CIAppID, required: true}
+	}
+	for _, name := range dispatchChecks {
+		wants[name] = cutoverCheck{app: a.target.MergeBotAppID, required: a.profile.addsDispatchChecks, removed: !a.profile.addsDispatchChecks}
+	}
+	return wants
+}
+
+// checkBeforeChecks judges the --before record as the start of the profile's write, and the
+// ruleset's required checks as that record's with only the write's change.
+func (a requiredSetAudit) checkBeforeChecks(out *result, recorded, current []requiredCheck, currentRead bool) {
+	app := a.target.MergeBotAppID
+	// The write changes only Dispatch's checks, so the --before record already requires ci from
+	// --ci-app-id under either profile.
+	wants := map[string]cutoverCheck{a.target.CICheck: {app: a.target.CIAppID, required: true}}
+	if a.profile.addsDispatchChecks {
+		for _, name := range dispatchChecks {
+			if slices.ContainsFunc(recorded, func(check requiredCheck) bool { return check.Context == name }) {
+				out.fail("the --before record already requires %s, so it is not the ruleset before the profile %s adds it", name, a.profileName)
+			}
+		}
+	} else {
+		for _, name := range dispatchChecks {
+			wants[name] = cutoverCheck{app: app, required: true}
+		}
+	}
+	checkCutoverSet(out, "the --before record", a.profileName, recorded, wants)
 	if !currentRead {
 		return
 	}
-	expected := slices.Clone(recorded)
-	if !a.profile.unwritten {
-		expected = slices.DeleteFunc(expected, func(check requiredCheck) bool { return check.Context == a.profile.from })
-		expected = append(expected, a.target.wantCheck(a.profile.to))
+	expected := slices.DeleteFunc(slices.Clone(recorded), func(check requiredCheck) bool { return slices.Contains(dispatchChecks, check.Context) })
+	if a.profile.addsDispatchChecks {
+		for _, name := range dispatchChecks {
+			expected = append(expected, requiredCheck{Context: name, IntegrationID: &app})
+		}
 	}
 	if checkList(current) != checkList(expected) {
 		out.fail("ruleset %d requires %s; from the --before record's %s, the profile %s allows exactly %s", a.target.RulesetID, checkList(current), checkList(recorded), a.profileName, checkList(expected))
 	}
 }
 
-func (a requiredSetAudit) checkSettings(out *result, verification, verificationRead bool) {
+// checkSettings judges what c-required-set states whatever the --before record holds: no merge
+// queue, linear history, squash alone and the approving review. The comparison with the --before
+// record judges every other setting.
+func (a requiredSetAudit) checkSettings(out *result) {
 	id, branch := a.target.RulesetID, a.target.Branch
 	if len(a.now["merge_queue"]) > 0 {
 		out.fail("ruleset %d has a merge_queue rule, so GitHub's merge queue, not the merge bot, merges into %s", id, branch)
 	}
-	for _, row := range a.now["required_status_checks"] {
-		judgeEvidence(out, func() {
-			if row.Field("parameters").Field("strict_required_status_checks_policy").Boolean() {
-				out.fail("ruleset %d's strict_required_status_checks_policy is true, so GitHub refuses a pull request whose branch is behind %s", id, branch)
-			}
-		})
-	}
 	if len(a.now["required_linear_history"]) == 0 {
 		out.fail("ruleset %d has no required_linear_history rule", id)
 	}
-	if len(a.now["deletion"]) == 0 {
-		out.fail("ruleset %d has no deletion rule, so %s can be deleted", id, branch)
-	}
-	if len(a.now["non_fast_forward"]) == 0 {
-		out.fail("ruleset %d has no non_fast_forward rule, so %s can be force-pushed", id, branch)
-	}
 	pullRequests := a.now["pull_request"]
 	if len(pullRequests) == 0 {
-		out.fail("ruleset %d has no pull_request rule, so it allows every merge method, not squash alone", id)
+		out.fail("ruleset %d has no pull_request rule, so it allows every merge method, not squash alone, and requires no approving review", id)
 	}
 	for _, rule := range pullRequests {
 		params := rule.Field("parameters")
-		judgeEvidence(out, func() {
-			if !params.Field("require_code_owner_review").Boolean() {
-				out.fail("ruleset %d's pull_request rule requires require_code_owner_review to be true", id)
-			}
-		})
-		judgeEvidence(out, func() {
-			if params.Field("require_last_push_approval").Boolean() {
-				out.fail("ruleset %d's pull_request rule requires an approval of the last push, which the cutover keeps off", id)
-			}
-		})
 		judgeEvidence(out, func() {
 			for _, method := range params.Field("allowed_merge_methods").TextList(false, "enumerated no merge methods") {
 				if method != "squash" {
@@ -336,12 +302,8 @@ func (a requiredSetAudit) checkSettings(out *result, verification, verificationR
 			}
 		})
 		judgeEvidence(out, func() {
-			reviews := params.Field("required_approving_review_count").Integer()
-			switch {
-			case reviews < 0 || reviews > 1:
-				out.fail("ruleset %d's pull_request rule requires %d approving reviews; the cutover allows only 0 or 1", id, reviews)
-			case reviews == 0 && verificationRead && !verification:
-				out.fail("ruleset %d's pull_request rule requires %d approving reviews while the Dispatch check is not required from its own App on %s", id, reviews, branch)
+			if reviews := params.Field("required_approving_review_count").Integer(); reviews < 1 {
+				out.fail("ruleset %d's pull_request rule requires %d approving reviews, so it drops the approving review", id, reviews)
 			}
 		})
 	}
@@ -429,36 +391,13 @@ func (a requiredSetAudit) checkSnapshots(out *result) {
 			})
 		}
 	}
-	if a.profile.unwritten {
-		judgeEvidence(out, func() {
-			readTime := func(snapshot evidence.Value) time.Time {
-				at := snapshot.Field("updated_at")
-				at.RequireText("updated_at is unread, so a write after the record cannot be ruled out")
-				return at.Timestamp()
-			}
-			current, old := readTime(now), readTime(before)
-			if current.After(old) {
-				out.fail("ruleset %d was written at %s, after the --before record's %s, so it is not the ruleset of a rollback that wrote nothing", target.RulesetID, current.Format(time.RFC3339), old.Format(time.RFC3339))
-			}
-		})
-		judgeEvidence(out, func() {
-			readTime := func(key string) time.Time {
-				at := a.root.Field(key)
-				at.RequireText("recording is missing " + key)
-				return at.Timestamp()
-			}
-			taken, started := readTime("before_taken"), readTime("rollback_started")
-			out.summary = append(out.summary, fmt.Sprintf("--before-taken=%s --rollback-started=%s", taken.Format(time.RFC3339Nano), started.Format(time.RFC3339Nano)))
-			if taken.After(started) {
-				out.fail("the --before record was taken at %s, after the rollback started at %s, so it is not the record of the cutover's start", taken.Format(time.RFC3339), started.Format(time.RFC3339))
-			}
-		})
-	}
 }
 
+// readAuditActors reads a bypass list, an empty one too: an empty list is read and judged, not
+// left unread.
 func readAuditActors(list evidence.Value) []bypassActor {
-	var actors []bypassActor
-	for _, row := range list.Items(false, "no bypass actor was read from "+list.Path()) {
+	actors := []bypassActor{}
+	for _, row := range list.Items(true, "no bypass actor list was read from "+list.Path()) {
 		actors = append(actors, bypassActor{row.Field("actor_id").OptionalInteger(), row.Field("actor_type").Text(), row.Field("bypass_mode").Text()})
 	}
 	return actors
@@ -513,30 +452,6 @@ func (a requiredSetAudit) checkProtection(out *result) {
 	out.fail("%s's classic branch protection requires status checks %s, beside ruleset %d", a.target.Branch, strings.Join(slices.Compact(names), ", "), a.target.RulesetID)
 }
 
-func (a requiredSetAudit) checkWorkflow(out *result) {
-	workflow := a.root.Field("ci_workflow")
-	top, err := evidence.FromYAML(workflow.Field("text").Text())
-	if err != nil {
-		out.unread("%s: %v", a.target.Workflow, err)
-		return
-	}
-	judgeEvidence(out, func() {
-		top.RequireObject("not a YAML mapping")
-		triggers, config := workflowTriggers(top)
-		jobs := top.Field("jobs")
-		if err := evidence.Decision(func() {
-			if jobs.Missing() || len(jobs.Keys()) == 0 {
-				jobs.Unread("the workflow enumerated no jobs")
-			}
-		}); err != nil {
-			out.unread("%s: its jobs: %v", a.target.Workflow, err)
-			return
-		}
-		out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", a.target.Workflow, workflow.Field("ref").Text(), workflow.Field("sha").Text(), strings.Join(triggers, ", ")))
-		a.target.checkPullRequestWorkflow(out, top, triggers, config, a.profileName, a.profile.trigger)
-	})
-}
-
 func (a requiredSetAudit) checkReplayFlags(fs *flag.FlagSet) error {
 	if suppliedFlag(fs, "repo") {
 		repo := fs.Lookup("repo").Value.String()
@@ -546,9 +461,8 @@ func (a requiredSetAudit) checkReplayFlags(fs *flag.FlagSet) error {
 	}
 	t := a.target
 	for _, flag := range []struct{ name, recorded string }{
-		{"ruleset-id", strconv.FormatInt(t.RulesetID, 10)}, {"branch", t.Branch}, {"workflow", t.Workflow},
-		{"ci-app-id", strconv.FormatInt(t.CIAppID, 10)}, {"merge-bot-app-id", strconv.FormatInt(t.MergeBotAppID, 10)},
-		{"ci-job", t.CIJob}, {"ci-check", t.CICheck}, {"merge-bot-check", t.MergeBotCheck}, {"ref-prefix", t.RefPrefix},
+		{"ruleset-id", strconv.FormatInt(t.RulesetID, 10)}, {"branch", t.Branch},
+		{"ci-app-id", strconv.FormatInt(t.CIAppID, 10)}, {"ci-check", t.CICheck}, {"merge-bot-app-id", strconv.FormatInt(t.MergeBotAppID, 10)},
 	} {
 		if suppliedFlag(fs, flag.name) {
 			if value := fs.Lookup(flag.name).Value.String(); value != flag.recorded {

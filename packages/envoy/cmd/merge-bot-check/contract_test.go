@@ -1,11 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -105,6 +108,9 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 		{"MergeBotStagingV2", reflect.TypeFor[dispatchStaging]()},
 		{"MergeBotStagingPushV2", reflect.TypeFor[dispatchStagingPush]()},
 		{"MergeBotMemberV2", reflect.TypeFor[dispatchStagingMember]()},
+		{"MergeBotRankV2", reflect.TypeFor[dispatchMemberRank]()},
+		{"MergeBotRankedV2", reflect.TypeFor[dispatchMemberRanked]()},
+		{"MergeBotRankBaseV2", reflect.TypeFor[dispatchRankBase]()},
 		{"MergeBotStagingCancelV2", reflect.TypeFor[dispatchStagingCancel]()},
 		{"MergeBotStagingLeftV2", reflect.TypeFor[dispatchStagingLeft]()},
 		{"MergeBotRetryPairV2", reflect.TypeFor[dispatchRetryPair]()},
@@ -221,5 +227,163 @@ func TestTargetReportShapesHoldTheVendoredSchemas(t *testing.T) {
 				t.Fatalf("%s requires %v where the mirror requires %v", tc.schema, publishedRequired, required)
 			}
 		})
+	}
+}
+
+// pr15158Schemas is Dispatch's staging route as legion#15158 publishes it at 5088277b, the head
+// that emits tester, pushes[].build and main_runs: the schemas are vendored in
+// testdata/contracts/dispatch-15158-5088277b.
+const pr15158Schemas = "testdata/contracts/dispatch-15158-5088277b"
+
+type vendoredSchema struct {
+	AdditionalProperties *bool                      `json:"additionalProperties"`
+	Required             []string                   `json:"required"`
+	Properties           map[string]json.RawMessage `json:"properties"`
+}
+
+// schemaRef is the vendored schema a property names, through $ref, items.$ref or an anyOf branch,
+// or "" where it names none.
+func schemaRef(raw json.RawMessage) string {
+	var property struct {
+		Ref   string `json:"$ref"`
+		Items *struct {
+			Ref string `json:"$ref"`
+		} `json:"items"`
+		AnyOf []struct {
+			Ref string `json:"$ref"`
+		} `json:"anyOf"`
+	}
+	if json.Unmarshal(raw, &property) != nil {
+		return ""
+	}
+	ref := property.Ref
+	if property.Items != nil {
+		ref = property.Items.Ref
+	}
+	for _, branch := range property.AnyOf {
+		ref = cmp.Or(ref, branch.Ref)
+	}
+	name, _ := strings.CutPrefix(ref, "#/components/schemas/")
+	if _, err := os.Stat(filepath.Join(pr15158Schemas, name+".json")); name == "" || err != nil {
+		return ""
+	}
+	return name
+}
+
+// mirrorElem is the struct a mirror field holds, through pointers and lists.
+func mirrorElem(typ reflect.Type) reflect.Type {
+	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice {
+		typ = typ.Elem()
+	}
+	return typ
+}
+
+// The build-shadow, build-run and goal readers read the staging route's tester, pushes[].build and
+// main_runs, which this branch's Dispatch does not serve and legion#15158 serves at 5088277b. The
+// test walks the vendored schemas from MergeBotStagingV2 through each $ref and holds each mirror
+// shape it reaches to the schema: the same properties, and a field required where the producer
+// requires it. It must reach every vendored schema, so a schema no mirror holds fails.
+func TestStagingShapesHoldTheSchemasPR15158Publishes(t *testing.T) {
+	t.Parallel()
+	entries, err := os.ReadDir(pr15158Schemas)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("the vendored schemas are unreadable or none (%v), so this test enumerated nothing", err)
+	}
+	reached := map[string]reflect.Type{}
+	var walk func(name string, typ reflect.Type)
+	walk = func(name string, typ reflect.Type) {
+		if seen, ok := reached[name]; ok {
+			if seen != typ {
+				t.Errorf("%s is held by two mirror shapes, %s and %s", name, seen, typ)
+			}
+			return
+		}
+		reached[name] = typ
+		raw, err := os.ReadFile(filepath.Join(pr15158Schemas, name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema vendoredSchema
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if schema.AdditionalProperties == nil || *schema.AdditionalProperties {
+			t.Errorf("%s is not a closed object", name)
+		}
+		properties, required := shapeFields(typ)
+		published := slices.Sorted(maps.Keys(schema.Properties))
+		publishedRequired := slices.Sorted(slices.Values(schema.Required))
+		if !slices.Equal(properties, published) {
+			t.Errorf("legion#15158's %s holds %v where the mirror %s reads %v", name, published, typ, properties)
+		}
+		if !slices.Equal(required, publishedRequired) {
+			t.Errorf("legion#15158's %s requires %v where the mirror %s requires %v", name, publishedRequired, typ, required)
+		}
+		fields := map[string]reflect.Type{}
+		for _, field := range strictFields(typ) {
+			fields[field.name] = field.typ
+		}
+		for _, property := range published {
+			ref := schemaRef(schema.Properties[property])
+			if ref == "" {
+				continue
+			}
+			field, held := fields[property]
+			if !held {
+				continue
+			}
+			walk(ref, mirrorElem(field))
+		}
+	}
+	walk("MergeBotStagingV2", reflect.TypeFor[dispatchStaging]())
+	for _, entry := range entries {
+		if name, _ := strings.CutSuffix(entry.Name(), ".json"); reached[name] == nil {
+			t.Errorf("no mirror shape reaches the vendored %s", name)
+		}
+	}
+}
+
+// The staging route's answer that legion#15158's handler gave at 5088277b, recorded by a scratch
+// test of that head for build-shadow's pass.json stagings, reads clean through the closed mirror:
+// each field the producer emits is one the mirror holds, a build staging's main_runs sit on the
+// staging, and a GitHub staging carries none.
+func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "build-shadow", "staging-route-5088277b.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagings, g := readDispatchStagings("the recorded staging route", raw)
+	if len(g) != 0 {
+		t.Fatalf("the recorded answer does not read clean through the mirror: %v", g)
+	}
+	runs := map[string]int{}
+	for _, s := range stagings {
+		runs[s.Tester+" "+s.ID] = len(s.MainRuns)
+		for _, run := range s.MainRuns {
+			if run.Commit == "" || run.IntendedAt.IsZero() || run.Build.Result == nil || len(run.Build.Jobs) == 0 {
+				t.Errorf("staging %s's main run %+v lacks its commit, launch, result or Jobs", s.ID, run)
+			}
+		}
+	}
+	want := map[string]int{
+		"github 01a2a77e-4700-7000-8000-000000000003": 0,
+		"build 01a2a77e-4500-7000-8000-000000000001":  1,
+		"build 01a2a77e-4600-7000-8000-000000000002":  0,
+	}
+	if !maps.Equal(runs, want) {
+		t.Fatalf("the recorded answer holds main runs %v, want %v", runs, want)
+	}
+	var shape struct {
+		Stagings []map[string]json.RawMessage `json:"stagings"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range shape.Stagings {
+		_, held := s["main_runs"]
+		if github := string(s["tester"]) == `"github"`; held == github {
+			t.Errorf("staging %s (tester %s) holds main_runs %t", s["id"], s["tester"], held)
+		}
 	}
 }

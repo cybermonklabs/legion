@@ -5,42 +5,42 @@
       "schema": "MergeBotStagingV2",
       "field": "tester",
       "required": true,
-      "producer": "legion#13951",
-      "commit": "95cf842a3a217b19ecb48c57be75af96f796ae99",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "source": "packages/envoy/internal/dispatch/api/merge_bot_staging.go",
-      "read": "2026-12-25"
+      "read": "2026-12-30"
     },
     {
       "schema": "MergeBotStagingPushV2",
       "field": "build",
       "required": false,
-      "producer": "legion#13951",
-      "commit": "95cf842a3a217b19ecb48c57be75af96f796ae99",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "source": "packages/envoy/internal/dispatch/api/merge_bot_staging.go",
-      "read": "2026-12-25"
+      "read": "2026-12-30"
     },
     {
-      "schema": "MergeBotStagingPushV2",
+      "schema": "MergeBotStagingV2",
       "field": "main_runs",
       "required": false,
-      "producer": "none: the checkers' contract for plan task t-main-full-run",
-      "commit": "",
-      "source": "INFRA-7964 plan task t-main-full-run",
-      "read": "2026-12-25"
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
+      "source": "packages/envoy/internal/dispatch/api/merge_bot_staging.go",
+      "read": "2026-12-30"
     }
   ],
   "shapes": [
     {
       "shape": "dispatchBuildRun",
-      "producer": "legion#13951",
-      "commit": "95cf842a3a217b19ecb48c57be75af96f796ae99",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "required": ["jobs", "result"],
       "properties": ["jobs", "result"]
     },
     {
       "shape": "dispatchBuildJob",
-      "producer": "legion#13951, with run from its next head (the run key, Main's decision of 2026-12-25)",
-      "commit": "95cf842a3a217b19ecb48c57be75af96f796ae99",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "required": [
         "name",
         "run",
@@ -74,42 +74,40 @@
         "manifest_digest",
         "group_exit",
         "objects"
-      ],
-      "ahead": ["run"]
+      ]
     },
     {
       "shape": "dispatchBuildPod",
-      "producer": "legion#13951",
-      "commit": "95cf842a3a217b19ecb48c57be75af96f796ae99",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "required": ["name", "uid", "owner_uid", "phase", "ended", "ended_at"],
       "properties": ["name", "uid", "owner_uid", "phase", "ended", "ended_at"]
     },
     {
       "shape": "dispatchBuildContainerEnd",
-      "producer": "legion#13951",
-      "commit": "95cf842a3a217b19ecb48c57be75af96f796ae99",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "required": ["name", "exit_code", "message"],
       "properties": ["name", "exit_code", "message"]
     },
     {
       "shape": "dispatchBuildObject",
-      "producer": "legion#13951",
-      "commit": "95cf842a3a217b19ecb48c57be75af96f796ae99",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "required": ["name", "generation", "size", "sha256"],
       "properties": ["name", "generation", "size", "sha256"]
     },
     {
       "shape": "dispatchBuildResult",
-      "producer": "legion#13951, with base_runs from legion#14044 (omitted when the cause named no build comparison)",
-      "commit": "95cf842a3a217b19ecb48c57be75af96f796ae99",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "required": ["outcome", "reason", "recorded_at"],
-      "properties": ["outcome", "reason", "recorded_at", "base_runs"],
-      "ahead": ["base_runs"]
+      "properties": ["outcome", "reason", "recorded_at", "base_runs"]
     },
     {
       "shape": "dispatchBuildBaseRun",
-      "producer": "legion#14044",
-      "commit": "",
+      "producer": "legion#15158",
+      "commit": "5088277b60b3f4122221490e4a199c33084be8e3",
       "required": ["staging", "push"],
       "properties": ["staging", "push"]
     }
