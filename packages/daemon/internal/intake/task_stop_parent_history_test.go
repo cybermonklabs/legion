@@ -89,3 +89,22 @@ func TestAStopsHistoryReadReadsPastAParentChangeThatAnAdmissionRefuses(t *testin
 		})
 	}
 }
+
+func TestAStopsHistoryReadRejectsAMalformedUpdate(t *testing.T) {
+	t.Parallel()
+	const key = "ACME-1"
+	read := func(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+		if issue != key || after != 11 {
+			t.Fatalf("read history of %s after %d, want %s after 11", issue, after, key)
+		}
+		return dispatch.EventPage{
+			Events: []json.RawMessage{json.RawMessage(`{"id":112,"seq":12,"issue_key":"ACME-1","type":"issue.updated","payload":{"changed":"parent"}}`)},
+			Last:   12,
+		}, nil
+	}
+	_, err := ReadUnobservedTaskCloseBeforeStop(t.Context(), read, key, 11, 12)
+	var payloadErr *json.UnmarshalTypeError
+	if !errors.As(err, &payloadErr) || payloadErr.Field != "changed" {
+		t.Fatalf("the stop's read of a malformed update returned %v, want a JSON type error for changed", err)
+	}
+}

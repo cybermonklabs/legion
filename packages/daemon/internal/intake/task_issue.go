@@ -807,14 +807,11 @@ func readUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case "issue.updated":
-			if !admission {
-				return nil
-			}
 			payload, err := taskLifecyclePayloadOf(event)
 			if err != nil {
 				return err
 			}
-			if slices.Contains(payload.Changed, "parent") {
+			if admission && slices.Contains(payload.Changed, "parent") {
 				return ErrTaskRootMembershipChanged
 			}
 		case "issue.closed":
