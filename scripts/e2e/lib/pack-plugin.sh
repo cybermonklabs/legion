@@ -41,7 +41,9 @@ if [ -n "${ENVOY_PAIR:-}" ]; then
     ;;
   *) refuse "ENVOY_PAIR is $ENVOY_PAIR; it is old, new11 or new12" ;;
   esac
-  echo "$me: ENVOY_PAIR=$ENVOY_PAIR handed out $package $(tar -xOzf "$out/$package.tgz" package/package.json | jq -r .version)" >&2
+  said="$me: ENVOY_PAIR=$ENVOY_PAIR handed out $package $(tar -xOzf "$out/$package.tgz" package/package.json | jq -r .version) interface $(tar -xOzf "$out/$package.tgz" "package/dist/${package#pi-}.js" | grep -oE 'ENVOY_PLUGIN_INTERFACE_VERSION ?= ?[0-9]+' | grep -oE '[0-9]+$' | sort -u | tr '\n' ' ')"
+  echo "$said" >&2
+  [ ! -d /work/tmp ] || echo "$said" >>/work/tmp/envoy-pair.log
   printf '%s\n' "$out/$package.tgz"
   exit 0
 fi
