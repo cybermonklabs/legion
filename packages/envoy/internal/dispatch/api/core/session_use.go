@@ -74,7 +74,7 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 	ctx = store.WithSystemWork(store.AsideFromRequest(ctx))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
-		if s.knownPublic(ctx, s.Deps.Store.Pool) {
+		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 				"session", use.Session, "reason", reason, "count", s.SessionRecords.miss("use", reason), "error", err)
@@ -103,10 +103,10 @@ func missedRecordReason(err error) string {
 	return "error"
 }
 
-func (s *Server) knownPublic(ctx context.Context, q store.Queryer) bool {
+func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {
 	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
-	required, err := access.RecipientAccessRequired(ctx, q)
+	required, err := access.SessionUseRequired(ctx, q, use.Session, use.Projects)
 	return err == nil && !required
 }
 

@@ -66,8 +66,11 @@ type closeCheckInputs struct {
 }
 
 func (a closeCheckInputs) equal(b closeCheckInputs) bool {
+	return a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired && a.equalBesideApproval(b)
+}
+
+func (a closeCheckInputs) equalBesideApproval(b closeCheckInputs) bool {
 	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update &&
-		a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired &&
 		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions) &&
 		slices.Equal(a.supersessions, b.supersessions)
 }
@@ -204,11 +207,9 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q Queryer, key string,
 		return inputs, model.Artifact{}, err
 	}
 	inputs.artifact = artifact.ID
-	if verified {
-		inputs.approvedVersion, inputs.approvalRequired, err = ReadVerificationApproval(ctx, q, artifact.ID)
-		if err != nil || (inputs.approvalRequired && inputs.approvedVersion == 0) {
-			return inputs, artifact, err
-		}
+	inputs.approvedVersion, inputs.approvalRequired, err = ReadVerificationApproval(ctx, q, artifact.ID)
+	if err != nil || (verified && inputs.approvalRequired && inputs.approvedVersion == 0) {
+		return inputs, artifact, err
 	}
 	err = q.QueryRow(ctx, `
 		select case when $2 then coalesce(
@@ -224,7 +225,7 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q Queryer, key string,
 		  left join check_result_retractions retraction on retraction.result_id = result.id
 		  left join check_result_supersessions supersession on supersession.later_result_id = result.id
 		 where result.check_artifact_id = $1
-	`, artifact.ID, inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions, &inputs.supersessions)
+	`, artifact.ID, !verified || inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions, &inputs.supersessions)
 	return inputs, artifact, err
 }
 
@@ -259,6 +260,14 @@ func (s *Server) ReadProjectedCloseChecks(
 		return read, err
 	}
 	ctx = store.AsideFromRequest(ctx)
+	if projection == nil {
+		if approved := read.inputs.approvedVersion; approved != 0 {
+			projection = &IssueStateVerification{Artifact: read.inputs.artifact, Approved: approved}
+		} else if projection, err = liveVerification(ctx, s.Deps.Docs, read.inputs.artifact); err != nil {
+			read.Refusal = err
+			return read, nil
+		}
+	}
 	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{}, projection)
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
