@@ -18,21 +18,29 @@ interface OpenApiDocument {
   >;
 }
 
-const checkoutDocument = JSON.parse(
+const document = JSON.parse(
   readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
 ) as OpenApiDocument;
 
-const answeredAsACommentReply = checkoutDocument.paths["/api/v1/comments/{id}/reply"];
-if (answeredAsACommentReply === undefined) {
-  throw new Error("the document holds no path /api/v1/comments/{id}/reply");
+function documentV2(): OpenApiDocument {
+  const checkout = JSON.parse(
+    readFileSync(
+      new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+      "utf8"
+    )
+  ) as OpenApiDocument;
+  const answeredAsACommentReply = checkout.paths["/api/v2/comments/{id}/replies"];
+  if (answeredAsACommentReply === undefined) {
+    throw new Error("the document holds no path /api/v2/comments/{id}/replies");
+  }
+  return {
+    ...checkout,
+    paths: {
+      "/api/v2/comments/{id}/direct-replies": answeredAsACommentReply,
+      ...checkout.paths,
+    },
+  };
 }
-const document: OpenApiDocument = {
-  ...checkoutDocument,
-  paths: {
-    "/api/v1/comments/{id}/direct-replies": answeredAsACommentReply,
-    ...checkoutDocument.paths,
-  },
-};
 
 interface Version {
   readonly id: string;
@@ -53,19 +61,11 @@ let v2: Version | undefined;
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
   if (!path.startsWith("/api/v2/")) return V1;
-  v2 ??= holding(
-    "dispatch-v2",
-    JSON.parse(
-      readFileSync(
-        new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
-        "utf8"
-      )
-    ) as OpenApiDocument
-  );
+  v2 ??= holding("dispatch-v2", documentV2());
   return v2;
 }
 
-function resolved(schema: Schema, held = document): Schema {
+function resolved(schema: Schema, held: OpenApiDocument): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
   const name = ref.replace("#/components/schemas/", "");
@@ -94,7 +94,7 @@ function stringOf(schema: Schema): string {
   }
 }
 
-export function instance(raw: Schema, extent: Extent, depth = 0, held = document): unknown {
+function instance(raw: Schema, extent: Extent, depth: number, held: OpenApiDocument): unknown {
   const schema = resolved(raw, held);
   if ("const" in schema) return schema.const;
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
@@ -172,7 +172,7 @@ interface Answer {
   readonly status: number;
   readonly branch: number;
   readonly schema: Schema;
-  readonly instance: (extent: Extent) => unknown;
+  readonly instance: (extent: Extent, of?: Schema) => unknown;
 }
 
 export function answersOf(route: string): Answer[] {
@@ -190,7 +190,7 @@ export function answersOf(route: string): Answer[] {
         status,
         branch,
         schema: part,
-        instance: (extent) => instance(part, extent, 0, version.document),
+        instance: (extent, of = part) => instance(of, extent, 0, version.document),
       });
     }
   }
@@ -242,7 +242,7 @@ export function answerErrors(route: string, status: number, body: unknown): stri
   return (validate.errors ?? []).map((error) => `${error.instancePath || "/"} ${error.message}`);
 }
 
-function branchesOf(raw: Schema, held = document): Schema[] {
+function branchesOf(raw: Schema, held: OpenApiDocument): Schema[] {
   const schema = resolved(raw, held);
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
   if (branches === undefined) return [schema];

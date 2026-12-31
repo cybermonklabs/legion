@@ -281,7 +281,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "deliveryReply",
-    route: "POST /api/v1/comments/{id}/reply",
+    route: "POST /api/v2/comments/{id}/replies",
     call: (client) =>
       client.deliveryReply("comment", "comment-1", { reason: "busy", attempt: 1, actor }),
   },
@@ -353,7 +353,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "directReply",
-    route: "POST /api/v1/comments/{id}/direct-replies",
+    route: "POST /api/v2/comments/{id}/direct-replies",
     call: (client) =>
       client.directReply("comment-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
     never: {

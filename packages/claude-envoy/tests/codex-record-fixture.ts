@@ -23,7 +23,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
-import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
+import { ANSWER_ROUTES, RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -323,6 +323,7 @@ export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
+  readonly editedAt?: string
 }
 
 export interface RecordedAttempt {
@@ -467,11 +468,12 @@ export function codexConversations() {
           (request.method === "DELETE"
             ? new Response(null, { status: 200 })
             : Response.json({ error: "not found" }, { status: 404 }))
-        const called = pathname.replace(/direct-replies$/, "reply").replace(/\/state$/, "/accept")
-        const step = /\/(accept|reply)$/.exec(called)?.[1]
-        const hold = holds.get(step as DispatchStep)
+        const called = pathname.split("/").at(-1) ?? ""
+        const step: DispatchStep = ANSWER_ROUTES.includes(called) ? "reply" : "accept"
+        const isStep = step === "reply" || called === "accept" || called === "state"
+        const hold = isStep ? holds.get(step) : undefined
         if (hold !== undefined) {
-          holds.delete(step as DispatchStep)
+          holds.delete(step)
           const { promise, resolve } = Promise.withResolvers<Response>()
           hold({
             store: async () => {
@@ -1096,9 +1098,10 @@ exit "$(cat "$call/exit")"
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer" } = options
+        const { attempt = 1, post = false, mode = "steer", editedAt } = options
         const payload = (body: string): string => {
-          const eventId = attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`
+          const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
+          const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
           const frame = {
             session: session(),
             eventId,
@@ -1108,7 +1111,11 @@ exit "$(cat "$call/exit")"
             mode,
           }
           return post
-            ? personPostFrame({ ...frame, postId: messageId })
+            ? personPostFrame({
+                ...frame,
+                postId: messageId,
+                ...(editedAt === undefined ? {} : { editedAt, dedupeKey: eventId }),
+              })
             : personSendFrame({ ...frame, messageId })
         }
         dispatch.stores(payload(words))

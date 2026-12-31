@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { SignInEndedError } from "@legion/cipher-client/token-errors";
 import { IDEMPOTENCY_KEY_COMMITTED, NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { hang } from "../../test/keyed-layer";
+import { hang, keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { type DispatchDelivery, postDeliveryReply } from "../delivery";
 import {
@@ -224,6 +224,64 @@ describe("sendDispatchAnswer", () => {
     }
 
     expect(sentBefore).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  test("a direct answer that meets a Dispatch without its route, then one with it, arrives once under one key", async () => {
+    const otherFetch = globalThis.fetch;
+    const route = `/api/v2/comments/${POST}/direct-replies`;
+    const sent: (string | null)[] = [];
+    const arrived: unknown[] = [];
+    globalThis.fetch = Object.assign(
+      keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(url));
+        sent.push(new Headers(init?.headers).get("Idempotency-Key"));
+        if (pathname !== route || sent.length < 3) {
+          return Response.json(
+            { code: "NO_ROUTE", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
+            { status: 404 }
+          );
+        }
+        arrived.push(JSON.parse(String(init?.body)));
+        return Response.json({}, { status: 201 });
+      }),
+      { preconnect: otherFetch.preconnect }
+    ) as typeof fetch;
+    const told: string[] = [];
+    let end: string | undefined;
+    const result = { body: ANSWER, key: "one-key" };
+    const sending = sendDispatchAnswer({
+      delivery: DELIVERY,
+      result,
+      post: (client) =>
+        postDeliveryReply(
+          { url: "http://dispatch.test", credential: bearerCredential("reply-token") },
+          "ses_reader",
+          DELIVERY,
+          result,
+          undefined,
+          client
+        ),
+      signal: new AbortController().signal,
+      tell: ({ text }) => void told.push(text),
+    }).then(({ kind }) => {
+      end = kind;
+    });
+    try {
+      await turnsUntil("the answer to arrive", () => end !== undefined, {
+        each: () => jest.advanceTimersByTime(1_000),
+      });
+      await sending;
+    } finally {
+      globalThis.fetch = otherFetch;
+    }
+
+    expect(end).toBe("stored");
+    expect(arrived).toEqual([
+      { actor: { kind: "session", id: "ses_reader" }, attempt: 1, body: ANSWER },
+    ]);
+    expect(sent).toHaveLength(3);
+    expect(new Set(sent).size).toBe(1);
+    expect(told).toEqual([]);
   });
 
   test.each([

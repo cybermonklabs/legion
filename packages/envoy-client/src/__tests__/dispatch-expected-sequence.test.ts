@@ -7,7 +7,6 @@ import { keyedLayer } from "../../test/keyed-layer";
 import {
   answerErrors,
   answersOf,
-  instance,
   routeAnswer,
   type Schema,
 } from "../../test/route-answers";
@@ -123,7 +122,7 @@ function listed(row: {
 }): Record<string, unknown> {
   const unpaged = answersOf(LIST_ROUTE).find(({ schema }) => schema.type === "array");
   if (unpaged === undefined) throw new Error(`${LIST_ROUTE} declares no unpaged listing`);
-  return { ...(instance(unpaged.schema.items as Schema, "least") as object), ...row };
+  return { ...(unpaged.instance("least", unpaged.schema.items as Schema) as object), ...row };
 }
 
 const server = Bun.serve({

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { answersOf, instance } from "@legion/envoy-client/test/route-answers";
+import { answersOf } from "@legion/envoy-client/test/route-answers";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { blockSchemaRead, stagedBlockSchema } from "./block-schema";
@@ -34,9 +34,9 @@ const specToken = `sha256:${"a".repeat(64)}`;
 const encoder = new TextEncoder();
 
 function capturedIssue() {
-  const schema = answersOf("GET /api/v1/issues/{key}")[0]?.schema;
-  if (schema === undefined) throw new Error("Dispatch's document declares no issue read");
-  const least = z.record(z.string(), z.unknown()).parse(instance(schema, "least"));
+  const answer = answersOf("GET /api/v1/issues/{key}")[0];
+  if (answer === undefined) throw new Error("Dispatch's document declares no issue read");
+  const least = z.record(z.string(), z.unknown()).parse(answer.instance("least"));
   return {
     ...least,
     key: "DEMO-21",
@@ -227,7 +227,7 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   const version = `/api/v1/artifacts/${plan.id}/versions/1`;
   const plain = served(writes, version);
   const stored = z.object({ markdown: z.string() }).parse(plain.body).markdown;
-  const program = writes.memory.parser().versionBlocks(stored);
+  const program = writes.memory.parser().versionBlocks(plan.id, stored);
   if (program === undefined || isRefusal(program))
     throw new Error("the tests' parser lists no blocks of the plan's version");
   const later = await uploaded(writes, "# Plan\n\nNo tasks now.\n");

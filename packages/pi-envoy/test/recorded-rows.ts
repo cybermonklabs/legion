@@ -199,7 +199,7 @@ export async function bringTo(
 }
 
 export const toldNotKnown = (id = RECORDED_MESSAGE, post = false, attempt = 1) => ({
-  path: post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`,
+  path: post ? `/api/v2/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`,
   body: expect.objectContaining({ attempt, error: expect.stringContaining("not known") }),
 });
 

@@ -141,6 +141,12 @@ _REGISTRATION_TESTS = [
     "extensions/registration-retry.test.ts",
 ]
 
+_MAIL_TESTS = [
+    "extensions/ended-subagent-mail.test.ts",
+    "extensions/lost-answer.test.ts",
+    "src/unwritten-frames.test.ts",
+]
+
 bun_test(
     name = "bun_test_lifecycle",
     size = "small",
@@ -164,11 +170,26 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_mail",
+    size = "small",
+    srcs = _MAIL_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
+    tools = ["omp"],
+)
+
+bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + _MAIL_TESTS + [
             "src/host-records-%s.test.ts" % part
             for part in _HOST_RECORDS
         ] + [

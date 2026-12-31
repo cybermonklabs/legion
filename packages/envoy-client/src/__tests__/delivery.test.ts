@@ -1,6 +1,10 @@
 import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import {
+  type Envelope,
+  IDEMPOTENCY_KEY_REUSED,
+  legacyDispatchIssueSubject,
+} from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
@@ -801,7 +805,7 @@ describe("renderInbound dispatch events", () => {
 
       expect(replies).toEqual([
         {
-          path: `/api/v1/comments/${targetedCommentDeliveryID}/reply`,
+          path: `/api/v2/comments/${targetedCommentDeliveryID}/replies`,
           body: {
             actor: { kind: "session", id: reader },
             attempt: 1,
@@ -903,12 +907,71 @@ describe("renderInbound dispatch events", () => {
 
       expect(paths).toEqual([
         "/api/v1/messages/..%2Fcomments%2Fcomment-1/reply",
-        "/api/v1/comments/..%2Fmessages%2Fmessage-1/reply",
+        "/api/v2/comments/..%2Fmessages%2Fmessage-1/replies",
       ]);
     } finally {
       server.stop(true);
     }
   });
+
+  test.each([
+    ["reply", "replies", {}],
+    ["direct-replies", "direct-replies", { direct: true }],
+  ] as const)(
+    "an answer that an earlier build sent to /api/v1's %s under its key goes again to /api/v2's %s as a request of its own",
+    async (old, route, direct) => {
+      const kept = "5f0c1c1e-7f0b-4d0e-9a51-0b1c2d3e4f50";
+      const held = new Map([[kept, `/api/v1/comments/${targetedCommentDeliveryID}/${old}`]]);
+      const stored: string[] = [];
+      const server = Bun.serve({
+        port: 0,
+        fetch: keyedLayer(
+          (request: Request) => {
+            const key = request.headers.get("Idempotency-Key") ?? "";
+            const { pathname } = new URL(request.url);
+            const first = held.get(key) ?? pathname;
+            held.set(key, first);
+            if (first !== pathname) {
+              return Response.json(
+                { code: IDEMPOTENCY_KEY_REUSED, error: "used for a different request" },
+                { status: 422 }
+              );
+            }
+            stored.push(pathname);
+            return Response.json({}, { status: 201 });
+          },
+          { judged: () => true }
+        ),
+      });
+      const answer = () =>
+        postDeliveryReply(
+          { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
+          reader,
+          {
+            resource: "comment",
+            id: targetedCommentDeliveryID,
+            attempt: 1,
+            mode: "btw",
+            replyFields: { target: "session:ses_target" },
+            issueKey: "CORE-1",
+            body: "status?",
+            ...direct,
+          },
+          { body: "green", key: kept }
+        );
+
+      try {
+        await answer();
+        await answer();
+      } finally {
+        server.stop(true);
+      }
+
+      const path = `/api/v2/comments/${targetedCommentDeliveryID}/${route}`;
+      expect(stored).toEqual([path, path]);
+      expect([...held.values()].filter((first) => first === path)).toHaveLength(1);
+    }
+  );
 
   // If this test fails because it is brittle, delete it.
   test.each([false, true])(
@@ -2355,8 +2418,8 @@ describe("renderInbound dispatch events", () => {
 
         expect(replies).toEqual([
           {
-            key: "one-key",
-            path: `/api/v1/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "reply"}?follow_up=true`,
+            key: "one-key:v2",
+            path: `/api/v2/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies?follow_up=true" : "replies"}`,
             body: {
               actor: { kind: "session", id: reader },
               attempt: 2,

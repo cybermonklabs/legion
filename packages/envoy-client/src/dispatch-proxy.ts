@@ -296,7 +296,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if (method === "POST" && COMMENT_PATH.test(path)) {
     return (key ?? "").trim() !== ""
       ? undefined
-      : `${SENDS} This comment POST carries no Idempotency-Key header. Send it with one, so a resend posts the comment once, or post the comment with dispatch comment.`;
+      : `${SENDS} This comment POST carries no Idempotency-Key header, or its Connection header names that header, which takes it off. Send it with one, so a resend posts the comment once, or post the comment with dispatch comment.`;
   }
   if ((DISPATCH_API_METHODS as readonly string[]).includes(method)) {
     const row = writeRoute(method, path);
@@ -411,11 +411,10 @@ async function serve(
   const outbound = new URL(dispatch);
   outbound.pathname = `${base}${path}`;
   outbound.search = at === -1 ? "" : target.slice(at);
-  const header = request.headers["idempotency-key"];
-  const key = Array.isArray(header) ? header.join(", ") : header;
+  const forwarded = forwardedHeaders(request.headers);
   const refusal =
     elsewhereRefusal(target, path) ??
-    methodRefusal(method, outbound.pathname.slice(base.length), key) ??
+    methodRefusal(method, outbound.pathname.slice(base.length), forwarded["idempotency-key"]) ??
     outboundRefusal(outbound, dispatch, base);
   if (refusal !== undefined) {
     answerRefusal(response, METHOD_REFUSED, refusal);
@@ -426,7 +425,7 @@ async function serve(
   const url = outbound.href;
   const headers = {
     ...(run.userAgent === undefined ? {} : { "user-agent": run.userAgent }),
-    ...forwardedHeaders(request.headers),
+    ...forwarded,
   };
   const upstream = new AbortController();
   response.once("close", () => {

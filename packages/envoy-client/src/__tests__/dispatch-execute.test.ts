@@ -1783,7 +1783,7 @@ describe("executeDispatchTool", () => {
       { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
       {
         method: "POST",
-        path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
+        path: `/api/v2/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
         body: { body: "On it.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
       },
     ]);
@@ -1838,7 +1838,7 @@ describe("executeDispatchTool", () => {
       await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
 
       expect(dispatch.calls.at(-1)).toMatchObject({
-        path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
+        path: `/api/v2/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
         body: { attempt },
       });
     });
@@ -2009,7 +2009,7 @@ describe("executeDispatchTool", () => {
 
     expect(dispatch.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v1/comments/${NAMED_COMMENT}?session=ses_reader`,
-      `POST /api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
+      `POST /api/v2/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
     ]);
     expect(failure).toMatchObject({ code: "REPLY_FORBIDDEN", status: 403 });
     expect(messageFor(failure)).toContain(words);

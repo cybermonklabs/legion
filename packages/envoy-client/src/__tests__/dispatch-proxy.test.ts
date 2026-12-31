@@ -1076,17 +1076,16 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
-  const keys = [randomUUID(), randomUUID()];
-  const paths = [COMMENTS, COMMENTS_V1];
+  const comments = [COMMENTS, COMMENTS_V1].map((path) => ({ path, key: randomUUID() }));
   const body = JSON.stringify({
     body: "Shipped, café 😀.",
     actor: { kind: "session", id: SESSION },
   });
 
   const answers: Answer[] = [];
-  for (const [index, key] of keys.entries()) {
+  for (const { path, key } of comments) {
     answers.push(
-      await viaSocket(run.socket, paths[index] ?? "", {
+      await viaSocket(run.socket, path, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1099,23 +1098,27 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   }
 
   expect(answers.map((answer) => answer.status)).toEqual([201, 201]);
-  expect(answers.map((answer) => answer.headers["idempotency-key"])).toEqual(keys);
+  expect(answers.map((answer) => answer.headers["idempotency-key"])).toEqual(
+    comments.map(({ key }) => key)
+  );
   expect(JSON.parse(answers[0]?.body.toString("utf8") ?? "")).toEqual({
     comment: { id: "c-1", issue_key: "DSP-1" },
   });
   const token = broker.tokens()[0] ?? "no trade";
-  expect(dispatch.received.map((asked) => [asked.method, asked.path])).toEqual([
-    ["POST", COMMENTS],
-    ["POST", COMMENTS_V1],
-  ]);
-  for (const [index, asked] of dispatch.received.entries()) {
+  expect(
+    dispatch.received.map(({ method, path, headers }) => ({
+      method,
+      path,
+      key: headers["idempotency-key"],
+    }))
+  ).toEqual(comments.map((comment) => ({ method: "POST", ...comment })));
+  for (const asked of dispatch.received) {
     expect(asked.body.equals(Buffer.from(body))).toBe(true);
-    expect(asked.headers["idempotency-key"]).toBe(keys[index] ?? "");
     expect(asked.headers["content-type"]).toBe("application/json");
     expect(asked.headers.authorization).toBe(`DPoP ${token}`);
     const claims = jwtPart(asked.headers.dpop ?? "", 1);
     expect(claims.htm).toBe("POST");
-    expect(claims.htu).toBe(`${dispatch.url}${paths[index]}`);
+    expect(claims.htu).toBe(`${dispatch.url}${asked.path}`);
     expect(claims.ath).toBe(accessTokenHash(token));
   }
   const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
@@ -2113,6 +2116,22 @@ function refusedRequests(): readonly RefusedRequest[] {
       send: sent("POST", COMMENTS_V1, json, body),
       names: "comment",
     },
+    ...[COMMENTS, COMMENTS_V1].map((path) => ({
+      what: `POST ${path} whose Connection header names its Idempotency-Key`,
+      send: written(
+        [
+          `POST ${path} HTTP/1.1`,
+          "Host: dispatch",
+          "Content-Type: application/json",
+          `Idempotency-Key: ${randomUUID()}`,
+          `Content-Length: ${Buffer.byteLength(body)}`,
+          "Connection: close, Idempotency-Key",
+          "",
+          body,
+        ].join("\r\n")
+      ),
+      names: "comment",
+    })),
     {
       what: "POST /api/v1/issues/DSP-1/messages with an Idempotency-Key",
       send: sent("POST", "/api/v1/issues/DSP-1/messages", keyed(), body),

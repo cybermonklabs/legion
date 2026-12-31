@@ -657,6 +657,26 @@ test("a managed worker's message comes back uncounted while Dispatch refuses its
   expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
 })
 
+test("a message that showed as a card shows as a card again when its person sends it in the other mode", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const asked = run.person(FIRST_SEND, "Ship it.")
+  run.dispatch.storesAccepted(asked.payload)
+  const first = run.send(asked)
+  const queued = await run.nextRun()
+  queued.end()
+  expect(queued.message).not.toBe("Ship it.")
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the message's answer", () => first.answers().includes("done"))
+
+  run.send(run.person(FIRST_SEND, "Ship it.", { attempt: 2, mode: "aside" }))
+  const card = await run.nextRun()
+  card.end()
+  expect(card.message).toContain("Ship it.")
+  expect(card.message).not.toBe("Ship it.")
+})
+
 test("a command whose take never reached Dispatch shows as a card with its whole body, and nobody is told that it was refused", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
@@ -703,7 +723,7 @@ test("a /new outside a pod shows the next session no message that waits for the 
     Object.fromEntries(run.dispatch.replies.map(({ path, body }) => [path, body]))
   const moved = {
     [`/api/v1/messages/${FIRST_SEND}/reply`]: { body: MOVED_ACCEPTED_SEND_REPLY },
-    [`/api/v1/comments/${THIRD_SEND}/direct-replies`]: { error: MOVED_BTW_REFUSAL },
+    [`/api/v2/comments/${THIRD_SEND}/direct-replies`]: { error: MOVED_BTW_REFUSAL },
   }
   expect(run.dispatch.replies).toHaveLength(2)
   expect(answered()).toMatchObject(moved)
@@ -714,7 +734,7 @@ test("a /new outside a pod shows the next session no message that waits for the 
   expect(run.dispatch.replies).toHaveLength(3)
   expect(answered()).toMatchObject({
     ...moved,
-    [`/api/v1/comments/${SECOND_SEND}/direct-replies`]: {
+    [`/api/v2/comments/${SECOND_SEND}/direct-replies`]: {
       body: expect.stringContaining(CODEX_COMMAND_REFUSAL),
     },
   })
