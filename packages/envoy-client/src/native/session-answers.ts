@@ -5,7 +5,7 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { isPassive, isRecoveryOpen, type ListCall, signIn } from "./follows";
+import { isPassive, isRecoveryOpen, type ListCall, signInForRead } from "./follows";
 import { takeAnswer, withNamed } from "./list-answer";
 import { pastGaps } from "./list-save";
 import {
@@ -206,7 +206,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
       : undefined;
   if (refusal.code === "no_list" && attempt.kind === "mail") {
     update(turn, {
-      follows: signIn(turn.state.follows, "start"),
+      follows: signInForRead(turn.state.follows),
       mailbox: outdateReads(mailbox),
     });
     defer(turn, attempt, next ?? refusedAgain(lanes.mail, attempt.call, turn.now, turn.random));
@@ -299,6 +299,13 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
   }
 }
 
+/** Whether a list only asked about another one that a heartbeat had named: whatever it hears, it does not go again. */
+const isQuestion = ({ changes, debts, notices }: ListCall): boolean =>
+  debts.start === undefined &&
+  debts.rights === undefined &&
+  changes.length === 0 &&
+  notices.size === 0;
+
 /** Whether this try signs in for another reason than that list, so its answer can still name the list that stands. */
 const isOtherStart = (attempt: Attempt, { debts }: ListCall): boolean =>
   attempt.kind === "list" && attempt.list.start && attempt.list.debts.start !== debts.start;
@@ -341,7 +348,7 @@ function listAnswered(
     const pace = overtaken(turn.state.lanes.list, wholeTries, turn.now, turn.random);
     lane(turn, "list", unmoved(before, pace, turn.now));
   }
-  if (result.status === "changed" && !isPassive(follows, turn.now)) {
+  if (result.status === "changed" && !isQuestion(list) && !isPassive(follows, turn.now)) {
     const changedTries = turn.state.changedTries + 1;
     update(turn, { changedTries });
     lane(turn, "list", overtaken(turn.state.lanes.list, changedTries, turn.now, turn.random));
