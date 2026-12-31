@@ -154,7 +154,8 @@ fn an_object_whose_right_to_run_does_not_fit_is_put_back_as_a_copy() {
     assert_eq!(back.mode() & 0o111, 0);
 }
 
-/// An object written through another name, its times set back, is never given out: in a later process, which reads it.
+/// An object written through another name, its times set back, is never given out: in a later process, which reads it. It
+/// goes to `damaged/` in the store, and the other name stays.
 #[test]
 fn an_object_written_through_another_name_is_not_put_back_by_a_later_store() {
     let scratch = Scratch::new();
@@ -164,12 +165,15 @@ fn an_object_written_through_another_name_is_not_put_back_by_a_later_store() {
     write_through(&object);
     let store = scratch.store();
     assert!(!store.restore(&content, &scratch.path("back.txt"), true, true).unwrap().unwrap());
-    assert_eq!(store.damaged_object(), Some(object));
+    let (was, now) = store.damaged_object().expect("the object is named");
+    assert_eq!(was, object);
+    assert!(now.starts_with(scratch.store_dir().join("damaged")) && now.exists() && !object.exists(), "{now:?}");
     assert!(!scratch.path("back.txt").exists());
+    assert_eq!(store.file(&content), None, "nothing hands it out");
 }
 
 /// The same in the process that read the object before and put it back once by a name: the name of the project is the
-/// way in. Only the time of a change moved, and that is not let by.
+/// way in. Only the time of a change moved, and that is not let by. The name that it gave out stays, with what was written.
 #[test]
 fn an_object_written_through_the_name_it_gave_out_is_not_put_back_again() {
     let scratch = Scratch::new();
@@ -180,6 +184,32 @@ fn an_object_written_through_the_name_it_gave_out_is_not_put_back_again() {
     assert!(store.restore(&content, &scratch.path("first.txt"), true, true).unwrap().unwrap());
     write_through(&scratch.path("first.txt"));
     assert!(!store.restore(&content, &scratch.path("second.txt"), true, true).unwrap().unwrap());
-    assert_eq!(store.damaged_object(), Some(object));
+    let (was, now) = store.damaged_object().expect("the object is named");
+    assert_eq!(was, object);
+    assert!(now.starts_with(scratch.store_dir().join("damaged")) && !object.exists(), "{now:?}");
     assert!(!scratch.path("second.txt").exists());
+    assert!(scratch.path("first.txt").exists(), "the name in the project stays");
+}
+
+/// A name that the store makes of its object, and the rename of it into the output's place, are its own moves of the
+/// object's time of a change: the next put back by a name reads nothing. A name that somebody else makes is no such move:
+/// the next one reads the object once more, and then nothing again.
+#[test]
+fn only_the_store_s_own_names_spare_a_read() {
+    let scratch = Scratch::new();
+    scratch.write("made.txt", "made");
+    let content = stored(&scratch, "made.txt");
+    let store = scratch.store();
+    let object = store.file(&content).unwrap();
+    let reads = |put: &dyn Fn()| {
+        incremental::world::files_read();
+        put();
+        incremental::world::files_read().iter().filter(|path| **path == object).count()
+    };
+    let back = |name: &str| assert!(store.restore(&content, &scratch.path(name), true, true).unwrap().unwrap());
+    assert_eq!(reads(&|| back("one.txt")), 0, "found sound by this process before");
+    assert_eq!(reads(&|| back("two.txt")), 0, "after the store's own name and rename");
+    fs::hard_link(&object, scratch.path("elsewhere.txt")).unwrap();
+    assert_eq!(reads(&|| back("three.txt")), 1, "the control: a name made elsewhere");
+    assert_eq!(reads(&|| back("four.txt")), 0, "read once, then nothing again");
 }

@@ -738,6 +738,8 @@ impl<'a> Engine<'a> {
         abilities.note(&mut maker);
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
+        // An object that an earlier run found with the bytes of its digest is not read again while it has that stamp.
+        store.know_checked(&world.seen());
         store.clean(world.root())?;
         let read_in_run = plugin.as_deref_mut().filter(|plugin| plugin.asks_read_in_run()).map(|plugin| {
             let read = ReadInRun::default();
@@ -862,8 +864,39 @@ impl<'a> Engine<'a> {
     /// other times, and maybe nobody ever runs anything there: its content is then read once, and not at each look. A store in
     /// which this can not be written serves as before, and the next one works them out again.
     pub fn keep_digests(&self) {
+        self.keep_named();
         if self.world.learned() {
             let _ = self.store.keep_stamps(&self.world.seen());
+        }
+    }
+
+    /// Takes each name that the store made itself as no change of what was known of its file ([`World::named`]), and notes
+    /// in what is stored for later runs each object that was found or made with the bytes of its digest and still has that
+    /// stamp: one removal of outputs costs one read of each object, and the next command reads none of those that nobody
+    /// touched ([`Store::know_checked`]).
+    fn keep_named(&self) {
+        self.take_named();
+        for (object, stamp, digest) in self.store.checked() {
+            let is_known = {
+                let seen = self.world.seen();
+                seen.files
+                    .get(&object)
+                    .is_some_and(|known| known.stamp == stamp && known.content.as_ref() == Some(&digest))
+            };
+            if !is_known
+                && let Ok(there) = fs::metadata(&object)
+                && world::Stamp::of(&there) == stamp
+            {
+                self.world.kept(&object, &there, &digest);
+            }
+        }
+    }
+
+    /// Takes each name that the store made itself since this was asked last as no change of what was known of its file:
+    /// what was found out about the file with the stamp before it holds with the stamp after it ([`World::named`]).
+    fn take_named(&self) {
+        for (_, before, after) in self.store.named() {
+            self.world.named(&before, &after);
         }
     }
 
@@ -873,6 +906,7 @@ impl<'a> Engine<'a> {
         self.flush()?;
         self.close_lists()?;
         self.store.keep_uses()?;
+        self.keep_named();
         // Else the store has the same ones.
         if self.world.learned() {
             self.store.keep_stamps(&self.world.seen())?;
@@ -4536,6 +4570,27 @@ impl<'a> Engine<'a> {
         self.not_given.contains_key(unit) || self.moved_on.contains(unit)
     }
 
+    /// Compares each object that this round of units puts back with its digest before any of them goes out, several at once
+    /// ([`Store::sound_all`]): the outputs that are not in their places, of the units whose results are put back. A name of
+    /// an object comes only after its compare, never before it.
+    fn sound_round(&self, units: &[(&str, Use)]) {
+        let mut contents = Vec::new();
+        for (unit, what) in units {
+            let Some((_, outputs)) = self.held.get(*unit).and_then(|held| held.kept.as_ref()) else { continue };
+            if !matches!(what, Use::PutBack) {
+                continue;
+            }
+            for kept in outputs.values() {
+                if let Kept::Path(path, content) = kept
+                    && !matches!(self.world.has(path, content), Ok(true))
+                {
+                    contents.push(content.as_str());
+                }
+            }
+        }
+        self.store.sound_all(&contents);
+    }
+
     /// The same for several units, one after the other: for each nothing where its result is given out, or why it has to
     /// run, or why it can do neither, and how long the look at its outputs took, with what was put back. Each comes with that
     /// for which the plug-in holds it: of one to keep, nothing is put back.
@@ -4554,6 +4609,7 @@ impl<'a> Engine<'a> {
         self.back.begins();
         let left = self.what_is_left(units, number, comes, false)?;
         self.clear_left(&left);
+        self.sound_round(units);
         for (unit, what) in units {
             let held = self.held.get(*unit).and_then(|held| Some((held.number, &held.kept.as_ref()?.1)));
             let (decided, outputs) = held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
@@ -4714,17 +4770,17 @@ impl<'a> Engine<'a> {
                     names.push(name);
                 }
                 Ok(false) => {
-                    if let Some(object) = self.store.damaged_object() {
-                        let object = object.display();
-                        crate::aside::tell(&format!(
-                            "{unit}: its output {name} is not put back: the store's file {object} has other bytes than it had"
-                        ));
+                    if let Some((was, now)) = self.store.damaged_object() {
+                        let line = crate::store::damaged_line(&was, &now);
+                        crate::aside::tell(&format!("{unit}: its output {name} is not put back: {line}"));
                     }
                     return Ok(Err(Ok(Some(Why::OutputLost(name)))));
                 }
                 Err(refused) => return Ok(Err(Err(Unplaced::put(&name, &refused.path, &refused.error)))),
             }
         }
+        // The names that the store made of its objects moved their times of a change, and nothing else.
+        self.take_named();
         // One output can lie in another one, or at its place by another path. So this comes after all of them.
         back.iter().for_each(|(name, at)| self.back.note(unit, name, at));
         Ok(Ok(names))
@@ -5732,6 +5788,42 @@ impl<'a> Engine<'a> {
         Ok(id)
     }
 
+    /// Whether the file at `at` of one of these outputs, which had the stamp `was` in the look before its unit's line and has
+    /// `now` with only its time of a change moved, holds what it held then: the store moved that time with a name of its own
+    /// ([`World::is_ours`]), or a whole read finds the bytes that the store kept of it now, with one stamp before the read and
+    /// after it. Somebody may name the file again between the look and the read: the read decides, and the next look that
+    /// finds a stamp other than `now` reads again. With `is_of_now`, the read has to find `now` too, as what it found is then
+    /// noted for `now`: a look taken before a read never gets the bytes of that read. Any other move is a write for all that
+    /// anybody can tell. That read starts nothing.
+    fn holds_kept(
+        &self,
+        outputs: &BTreeMap<String, Kept>,
+        at: &Path,
+        stamps: (&world::Stamp, &world::Stamp),
+        is_of_now: bool,
+    ) -> bool {
+        let (was, now) = stamps;
+        if self.world.is_ours(was, now) {
+            return true;
+        }
+        let Some(digest) = self.kept_digest(outputs, at) else { return false };
+        matches!(world::check(at, &digest), Ok(Some((read, _))) if !is_of_now || read == *now)
+    }
+
+    /// The digest of the bytes that the store kept of the file at `at`, where that is one of these outputs or a file in one.
+    fn kept_digest(&self, outputs: &BTreeMap<String, Kept>, at: &Path) -> Option<String> {
+        let places = self.world.places();
+        outputs.values().find_map(|kept| {
+            let Kept::Path(path, content) = kept else { return None };
+            let below = at.strip_prefix(places.at(path)?).ok()?.to_owned();
+            let entries = self.store.entries(content).ok()??;
+            let (_, entry) = entries.into_iter().find(|(one, _)| *one == below)?;
+            let crate::foreseen::Entry::File(content) = entry else { return None };
+            let (kind, digest) = world::kind_of(&content);
+            matches!(kind, Kind::File | Kind::Program).then(|| digest.to_owned())
+        })
+    }
+
     /// The outputs of the newest result of a unit that is not forbidden, where they still are somewhere.
     fn before(&self, unit: &str, withdrawn: &Withdrawn) -> BTreeMap<String, Before> {
         let is_free = |record: &&Rc<Record>| record.ended == Ended::Done && self.forbidden(record, withdrawn).is_none();
@@ -5902,14 +5994,23 @@ impl<'a> Engine<'a> {
             for (stamp, links, digest) in self.store.read_before() {
                 self.world.see_first(&stamp, links, Some(&digest));
             }
+            self.take_named();
             if let Some(why) = self.holds_what_another_left(&unit, &outputs)
                 && !matches!(ran.complete, Complete::No(_))
             {
                 ran.complete = Complete::No(why);
             }
-            // What changed after the line came is no part of what the unit made, though the store took it.
+            // What changed after the line came is no part of what the unit made, though the store took it. A time of a change
+            // that alone moved since the look before the line holds by the store's own name, or by one read of the bytes that
+            // the store kept ([`Engine::holds_kept`]).
             let changed = |(name, output): (&String, &Output)| match output {
-                Output::Path(path) => Some((name.clone(), said.changed(&self.world.places().at(path)?)?)),
+                Output::Path(path) => {
+                    let at = self.world.places().at(path)?;
+                    let holds = |at: &Path, was: &world::Stamp, now: &world::Stamp| {
+                        self.holds_kept(&outputs, at, (was, now), false)
+                    };
+                    Some((name.clone(), said.changed_holding(&at, &holds)?))
+                }
                 Output::Text(_) => None,
             };
             // Whether these times are later than each write of the unit that counts.
@@ -5932,7 +6033,9 @@ impl<'a> Engine<'a> {
                     && let Some(at) = self.world.places().at(path)
                     && let Ok(there) = fs::symlink_metadata(&at)
                     && there.is_file()
-                    && said.is_kept(&at, &there)
+                    && said.is_kept(&at, &there, &|at: &Path, was: &world::Stamp, now: &world::Stamp| {
+                        self.holds_kept(&outputs, at, (was, now), true)
+                    })
                 {
                     self.world.kept(&at, &there, content);
                 }
@@ -5971,7 +6074,10 @@ impl<'a> Engine<'a> {
                 let doubt = match (&answer, at) {
                     (None, _) | (_, None) => Some("nobody knows what it holds".to_owned()),
                     (Some(Answer::Absent), Some(at)) if at.try_exists().is_ok_and(|is_there| !is_there) => None,
-                    (Some(_), Some(at)) => said.changed(&at).map(|doubt| doubt.why),
+                    (Some(_), Some(at)) => {
+                        let holds = |_: &Path, was: &world::Stamp, now: &world::Stamp| self.world.is_ours(was, now);
+                        said.changed_holding(&at, &holds).map(|doubt| doubt.why)
+                    }
                 };
                 used.extend(answer.map(|answer| Asked::Got(question.clone(), answer)));
                 is_over &= doubt.is_none();

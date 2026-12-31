@@ -29,6 +29,9 @@ fn told(text: &str) {
     TOLD.lock().unwrap().push(text.to_owned());
 }
 
+/// The files that this process read are one list, and asking empties it: the tests that count reads take this first.
+static READS: Mutex<()> = Mutex::new(());
+
 /// The device and inode of the file at this path.
 fn number(path: &Path) -> (u64, u64) {
     let there = fs::metadata(path).unwrap();
@@ -285,6 +288,7 @@ fn a_reader_of_an_output_written_in_place_after_the_store_named_it_runs_again() 
 /// result is kept, and the next run reads the output once at most.
 #[test]
 fn an_output_that_another_project_names_meanwhile_is_kept() {
+    let _alone = READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = Scratch::new();
     let mut plugin = checked_out_by_link(&scratch);
     let (copy, other) = (copy_of(&scratch), copy_of(&scratch).with_file_name("other"));
@@ -334,8 +338,9 @@ fn an_object_that_is_another_file_goes_for_the_copy() {
     assert_ne!(number(&cache.join("u")), number(&cache.join("v")));
 }
 
-/// Somebody writes to the copy, which is the object: that is not put back where the output is gone. The unit runs, one line
-/// says why, and its run makes a good object again.
+/// Somebody writes to the copy, which is the object: that is not put back where the output is gone. The object goes to
+/// `damaged/` in the store before anything is put back, with what was written, one line says so, the unit runs, and its run
+/// makes a good object again.
 #[test]
 fn an_object_that_was_written_through_the_copy_is_not_put_back() {
     incremental::aside::tell_by(told);
@@ -350,8 +355,11 @@ fn an_object_that_was_written_through_the_copy_is_not_put_back() {
     let ends = scratch.drive(&mut plugin);
     assert!(matches!(&ends["u"], End::Ran(Why::OutputLost(name), _) if name == "out"), "{ends:?}");
     let object = object(&scratch, b"made");
-    let line =
-        format!("u: its output out is not put back: the store's file {} has other bytes than it had", object.display());
+    let damaged: Vec<PathBuf> =
+        fs::read_dir(scratch.store_dir().join("damaged")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(damaged.len(), 1, "{damaged:?}");
+    assert_eq!(fs::read(&damaged[0]).unwrap(), b"mad3");
+    let line = incremental::store::damaged_line(&object, &damaged[0]);
     assert_eq!(TOLD.lock().unwrap().iter().filter(|one| **one == line).count(), 1, "{line}");
     assert_eq!(scratch.read("out.txt"), "made");
     assert_eq!(fs::read(&object).unwrap(), b"made");
@@ -375,8 +383,11 @@ fn an_object_that_was_written_after_its_check_is_checked_again() {
 }
 
 /// What a host that checks its outputs out by hard links does: each output can't be written, and another name of it is in
-/// the host's cache. Once that one goes, the file's time of a change moves, and nothing else of it.
+/// the host's cache. Once that one goes, the file's time of a change moves, and nothing else of it. That is no name of the
+/// store's: who makes the file writable, writes it, and puts its times and its rights back moves no more. So each file is
+/// read once, nothing starts, and the run after reads none again. Gives how long the run that read took.
 fn links_go(count: usize, size: usize) -> Duration {
+    let _alone = READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = Scratch::new();
     let names: Vec<String> = (0..count).map(|number| format!("out{number}.bin")).collect();
     let run = |name: &str| {
@@ -404,24 +415,26 @@ fn links_go(count: usize, size: usize) -> Duration {
         fs::remove_file(cache.join(one)).unwrap();
     }
     sleep(Duration::from_millis(60));
+    let project = |read: Vec<PathBuf>| read.into_iter().filter(|path| path.starts_with(scratch.path(""))).count();
     files_read();
     let began = Instant::now();
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     let took = began.elapsed();
-    let read: Vec<PathBuf> = files_read().into_iter().filter(|path| path.starts_with(scratch.path(""))).collect();
-    assert!(read.is_empty(), "{} of {count} files were read again, as {}", read.len(), read[0].display());
+    assert_eq!(project(files_read()), count, "each file is read once");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    assert_eq!(project(files_read()), 0, "and then not again");
     took
 }
 
 #[test]
-fn a_file_is_not_read_again_where_only_another_link_of_it_went() {
+fn a_file_is_read_once_where_another_link_of_it_went_and_then_not_again() {
     links_go(3, 1024);
 }
 
-/// The same with 300 files of 1 MiB. It says how long the run took.
+/// The same with 300 files of 1 MiB. It says how long the run that read them took.
 #[test]
 #[ignore = "300 MiB: run it by name"]
-fn three_hundred_files_of_a_mebibyte_are_not_read_again_where_another_link_of_each_went() {
+fn three_hundred_files_of_a_mebibyte_are_read_once_where_another_link_of_each_went() {
     let took = links_go(300, 1 << 20);
     eprintln!("the run after the other links went took {} ms", took.as_millis());
 }

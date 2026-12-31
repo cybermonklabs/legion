@@ -328,8 +328,12 @@ Where that cannot be done, wait 10 ms, the longest tick of a kernel's clock.
 A plug-in in Rust can call `incremental::clock::settle`.
 When the line comes, the engine looks at each file of the outputs that nobody may write, then takes the time of each file system that holds an output, and then copies the outputs.
 An output with that time or a later one changed after the unit ended, so the record is incomplete.
-A file that nobody may write and that has more than one name is the exception: where only its change time moved since that look, and it was last written before the line, a name of it was made or removed, by the store as it keeps it or by another project that shares it, and the record stays complete.
-Who writes it after the line and then puts its times and its rights back is not seen, as anywhere else where only a file's change time moved.
+A file that nobody may write and that has more than one name is the exception only where nothing but its change time moved since that look, it was last written before the line, and either the store moved that time itself, or one read finds the bytes that the store kept of it; then the record stays complete, and the read starts nothing.
+The store notes each move that it makes: the look at the file right before its own link or rename, the clock, the link, the clock, the look after, with nothing between them; it counts as its own only where nothing but the change time moved, to a time between the two clocks.
+It keeps that note, and the stamp of each of its objects that it found with the bytes of its digest, for later runs: after `rm` of outputs each object is read once before it is linked again, and the next command reads none that nobody touched.
+Any other move of a change time, a link that another project or a checkout makes among them, costs one read, and never a start: who makes the file writable, writes it, and puts its times and its rights back moves nothing else either.
+The limit that is left: a write, with its times put back, between the look right before the store's link and the link itself.
+The store hands out no bytes that are not those of their digest: an object with other bytes goes to `damaged/` in the store, one line says so, and the unit runs or its result is fetched.
 For a unit that reads such a file, a change time at or after the moment from which the engine watches the unit counts as a change while it ran.
 Where the engine saw the file before that moment, also as the store kept it, and only its change time moved since, the engine reads the file once more: with the bytes that it had then, the record stays complete; with other bytes it does not, and the next run runs the unit again.
 A plug-in that does not wait gets such records too, and its units are not kept; `incremental-engine check` lists them.

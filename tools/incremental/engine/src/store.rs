@@ -253,9 +253,14 @@ pub struct Store {
     added: u64,
     /// Those that the version before wrote, here or in another store.
     of_before: HashSet<String>,
-    /// Each object that this process found to have its content ([`world::check`]), by its digest: the stamp that it had then,
-    /// and the most links since. It is checked again where what is there now does not hold that ([`world::Stamp::holds`]).
+    /// Each object that this process or an earlier run found to have its content ([`world::check`]), or that the store wrote
+    /// itself, by its digest: the stamp that it had then, and the most links since. It is read again where what is there now
+    /// has another stamp ([`Store::is_checked`]): only a name that the store made itself moves the stamp that is kept here
+    /// ([`Store::link_object`]).
     checked: RefCell<HashMap<String, (world::Stamp, u64)>>,
+    /// The path and the stamps of each file right before and right after a name that the store made of it itself, which moved
+    /// nothing but its time of a change, since this was asked last ([`Store::named`]).
+    named: RefCell<Vec<(PathBuf, world::Stamp, world::Stamp)>>,
     /// For each file of the outputs that are kept now, the file of the host's that it says has the same bytes
     /// ([`Store::copies_are`]).
     copies: RefCell<HashMap<PathBuf, PathBuf>>,
@@ -264,8 +269,8 @@ pub struct Store {
     read_before: RefCell<Vec<(world::Stamp, u64, String)>>,
     /// The device of a file in `scratch/`, and so in `objects/`, where each file of `scratch/` goes ([`Store::file_device`]).
     file_device: Cell<Option<u64>>,
-    /// The object that the last [`Store::restore`] found damaged, where it did.
-    object_damaged: RefCell<Option<PathBuf>>,
+    /// The object that the last [`Store::restore`] found damaged, where it did, and where it is now ([`Store::set_aside`]).
+    object_damaged: RefCell<Option<(PathBuf, PathBuf)>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
     /// What [`Store::most_runs`] found.
@@ -342,6 +347,7 @@ impl Store {
             added: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
+            named: RefCell::default(),
             copies: RefCell::default(),
             read_before: RefCell::default(),
             file_device: Cell::default(),
@@ -381,6 +387,7 @@ impl Store {
         self.used.get_mut().clear();
         self.written_to.get_mut().clear();
         self.checked.get_mut().clear();
+        self.named.get_mut().clear();
         self.copies.get_mut().clear();
         self.object_damaged.get_mut().take();
         *self.withdrawn.get_mut() = Rc::default();
@@ -1069,40 +1076,94 @@ impl Store {
         if own.exists() { own } else { of_others().unwrap_or(own) }
     }
 
-    /// Where the store has the object of this file, without a look at what is in it: `None` for a directory and a link.
+    /// Where the store has the object of this file with the bytes of its digest ([`Store::sound`]): `None` for a directory
+    /// and a link, and where it has none or one with other bytes.
     pub fn file_of(&self, content: &str) -> Option<PathBuf> {
-        let (kind, digest) = world::kind_of(content);
-        matches!(kind, Kind::File | Kind::Program).then(|| self.object_of_any(digest)).filter(|object| object.exists())
+        self.file(content)
     }
 
-    /// Where the store has a file with this content, if it has one that is as it was. One that this process found so is not
-    /// read again while what is there holds what it saw then.
+    /// Where the store has a file with this content, with the bytes of its digest ([`Store::sound`]). One that has the stamp
+    /// now that it had when it was found so is not read again.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
-        if matches!(kind, Kind::Tree | Kind::Link) {
+        if !matches!(kind, Kind::File | Kind::Program) {
             return None;
         }
         let object = self.object_of_any(digest);
-        let there = fs::metadata(&object).ok()?;
-        if !self.is_checked(digest, &there) {
-            let checked = world::check(&object, digest).ok().flatten()?;
-            self.checked.borrow_mut().insert(digest.to_owned(), checked);
-        }
-        Some(object)
+        self.sound(&object, digest, true).ok().flatten().map(|_| object)
     }
 
-    /// Whether this process found the object with this digest to have its content, and what a look finds there now holds
-    /// what it saw then ([`world::Stamp::holds`]).
+    /// The one way out of the store for the bytes of a file: the stamp and links of the object at `object` where it has the
+    /// bytes that `digest` says. It was found so before, by this process or an earlier run, and has the same stamp now
+    /// ([`Store::is_checked`]), or it is read whole now. One with other bytes goes out of the store's way
+    /// ([`Store::set_aside`]) and gives `None`, with a line where `tells`; else [`Store::damaged_object`] names it. So the store
+    /// never hands out bytes that are not those of their digest.
+    fn sound(&self, object: &Path, digest: &str, tells: bool) -> io::Result<Option<(world::Stamp, u64)>> {
+        let there = fs::metadata(object)?;
+        if self.is_checked(digest, &there) {
+            return Ok(Some((world::Stamp::of(&there), there.nlink())));
+        }
+        let Some(checked) = world::check(object, digest)? else {
+            let place = self.set_aside(object, digest, tells);
+            *self.object_damaged.borrow_mut() = Some((object.to_owned(), place));
+            return Ok(None);
+        };
+        self.checked.borrow_mut().insert(digest.to_owned(), checked);
+        Ok(Some(checked))
+    }
+
+    /// Whether the object with this digest was found to have its content, by this process or an earlier run, and has the
+    /// same stamp now. Each name that is made or removed of it moves its time of a change, and so does an edit that puts the
+    /// times back: only the store's own names move the stamp that is kept ([`Store::link_object`]), and any other move is read.
     fn is_checked(&self, digest: &str, there: &fs::Metadata) -> bool {
         let mut checked = self.checked.borrow_mut();
         let Some((stamp, links)) = checked.get_mut(digest) else { return false };
-        let now = world::Stamp::of(there);
         *links = there.nlink().max(*links);
-        if !stamp.holds(&now, *links) {
-            return false;
+        *stamp == world::Stamp::of(there)
+    }
+
+    /// Moves an object with other bytes than its digest says out of the store's way, to `damaged/` in this store: nothing is
+    /// put back from it again, the unit runs or its result is fetched, and whoever wants to know what came into it finds it
+    /// there. Each other name of the file stays as it is: a person's file that is one of them is his. One of another store,
+    /// or one that can not be moved, stays where it is. With `tells`, one line says so. Gives where it is now.
+    fn set_aside(&self, object: &Path, digest: &str, tells: bool) -> PathBuf {
+        self.checked.borrow_mut().remove(digest);
+        let dir = self.dir.join("damaged");
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let place = dir.join(format!("{digest}-{}", since.as_millis()));
+        let is_own = *object == self.object(digest);
+        let moved = is_own && fs::create_dir_all(&dir).and_then(|()| fs::rename(object, &place)).is_ok();
+        let place = if moved { place } else { object.to_owned() };
+        if tells {
+            crate::aside::tell(&damaged_line(object, &place));
         }
-        *stamp = now;
-        true
+        place
+    }
+
+    /// Each object of this store that was found or made with the bytes of its digest in this process, with its stamp then
+    /// and that digest: what is stored for later runs keeps those that still have that stamp ([`Store::know_checked`]).
+    pub fn checked(&self) -> Vec<(PathBuf, world::Stamp, String)> {
+        let checked = self.checked.borrow();
+        checked.iter().map(|(digest, (stamp, _))| (self.object(digest), *stamp, digest.clone())).collect()
+    }
+
+    /// Takes from what was stored for this run the objects of this store that an earlier run found or made with the bytes of
+    /// their digest ([`Store::checked`]): one that has the same stamp now is not read again.
+    pub fn know_checked(&self, stamps: &world::Stamps) {
+        let objects = self.dir.join("objects");
+        let mut checked = self.checked.borrow_mut();
+        for (path, known) in &stamps.files {
+            let Some(digest) = known.content.as_deref() else { continue };
+            if path.parent() == Some(objects.as_path()) && path.file_name() == Some(OsStr::new(digest)) {
+                checked.entry(digest.to_owned()).or_insert((known.stamp, known.links));
+            }
+        }
+    }
+
+    /// The path and the stamps of each file right before and right after a name that the store made of it itself since this
+    /// was asked last, which moved nothing but its time of a change ([`world::is_named_between`]).
+    pub fn named(&self) -> Vec<(PathBuf, world::Stamp, world::Stamp)> {
+        std::mem::take(&mut *self.named.borrow_mut())
     }
 
     /// Takes that the host has a file with the same bytes as each of these files of the outputs that are kept now, by their
@@ -1222,7 +1283,20 @@ impl Store {
                 world::digest(bytes)
             }
         };
-        fs::rename(&scratch, self.object(&digest))?;
+        let placed = self.object(&digest);
+        // The store wrote it itself, under a name that nobody else has. The look right before the rename, the clock, the
+        // rename, the clock, the look after: where only its time of a change moved, and within the two clocks, it still has
+        // the bytes that were written ([`world::is_named_between`]). Else the first use reads it.
+        let before = fs::metadata(&scratch).ok().map(|there| world::Stamp::of(&there));
+        let from = SystemTime::now();
+        fs::rename(&scratch, &placed)?;
+        let to = SystemTime::now();
+        if let Some(before) = before
+            && let Ok(there) = fs::metadata(&placed)
+            && world::is_named_between(&before, &world::Stamp::of(&there), from, to)
+        {
+            self.checked.borrow_mut().insert(digest.clone(), (world::Stamp::of(&there), there.nlink()));
+        }
         Ok(digest)
     }
 
@@ -1242,15 +1316,24 @@ impl Store {
         search.begin();
         let objects = self.dir.join("objects");
         let taken = world::take_in_beside(path, &beside, &objects, device, &scratch, &mut |part| search.part(part))?;
-        let world::Beside::Same { digest, is_written_to, at_scratch, checked, read } = taken else { return Ok(None) };
+        let world::Beside::Same { digest, is_written_to, at_scratch, named, read } = taken else { return Ok(None) };
+        let object = self.object(&digest);
         if at_scratch {
-            fs::rename(&scratch, self.object(&digest))?;
+            fs::rename(&scratch, &object)?;
+        }
+        // The clock after the name and the rename, the look: where only the time of a change moved, and within the two
+        // clocks, the store moved it itself, and the file holds what the read found.
+        let to = SystemTime::now();
+        if let Some((before, from)) = named
+            && let Ok(now) = fs::metadata(&object)
+            && world::is_named_between(&before, &world::Stamp::of(&now), from, to)
+        {
+            let after = world::Stamp::of(&now);
+            self.checked.borrow_mut().insert(digest.clone(), (after, now.nlink()));
+            self.named.borrow_mut().push((beside, before, after));
         }
         if is_written_to {
             self.written_to.borrow_mut().push(path.to_owned());
-        }
-        if let Some(checked) = checked {
-            self.checked.borrow_mut().insert(digest.clone(), checked);
         }
         self.read_before.borrow_mut().push((read.0, read.1, digest.clone()));
         Ok(Some(digest))
@@ -1308,10 +1391,65 @@ impl Store {
         Ok(restored)
     }
 
-    /// The object that the last [`Store::restore`] found with other bytes than its digest says, where it found one: something
-    /// wrote to it, through another name of the file, say.
-    pub fn damaged_object(&self) -> Option<PathBuf> {
+    /// The object that the last [`Store::restore`] found with other bytes than its digest says, where it found one, and where
+    /// it is now ([`Store::set_aside`]): something wrote to it, through another name of the file, say.
+    pub fn damaged_object(&self) -> Option<(PathBuf, PathBuf)> {
         self.object_damaged.borrow_mut().take()
+    }
+
+    /// Reads the objects of these contents, several at once, where they were not found sound yet ([`Store::sound`]): the
+    /// files of what one round puts back, before any of them goes out. The compare comes before the name, never after it.
+    /// Of a directory, each file in it. One with other bytes goes out of the store's way at once, with one line, and the
+    /// unit whose output it is runs. An object that can not be read is left to the restore, which names it.
+    pub fn sound_all(&self, contents: &[&str]) {
+        let mut digests = BTreeSet::new();
+        for content in contents {
+            self.digests_of_files(content, &mut digests);
+        }
+        let open = |digest: String| {
+            let object = self.object_of_any(&digest);
+            let there = fs::metadata(&object).ok()?;
+            (!self.is_checked(&digest, &there)).then_some((object, digest))
+        };
+        let todo: Vec<(PathBuf, String)> = digests.into_iter().filter_map(open).collect();
+        let threads =
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get).clamp(1, 16).min(todo.len());
+        if threads == 0 {
+            return;
+        }
+        let size = todo.len().div_ceil(threads);
+        let read = |(object, digest): &(PathBuf, String)| world::check(object, digest);
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let reads: Vec<_> = todo
+                .chunks(size)
+                .map(|part| (part, scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+                .collect();
+            // A thread that stopped read none of its part for sure: each of them is left to the restore.
+            let stopped = |part: &[(PathBuf, String)]| -> Vec<io::Result<_>> {
+                part.iter().map(|_| Err(io::Error::other("unread"))).collect()
+            };
+            reads.into_iter().flat_map(|(part, read)| read.join().unwrap_or_else(|_| stopped(part))).collect()
+        });
+        for ((object, digest), found) in todo.iter().zip(found) {
+            match found {
+                Ok(Some(checked)) => drop(self.checked.borrow_mut().insert(digest.clone(), checked)),
+                Ok(None) => drop(self.set_aside(object, digest, true)),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// The digests of the objects of the files of this content: its own where it is a file, each file's in it where it is a
+    /// directory whose list the store has.
+    fn digests_of_files(&self, content: &str, digests: &mut BTreeSet<String>) {
+        let Ok(Some(entries)) = self.entries(content) else { return };
+        for (_, entry) in entries {
+            if let Entry::File(content) = entry
+                && let (Kind::File | Kind::Program, digest) = world::kind_of(&content)
+            {
+                digests.insert(digest.to_owned());
+            }
+        }
     }
 
     /// Whether the store has the object of this content, without a look at what is in it. A link needs none.
@@ -1556,8 +1694,30 @@ impl Store {
         } else if is_dir(beside) {
             remove_refused(path)?;
         }
-        fs::rename(beside, path).map_err(|error| Refused::of(path, error))?;
+        self.rename_named(content, beside, path).map_err(|error| Refused::of(path, error))?;
         Ok(true)
+    }
+
+    /// Renames what was built beside the output into its place. Where that is a name of the store's object, the rename moves
+    /// the object's time of a change too: the look right before, the clock, the rename, the clock, the look after, with nothing
+    /// between them, note that move as the store's own ([`Store::named`]), as for the name itself ([`Store::link_object`]).
+    fn rename_named(&self, content: &str, beside: &Path, path: &Path) -> io::Result<()> {
+        let (kind, digest) = world::kind_of(content);
+        let checked = self.checked.borrow().get(digest).map(|(stamp, _)| *stamp);
+        let before = fs::symlink_metadata(beside).ok().map(|there| world::Stamp::of(&there));
+        let is_object = matches!(kind, Kind::File | Kind::Program) && before.is_some() && before == checked;
+        let from = SystemTime::now();
+        fs::rename(beside, path)?;
+        let to = SystemTime::now();
+        if let (true, Some(before)) = (is_object, before)
+            && let Ok(now) = fs::symlink_metadata(path)
+            && world::is_named_between(&before, &world::Stamp::of(&now), from, to)
+        {
+            let after = world::Stamp::of(&now);
+            self.checked.borrow_mut().insert(digest.to_owned(), (after, now.nlink()));
+            self.named.borrow_mut().push((path.to_owned(), before, after));
+        }
+        Ok(())
     }
 
     /// Puts the object of a file or a program at a path as another name of it ([`crate::message::PutAnswer::Link`]):
@@ -1565,10 +1725,12 @@ impl Store {
     /// [`Store::damaged_object`] names then, and nothing is made; `None` where it is to be copied: nobody may write the
     /// object only where it has no right to write, it may be run where a program is put and only then, and the system lets
     /// the name be made only on the object's file system and up to as many names as it allows.
-    /// The object is read whole before each name: one that the project got before is a way to write it, and who writes
-    /// through it and puts its times and its rights back leaves a stamp that differs only in its time of a change, which
-    /// each name made moves too, and within a tick of the clock not even in that. Where the file at the path is then other
-    /// than the one read, or it changed in more than that time, the name goes again and the object is copied.
+    /// The object is compared with its digest before the name, never after it ([`Store::sound`]): one that the project got
+    /// before is a way to write it, and who writes through it and puts its times and its rights back leaves a stamp that
+    /// differs only in its time of a change. So only a stamp that this store saw with those bytes counts, and the name that
+    /// it makes now moves it as its own: the look right before, the clock, the name, the clock, the look after, with nothing
+    /// between them ([`world::is_named_between`]). Where anything else moved it too, the bytes are read once more through the
+    /// new name; other ones there and the name goes again.
     fn link_object(
         &self,
         object: &Path,
@@ -1585,22 +1747,43 @@ impl Store {
         if there.mode() & 0o222 != 0 || runs != (kind == Kind::Program) {
             return Ok(None);
         }
-        let Some((read, links)) = world::check(object, digest).map_err(of_object)? else {
-            *self.object_damaged.borrow_mut() = Some(object.to_owned());
+        let Some((mut sound, _)) = self.sound(object, digest, false).map_err(of_object)? else {
             return Ok(Some(false));
         };
-        if let Err(error) = fs::hard_link(object, path) {
+        let mut before = world::Stamp::of(&fs::metadata(object).map_err(of_object)?);
+        if before != sound {
+            let Some((again, _)) = self.sound(object, digest, false).map_err(of_object)? else {
+                return Ok(Some(false));
+            };
+            (sound, before) = (again, world::Stamp::of(&fs::metadata(object).map_err(of_object)?));
+            if before != sound {
+                return Ok(None);
+            }
+        }
+        let from = SystemTime::now();
+        let linked = fs::hard_link(object, path);
+        let to = SystemTime::now();
+        if let Err(error) = linked {
             return match error.raw_os_error() {
                 Some(libc::EXDEV | libc::EMLINK | libc::EPERM) => Ok(None),
                 _ => Err(at(error)),
             };
         }
         let now = fs::symlink_metadata(path).map_err(at)?;
-        if read.holds(&world::Stamp::of(&now), links.max(now.nlink())) {
+        let after = world::Stamp::of(&now);
+        if world::is_named_between(&before, &after, from, to) {
+            self.checked.borrow_mut().insert(digest.to_owned(), (after, now.nlink()));
+            self.named.borrow_mut().push((path.to_owned(), before, after));
+            return Ok(Some(true));
+        }
+        if let Some(checked) = world::check(path, digest).map_err(at)? {
+            self.checked.borrow_mut().insert(digest.to_owned(), checked);
             return Ok(Some(true));
         }
         fs::remove_file(path).map_err(at)?;
-        Ok(None)
+        let place = self.set_aside(object, digest, false);
+        *self.object_damaged.borrow_mut() = Some((object.to_owned(), place));
+        Ok(Some(false))
     }
 
     fn build(&self, content: &str, path: &Path, by_link: bool) -> std::result::Result<bool, Refused> {
@@ -1625,13 +1808,15 @@ impl Store {
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
             if !same {
-                *self.object_damaged.borrow_mut() = Some(object);
+                let place = self.set_aside(&object, digest, false);
+                *self.object_damaged.borrow_mut() = Some((object, place));
             }
             return Ok(same);
         }
         let list = fs::read(&object).map_err(|error| Refused { path: object.clone(), error })?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
-            *self.object_damaged.borrow_mut() = Some(object);
+            let place = self.set_aside(&object, digest, false);
+            *self.object_damaged.borrow_mut() = Some((object, place));
             return Ok(false);
         };
         fs::create_dir(path).map_err(at)?;
@@ -1646,6 +1831,13 @@ impl Store {
         }
         Ok(true)
     }
+}
+
+/// The words for an object of the store that had other bytes than its digest says, at `was`, and is now at `now`: in
+/// `damaged/` of its store, or where it was where it could not go ([`Store::set_aside`]).
+pub fn damaged_line(was: &Path, now: &Path) -> String {
+    let line = format!("the store's file {} has other bytes than it had", was.display());
+    if was == now { line } else { format!("{line}, and goes to {}", now.display()) }
 }
 
 /// Where the system refused a step of a restore in the project, and its error.

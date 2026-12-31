@@ -10,14 +10,12 @@ use incremental::message::{
 };
 use incremental::reason::{Excluded, NotUsed};
 use incremental::store::{LOOKED_AT, Store, Withdrawal};
-use incremental::world::digest;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 #[test]
@@ -169,8 +167,9 @@ fn two_results_of_which_one_has_its_output_where_the_other_has_one() {
     }
 }
 
-/// Another program withdraws the one result after it was given out and before its last neighbour was. A restore reads the
-/// object from a pipe here, so that this comes at the same place each time.
+/// Another program withdraws the one result after it was given out and before its last neighbour was. It does so as the
+/// plug-in hears that the outputs of the neighbour come back, so that this comes at the same place each time: the objects
+/// of a round are compared before any of them goes out, so a read of an object comes before the first one is given.
 #[test]
 fn a_result_that_is_withdrawn_while_those_after_it_are_given_out() {
     for withdraws in [false, true] {
@@ -183,24 +182,18 @@ fn a_result_that_is_withdrawn_while_those_after_it_are_given_out() {
         scratch.drive(&mut plugin);
         fs::remove_file(scratch.path("b")).unwrap();
         let store = scratch.store();
-        let object = scratch.store_dir().join("objects").join(digest(b"text of b"));
-        fs::remove_file(&object).unwrap();
-        assert!(Command::new("mkfifo").arg(&object).status().unwrap().success());
         let id = store.records("a")[0].id.clone();
         let withdraw = Withdrawal::Record { id, why: "a doubt".to_owned() };
         let store_dir = scratch.store_dir();
-        let other = std::thread::spawn(move || {
-            // It opens when the engine opens the other end.
-            let mut object = File::options().write(true).open(object).unwrap();
-            if withdraws {
+        if withdraws {
+            let other = move || {
                 Store::open(&store_dir).unwrap().withdraw(&withdraw).unwrap();
-            }
-            object.write_all(b"text of b").unwrap();
-        });
+            };
+            plugin.comes_back = Some(("b".to_owned(), Box::new(other)));
+        }
         let mut engine = scratch.engine(&mut plugin);
         engine.hold(&[unit("a"), unit("b")]).unwrap();
         let given = engine.give_all(&[("a", Use::PutBack), ("b", Use::PutBack)], |_| false).unwrap();
-        other.join().unwrap();
         for (name, (given, _)) in ["a", "b"].iter().zip(given) {
             let is_given = matches!(given, Ok(None));
             assert_eq!(is_given, !withdraws, "{name}: {given:?}");
