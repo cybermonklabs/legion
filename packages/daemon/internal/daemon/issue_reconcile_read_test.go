@@ -1157,15 +1157,57 @@ func TestReplayDoesNotReadmitAFirstTodoWithdrawnDuringTheHold(t *testing.T) {
 	rig.client.seedHistory(backlog)
 
 	todo := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
-	given := rig.giveUp(t, todo, 11)
+	// Before the daemon stopped retaining give-ups of unrecorded issues, this row could survive an upgrade.
+	subject, envelope, eventID := rig.envelopeOf(t, todo)
+	var givenID int64
+	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		now := time.Now()
+		message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
+			StreamSeq: 11, StoredAt: now.Add(-3 * time.Hour), Payload: envelope, EventSource: "dispatch", EventID: eventID}
+		failure, err := record.NewStore().NoteFailure(ctx, tx, message, 21, "the handler failed", now.Add(-2*time.Hour))
+		if err != nil {
+			return err
+		}
+		givenID = failure.ID
+		_, err = tx.Exec(ctx, `update intake_failures set given_up_at = $2, give_up_reason = $3 where id = $1`,
+			givenID, now.Add(-time.Hour), string(record.GiveUpBound))
+		return err
+	}); err != nil {
+		t.Fatalf("seed the retained give-up of %s: %v", key, err)
+	}
+	given := rig.giveUpRecord(t, givenID)
+	if !given.GivenUp() || !given.ClosedAt.IsZero() {
+		t.Fatalf("the retained give-up of %s is not open: %+v", key, given)
+	}
+
+	entered := make(chan struct{})
+	resume, unblock := context.WithCancel(t.Context())
+	defer unblock()
+	type result struct {
+		answer intake.ReplayAnswer
+		err    error
+	}
+	replayed := make(chan result, 1)
+	go func() {
+		answer, err := rig.replayAnswerWithRead(t, given, rig.w.admission.HoldsIssue, func(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+			if issue == key && id == rig.client.eventNumber(key, todo.Seq) {
+				close(entered)
+				select {
+				case <-resume.Done():
+				case <-ctx.Done():
+					return nil, false, ctx.Err()
+				}
+			}
+			return rig.client.IssueEvent(ctx, issue, id)
+		})
+		replayed <- result{answer, err}
+	}()
+	testwait.Receive(t, "the replay to read the first Todo before the hold", entered)
 	rig.leaveUnread(t)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
 	rig.settleNativeAdmission(t)
 	if got := readIssue(t, rig.w.pool, key); got != nil || !rig.w.admission.HoldsIssue(key) {
 		t.Fatalf("%s after the first Todo read: record %+v, held=%t; want only a hold", key, got, rig.w.admission.HoldsIssue(key))
-	}
-	if replay := rig.replayOf(t, given, true); replay.Replayed[0].Outcome != intake.ReplayFailed || replay.Remaining != 1 {
-		t.Fatalf("replay during the hold answered %+v, want the first Todo still open", replay)
 	}
 
 	takenBack := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
@@ -1179,16 +1221,18 @@ func TestReplayDoesNotReadmitAFirstTodoWithdrawnDuringTheHold(t *testing.T) {
 		t.Fatalf("%s after the held withdrawal: record %+v, want it unrecorded before replay", key, got)
 	}
 
-	replay := rig.replayOf(t, given, true)
-	if replay.Replayed[0].Outcome == intake.ReplayFailed || rig.giveUpRecord(t, given.ID).ClosedAt.IsZero() {
-		t.Fatalf("replay after catch-up answered %+v, want the old Todo settled", replay)
+	unblock()
+	replay := testwait.Receive(t, "the replay to finish after release", replayed)
+	if replay.err != nil || len(replay.answer.Replayed) != 1 || replay.answer.Replayed[0].Outcome == intake.ReplayFailed ||
+		rig.giveUpRecord(t, given.ID).ClosedAt.IsZero() {
+		t.Fatalf("replay after catch-up answered %+v (%v), want the old Todo settled", replay.answer, replay.err)
 	}
 	if got := readIssue(t, rig.w.pool, key); got != nil {
 		t.Fatalf("replay restored %s's first Todo at revision %d despite its withdrawal at %d: %+v", key, todo.Seq, takenBack.Seq, got)
 	}
 
 	newTodo := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
-	_, _, eventID := rig.envelopeOf(t, newTodo)
+	_, _, eventID = rig.envelopeOf(t, newTodo)
 	rig.deliver(t, eventID, newTodo)
 	if got := readIssue(t, rig.w.pool, key); got == nil || got.Generation != 1 || got.LastDispatchSeq != newTodo.Seq {
 		t.Fatalf("%s after a newer Todo = %+v, want first admission at revision %d", key, got, newTodo.Seq)
@@ -1300,7 +1344,8 @@ func TestAReleaseDuringAnUnlabelledListingRecordsTheStop(t *testing.T) {
 func TestAHeldReopeningIsReadAgainAfterTheCloseCommits(t *testing.T) {
 	t.Parallel()
 	rig := newNativeIssueReconcileRig(t)
-	key := reconcileRunning
+	key := reconcileWaiting
+	rig.w.admission.UseTaskAdmission(rig.w.taskIssues.client.WorkflowSnapshot, rig.w.wakeTaskAdmission)
 	closed := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus })
 	todo := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
 	rig.giveUp(t, todo, 12)
@@ -1316,10 +1361,22 @@ func TestAHeldReopeningIsReadAgainAfterTheCloseCommits(t *testing.T) {
 	if got := readIssue(t, rig.w.pool, key); got == nil || !got.Readmittable() || got.LastDispatchSeq != closed.Seq {
 		t.Fatalf("%s after the earlier close committed = %+v, want a readmittable root at revision %d", key, got, closed.Seq)
 	}
-	rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
-		summary.Title = "The consumer caught up after the close"
-	}))
-	rig.finishCatchUp(t, key)
+	rig.w.issueReconcileMu.Lock()
+	_, alreadyOwed := rig.w.issueReconcileOwed.issues[key]
+	rig.w.issueReconcileMu.Unlock()
+	if alreadyOwed {
+		t.Fatal("the earlier close already scheduled a reread of the root")
+	}
+	rig.release(t)
+	if rig.w.admission.HoldsIssue(key) {
+		t.Fatal("the held reopening did not reach release")
+	}
+	rig.w.issueReconcileMu.Lock()
+	_, owed := rig.w.issueReconcileOwed.issues[key]
+	rig.w.issueReconcileMu.Unlock()
+	if !owed {
+		t.Fatal("release dropped the unproven reopening without scheduling a reread")
+	}
 	rig.w.reconcileOwed(t.Context())
 	rig.settleNativeAdmission(t)
 	if got := readIssue(t, rig.w.pool, key); got == nil || got.Generation != 2 || got.ReadmittedSeq != todo.Seq {
