@@ -2435,6 +2435,35 @@ test.describe("Spec refused reply recovery", () => {
     });
   });
 
+  // SLOW(>=2s): refuses a signed send, then follows it from Spec to the Outline and back.
+  test("words added to a refused reply in Spec are in the Outline's box after an immediate Back", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply },
+      } = seed;
+      const { path } = await specForText(key, text);
+      const words = "Keep this refused reply";
+      const added = " and the words I add in Spec";
+      const spec = commentForm(marginCard(marginShell(page), text));
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, path);
+      await expectRefusedMarginReply(spec, words);
+      const field = spec.getByRole("textbox");
+      await field.click();
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.keyboard.insertText(added);
+      await page.goBack();
+      await expect(page).toHaveURL(endsWith(outlineCommentAddress(key, textReply)));
+      await expectRefusedMarginReply(commentForm(outlineTextCard(page, text)), words + added);
+      await openSpecFromFiles(page, path);
+      await expectRefusedMarginReply(spec, words + added);
+    });
+  });
+
   // SLOW(>=2s): refuses a signed send, then holds the Spec's comments until the reader has moved on.
   test("late comments leave a closed Details closed, with the refused reply in it", async ({
     browser,

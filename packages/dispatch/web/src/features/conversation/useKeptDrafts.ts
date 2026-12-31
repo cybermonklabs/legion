@@ -242,8 +242,6 @@ export interface KeptDrafts {
   readonly takeOffered: () => void;
 }
 
-const KEEP_DRAFT_MS = 300;
-
 export function useKeptDrafts({
   anchor,
   composerName,
@@ -333,9 +331,8 @@ export function useKeptDrafts({
   };
   useEffect(() => () => keepDraft.current(), []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the draft's own fields are the trigger; the write reads them as they stand
-  useEffect(() => {
-    const write = window.setTimeout(() => keepDraft.current(), KEEP_DRAFT_MS);
-    return () => window.clearTimeout(write);
+  useLayoutEffect(() => {
+    keepDraft.current();
   }, [askOptions, body, multiple, replacement, urgency]);
   useEffect(() => {
     const keepNow = () => keepDraft.current();

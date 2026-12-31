@@ -4514,6 +4514,39 @@ test("a refused reply the host moves to another reply keeps the words typed sinc
   }
 });
 
+test("a refused draft's words typed since its last keep reach a box that takes this one's place", async () => {
+  const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { rerender, view } = renderComposer({ mutationKey: hostKey });
+  const field = () => screen.getByLabelText<HTMLTextAreaElement>("Comment");
+
+  try {
+    const refused = field();
+    await user.click(refused);
+    await user.paste("Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await tick(20);
+    expect(screen.getByText(`Couldn't send — ${COMMENT_REFUSED}`)).toBeTruthy();
+    await user.click(refused);
+    await user.paste(" and the logs");
+
+    rerender({ inMain: true, mutationKey: hostKey });
+
+    expect(field()).not.toBe(refused);
+    expect(field().value).toBe("Status please and the logs");
+    await tick(300);
+    rerender({ mutationKey: hostKey });
+    expect(field().value).toBe("Status please and the logs");
+    expect(screen.getByText(`Couldn't send — ${COMMENT_REFUSED}`)).toBeTruthy();
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    realClock();
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
 test("a closed composer sends a comment, hides Suggest and Ask, and still shows a refusal", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment")
