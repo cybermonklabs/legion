@@ -1520,7 +1520,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		}, request: write(http.MethodDelete, issuePath+"/claim", map[string]any{"actor": daemon})},
 		{route: "PUT /api/v1/projects/{key}/gated-steps", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/gated-steps",
 			map[string]any{"steps": []string{"spec"}, "actor": daemon})},
-		{route: "PUT /api/v1/projects/{key}/controller", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/controller",
+		{route: "PUT /api/v2/projects/{key}/controller", request: write(http.MethodPut, "/api/v2/projects/"+fenceTestProject+"/controller",
 			map[string]any{"session": "ses-a-deposed-controller", "revision": 1, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/design-gates", request: write(http.MethodPut, issuePath+"/design-gates",
 			map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID}}, "actor": daemon})},
@@ -1588,9 +1588,9 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			before: openOutage, request: write(http.MethodPost, outagePath, outageJoin(2, 2))},
 		{route: "POST /api/v2/projects/{key}/legion-outages", also: "an outage's end", key: "a-deposed-daemons-outage-end",
 			before: openOutage, request: write(http.MethodPost, outagePath, map[string]any{"action": "end", "item": 2, "effect": 3})},
-		{route: "POST /api/v1/issues/{key}/handoffs/{phase}", key: "a-deposed-daemons-handoff",
-			request: write(http.MethodPost, issuePath+"/handoffs/implement", map[string]any{
-				"body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
+		{route: "POST /api/v2/issues/{key}/handoffs", key: "a-deposed-daemons-handoff",
+			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/handoffs", map[string]any{
+				"phase": "implement", "body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
 			})},
 		{route: "POST /api/v2/issues/{key}/messages", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-message",
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
