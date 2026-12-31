@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The names of the stores the table declares.
@@ -166,7 +167,7 @@ func ciEventsLimit() *ByteLimit {
 
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
-	return []Store{
+	return append([]Store{
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
@@ -344,7 +345,7 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
-	}
+	}, fanoutStores()...)
 }
 
 func presenceStream() *nats.StreamConfig {
@@ -377,7 +378,7 @@ func (s Store) Config() nats.StreamConfig {
 // its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
 // store made again from the one it replaced. Config does not hold the identity.
 func (s Store) CarriesStreamID() bool {
-	return s.Name() == "KV_"+PrivateProjectsBucket
+	return s.Name() == "KV_"+PrivateProjectsBucket || s.Name() == "KV_"+native.FanoutBucket
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

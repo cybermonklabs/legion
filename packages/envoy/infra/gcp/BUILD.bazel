@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags gcpautomation
@@ -126,6 +127,7 @@ go_test(
         "clusteredhub_config_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
+        "clusteredhub_fanout_test.go",
         "clusteredhub_file_test.go",
         "clusteredhub_held_render_test.go",
         "clusteredhub_kube_test.go",
@@ -553,4 +555,58 @@ build_test(
     name = "gcp_hubkind_build_test",
     size = "small",
     targets = [":gcp_hubkind_test"],
+)
+
+# keep
+go_test_part(
+    name = "gcp_control_test",
+    of = "gcp_test",
+    args = [
+        "-test.run",
+        anchored(["TestNoStaticUserReachesFanout"]),
+    ],
+    env = {},
+    shared = True,
+    tags = ["manual"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_static_user_without_denies",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoStaticUserReachesFanout",
+    library = ":gcp",
+    message = "fanout-static-user: CLIENTS: static/example-watcher: a static user may change what fan-out keeps",
+    patch = "faults/static-user-without-denies.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":gcp_control_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_step_down_refused",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoStaticUserReachesFanout",
+    library = "//packages/envoy/natsgrant",
+    message = "fanout-static-user: CLIENTS: static/static-step-down: a static user may change what fan-out keeps",
+    patch = "faults/step-down-refused.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":gcp_control_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/infra/gcp/faults/"],
+    runs = [
+        ":control_static_user_without_denies",
+        ":control_step_down_refused",
+    ],
 )

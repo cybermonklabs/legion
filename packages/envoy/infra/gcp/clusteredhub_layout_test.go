@@ -18,7 +18,7 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
 	operator := args.Users[1].Permissions
-	operator.Publish.Deny = append(operator.Publish.Deny, bus.CatchupSessionSubjects)
+	operator.Publish.Deny = append(append(operator.Publish.Deny, bus.CatchupSessionSubjects), fanoutDenies()...)
 	return args
 }
 

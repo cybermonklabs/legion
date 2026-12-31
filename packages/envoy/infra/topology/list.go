@@ -5,14 +5,21 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"slices"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
 type listing struct {
-	FileStore int64         `json:"fileStore"`
-	Stores    []listedStore `json:"stores"`
+	FileStore int64           `json:"fileStore"`
+	Stores    []listedStore   `json:"stores"`
+	Readers   []listedReaders `json:"readers"`
+}
+
+type listedReaders struct {
+	Stream    string   `json:"stream"`
+	Consumers []string `json:"consumers"`
 }
 
 type listedStore struct {
@@ -53,6 +60,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	out := listing{
 		FileStore: reconcile.FileStore(rows),
 		Stores:    make([]listedStore, 0, len(rows)),
+		Readers:   []listedReaders{},
 	}
 	for _, row := range rows {
 		config := row.Config()
@@ -72,6 +80,17 @@ func list(args []string, stdout, stderr io.Writer) int {
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
 			Replicas: config.Replicas, Consumers: consumers,
 		})
+	}
+	for _, reader := range topology.FixedReaders() {
+		if slices.ContainsFunc(rows, func(row topology.Store) bool { return row.Name() == reader.Stream }) {
+			continue
+		}
+		at := slices.IndexFunc(out.Readers, func(listed listedReaders) bool { return listed.Stream == reader.Stream })
+		if at < 0 {
+			at = len(out.Readers)
+			out.Readers = append(out.Readers, listedReaders{Stream: reader.Stream})
+		}
+		out.Readers[at].Consumers = append(out.Readers[at].Consumers, reader.Consumer.Config.Durable)
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {

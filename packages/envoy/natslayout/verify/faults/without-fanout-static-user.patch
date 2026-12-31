@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/natslayout/verify/rules.go b/packages/envoy/natslayout/verify/rules.go
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -56,7 +56,6 @@
+ 	catchupSessionPublish,
+ 	catchupLiveExport,
+ 	fanoutCrossing,
+-	fanoutStaticUser,
+ 	readerReset,
+ 	closedListCaptured,
+ 	closedListCrossed,

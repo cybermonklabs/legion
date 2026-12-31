@@ -395,8 +395,7 @@ func IsLegionWakeSubject(topic string) bool {
 
 // PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
 // of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. The role service
-// publishes there, and the account layout crosses the lane from its account and from fan-out's
-// (natslayout).
+// and fan-out publish there, each from its own account of the account layout (natslayout).
 func PrivateLegionWakeSubjects() string {
 	return contracts.PrivateSubject("*", LegionWakeTopic)
 }
@@ -429,6 +428,10 @@ func IsLegionReportSubject(topic string) bool {
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery).
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
+
+// DispatchPullRequestDurable preserves the shared delivery durable's position when the
+// worker can record pull request events but cannot read GitHub.
+const DispatchPullRequestDurable = "delivery-pull-requests"
 
 // DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
 // deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
