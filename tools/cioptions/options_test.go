@@ -441,6 +441,7 @@ func TestEachFileOfCIsOptionsGivesTheReaderAnOption(t *testing.T) {
 			t.Errorf("no option of Bazel was found in %s", name)
 		}
 	}
+	t.Log("cioptions input changed for the build service comparison")
 	for _, o := range options {
 		t.Logf("%s: %s", o[0], o[1])
 	}
