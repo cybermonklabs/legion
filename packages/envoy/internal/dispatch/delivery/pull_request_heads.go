@@ -77,6 +77,7 @@ type PullRequestHead struct {
 	commitKeys               *headCommitKeys
 	readInputs               *string
 	keep                     *keptRead
+	keptRule                 *int
 	unreadMarks              int64
 	keptForID                bool
 	creditableByID           bool
@@ -84,6 +85,9 @@ type PullRequestHead struct {
 }
 
 func (h PullRequestHead) attributionRules() (credited, uncredited int) {
+	if h.keptRule != nil {
+		return *h.keptRule, *h.keptRule
+	}
 	credited, uncredited = AttributionRuleVersion, AttributionRuleVersion
 	if h.keptForID || h.owesRead {
 		credited = attributionRuleUnidentified
@@ -132,6 +136,10 @@ type keptRead struct {
 	digest string
 	named  bool
 	heldID int64
+	// stands keeps the row's attribution as it stands, whatever read made it (readStandingHead):
+	// the verdict of a read of the pull request main kept under its fork, where main's own read was
+	// refused and left that row as it was (headAttributionResult.keepStored).
+	stands bool
 }
 
 const keptHeadRead = `
@@ -147,11 +155,45 @@ type keptAttribution struct {
 	source    string
 	complete  bool
 	checkedAt *time.Time
+	// rule is the row's attribution rule, which a standing keep writes back (keptRead.stands).
+	rule   int
+	stands bool
+}
+
+const standingHeadRead = `
+	select issue_key, attribution_source, attribution_complete, checked_at, attribution_rule from pull_request_heads
+	where lower(repo) = lower($1) and number = $2
+	for no key update`
+
+// readStandingHead reads, under the row's lock, the attribution repo#number stands at, for a
+// standing keep (keptRead.stands): its issue, source, completeness and rule, which the write keeps.
+func readStandingHead(ctx context.Context, tx pgx.Tx, repo string, number int) (*keptAttribution, error) {
+	batch := &store.LockBatch{}
+	stored := keptAttribution{stands: true}
+	var found bool
+	store.QueueLockWait(batch, "", standingHeadRead, repo, number).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt, &stored.rule)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
+		return nil, fmt.Errorf("read the attribution the row of %s#%d stands at: %w", repo, number, err)
+	}
+	if !found {
+		return nil, nil
+	}
+	return &stored, nil
 }
 
 var standsForNoInputs = ""
 
 func readKeptHead(ctx context.Context, tx pgx.Tx, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
+	if kept.stands {
+		return readStandingHead(ctx, tx, repo, number)
+	}
 	batch := &store.LockBatch{}
 	var stored keptAttribution
 	var found bool
@@ -539,9 +581,14 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if err != nil {
 			return headWritten{}, err
 		}
-		if kept != nil {
+		switch {
+		case kept != nil && kept.stands:
+			// The read stamps the row, as main's refused read stamped it, and keeps its rule.
+			head.IssueKey, head.AttributionSource, head.AttributionComplete = kept.issueKey, kept.source, kept.complete
+			head.keptRule = &kept.rule
+		case kept != nil:
 			head.IssueKey, head.AttributionSource, head.AttributionComplete, head.CheckedAt = kept.issueKey, kept.source, kept.complete, kept.checkedAt
-		} else {
+		default:
 			head.AttributionComplete, head.CheckedAt = false, nil
 		}
 	}
@@ -2792,6 +2839,19 @@ func (r *headAttributionResult) refuseCommitRead() {
 	r.commitReadRefused = true
 }
 
+// keepStored is the verdict of the merge window's read of the pull request main kept under its fork
+// (headCommitRead.keepsStored) where no stored commit key, title, branch or link answers. Main read
+// the fork's own number there, GitHub refused it, and main stamped the row and left its issue, its
+// completeness and its rule as they stood. The write keeps all three (keptRead.stands) and stamps
+// the row: it owes no wait for a repository id (keptForID, creditableByID) and no later read.
+func (r *headAttributionResult) keepStored() {
+	r.issueKey, r.source, r.complete, r.unheld = nil, string(sourceNone), true, false
+	r.kept, r.keptForID, r.creditableByID = &keptRead{stands: true}, false, false
+	r.commitReadRefused, r.commitReadUnanswered = false, false
+	r.reason = "it keeps the attribution its row stands at: Dispatch kept this pull request under its fork, " +
+		"whose own pull request of the number GitHub does not serve"
+}
+
 // holdNone is the verdict for a pull request whose head is another repository's than rowRepo, the
 // row's key, where only the head's commit messages could name its issue and the write pages no
 // commit list of it (commitListReadable): no issue, as the attribution before the head repository
@@ -2905,12 +2965,12 @@ type headCommitRead struct {
 	// the head is held to none (holdNone), incomplete where headUnnamed says the write's source
 	// named no head repository.
 	storedOnly, headUnnamed bool
-	// keepsUnread marks a stored-only read of the pull request main kept under its fork, by the close
-	// step or the merge window (forkKeyedCommitRead): main's read of that row's own number was
-	// refused and left the row's issue as it was, so where neither stored nor kept answers, the
-	// commit read counts as refused for good (refuseCommitRead), which keeps the row's issue and
-	// stamps it, not as holdNone.
-	keepsUnread bool
+	// keepsStored marks a stored-only read of the pull request main kept under its fork by the
+	// merge window, which reads the parent's number (forkKeptRow): main's read of that row's own
+	// number was refused and left the row as it stood, so where neither stored keys nor the title,
+	// branch or a link answer, the write keeps the row's attribution as it stands and stamps it
+	// (keepStored), not holdNone.
+	keepsStored bool
 }
 
 // heldNamed is the head repository a stored-only write names (holdNone): headRepo, or "" where the
@@ -2936,9 +2996,9 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	}
 	if unrecorded {
 		// No commit message can credit an issue here; a stored-only write still gives holdNone's
-		// verdict, which waits for no repository id, or keeps the row's issue (keepsUnread).
-		if read.storedOnly && read.keepsUnread {
-			attributed.refuseCommitRead()
+		// verdict, which waits for no repository id, or keeps the row as it stands (keepsStored).
+		if read.storedOnly && read.keepsStored {
+			attributed.keepStored()
 		} else if read.storedOnly {
 			attributed.holdNone(facts.row.Repo, read.heldNamed(headRepo))
 		}
@@ -2967,8 +3027,8 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 			return attributed, nil
 		}
 	}
-	if read.storedOnly && read.keepsUnread {
-		attributed.refuseCommitRead()
+	if read.storedOnly && read.keepsStored {
+		attributed.keepStored()
 		return attributed, nil
 	}
 	if read.storedOnly {
@@ -3181,13 +3241,13 @@ func mergeCommitOf(payload pullRequestPayload) string {
 // paged from commitsRepo with token, and an unknown head identity answers no issue, incomplete
 // (payloadAttribution.finished). heldTo is the repository the read holds the pull request's
 // attribution to: the row's read_via, the repository a read-through read, the fork main kept the
-// row under (forkKeyedCommitRead), or else the key. A commit list heldTo cannot page
+// row under (forkKeptRow), or else the key. A commit list heldTo cannot page
 // (commitListReadable) is not read: the keys a read of it stored at the same head and base
 // decide, as they do for an envelope, and else the head is held to none.
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token, commitsRepo, heldTo string, read payloadAttribution, payload pullRequestPayload) (headAttributionResult, error) {
 	commits := headCommitRead{at: payloadCommitHead(payload)}
 	if !commitListReadable(payload, heldTo, read.in.rowKey) {
-		commits.storedOnly, commits.keepsUnread = true, read.forkListUnread
+		commits.storedOnly, commits.keepsStored = true, read.keepsStored
 		commits.stored = func() (*commitKeys, error) {
 			return storedCommitKeys(ctx, pool, read.in.rowKey, payload.Number, payload.Head.SHA, payload.Base.Ref)
 		}
@@ -3209,39 +3269,49 @@ func commitListReadable(payload pullRequestPayload, heldTo, key string) bool {
 	return headInOwnRepository(heldTo, headRepositoryOf(payload, heldTo))
 }
 
-// forkKeyedCommitRead answers the fork whose commit list a refresh of repoFull#number pages, as
-// main's refresh paged it: main kept a parent's pull request that a read of a fork's commit found
-// under the fork (readThroughRowKey's repoFull), and its refresh of that row paged the commits of
-// the fork's own head. This row is that pull request where its CI repair (ci_fork_repair) names
-// payload's head repository, head and pull request, and it holds no commit keys of that head,
-// which the read-through stored where it answered its commit list; where it holds them, they
-// decide (attributePayload). Else it answers "", and the refresh pages no commit list.
+// forkKeptRow answers the fork main kept repoFull#number under, and whether the row holds commit
+// keys of payload's head and base at the parser's version (storedCommitKeys). Main kept a parent's pull request that a read of
+// a fork's commit found under the fork (readThroughRowKey's repoFull) where no event of the parent's
+// pull request made a row under the parent. This row is that pull request where its CI repair
+// (ci_fork_repair) names payload's head repository, head and pull request, and only the fork's read
+// made it (only_fork); else it answers "".
 //
-// Its caller pages that list only where main read the row's pull request through the parent
-// (readOwnRepository): a read that is not ownPullRequest. The close step and the merge window act
-// on repoFull's own pull request number; main's read of that number under the fork was refused, so
-// it paged no commit list and left the row's issue as it was. Their read here pages none either and
-// keeps the row's issue where no stored key answers (headCommitRead.keepsUnread).
-func forkKeyedCommitRead(ctx context.Context, db store.Queryer, repoFull string, number int, payload pullRequestPayload) (string, error) {
+// Its caller reads such a row as main read the row it kept under the fork (readPullRequestHead):
+// held to the fork, with its title and body as sources (forkKeptFacts), so the commit list is paged
+// only where main paged it, where no title, branch or link names the issue and no stored keys of the
+// head answer. The close step and the merge window act on repoFull's own pull request number;
+// main's read of that number under the fork was refused and left the row as it stood, so their
+// reads here page no commit list: the close step's is refused, and the merge window's keeps the
+// row's attribution where nothing it holds answers (headCommitRead.keepsStored).
+func forkKeptRow(ctx context.Context, db store.Queryer, repoFull string, number int, payload pullRequestPayload) (fork string, keysStored bool, err error) {
 	if payload.Head.Repo == nil || payload.Head.SHA == "" || payload.ID <= 0 ||
 		headInOwnRepository(repoFull, headRepositoryOf(payload, repoFull)) {
-		return "", nil
+		return "", false, nil
 	}
-	var fork string
-	err := db.QueryRow(ctx, `
-		select `+ciForkSpelling+` from pull_request_heads h
+	err = db.QueryRow(ctx, `
+		select `+ciForkSpelling+`,
+			h.commit_keys_head is not distinct from $4 and h.commit_keys_base is not distinct from $7
+				and h.commit_keys_version is not distinct from $6
+		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.read_via is null
 			and lower(h.ci_fork_repair->>'repo') = lower($3) and h.ci_fork_repair->>'sha' = $4
-			and h.ci_fork_repair->>'pull_id' = $5::bigint::text
-			and not (h.commit_keys_head is not distinct from $4 and h.commit_keys_version is not distinct from $6)`,
-		repoFull, number, payload.Head.Repo.FullName, payload.Head.SHA, payload.ID, attributiontext.Version).Scan(&fork)
+			and h.ci_fork_repair->>'pull_id' = $5::bigint::text and h.ci_fork_repair->>'only_fork' = 'true'`,
+		repoFull, number, payload.Head.Repo.FullName, payload.Head.SHA, payload.ID, attributiontext.Version, payload.Base.Ref).Scan(&fork, &keysStored)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return "", nil
+		return "", false, nil
 	case err != nil:
-		return "", fmt.Errorf("read whether %s#%d is the pull request main kept under the fork %s: %w", repoFull, number, payload.Head.Repo.FullName, err)
+		return "", false, fmt.Errorf("read whether %s#%d is the pull request main kept under the fork %s: %w", repoFull, number, payload.Head.Repo.FullName, err)
 	}
-	return fork, nil
+	return fork, keysStored, nil
+}
+
+// forkKeptFacts are the facts main attributed the pull request it kept under its fork by. Main held
+// that row to the fork, the head's own repository, so the title and the body were sources, as for
+// any pull request of its own head; heldFacts drops them for a fork's head held from the parent.
+func forkKeptFacts(facts attributionFacts, payload pullRequestPayload) attributionFacts {
+	facts.Title, facts.Body, facts.body = payload.Title, payload.Body, nil
+	return facts
 }
 
 // payloadAttribution is one GitHub read of a pull request as its row's key holds it: in and out are
@@ -3251,9 +3321,9 @@ type payloadAttribution struct {
 	headRepo string
 	in       identityIn
 	out      identityOut
-	// forkListUnread: the read is the close step's or the merge window's of the pull request main
-	// kept under its fork, whose commit list it does not page (headCommitRead.keepsUnread).
-	forkListUnread bool
+	// keepsStored: the read is the merge window's of the pull request main kept under its fork,
+	// whose commit list it does not page (headCommitRead.keepsStored).
+	keepsStored bool
 }
 
 func payloadIdentity(key string, stored storedHead, payload pullRequestPayload) identityIn {
@@ -3557,14 +3627,25 @@ func (a *Attributor) readPullRequestHead(
 	read := payloadRead(repoFull, stored, payload)
 	heldTo := cmp.Or(stored.readVia, repoFull)
 	if stored.readVia == "" && commitsRepo == repoFull {
-		fork, err := forkKeyedCommitRead(ctx, pool, repoFull, number, payload)
+		fork, keysStored, err := forkKeptRow(ctx, pool, repoFull, number, payload)
 		if err != nil {
 			return headRead{}, false, err
 		}
-		if ownPullRequest {
-			read.forkListUnread = fork != ""
-		} else {
-			heldTo = cmp.Or(fork, heldTo)
+		if fork != "" && forClose {
+			// Main's close step read the fork's own number and GitHub refused it: it closed nothing.
+			refused.refusal = fmt.Errorf("%w: %s#%d is the pull request kept under the fork %s, whose own pull request of the number GitHub does not serve",
+				errOwnPullRequestUnread, repoFull, number, fork)
+			refused.urlTargetUnread = true
+			return refused, true, nil
+		}
+		if fork != "" {
+			read.facts = forkKeptFacts(read.facts, payload)
+			switch {
+			case ownPullRequest:
+				read.keepsStored = true
+			case !keysStored:
+				heldTo = fork
+			}
 		}
 	}
 	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, commitsToken, commitsRepo, heldTo, read, payload)
@@ -3595,6 +3676,11 @@ func (a *Attributor) readPullRequestHead(
 	head.attributionCheck = &headAttributionCheck{
 		attributor: a, facts: facts, headRepo: read.headRepo, readVia: stored.readVia, commitReadRefused: attributed.commitReadRefused,
 		holdsNone: attributed.unheld,
+	}
+	if attributed.kept != nil {
+		// The write keeps the row's attribution as it stands (keptRead.stands): nothing to judge
+		// again, and no read inputs of its own.
+		head.keep, head.attributionCheck, head.readInputs = attributed.kept, nil, nil
 	}
 	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
 		head.windowClaimRead = true
