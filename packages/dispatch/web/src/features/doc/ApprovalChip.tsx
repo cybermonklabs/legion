@@ -640,7 +640,7 @@ export function ApprovalChip({
       className={
         layout === "contents"
           ? "contents"
-          : "inline-flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-4"
+          : "inline-flex flex-wrap items-center gap-2"
       }
       ref={chipRef}
     >

@@ -573,7 +573,7 @@ export function IssueHeader({
           className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:w-auto"
           data-testid="issue-state-actions"
         >
-          <div className={`${headerGroup} xl:any-pointer-coarse:gap-y-4`} data-testid="issue-state">
+          <div className={`${headerGroup}`} data-testid="issue-state">
             {}
             <StatusSelectPill status={shownStatus}>
               {(label) => (

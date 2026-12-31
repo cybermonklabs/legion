@@ -102,7 +102,7 @@ export function HeaderDetails({
         hidden={!open}
         id={panelId}
       >
-        <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 xl:any-pointer-coarse:gap-y-4 @min-[56rem]:grid-cols-2">
+        <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 @min-[56rem]:grid-cols-2">
           {rows.map((row) => (
             <div
               className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1"
