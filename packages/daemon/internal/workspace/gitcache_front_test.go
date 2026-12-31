@@ -1115,7 +1115,7 @@ func newRoutedStart(t *testing.T, routeTo func(f *branchFixture) string) *routed
 	ctx := t.Context()
 	s.runIn = func(use []string) func(args ...string) (string, error) {
 		calls := &s.routed
-		if !slices.Equal(use, env) {
+		if !slices.Equal(use, env) && !slices.Equal(use, merge(env, []string{"LC_ALL=C"})) {
 			calls = &s.direct
 		}
 		return func(args ...string) (string, error) {
