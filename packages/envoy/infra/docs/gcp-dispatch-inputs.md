@@ -752,13 +752,12 @@ Raise `listenerReplicas` above 1 only on an envoy image whose listener does all 
    (`privateProjectsFor`, `packages/envoy/cmd/listener/private_projects.go`).
    Without it, a pod that starts after the loss reads no project as private, and a take-over by that pod relays the frames that the old pod held back.
 
-7. The guard that keeps a role with its live holder sees every pod's failed renewals (cybermonklabs/legion#17896).
-   Today each pod counts them in its own memory
-   (`renewalFailures`, `packages/envoy/internal/store/role_renewal.go`, read by `roleOwnSessionVerdict`, `packages/envoy/cmd/listener/role_holder.go`),
-   so a second process of a session can claim the role at a pod that saw no failure.
+7. The guard that keeps a role with its live holder sees every pod's failed renewals (cybermonklabs/legion#17896):
+   `roleOwnSessionVerdict` (`packages/envoy/cmd/listener/role_holder.go`) reads the pod's own record and then the key `renewal.<durable>.<digest>` in `envoy_listener` that every pod of the machine writes
+   (`RenewalFailedFor`, `packages/envoy/internal/store/role_renewal_shared.go`; `packages/envoy/cmd/listener/README.md`, "State the pods share").
 
-This repository's listener meets 1, 5 and the first two parts of 3 (#2404, #14818, #16509 and #17757).
-The rest waits for open pull requests: item 2 for #17818, the last part of 3 for #17887, 4 for #17842, 6 for #17741 and 7 for #17896.
+This repository's listener meets 1, 5, 7 and the first two parts of 3 (#2404, #14818, #16509, #17757 and #17896).
+The rest waits for open pull requests: item 2 for #17818, the last part of 3 for #17887, 4 for #17842 and 6 for #17741.
 Until a released envoy image meets all seven, keep one replica per machine id in production.
 For item 6 alone, a deployment behind the NATS auth service may set `streamsOperatorMade` in the meantime, once the hub holds every store that the listener and Dispatch need;
 the input also has Dispatch's own container open its webhook redelivery bucket without creating or raising it ([NATS routing, replicas and consumers](#nats-routing-replicas-and-consumers)).
@@ -785,10 +784,11 @@ With two or more pods, one is active and the others are Ready standbys when:
   (`dispatchSpread`, `packages/envoy/infra/gcp/dispatch_kube.go`).
 
 - The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
-  the lease, the hand-back marks, the delivery ledger, from #17818 the standby marks, and from #17896 the renewal records (`natsgrant.ListenerState`).
-  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`).
-  The hub's renderer gives these grants to a static user, and the NATS auth service gives the same sets to a pod behind it, since both read `natsgrant`;
+  the lease, the hand-back marks, the delivery ledger and the renewal records, and from #17818 the standby marks (`natsgrant.ListenerState`).
+  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`), which no listener in this repository opens yet (`bus.LastSeenBucket`).
+  The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
   the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
+  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the keys in `envoy_listener` and leaves out `envoy_last_seen` until `DispatchListener` grants it.
   A pod that starts before its user holds the grant logs `listener lease unavailable` once and delivers without a lease until it restarts.
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (`newDispatchDrain`, `packages/envoy/infra/gcp/dispatch.go`).
