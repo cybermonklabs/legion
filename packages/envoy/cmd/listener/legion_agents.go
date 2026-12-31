@@ -37,6 +37,7 @@ type legionAgentRegistry struct {
 type legionAgentState struct {
 	store       *legionagents.Store
 	unavailable string
+	missing     bool
 }
 
 const (
@@ -76,7 +77,7 @@ func (r *legionAgentRegistry) open(ctx context.Context, next time.Duration) bool
 	store, err := r.openBucket(ctx, conn)
 	if err != nil {
 		reason := fmt.Sprintf("envoy: the legion agent registry is unavailable: could not open the %s bucket (a missing grant is the usual cause): %v", bus.LegionAgentBucket, err)
-		r.state.Store(&legionAgentState{unavailable: reason})
+		r.state.Store(&legionAgentState{unavailable: reason, missing: bus.BucketMissing(err)})
 		repeat := false
 		if bus.BucketMissing(err) {
 			repeat = r.missing.Due(time.Now(), next)
@@ -158,6 +159,13 @@ func (r *legionAgentRegistry) serving(w http.ResponseWriter) (*legionagents.Stor
 }
 
 func (r *legionAgentRegistry) store() *legionagents.Store { return r.state.Load().store }
+
+func (r *legionAgentRegistry) unread() error {
+	if state := r.state.Load(); state.store == nil && !state.missing {
+		return errLegionRegistryNotOpen
+	}
+	return nil
+}
 
 type legionAgentBatchFailure struct {
 	Code    string `json:"code,omitempty"`
