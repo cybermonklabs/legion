@@ -180,8 +180,18 @@ func TestSandboxTaskScopeEndTakesThePodEndALaunchRecordedForItsExactPod(t *testi
 		}}
 	})
 	replacement := g.recreatePod(loc.Sandbox.Name, loc.Sandbox.PodUID)
+	if proven, err := g.r.TaskScopeEnd(g.ctx, loc, spec.Generation); err != nil || !proven {
+		t.Fatalf("pod %s replaced the evicted pod %s, and the scope end reads %t, %v; want the scope ended",
+			replacement, loc.Sandbox.PodUID, proven, err)
+	}
+	var unread atomic.Bool
+	unread.Store(true)
+	g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return unread.Load(), nil, apierrors.NewInternalError(errors.New("the cluster does not answer"))
+	})
+	t.Cleanup(func() { unread.Store(false) })
 	if proven, err := g.r.TaskScopeEnd(g.ctx, loc, spec.Generation); proven || err == nil {
-		t.Fatalf("pod %s replaced the evicted pod %s with no record of its end, and the scope end reads %t, %v; want the refusal",
+		t.Fatalf("the cluster does not answer for pod %s, the Sandbox has no record of the evicted pod %s's end, and the scope end reads %t, %v; want the refusal",
 			replacement, loc.Sandbox.PodUID, proven, err)
 	}
 	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, loc.Sandbox.Name)
@@ -207,11 +217,11 @@ func TestSandboxTaskScopeEndTakesThePodEndALaunchRecordedForItsExactPod(t *testi
 		t.Fatalf("the record of pod %s's end certified the scope in pod %s: %t, %v", loc.Sandbox.PodUID, otherPod.PodUID, proven, err)
 	}
 	if proven, err := g.r.TaskScopeEnd(g.ctx, loc, spec.Generation); err != nil || !proven {
-		t.Fatalf("the Sandbox records that pod %s was evicted before a launch replaced it with pod %s, and the scope end of task %s there reads %t, %v; want the scope ended",
+		t.Fatalf("the cluster does not answer, the Sandbox records that pod %s was evicted before a launch replaced it with pod %s, and the scope end of task %s there reads %t, %v; want the scope ended",
 			loc.Sandbox.PodUID, replacement, loc.Claim, proven, err)
 	}
 	if err := g.r.StopTaskScope(g.ctx, loc, spec.Generation); err != nil {
-		t.Fatalf("release task %s on the recorded end of its pod: %v", loc.Claim, err)
+		t.Fatalf("release task %s on the recorded end of its pod while the cluster does not answer: %v", loc.Claim, err)
 	}
 }
 
