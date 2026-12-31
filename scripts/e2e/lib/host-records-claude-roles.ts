@@ -182,9 +182,9 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
       beside: await rowsOf(host, words),
       next: await rowsOf(next, words),
     });
-    const post = async (when: string): Promise<{ sentTo: string[]; answers: string[]; beside: number; next: number }> => {
+    const post = async (when: string, send: () => Promise<string>): Promise<{ sentTo: string[]; answers: string[]; beside: number; next: number }> => {
       const floor = relay.deliveries.length;
-      const each = { when, words: await roles.post(role, when), floor };
+      const each = { when, words: await send(), floor };
       sent.push(each);
       await soon(async () => {
         const rows = await shown(each.words);
@@ -198,10 +198,16 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
         ...(await shown(each.words)),
       };
     };
-    const afterTheClear = await post("after-the-clear");
+    // Other mail for the older session, which only the second terminal has now.
+    const directly = await post("sent-directly", async () => {
+      const words = `HOST-RECORDS-sent-directly-${randomUUID()}`;
+      await relay.publish(host.id, words);
+      return words;
+    });
+    const afterTheClear = await post("after-the-clear", () => roles.post(role, "after-the-clear"));
     const heartbeats = await heartbeatsOf(rig.listener, next.id, 2);
     await watch();
-    const afterTwoHeartbeats = await post("after-two-heartbeats");
+    const afterTwoHeartbeats = await post("after-two-heartbeats", () => roles.post(role, "after-two-heartbeats"));
     const seen = {
       role,
       sessions: { before: host.id, next: next.id },
@@ -213,7 +219,7 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
       toldAfterMs,
       told: [...new Set(notices().map(({ role: of, holder }) => JSON.stringify({ of, holder })))],
       mostInOneRequest: Math.max(0, ...model.requests.slice(asked).map((each) => noticesOfALostRole(each).filter(({ isQuoted }) => !isQuoted).length)),
-      posts: { afterTheClear, afterTwoHeartbeats },
+      posts: { directly, afterTheClear, afterTwoHeartbeats },
       heartbeatsAfterMs: heartbeats.map((at) => at - clearedAt),
       holderAtTheEnd: (await roles.holder(role)) ?? null,
       registeredBy: await processOf(host.id),
@@ -222,6 +228,33 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     record(join(dir, "role-stays-beside.jsonl"), { at: Date.now(), ...seen });
     await host.capture("final");
     const said = JSON.stringify(seen);
+    const isShown = Object.values(seen.posts).every(({ beside: rows }) => rows === 1);
+    let later: Json | null = null;
+    if (!isShown) {
+      // The second terminal does not show each of them. They may still come once it starts again, or once the first one is closed.
+      const now = async (): Promise<Json> => Object.fromEntries(await Promise.all(sent.map(async ({ when, words }) => [when, await shown(words)] as const)));
+      const startsAgain = async (): Promise<Json> => {
+        await beside.kill();
+        await beside.start(true, rig.plugin, false);
+        // The listener sends a copy again a minute after a process took it and gave no answer.
+        await soon(async () => Object.values(await now()).every(({ beside: rows }) => rows > 0), MOVES_MS);
+        await Bun.sleep(6_000);
+        return now();
+      };
+      const onceItStartedAgain = await startsAgain();
+      await beside.capture("started-again");
+      await host.kill();
+      const onceTheFirstIsClosed = await startsAgain();
+      await beside.capture("alone");
+      later = {
+        onceItStartedAgain,
+        onceTheFirstIsClosed,
+        answers: sent.map((each) =>
+          copiesOf(each).map((copy) => ({ afterMs: copy.at - clearedAt, said: relay.answers(copy).map(({ data }) => String(data).slice(0, 60)) }))
+        ),
+      };
+      record(join(dir, "role-post-not-shown.jsonl"), { at: Date.now(), ...later });
+    }
     if (seen.claimedBy !== first) throw new Refusal(`The first terminal did not make the claim: ${said}`);
     if (!wasBesides) throw new Refusal(`The listener never had the session from the second terminal: ${said}`);
     const claim = seen.claims.find(({ session, path }) => session === next.id && path.startsWith("/v1/roles/set"));
@@ -236,31 +269,7 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     );
     assert(seen.mostInOneRequest <= 1, `The agent after the /clear hears twice that it lost the role: ${said}`);
     if (heartbeats.length < 2) throw new Refusal(`The listener heard no two heartbeats after the /clear: ${said}`);
-    if (Object.values(seen.posts).every(({ beside: rows }) => rows === 1)) return;
-    // The second terminal does not show them. They may still come once it starts again, or once the first one is closed.
-    const now = async (): Promise<Json> => Object.fromEntries(await Promise.all(sent.map(async ({ when, words }) => [when, await shown(words)] as const)));
-    const startsAgain = async (): Promise<Json> => {
-      await beside.kill();
-      await beside.start(true, rig.plugin, false);
-      // The listener sends a copy again a minute after a process took it and gave no answer.
-      await soon(async () => Object.values(await now()).every(({ beside: rows }) => rows > 0), MOVES_MS);
-      await Bun.sleep(6_000);
-      return now();
-    };
-    const onceItStartedAgain = await startsAgain();
-    await beside.capture("started-again");
-    await host.kill();
-    const onceTheFirstIsClosed = await startsAgain();
-    await beside.capture("alone");
-    const later = {
-      onceItStartedAgain,
-      onceTheFirstIsClosed,
-      answers: sent.map((each) =>
-        copiesOf(each).map((copy) => ({ afterMs: copy.at - clearedAt, said: relay.answers(copy).map(({ data }) => String(data).slice(0, 60)) }))
-      ),
-    };
-    record(join(dir, "role-post-not-shown.jsonl"), { at: Date.now(), ...later });
-    assert.fail(`A post to the role does not show once in the terminal whose session has it: ${JSON.stringify(later)} ${said}`);
+    assert(isShown, `A message does not show once in the terminal whose session has it: ${JSON.stringify(later)} ${said}`);
   } finally {
     gate.close();
   }
