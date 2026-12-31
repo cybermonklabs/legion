@@ -13,6 +13,7 @@ go_library(
     srcs = [
         "exclusive.go",
         "fence.go",
+        "group.go",
         "hold.go",
         "session_lock.go",
         "ticker.go",
@@ -44,6 +45,7 @@ go_test(
         "exclusive_test.go",
         "export_test.go",
         "fence_test.go",
+        "group_test.go",
         "hold_test.go",
         "hold_token_test.go",
         "marked_log_helpers_test.go",

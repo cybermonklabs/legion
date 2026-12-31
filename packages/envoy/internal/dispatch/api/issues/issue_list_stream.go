@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -46,7 +47,7 @@ type IssueStream struct {
 	keyed                  issueRun
 	read                   int
 	roster                 core.RouteRoster
-	now                    time.Time
+	now, deadline          time.Time
 	issues                 []displaymodel.IssueSummary
 	encoder                entryJSON
 	origins                *core.StreamOrigins
@@ -58,19 +59,15 @@ func (s *Server) IssueStreamBound() time.Duration {
 	return cmp.Or(s.Deps.IssueStreamBound, DefaultIssueStreamBound)
 }
 
-func SetListStreamDeadline(controller *http.ResponseController, line accesslog.Stream, deadline time.Time) {
+func BeginListingStream(w http.ResponseWriter, line accesslog.Stream, deadline time.Time) {
+	httpanswer.DeclareUntil(w, deadline)
 	line.Deadline(deadline)
-	if err := controller.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("dispatch: set a listing stream's read deadline", "error", err)
-	}
-	if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("dispatch: set a listing stream's write deadline", "error", err)
-	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster) {
 	line := accesslog.StartStream(r.Context())
-	SetListStreamDeadline(http.NewResponseController(w), line, deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 
@@ -80,7 +77,7 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 		roster = &current
 	}
 	stream := &IssueStream{
-		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(),
+		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(), deadline: deadline,
 		origins: s.StreamOriginsFor(ctx, w),
 	}
 	if cause, err := stream.run(ctx, s.IssueStreamBound()); err != nil {
@@ -240,8 +237,7 @@ func (stream *IssueStream) write(ctx context.Context, last bool) error {
 		return err
 	}
 	if !stream.began {
-		stream.w.Header().Set("Content-Type", "application/json")
-		stream.w.WriteHeader(http.StatusOK)
+		BeginListingStream(stream.w, stream.line, stream.deadline)
 		stream.began = true
 	}
 	written, err := stream.w.Write(stream.encoder.out)
