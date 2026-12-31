@@ -46,6 +46,7 @@ func TestATextShowsNoSlugOfADocument(t *testing.T) {
 		"net/http: HTTP/1.x transport connection broken: EOF":                                     "net/http: HTTP/1.x transport connection broken: EOF",
 		"http: Transport does not support unencrypted HTTP/2 yet":                                 "http: Transport does not support unencrypted HTTP/2 yet",
 		"update HTTP/budget-plan":                                                                 "update HTTP/{slug}",
+		"update HTTP/2026-budget":                                                                 "update HTTP/{slug}",
 		"Mozilla/5.0 (X11; Linux) Chrome/120.0.0.0 OPR/106.0.0.0":                                 "Mozilla/5.0 (X11; Linux) Chrome/120.0.0.0 OPR/106.0.0.0",
 		"no document here": "no document here",
 	} {

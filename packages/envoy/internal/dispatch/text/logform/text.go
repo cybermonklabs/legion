@@ -26,7 +26,8 @@ var (
 	documentPath    = regexp.MustCompile(`(\b(?:artifacts?|documents)` + separator + `)(` + segment + `)`)
 	documentAddress = regexp.MustCompile(`((?:\b(issues|projects)` + separator + `|\b|%2[Ff])` + owner + separator + `)(` + segment + `)(/[\w{][\w-]*)?`)
 
-	version = regexp.MustCompile(`^\d+(?:\.\d+)+$`)
+	version     = regexp.MustCompile(`^\d+(?:\.\d+)+$`)
+	httpVersion = regexp.MustCompile(`^\d(?:\.[\dx])?$`)
 )
 
 // Text is s with a placeholder for the slug in each topic and each address of a document: after
@@ -44,7 +45,7 @@ func Text(s string) string {
 		part := documentAddress.FindStringSubmatch(found)
 		before, route, held, after := part[1], part[2], part[3], part[4]
 		switch {
-		case route != "", before == "HTTP/" && strings.ContainsAny(held[:1], "0123456789"), isPlaceholder(held), version.MatchString(held), isID(strings.TrimPrefix(after, "/")),
+		case route != "", before == "HTTP/" && httpVersion.MatchString(held), isPlaceholder(held), version.MatchString(held), isID(strings.TrimPrefix(after, "/")),
 			after != "" && (held == "artifact" || held == "artifacts" || held == "documents"):
 			return found
 		}

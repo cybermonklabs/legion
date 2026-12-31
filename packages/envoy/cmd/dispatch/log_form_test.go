@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
@@ -83,5 +85,17 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 		if strings.Contains(line.Raw, "quillwort") {
 			t.Errorf("a line holds the document's slug: %s", line.Raw)
 		}
+	}
+}
+
+//nolint:paralleltest // it replaces the process's default logger (setDefaultLogger).
+func TestTheDefaultLoggerAndTheCIReconcilersWriteNoSlugOfADocument(t *testing.T) {
+	logtest.Keep(t)
+	var logged logtest.Buffer
+	setDefaultLogger(&logged)
+	slog.Warn("read ACME-1/quillwort", "error", "read dispatch://ACME-1/artifact/quillwort: timeout")
+	ciReconcileLogger().Warn("read ACME-1/quillwort", slog.String("error", "read dispatch://ACME-1/artifact/quillwort: timeout"))
+	if got := strings.Count(logged.String(), "/{slug}"); got != 4 || strings.Contains(logged.String(), "quillwort") {
+		t.Errorf("the lines hold the slug's placeholder %d times, want 4 and no slug:\n%s", got, logged.String())
 	}
 }
