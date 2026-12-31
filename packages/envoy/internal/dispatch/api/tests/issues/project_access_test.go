@@ -1113,11 +1113,16 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 			person := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person?person="+row.person, nil, account)
 			apitest.WantAccess(t, version+" the member-kind answer for "+row.person, person, http.StatusOK, apicode.Code{})
 			got := apitest.DecodeBody[struct {
-				model.PersonAnswer
-				MemberReadAt time.Time `json:"member_kind_as_of"`
+				MemberKind   string          `json:"member_kind"`
+				AsOf         time.Time       `json:"as_of"`
+				MemberReadAt time.Time       `json:"member_kind_as_of"`
+				Held         json.RawMessage `json:"held"`
 			}](t, person)
-			if got.MemberKind != row.kind || got.Held == nil || *got.Held {
-				t.Errorf("%s: the answer for %s = %+v, want %s and held false", version, row.person, got, row.kind)
+			if got.MemberKind != row.kind {
+				t.Errorf("%s: the member kind for %s = %q, want %q", version, row.person, got.MemberKind, row.kind)
+			}
+			if len(got.Held) != 0 {
+				t.Errorf("%s: the answer for %s includes held = %s, want the field omitted", version, row.person, got.Held)
 			}
 			if got.MemberReadAt.IsZero() || !got.MemberReadAt.Equal(got.AsOf) {
 				t.Errorf("%s: member_kind_as_of for %s = %v, want the database read time %v in as_of", version, row.person, got.MemberReadAt, got.AsOf)
