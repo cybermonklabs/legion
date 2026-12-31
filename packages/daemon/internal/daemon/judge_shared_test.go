@@ -113,8 +113,12 @@ func TestJudgeSharedMessagesThatPileUpWhileAStartWaits(t *testing.T) {
 	}
 	t.Logf("OBSERVED pile-up: messages that wait after each of 5 tries of the start's words: %v; the architect is %s", waiting, r.architect().Claim().State)
 	r.answerAs("ses-implementer")
-	for _, id := range judgeRows(r, record.OutboxKindAgentMessage) {
-		r.run(id)
+	for range 3 {
+		for _, kind := range []record.OutboxKind{record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise} {
+			for _, id := range judgeRows(r, kind) {
+				r.run(id)
+			}
+		}
 	}
 	starts, _ := judgeSaying(r, "TREE-START")
 	news, _ := judgeSaying(r, "JUDGE-SIX")

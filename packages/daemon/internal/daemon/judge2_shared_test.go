@@ -119,40 +119,100 @@ func TestJudge2SharedALookBesideAStartThatFindsNothing(t *testing.T) {
 	}
 }
 
+func (r *j2Shared) launchesRunOut() {
+	r.t.Helper()
+	r.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
+	_ = r.machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *r.machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}})
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
+	if state := r.machine.Claim().State; state != supervise.StateFailed {
+		r.t.Fatalf("UNKNOWN: the architect is %s, want failed", state)
+	}
+}
+
+// aPersonStartsItAgain starts the failed architect, lets its session answer and say that it is ready, and lets each
+// typed task it then holds become a turn.
+func (r *j2Shared) aPersonStartsItAgain() {
+	r.t.Helper()
+	r.sup.deps.Clock.(*hourClock).pass(2 * time.Hour)
+	if err := r.machine.Handle(r.ctx, supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.connect(pathRoot, claim.RoleArchitect)
+	applyFact(r.t, r.pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", r.token, r.machine.Claim().Generation),
+		intake.ClaimReady{Issue: pathRoot, Role: claim.RoleArchitect, Launch: r.machine.Claim().Generation}, r.engine, r.admission)
+	for range 4 {
+		testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
+		if p := r.machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+			r.t.Logf("OBSERVED: it is typed %.300q", p.Task)
+			r.startTurn(r.machine)
+			endTurn(r.ctx, r.t, r.machine, r.token)
+		}
+		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	}
+}
+
+func (r *j2Shared) wantsTold(before, version int) {
+	r.t.Helper()
+	looks, starts, messages := r.left()
+	for _, sent := range r.sent[before:] {
+		r.t.Logf("OBSERVED: it heard %.300q", sent.Text)
+	}
+	r.t.Logf("OBSERVED: told of version %d after %d messages; %d looks, %d starts, %d messages wait", r.architectTook(), len(r.sent)-before, looks, starts, messages)
+	if r.architectTook() != version {
+		r.t.Fatalf("the architect runs again and was told of version %d, never of version %d", r.architectTook(), version)
+	}
+}
+
 // TestJudge2SharedAFailedArchitectAndANewerVersion: news waits, the architect's launches run out, a newer version is
 // approved, and a person starts the architect again.
 func TestJudge2SharedAFailedArchitectAndANewerVersion(t *testing.T) {
 	t.Parallel()
-	r := j2NewShared(t, true)
-	before := len(r.sent)
-	r.approves(5)
-	r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
-	r.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
-	_ = r.machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *r.machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}})
-	testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
-	if state := r.machine.Claim().State; state != supervise.StateFailed {
-		t.Fatalf("UNKNOWN: the architect is %s, want failed", state)
+	for _, byCommand := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) {
+			t.Parallel()
+			r := j2NewShared(t, byCommand)
+			before := len(r.sent)
+			if !byCommand {
+				ownTurn(r.ctx, t, r.machine, r.token)
+			}
+			r.approves(5)
+			r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+			if p := r.machine.Claim().Pending; !byCommand && (p == nil || !p.NewsOnly) {
+				t.Fatalf("UNKNOWN: the typed architect holds %+v, want its news behind the turn", p)
+			}
+			r.launchesRunOut()
+			r.approves(6)
+			for range 3 {
+				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			}
+			r.aPersonStartsItAgain()
+			r.wantsTold(before, 6)
+		})
 	}
-	r.approves(6)
-	for range 3 {
-		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-	}
-	r.sup.deps.Clock.(*hourClock).pass(2 * time.Hour)
-	if err := r.machine.Handle(r.ctx, supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
-		t.Fatal(err)
-	}
-	r.connect(pathRoot, claim.RoleArchitect)
-	applyFact(t, r.pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", r.token, r.machine.Claim().Generation),
-		intake.ClaimReady{Issue: pathRoot, Role: claim.RoleArchitect, Launch: r.machine.Claim().Generation}, r.engine, r.admission)
-	for range 4 {
-		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-	}
-	looks, starts, messages := r.left()
-	for _, sent := range r.sent[before:] {
-		t.Logf("OBSERVED: it heard %.300q", sent.Text)
-	}
-	t.Logf("OBSERVED: told of version %d after %d messages; %d looks, %d starts, %d messages wait", r.architectTook(), len(r.sent)-before, looks, starts, messages)
-	if r.architectTook() != 6 {
-		t.Fatal("the architect runs again and was never told of version 6")
+}
+
+// TestJudge2SharedAnApprovalWhileTheArchitectIsFailed: the architect's launches run out while nothing waits for it, a
+// version is approved, the look runs, and a person starts the architect again.
+func TestJudge2SharedAnApprovalWhileTheArchitectIsFailed(t *testing.T) {
+	t.Parallel()
+	for _, byCommand := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) {
+			t.Parallel()
+			r := j2NewShared(t, byCommand)
+			before := len(r.sent)
+			if looks, starts, messages := r.left(); looks+starts+messages != 0 || r.machine.Claim().Pending != nil && r.machine.Claim().Pending.ConfirmedAt.IsZero() {
+				t.Fatalf("UNKNOWN: %d looks, %d starts, %d messages wait and it holds %+v, want nothing", looks, starts, messages, r.machine.Claim().Pending)
+			}
+			r.launchesRunOut()
+			r.approves(5)
+			for range 3 {
+				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			}
+			if looks, starts, messages := r.left(); looks+starts+messages != 0 {
+				t.Logf("OBSERVED: while it is failed %d looks, %d starts, %d messages wait", looks, starts, messages)
+			}
+			r.aPersonStartsItAgain()
+			r.wantsTold(before, 5)
+		})
 	}
 }
