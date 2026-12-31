@@ -10,15 +10,16 @@ import (
 )
 
 type StatusChange struct {
-	Seq               int64
-	Changed           bool
-	Actor             dispatch.Actor
-	DaemonActor       bool
-	Requester         claim.Role
-	CancelledCloseSeq int64
-	FoldedCloseSeq    int64
-	StatusRole        claim.Role
-	Parks             bool
+	Seq                int64
+	Changed            bool
+	Actor              dispatch.Actor
+	DaemonActor        bool
+	Requester          claim.Role
+	CancelledCloseSeq  int64
+	FoldedCloseSeq     int64
+	StatusRole         claim.Role
+	ManagingParentPark bool
+	Parks              bool
 }
 
 func (c StatusChange) Person() string {
@@ -57,6 +58,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	change.FoldedCloseSeq = event.foldedCloseSeq(issue.Status, issue.Close)
 	if change.Actor.Kind == "session" && !change.DaemonActor {
 		change.StatusRole = sessionStatusRole(change.Actor.ID, change.Changed, issue.StatusRole)
+		change.ManagingParentPark = change.Actor.ID != "" && change.Changed && issue.StatusRole == managingParentStatusRole
 	}
 	change.Requester = statusRequester(event, change.Changed, issue.StatusRole)
 	return change, nil

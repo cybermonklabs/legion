@@ -1163,6 +1163,46 @@ func TestBacklogStopAListingTakesASessionsParkAtItsOwnSequence(t *testing.T) {
 	}
 }
 
+// TestBacklogStopAListingTakesTheManagingParentsParkAsItsEventDoes: Dispatch commits the park it
+// verified for the child's managing parent with status_role managing_parent (R35). The delivered
+// event spares the child, which its managing parent may resume (workflow managingParentPark), so the
+// boot's listing of that park spares it too: the child follows Dispatch to backlog at 2 with no mark.
+// The same session's backlog with no status role is the control: it holds the child with the
+// session's name at 2.
+func TestBacklogStopAListingTakesTheManagingParentsParkAsItsEventDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, role string
+		want       backlogStopHold
+	}{
+		{name: "the managing parent's backlog", role: "managing_parent"},
+		{name: "control: the same session's backlog with no status role", want: backlogStopHold{by: writeChild, actor: "session:ses_architect", seq: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			payload := map[string]any{"key": writeChild, "status": "backlog", "title": writeChild, "external_links": []any{}, "changed": []string{"status"}}
+			if tc.role != "" {
+				payload["status_role"] = tc.role
+			}
+			park, err := json.Marshal(map[string]any{"id": 2, "issue_key": writeChild, "seq": 2, "type": "issue.updated", "notify": true,
+				"actor": map[string]string{"kind": "session", "id": "ses_architect"}, "payload": payload})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, _, _ := writeBoard(t, "backlog", 2, []json.RawMessage{park}, nil)
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatalf("the boot's listing: %v", err)
+			}
+			if got := backlogStopHoldOf(t, w.pool, writeChild); got.by != tc.want.by || got.actor != tc.want.actor || got.seq != tc.want.seq {
+				t.Errorf("%s after its listing at backlog is held %+v, want %+v", writeChild, got, tc.want)
+			}
+			if child := readIssue(t, w.pool, writeChild); child == nil || child.DispatchStatus != "backlog" || child.LastDispatchSeq != 2 {
+				t.Errorf("after the listing of the backlog at 2, %s = %+v, want it at backlog, sequence 2", writeChild, child)
+			}
+		})
+	}
+}
+
 // TestBacklogStopAHoldWithNoSequenceIsProvenAtTheMoveIntoThePark: the root holds itself with no stop
 // sequence (a hold from before stop_seq existed). existingHoldOf proves the hold from the event log:
 // the move into the parked statuses, never a later move between two of them, which Dispatch's stop
