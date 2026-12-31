@@ -519,47 +519,66 @@ func connectionAndDigest(digestOf func() (string, error), end time.Time, bounded
 	return c, digest, server.Host, err
 }
 
+// onServer holds a serverTemplateAsk by the prefix that ServerTemplate was given.
 var onServer sync.Map
+
+type serverTemplateAsk struct {
+	digest func() (string, error)
+	mu     sync.Mutex
+	name   string
+	failed error
+}
 
 // ServerTemplate returns the name of a template that belongs to the server, as Open's does, for a
 // package whose tests make their own copies: the store package's, which Open's callers import. The
 // first test that asks finds it or makes it with migrate, and this process holds it until it ends.
-// prefix begins the names of this kind of template and of no other, and form names each step of
-// migrate that the embedded migrations do not show.
+// Each later call looks for it again, and makes it again where the hold was lost with the template
+// connection and a sweep dropped it. A template that the first call could not make is not tried
+// again. prefix begins the names of this kind of template and of no other, and form names each step
+// of migrate that the embedded migrations do not show.
 func ServerTemplate(t testing.TB, prefix, form string, migrate func(databaseURL string) error) string {
 	t.Helper()
+	kept, _ := onServer.LoadOrStore(prefix, &serverTemplateAsk{digest: sync.OnceValues(func() (string, error) {
+		return digestOf(testdb.WithoutJIT("<template>") + "\n" + form)
+	})})
+	ask := kept.(*serverTemplateAsk)
+	ask.mu.Lock()
+	defer ask.mu.Unlock()
+	if ask.failed != nil {
+		t.Fatalf("find or make the server's template %s…: %v", prefix, ask.failed)
+	}
+	began := time.Now()
 	end, bounded := testdb.ConnectEnd(t)
-	resolve, _ := onServer.LoadOrStore(prefix, sync.OnceValues(func() (string, error) {
-		began := time.Now()
-		s := scheme{prefix: prefix, suffix: templateSuffix, buildClass: prefix + " build", holdClass: prefix + " hold"}
-		build := migrate
-		if withoutOwableIndexes {
-			build = func(databaseURL string) error {
-				if err := migrate(databaseURL); err != nil {
-					return err
-				}
-				return dropOwableIndexesIn(databaseURL)
+	s := scheme{prefix: prefix, suffix: templateSuffix, buildClass: prefix + " build", holdClass: prefix + " hold"}
+	build := migrate
+	if withoutOwableIndexes {
+		build = func(databaseURL string) error {
+			if err := migrate(databaseURL); err != nil {
+				return err
 			}
+			return dropOwableIndexesIn(databaseURL)
 		}
-		c, digest, host, err := connectionAndDigest(func() (string, error) { return digestOf(testdb.WithoutJIT("<template>") + "\n" + form) }, end, bounded)
-		if err != nil {
-			return "", err
+	}
+	var name string
+	var made bool
+	c, digest, host, err := connectionAndDigest(ask.digest, end, bounded)
+	if err == nil {
+		name, made, _, err = serverTemplate(c, s, digest, emptyTemplate, build, end, bounded)
+	}
+	if err != nil {
+		if ask.name == "" {
+			ask.failed = err
 		}
-		name, made, _, err := serverTemplate(c, s, digest, emptyTemplate, build, end, bounded)
-		if err != nil {
-			return "", err
-		}
+		t.Fatalf("find or make the server's template %s…: %v", prefix, err)
+	}
+	if made || ask.name == "" {
 		how := "found"
 		if made {
 			how = "made"
 		}
 		fmt.Fprintf(os.Stderr, "storetest: the template %s on %s %s in %s\n", name, host, how, time.Since(began).Round(time.Millisecond))
-		return name, nil
-	}))
-	name, err := resolve.(func() (string, error))()
-	if err != nil {
-		t.Fatalf("find or make the server's template %s…: %v", prefix, err)
 	}
+	ask.name = name
 	return name
 }
 

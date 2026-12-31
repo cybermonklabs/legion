@@ -77,6 +77,7 @@ Without a template at or above that baseline, it runs the baseline and the uncov
 It records the applied checksums that a file-by-file run of the test fixture would record, rather than keeping the baseline's pinned checksums.
 The template of the newest version belongs to the server, as `Open`'s does (below), and is named `dispatch_store_v1_<16 hex>_<12 hex>`.
 `storetest.ServerTemplate` finds or makes it for the first test that asks, and each test process of that login copies the same one, also where each test runs in a process of its own.
+Each copy looks for the template again, so one that a sweep dropped after this process lost its hold is made again.
 `migrateHeadTemplate` makes it: `Store.Migrate`, so the production baseline supplies the old schema in one step, and the search indexes.
 `server_template_test.go`, a file of the external test package `store_test`, gives the store's tests that function, since they cannot import `storetest`.
 Templates before the baseline and the down-file walk still apply individual migrations.
@@ -156,6 +157,7 @@ The process then finds or makes the template again, once, and writes its stderr 
 
 The template's name covers the text that the runner records as applied for each version, but not the rest of the Go code of the migration runner (`prepareVersionTable`, `pgmigrate`).
 After another change to the runner that leaves the migration files, `templateForm` and those recorded texts as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
+The same is true of the store package's template (`dispatch_store_v1_`): its name follows neither the Go code of `Store.Migrate` and `BuildSearchIndexes` nor whether the server loads `pg_textsearch`.
 On such a server, drop that template by hand when no run is going: `drop database <name> with (force)`, with the name in the binary's `found` line.
 The next run then makes it again with the new runner.
 Each private test database (`dispatch_test_run_<run>_<16 hex>`) and each template of a binary's own (`dispatch_template_run_<run>_<16 hex>`: `OpenFrom`'s, each `Filled`'s and each `Built`'s) that `storetest` makes carries its binary's 16-hex run.
