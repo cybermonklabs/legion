@@ -122,6 +122,11 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 			}
 			listed[region] = listed[region] || earlier.Generation == generation
 		}
+		for _, retired := range index.Retired {
+			if retired.RunSequence >= entry.RunSequence {
+				entry.RunSequence = retired.RunSequence + 1
+			}
+		}
 	}
 	if engine.Hash == "" && row != nil {
 		engine = *row
