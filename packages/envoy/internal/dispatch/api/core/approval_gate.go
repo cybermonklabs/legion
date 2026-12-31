@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -18,6 +19,12 @@ import (
 
 type ApprovalGateDocuments struct {
 	Primary, Verification displaymodel.ApprovalGateLine `json:"-" dispatch:"private"`
+}
+
+// VisibleGateLine returns the gate line of a document of the project. Its approval names the people and
+// sessions that the document's own row names to the caller.
+func VisibleGateLine(ctx context.Context, project, id string, approval *model.ArtifactApproval) displaymodel.ApprovalGateLine {
+	return displaymodel.ApprovalGateLine{ArtifactID: &id, Approval: ArtifactApprovalWithTree(visibleArtifactApproval(ctx, project, approval))}
 }
 
 func ApprovalGate(steps []string, documents ApprovalGateDocuments) []displaymodel.ApprovalGateLine {
@@ -48,7 +55,7 @@ func QueueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 	collect := func(rows pgx.Rows) error {
 		inputs := make(map[string]*GateInput, len(keys))
 		for rows.Next() {
-			if err := AddGateVersion(rows, facts, inputs); err != nil {
+			if err := AddGateVersion(ctx, rows, facts, inputs); err != nil {
 				return err
 			}
 		}
@@ -67,7 +74,7 @@ type GateInput struct {
 	documents ApprovalGateDocuments
 }
 
-func AddGateVersion(row pgx.Row, facts ApprovalFacts, inputs map[string]*GateInput) error {
+func AddGateVersion(ctx context.Context, row pgx.Row, facts ApprovalFacts, inputs map[string]*GateInput) error {
 	var key string
 	var steps []string
 	var id *string
@@ -81,9 +88,14 @@ func AddGateVersion(row pgx.Row, facts ApprovalFacts, inputs map[string]*GateInp
 		input = &GateInput{steps: steps}
 		inputs[key] = input
 	}
-	line := displaymodel.ApprovalGateLine{ArtifactID: id}
-	if latest != nil {
-		line.Approval = ArtifactApprovalWithTree(applyApprovals(*id, *latest, retired, facts))
+	var line displaymodel.ApprovalGateLine
+	if id != nil {
+		var approval *model.ArtifactApproval
+		if latest != nil {
+			approval = applyApprovals(*id, *latest, retired, facts)
+		}
+		project, _ := contracts.IssueProject(key)
+		line = VisibleGateLine(ctx, project, *id, approval)
 	}
 	if primary {
 		input.documents.Primary = line

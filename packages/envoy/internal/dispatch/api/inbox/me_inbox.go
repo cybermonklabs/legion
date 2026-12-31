@@ -225,7 +225,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if len(page.Entries) == 0 {
 		return body, nil
 	}
-	gates, err := decodeInboxGates(page.Gates)
+	gates, err := decodeInboxGates(ctx, page.Gates)
 	if err != nil {
 		return MeInbox{}, err
 	}
@@ -517,7 +517,7 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow)
 	return threads, ranks, nil
 }
 
-func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGateLine, error) {
+func decodeInboxGates(ctx context.Context, records inbox.Gates) (map[string][]displaymodel.ApprovalGateLine, error) {
 	if len(records.Versions) == 0 {
 		return nil, nil
 	}
@@ -538,7 +538,7 @@ func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGa
 	}
 	inputs := map[string]*core.GateInput{}
 	for _, record := range records.Versions {
-		if err := core.AddGateVersion(record, facts, inputs); err != nil {
+		if err := core.AddGateVersion(ctx, record, facts, inputs); err != nil {
 			return nil, err
 		}
 	}
