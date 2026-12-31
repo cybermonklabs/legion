@@ -338,6 +338,11 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 	if err != nil {
 		return nil, err
 	}
+	if !state.readOnly {
+		if state.committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
 	conn, err := p.acquireToBegin(ctx, options.AcquireBound)
 	if err != nil {
 		return nil, err

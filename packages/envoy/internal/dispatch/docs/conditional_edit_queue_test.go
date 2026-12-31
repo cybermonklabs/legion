@@ -130,6 +130,25 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 	}
 }
 
+func TestAConditionalEditJoinsItsQueueWithoutTheCheckOfItsWrite(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	ctx := store.WithBeforeWrite(t.Context(), func(context.Context) (func(), error) {
+		return nil, errors.New("the check ran with the document's admission held")
+	})
+	gate := service.joinEditGate(artifactID)
+	if err := service.admitConditionalEdit(ctx, artifactID, gate); err != nil {
+		service.leaveEditGate(artifactID, gate)
+		t.Fatalf("admit a conditional edit of a request whose writes are checked: %v", err)
+	}
+	service.releaseConditionalEdit(artifactID, gate, false)
+	if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
+		t.Fatalf("after the edit left, the queue holds %d edits in %d rows, want none", queued, rows)
+	}
+}
+
 func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection(t *testing.T) {
 	t.Parallel()
 	const storm = 20

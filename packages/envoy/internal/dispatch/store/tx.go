@@ -18,9 +18,11 @@ import (
 // it writes commits with the transaction's own writes or not at all. After an error no COMMIT is sent
 // and no later step runs, and Commit returns the error wrapped in a *BeforeCommitError.
 //
-// A request's context holds steps in three slots, which a transaction takes in this order: the Legion
-// fence's (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit) and the ordinary steps
-// (WithBeforeCommit), the mark of a request's Idempotency-Key among them. The fence's step runs in each
+// A request's context holds steps in four slots, which a transaction takes in this order: the Legion
+// fence's (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), the write check's
+// (WithBeforeWriteCommit) and the ordinary steps (WithBeforeCommit), the mark of a request's
+// Idempotency-Key among them. The fence's and the request-write steps can wait for a lock, and the write
+// check judges what ended during those waits, so it follows them. The fence's step runs in each
 // transaction that did not begin read-only, whatever the record holds, since it asks PostgreSQL whether
 // the transaction wrote. The others run only where the record holds a write.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
@@ -78,7 +80,7 @@ type beforeRequestWriteCommitKey struct{}
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(requestWrite, ordinary)
+	return chainBeforeCommit(requestWrite, chainBeforeCommit(writeCheckOf(ctx).commit, ordinary))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -97,9 +99,9 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step to every transaction a Pool opens under ctx or a context
-// derived from it, but a ReadSnapshot, before the ordinary steps (WithBeforeCommit). Steps in this
-// slot run in the order of their installation. A write beside the request begins under
-// AsideFromRequest, which omits the steps of both slots.
+// derived from it, but a ReadSnapshot, before the write check's step (WithBeforeWriteCommit) and the
+// ordinary ones (WithBeforeCommit). Steps in this slot run in the order of their installation. A write
+// beside the request begins under AsideFromRequest, which omits the steps of all three slots.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
@@ -124,12 +126,12 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // AsideFromRequest is ctx for a write that a request makes beside what it was asked for, such as the
 // record of a check, what GitHub answered or the settlement of a document before its issue closes.
 // Its transactions take none of the request's steps but the Legion fence's (WithFenceStep), so such a
-// write of a deposed daemon is refused too. It can commit before the request's own: if it marked the
-// request's key, a crash between the two would answer the repeat KEY_COMMITTED for a write nobody
-// made. Nor does it end the limit on the request's waits for its turn (WithTurnRequest). A transaction
-// that keeps the request's own books alone needs no such context, since its record holds no write.
+// write of a deposed daemon is refused too, and none is held to the check of the request's writes
+// (WithBeforeWrite). It can commit before the request's own: if it marked the request's key, a crash
+// between the two would answer the repeat KEY_COMMITTED for a write nobody made. Nor does it end the
+// limit on the request's waits for its turn (WithTurnRequest).
 func AsideFromRequest(ctx context.Context) context.Context {
-	ctx = context.WithValue(WithoutTurnRequest(ctx), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	ctx = context.WithValue(WithBeforeWrite(WithoutTurnRequest(ctx), nil), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
@@ -155,6 +157,7 @@ type transactionState struct {
 	active        *classedTx
 	fenceStep     BeforeCommit
 	beforeCommit  BeforeCommit
+	committed     func()
 	turnRequest   *turnRequest
 	forget        func()
 	release       func()
@@ -288,6 +291,9 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	}
 	if wrote && t.state.turnRequest != nil && !storedNothing(err) {
 		t.state.turnRequest.noteCommit()
+	}
+	if wrote && err == nil && t.state.committed != nil {
+		t.state.committed()
 	}
 	t.state.end()
 	return err
