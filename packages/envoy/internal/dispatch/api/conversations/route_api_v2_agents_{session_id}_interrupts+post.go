@@ -44,7 +44,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answer deadline of " +
 			core.CountInWords(core.WholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
 			", Dispatch answers 500 and records no withdrawal; for a late reply it records nothing and logs " +
-			"record_error. Dispatch commits these writes before it answers " +
+			"record_error. To mark an attempt queued for a role, Dispatch reads the roles the session holds " +
+			"from the Envoy listener, and reads them again while the listener does not answer, until the " +
+			"withdrawal write's deadline. When that read fails, Dispatch answers 503 ENVOY_UNAVAILABLE and " +
+			"records no withdrawal; for a late reply it records nothing and logs record_error. Dispatch " +
+			"commits these writes before it answers " +
 			"200, also during a graceful shutdown. The receipt reaches the browser feed, and Dispatch does not " +
 			"send it to Envoy. An attempt marked earlier is still in the answer and gets no new write.\n\n" +
 			"nothing_to_stop changes nothing. 409 AGENT_NO_ANSWER does not cause a keyed retry. Dispatch cannot " +
@@ -67,6 +71,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.InterruptTurnInvalid, Code: apicode.InterruptInput},
 			{Condition: apicode.InterruptUnanswered, Code: apicode.AgentNoAnswer},
 			{Condition: apicode.InterruptUnavailable, Code: apicode.StreamUnavailable},
+			core.EnvoyUnreachableRefusal,
 		},
 	}
 })
