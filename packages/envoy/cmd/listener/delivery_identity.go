@@ -64,6 +64,7 @@ type relayReceipt struct {
 	copied    countedDelivery
 	delivery  session.ExpiryDelivery
 	mail      session.ExpiryCandidate
+	roleCopy  roleCopy
 	sending   uint64
 	sentAt    time.Time
 	handedOut bool
@@ -78,7 +79,7 @@ func (f *relayFrame) counted() countedDelivery {
 }
 
 func (f *relayFrame) receiptOf(notice bool) relayReceipt {
-	return relayReceipt{sessionID: f.run.sessionID, relay: f.relay, identity: f.identity, copied: f.counted(), delivery: f.delivery, mail: f.mail,
+	return relayReceipt{sessionID: f.run.sessionID, relay: f.relay, identity: f.identity, copied: f.counted(), delivery: f.delivery, mail: f.mail, roleCopy: f.roleCopy,
 		sending: f.sending, sentAt: f.sentAt, handedOut: f.handedOut, notice: notice, heard: f.answered}
 }
 

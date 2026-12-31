@@ -227,6 +227,24 @@ func TestAnUnansweredReceiptIsSentAgainAndTheMessageIsNot(t *testing.T) {
 	}
 }
 
+func TestAWithheldRoleMessageGetsItsReceiptOnlyByTheHostsOwnDone(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	rig.keeps(t, 1, "a", "")
+	standIn := rig.attach(t, nil)
+	rig.mail.reader.Push(rig.word(7))
+	frame := standIn.receive(t, 1)[0]
+
+	standIn.withhold(frame)
+	awaitAcked(t, rig.consumers, mailHolder, frame.seq)
+	standIn.reply(frame, bus.RelayReplyReceived)
+	rig.noneThroughMarker(t, standIn, mailHolder)
+	require.Empty(t, rig.service.Receipts(), "a message that no host has finished got its receipt")
+
+	standIn.reply(frame, bus.RelayReplyDone)
+	rig.awaitReceipts(t, "copy-a")
+}
+
 func TestTheNextHolderOfARoleGetsWhatTheLastOneDidNotTake(t *testing.T) {
 	t.Parallel()
 	rig := newHolderRig(t)

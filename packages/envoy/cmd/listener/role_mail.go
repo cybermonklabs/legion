@@ -301,6 +301,13 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 	return roleFrameResult{handled: true, ended: true}
 }
 
+func (m *sessionRelays) tellRoleCopyTaken(sessionID string, copied roleCopy) {
+	if !m.cfg.roleMail.done(context.Background(), sessionID, copied) {
+		m.logger.Warn("listener could not tell the role service that a session has taken a role's message that a socket had withheld; the message stays in the role's mailbox",
+			slog.String("session_id", sessionID), slog.String("role", copied.held.Role), slog.String("copy", copied.id))
+	}
+}
+
 func (m *sessionRelays) sendRoleCopyReceipt(parent context.Context, frame *relayFrame) (comesAgain time.Time) {
 	if m.cfg.roleMail.done(parent, frame.run.sessionID, frame.roleCopy) {
 		return time.Time{}

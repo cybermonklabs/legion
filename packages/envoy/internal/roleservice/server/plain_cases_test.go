@@ -75,7 +75,8 @@ const (
 
 	commentID = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"
 
-	servedRole = "legion-infra-infra-9000-reviewer"
+	servedRole    = "legion-infra-infra-9000-reviewer"
+	holderProcess = "client-1"
 )
 
 type programs struct {
@@ -473,10 +474,10 @@ func (p *programs) hold(t *testing.T, role string) *session {
 
 func (p *programs) register(t *testing.T, epoch string) *session {
 	t.Helper()
-	return p.registerTaking(t, epoch, "aside", "btw", "steer")
+	return p.registerAs(t, epoch, "", "aside", "btw", "steer")
 }
 
-func (p *programs) registerTaking(t *testing.T, epoch string, modes ...string) *session {
+func (p *programs) registerAs(t *testing.T, epoch, process string, modes ...string) *session {
 	t.Helper()
 	p.roles++
 	s := p.newSession(t, "ses_holder_"+strconv.Itoa(p.roles), openWorkerAccount, daemonAccount)
@@ -493,7 +494,7 @@ func (p *programs) registerTaking(t *testing.T, epoch string, modes ...string) *
 	require.NoError(t, err)
 	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
 	status, body := p.post(t, s, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
-		SessionID: s.identity, Topics: []string{}, Capabilities: modes, SelfSubscribed: true,
+		SessionID: s.identity, ClientInstanceID: process, Topics: []string{}, Capabilities: modes, SelfSubscribed: true,
 		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: epoch},
 	})
 	require.Equal(t, http.StatusOK, status, "%s", body)
@@ -781,7 +782,7 @@ func callTheService[Q, A any](t *testing.T, p *programs, verb string, holder *se
 	require.NoError(t, err)
 	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerListener, listenerMachine, contextID)
 	require.NoError(t, err)
-	by := native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: holder.identity, Session: holder.identity, Process: "client-1", Scope: holder.scope}
+	by := native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: holder.identity, Session: holder.identity, Process: holderProcess, Scope: holder.scope}
 	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Ceiling: &ceiling, Delegated: &by})
 	require.NoError(t, err)
 	body, err := encode(ask)
@@ -802,7 +803,7 @@ func (p *programs) holderOfAServedRole(t *testing.T) {
 	require.NoError(t, err)
 	takes := func(holder *session) native.HeldRole {
 		claim := callTheService(t, p, native.RoleCallVerbClaim, holder,
-			native.RoleClaimRequest{Role: served.Role, Project: served.Project, ClientInstanceID: "client-1", Mode: native.RoleClaimModeHard},
+			native.RoleClaimRequest{Role: served.Role, Project: served.Project, ClientInstanceID: holderProcess, Mode: native.RoleClaimModeHard},
 			native.EncodeRoleClaimRequest, native.DecodeRoleClaimAnswer)
 		require.Equal(t, native.RoleClaimResultHeld, claim.Result, "%+v", claim)
 		return native.HeldRole{Role: served.Role, Project: served.Project, HolderEpoch: claim.HolderEpoch}
@@ -814,24 +815,24 @@ func (p *programs) holderOfAServedRole(t *testing.T) {
 		})
 	}
 
-	holder := p.registerTaking(t, "epoch-1")
-	held := takes(holder)
-	refused, taken := comment(t, servedRole), notice(t, servedRole)
-	for _, row := range []struct {
-		from sender
-		item contracts.Envelope
-	}{{p.dispatch, refused}, {p.daemon, taken}} {
-		answer := row.from.send(t, row.item)
-		require.Contains(t, []string{native.RoleSendOutcomeStored, native.RoleSendOutcomeDelivered}, answer.Outcome, "%+v", answer)
+	sends := func(from sender, item contracts.Envelope, outcome string) {
+		answer := from.send(t, item)
+		require.Equal(t, outcome, answer.Outcome, "%+v", answer)
 	}
+
+	refused, taken := comment(t, servedRole), notice(t, servedRole)
+	sends(p.dispatch, refused, native.RoleSendOutcomeStored)
+	holder := p.registerAs(t, "epoch-1", holderProcess)
+	held := takes(holder)
+	sends(p.daemon, taken, native.RoleSendOutcomeDelivered)
 	p.receivesOnce(t, holder, taken.PayloadSummary)
 	awaitTaken(holder, held)
 	require.Empty(t, p.stored(t, refused.PayloadSummary, "."+holder.identity), "a session was given a mode that it does not take")
 
 	waiting := notice(t, servedRole)
-	next := p.register(t, "epoch-1")
+	next := p.registerAs(t, "epoch-1", holderProcess, "aside", "btw", "steer")
 	heldNext := takes(next)
-	p.daemon.send(t, waiting)
+	sends(p.daemon, waiting, native.RoleSendOutcomeDelivered)
 	p.receivesOnce(t, next, waiting.PayloadSummary)
 	awaitTaken(next, heldNext)
 	require.Empty(t, p.stored(t, waiting.PayloadSummary, "."+holder.identity), "a session that lost the role was given its message")

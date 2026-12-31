@@ -236,7 +236,7 @@ func (m *sessionRelays) markedElsewhere(receipt relayReceipt) bool {
 // withheld answer.
 func (m *sessionRelays) keepWithheldLocked(token string, receipt relayReceipt) {
 	record := receipt.relay
-	if record == nil || record.ended || receipt.mail.StreamID == "" {
+	if record == nil || record.ended || receipt.mail.StreamID == "" && receipt.roleCopy.id == "" {
 		return
 	}
 	now := m.clk().Now()
@@ -258,6 +258,10 @@ func (m *sessionRelays) keepWithheldLocked(token string, receipt relayReceipt) {
 func (m *sessionRelays) hostAfterWithheldLocked(token string, receipt relayReceipt, reply string) {
 	record, key := receipt.relay, receipt.mail.Key()
 	switch {
+	case receipt.roleCopy.id != "" && reply == bus.RelayReplyDone:
+		delete(m.forgotten, token)
+		m.lines.Go(func() { m.tellRoleCopyTaken(receipt.sessionID, receipt.roleCopy) })
+	case receipt.roleCopy.id != "":
 	case reply == bus.RelayReplyDone:
 		delete(m.forgotten, token)
 		m.expiryAnsweredLocked(record, key, nil)
