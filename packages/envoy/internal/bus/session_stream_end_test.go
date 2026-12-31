@@ -784,17 +784,24 @@ func TestAConsumerMadeAfterALossWhoseCreateHadNoAnswerIsKeptAndToldOnce(t *testi
 					landed = info
 					return errors.Join(lost, err)
 				})
-				if start, err := r.consumers.RestartAtFloor(ctx, r.session, r.filters); !errors.Is(err, lost) || landed == nil {
-					t.Fatalf("the restart whose create had no answer = %+v, %v, with the consumer %+v; want %v and a consumer", start, err, landed, lost)
-				}
+				start, err := r.consumers.RestartAtFloor(ctx, r.session, r.filters)
 				r.consumers.SetCreateFault(nil)
-				start, err := row.again(ctx, r)
+				if landed == nil {
+					t.Fatalf("the restart whose create had no answer = %+v, %v, and left no consumer", start, err)
+				}
+				if mode == consumernames.ModeFixed {
+					if !errors.Is(err, lost) {
+						t.Fatalf("the restart whose create had no answer = %+v, %v; want %v", start, err, lost)
+					}
+					start, err = row.again(ctx, r)
+				}
 				if err != nil || !start.Clamped || start.Name != landed.Name || !start.CreatedAt.Equal(landed.Created) {
 					t.Fatalf("the next start = %+v, %v; want the consumer %s made at %s, told as a start after a loss", start, err, landed.Name, landed.Created)
 				}
 				r.handleStored(t, start.Name)
-				if again := r.restart(t); again.Created || again.Clamped || again.Unsettled || !again.CreatedAt.Equal(landed.Created) {
-					t.Fatalf("the restart after it = %+v; want the consumer kept, and nothing told again", again)
+				r.copies.NameTrueEnd()
+				if again, err := row.again(ctx, r); err != nil || again.Created || again.Clamped || again.Unsettled || !again.CreatedAt.Equal(landed.Created) {
+					t.Fatalf("the start after it = %+v, %v; want the consumer kept, and nothing told again", again, err)
 				}
 			})
 		})

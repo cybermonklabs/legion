@@ -240,6 +240,11 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			if err != nil {
 				return nil, err
 			}
+			if s.unsettledEnd(sessionID) {
+				if _, _, err := s.resumeFloor(ctx, sessionID, state.id); err != nil {
+					return nil, err
+				}
+			}
 			if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
 				return nil, err
 			}
