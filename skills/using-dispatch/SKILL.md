@@ -78,35 +78,12 @@ Choose the way by what you have:
 
 - **A file that you keep:** save the whole file under the document's name, with the token of the version that the file came from:
   `dispatch artifact --issue KEY --name plan.md --path FILE --precondition-json '{"document":"sha256:…"}'`.
-  The `dispatch doc-read` or the upload of that version printed that token as `Document token:`.
-  Keep the token that the upload prints for the next save.
+  The `dispatch doc-read` or the upload of that version printed it as `Document token:`, and each save prints the token for the next one.
 
-Update your file before the save in each of these cases:
-
-- You do not have that token, or the upload printed none.
-
-- You ran `dispatch doc-edit` since then.
-  The token that `dispatch doc-edit` prints is for the next `dispatch doc-edit`.
-
-- The save answered `PRECONDITION_FAILED`: somebody changed the document or commented on it after that token, and nothing was written.
-
-To update your file:
-
-1. Read the document with `dispatch doc-read`.
-   Its text ends before the last `Document token:` line above the comments, and the text of a version ends before the last such `Content:` line.
-
-2. Compare it with the version that your file came from.
-   That is the read that you made your file from, or `dispatch doc-read --issue KEY --artifact plan.md --version <n>` where an upload printed version `<n>`.
-   If you have neither, or your file came from no version of the document, compare the document with your file:
-   keep each passage that your file lacks, unless you removed it yourself.
-   Where both hold a passage in different words, take the document's, unless you changed it yourself.
-   Keep what only your file has, if you wrote it since.
-
-3. Put each difference in your file, deletions too.
-   Ignore the state and the answer of an ask, which only a version shows.
-   If no text differs, a comment changed the token: leave your file as it is.
-
-4. Save the file with the token of that read.
+Before the save, bring your file up to date if you do not have that token, if you ran `dispatch doc-edit` since then, or if the save answered `PRECONDITION_FAILED`.
+Compare the document with the version that your file came from, put each difference in your file, deletions too, and save with the token of that read.
+The steps are in `dispatch artifact --help`.
+If you do not have that version, put each passage in your file that only the document has, and take the document's words where the two differ, unless you made that change yourself.
 
 A new token with your old file removes what others wrote, and Dispatch does not refuse that save.
 
