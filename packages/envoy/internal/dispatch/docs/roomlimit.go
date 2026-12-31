@@ -19,6 +19,7 @@ const (
 	roomHeapPerStoredByte = 96
 	roomHeapFixed         = 512 << 10
 	roomHeapPerStruct     = 512
+	roomHeapPerClient     = 40
 )
 
 // OpenDocumentsShare is the part of the process's memory limit that open documents may take, as a
@@ -44,12 +45,16 @@ func foldedRoomCharge(stored int64, structs int) int64 {
 	return max(roomCharge(stored), roomHeapFixed+int64(structs)*roomHeapPerStruct)
 }
 
+func (stored storedLog) charge() int64 {
+	return roomCharge(stored.bytes) + stored.clients*roomHeapPerClient
+}
+
 func (s *Service) reserveRoom(ctx context.Context, room string) (charge int64, fits bool, err error) {
 	stored, err := readStoredLog(ctx, s.queryFrom(ctx), room)
 	if err != nil {
 		return 0, false, err
 	}
-	charge = roomCharge(stored.bytes)
+	charge = stored.charge()
 	fits, err = s.takeSpace(ctx, room, charge)
 	return charge, fits, err
 }
@@ -186,6 +191,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 		return
 	}
 	load.oldest = stored.oldest
+	charge += instance.clients.Value().count() * roomHeapPerClient
 	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, charge+(load.bytes-received)*roomHeapPerStoredByte))
 }
 

@@ -15,7 +15,7 @@ var _ = declareSettingGroup(settingGroup{
 				"connections and connections reserved by pending sockets. One more document socket opens and closes at " +
 				"once with 4503 `DOC_BUSY`: the page says that Dispatch is busy, and connects by itself once a " +
 				"connection leaves. A page over the limit on the memory of open documents gets the same answer. " +
-				fmt.Sprintf("That limit has no setting: it is 1/%d of the process's memory limit, or %g GiB where no memory limit is known. ",
+				fmt.Sprintf("No Dispatch setting changes that limit: it is 1/%d of the process's memory limit, or %g GiB where no memory limit is known. ",
 					docs.OpenDocumentsShare, docs.OpenDocumentsUnknownMemory/float64(1<<30)) +
 				"At startup, `dispatch: document rooms' limits` logs `open_documents_limit_bytes`, `max_doc_connections` " +
 				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +

@@ -122,7 +122,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 
 func (s *Service) refuseCutSender(entry parkedBytes, cut [][2]uint64) {
 	for _, pair := range cut {
-		entry.instance.refuseSuffix(crdt.ClientID(pair[0]), pair[1])
+		s.refuseSuffix(entry.instance, crdt.ClientID(pair[0]), pair[1])
 	}
 	entry.instance.refuseSender(entry.admission)
 	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)

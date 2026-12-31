@@ -492,17 +492,17 @@ func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
 	c.catchUpFor(ctx, room, catchUpAsked)
 }
 
-func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchUpCause) {
+func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchUpCause) (current bool) {
 	service := c.service
 	cause |= service.hooks.takeCatchUpCauses(room)
 	live := service.srv.GetDoc(room)
 	if !c.takeLoading(room, live, cause) {
-		return
+		return false
 	}
 	if live == nil {
 		c.settled(room)
 		service.hooks.keepForLoadingRoom(service, room, cause)
-		return
+		return false
 	}
 	rooms, err := service.store.Pool.Rooms()
 	var outcome catchUpOutcome
@@ -521,8 +521,10 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 		c.settled(room)
 		if outcome != catchUpGone {
 			service.hooks.recordCaughtUpHead(service, room, cause, live)
+			current = true
 		}
 	}
+	return current
 }
 
 func (c *roomCatchUps) takeLoading(room string, live *crdt.Doc, cause catchUpCause) bool {

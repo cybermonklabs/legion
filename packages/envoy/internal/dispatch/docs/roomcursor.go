@@ -19,9 +19,7 @@ type roomInstance struct {
 	committed roomHeadWatermark
 	catchUp   *semaphore.Weighted
 	resident  *residentLoad
-	retired   map[crdt.ClientID]struct{}
-	refusedMu sync.Mutex
-	refused   map[crdt.ClientID]uint64
+	clients   weak.Pointer[roomClients]
 
 	refusedAppendClose atomic.Uint32
 
@@ -177,15 +175,16 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 	return runs
 }
 
-func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
+func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, clients *roomClients, deletes int64) *roomInstance {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
 		value = s.beginRoomLoad(room)
 	}
 	load := value.(*roomLoad)
 	instance := load.start(deletes)
-	instance.resident, instance.retired, instance.refused = counted, retired, refused
+	instance.resident, instance.clients = counted, weak.Make(clients)
 	instance.resyncs.resync = s.srv.ResyncPeer
+	listResident(&s.clients, live, clients)
 	listResident(&s.instances, live, instance)
 	owner, record := weak.Make(s), weak.Make(load)
 	runtime.AddCleanup(live, func(struct{}) {
@@ -200,6 +199,13 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 func (s *Service) instanceOf(live *crdt.Doc) *roomInstance {
 	if listed, ok := s.instances.Load(weak.Make(live)); ok {
 		return listed.(*roomInstance)
+	}
+	return nil
+}
+
+func (s *Service) clientsOf(live *crdt.Doc) *roomClients {
+	if listed, ok := s.clients.Load(weak.Make(live)); ok {
+		return listed.(*roomClients)
 	}
 	return nil
 }

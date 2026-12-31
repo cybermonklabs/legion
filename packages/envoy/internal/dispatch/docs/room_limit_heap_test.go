@@ -125,9 +125,10 @@ func TestDocumentsThatOpenTogetherStayWithinTheLimit(t *testing.T) {
 	}
 }
 
+const processHoldsAtMost = 1 << 20
+
 func openAndCloseFirstDocument(t *testing.T, service *Service, serverURL, id string) {
 	t.Helper()
-	const processHoldsAtMost = 1 << 20
 	before := heldHeap()
 	openQuietPage(t, serverURL, id)
 	writeAsPage(t, service, serverURL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000) })
@@ -158,22 +159,39 @@ func chargeCoversHeap(t *testing.T, service *Service, id, when string, before in
 	return charge
 }
 
+func closedDocumentLeavesNothing(t *testing.T, before int64) {
+	t.Helper()
+	const collectorTakesIt = 5 * time.Second
+	var held int64
+	testwait.Holds(collectorTakesIt, testwait.Poll, func() bool {
+		held = heldHeap() - before
+		return held <= processHoldsAtMost
+	})
+	t.Logf("CHARGE|%s|closed|heap %d", t.Name(), held)
+	if held > processHoldsAtMost {
+		t.Errorf("the closed document leaves %d bytes in the process, want at most %d", held, processHoldsAtMost)
+	}
+}
+
 //nolint:paralleltest // it reads the heap of the whole process.
 func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 	for _, shape := range []struct {
-		name string
-		rows func() [][]byte
+		name    string
+		rows    func() [][]byte
+		clients string
 	}{
 		{"a document at the element bound", func() [][]byte {
 			const weight = 4
 			return markdownRows(t, strings.Repeat("# a\n\n", pmdoc.MaxDocumentElements/weight))
-		}},
+		}, ""},
 		{"a paragraph of 1 MiB", func() [][]byte {
 			return markdownRows(t, strings.Repeat("words of prose ", pmdoc.MaxDocumentBytes/15))
-		}},
-		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(1, 500_000) }},
-		{"150 writers of 126 characters each, every other one deleted", func() [][]byte { return alternateRows(150, 126) }},
-		{"an empty document", func() [][]byte { return markdownRows(t, "") }},
+		}, ""},
+		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(1, 500_000) }, ""},
+		{"150 writers of 126 characters each, every other one deleted", func() [][]byte { return alternateRows(150, 126) }, ""},
+		{"an empty document", func() [][]byte { return markdownRows(t, "") }, ""},
+		{"a document whose history was replaced, with 115,000 earlier clients", func() [][]byte { return markdownRows(t, "") }, retiredClientRows},
+		{"a document that refuses 115,000 clients", func() [][]byte { return markdownRows(t, "") }, refusedClientRows},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -182,7 +200,11 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			ids := createDocuments(t, database, 2)
 			openAndCloseFirstDocument(t, service, server.URL, ids[0])
 			id := ids[1]
-			reserved := roomCharge(storeRows(t, database, id, shape.rows()))
+			storeRows(t, database, id, shape.rows())
+			if shape.clients != "" {
+				storeClients(t, database, id, shape.clients, 115_000)
+			}
+			reserved := storedLogOf(t, service, id).charge()
 			firstOpensToSettle := roomCharge(storedBytes(t, service, ids[0]))
 			service.roomSlots.limit = 2*reserved + firstOpensToSettle
 			before := heldHeap()
@@ -192,6 +214,10 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			}
 			editOnServer(t, service, id)
 			chargeCoversHeap(t, service, id, "after an edit", before)
+			if shape.clients != "" {
+				closeDocumentRoom(t, service, id)
+				closedDocumentLeavesNothing(t, before)
+			}
 		})
 	}
 }
@@ -346,7 +372,7 @@ func splitEmoji(t *testing.T, page *docstest.Peer) {
 
 func thinArray(t *testing.T, page *docstest.Peer) {
 	t.Helper()
-	array := page.Doc.GetArray("other")
+	array := page.Doc.GetArray(marksMapName)
 	if _, err := page.Send(func(txn *crdt.Transaction) { array.Insert(txn, 0, make([]any, 20_000)) }); err != nil {
 		t.Fatalf("insert the values: %v", err)
 	}
@@ -363,7 +389,7 @@ func repeatKey(t *testing.T, page *docstest.Peer) {
 	for index := range 100_000 {
 		entries[fmt.Sprintf("key%05d", index)] = nil
 	}
-	array := page.Doc.GetArray("other")
+	array := page.Doc.GetArray(marksMapName)
 	distinct := docspeer.Transact(page.Doc, func(txn *crdt.Transaction) { array.Insert(txn, 0, []any{entries}) })
 	repeated := regexp.MustCompile(`key\d{5}`).ReplaceAll(distinct, []byte("same key"))
 	if err := page.Write(ygsync.EncodeUpdate(repeated)); err != nil {
@@ -375,11 +401,10 @@ func writeAsPage(t *testing.T, service *Service, serverURL, id string, write fun
 	t.Helper()
 	page := connectWriter(t, serverURL, id, "alice")
 	write(t, page)
-	client := page.Doc.ClientID()
-	want := page.Doc.StateVector()[client]
-	testwait.Until(t, "the room to hold what the page wrote", func() (uint64, bool) {
-		held := service.srv.GetDoc(id).StateVector()[client]
-		return held, held == want
+	want := crdt.CaptureSnapshot(page.Doc)
+	testwait.Until(t, "the room to hold what the page wrote and deleted", func() (crdt.StateVector, bool) {
+		held := crdt.CaptureSnapshot(service.srv.GetDoc(id))
+		return held.StateVector, crdt.EqualSnapshots(held, want)
 	})
 	page.Close()
 	<-page.Ended
