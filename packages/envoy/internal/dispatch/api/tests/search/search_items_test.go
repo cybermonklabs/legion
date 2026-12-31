@@ -68,6 +68,7 @@ func seedSearchItemsParent(t *testing.T, database *store.Store) {
 	searchItemsCommit(t, database, "seed the project and the posts' issue", []searchItemsStatement{
 		searchItemsSQL(`insert into projects (key, name, default_assignee) values ('SRCH', 'Search', 'alice@d.example')`),
 		insertSearchIssue("SRCH-1", 1, "The posts' issue"),
+		searchItemsSQL(`select by_hand.write('person', 'alice', now(), $1, array[('person', 'alice', null, null)::by_hand.node], '{}')`, searchItemsAuthorJSON),
 	})
 }
 
@@ -114,7 +115,7 @@ func insertSearchAsk(id, question string) searchItemsStatement {
 }
 
 func settleSearchAsk(id, text string) searchItemsStatement {
-	return searchItemsSQL(`update asks set state = 'answered', answer = $2::jsonb, resolution = null where id = $1::uuid`,
+	return searchItemsSQL(`select by_hand.settle($1::uuid, 'answered', $2::jsonb)`,
 		id, fmt.Sprintf(`{"user":"alice","selected":[],"text":%q,"at":"2026-12-01T00:00:00Z"}`, text))
 }
 
@@ -339,6 +340,83 @@ func TestAProcessInTheWalkFinishesABM25CountFillReopenedLater(t *testing.T) {
 	}
 	cancel()
 	testwait.Receive(t, "the search counts job to stop with its context", returned)
+}
+
+type pausedCountFill struct {
+	database *store.Store
+	clock    *clocktest.Fake
+	leases   *countedLeases
+	paused   <-chan struct{}
+}
+
+func startSearchCountsBesideAPausedFill(t *testing.T, before ...searchItemsStatement) pausedCountFill {
+	t.Helper()
+	database := storetest.Open(t)
+	searchItemsCommit(t, database, "an open count fill", append([]searchItemsStatement{
+		searchItemsSQL(`update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`),
+	}, before...))
+	paused := make(chan struct{})
+	pause := func(ctx context.Context) error {
+		select {
+		case paused <- struct{}{}:
+			<-ctx.Done()
+		case <-ctx.Done():
+		}
+		return ctx.Err()
+	}
+	fake, leases := clocktest.New(fillClockStart), &countedLeases{Leases: apitest.SweepLeases(t, database)}
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		api.RunSearchCountsOnForTest(ctx, fake, database, leases, pause, 0)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the search counts job to stop with its context", returned)
+	})
+	return pausedCountFill{database: database, clock: fake, leases: leases, paused: paused}
+}
+
+func (f pausedCountFill) requireWalked(t *testing.T, when string) {
+	t.Helper()
+	if apitest.SearchWordsListed(t, f.database, "LATER") {
+		t.Fatalf("LATER is on the counts' list %s, want it walked and off the list", when)
+	}
+}
+
+func TestTheWalkGoesBeforeABM25CountFillThatPausesForGood(t *testing.T) {
+	t.Parallel()
+	job := startSearchCountsBesideAPausedFill(t,
+		searchItemsSQL(`insert into search_word_projects (project_key, listed) values ('LATER', true)`))
+	testwait.Receive(t, "the count fill to pause", job.paused)
+	job.requireWalked(t, "when the count fill pauses")
+}
+
+func TestAProjectListedWhileTheBM25CountFillPausesIsWalkedAtTheNextLook(t *testing.T) {
+	t.Parallel()
+	job := startSearchCountsBesideAPausedFill(t,
+		searchItemsSQL(`insert into search_word_projects (project_key, listed) values ('LATER', false)`))
+	testwait.Receive(t, "the count fill to pause", job.paused)
+	taken := job.leases.taken.Load()
+	nextLook := func(what string) {
+		t.Helper()
+		look := job.clock.AwaitArmed(t, what, 1)
+		if wait := look[0].Sub(job.clock.Now()); wait < time.Minute || wait > time.Minute+6*time.Second {
+			t.Fatalf("%s comes after %v, want a minute and at most a tenth more", what, wait)
+		}
+		job.clock.Set(look[0])
+		testwait.Receive(t, "the count fill to pause again after "+what, job.paused)
+	}
+	nextLook("the look that finds no project listed")
+	if again := job.leases.taken.Load(); again != taken {
+		t.Errorf("a look that finds no project listed took %d leases, want the count fill's pass to go on under the one it holds", again-taken)
+	}
+	searchItemsCommit(t, job.database, "a project listed again", []searchItemsStatement{
+		searchItemsSQL(`update search_word_projects set listed = true where project_key = 'LATER'`),
+	})
+	nextLook("the look that finds LATER listed")
+	job.requireWalked(t, "after the look that follows its listing")
 }
 
 func holdSearchFillLease(t *testing.T, database *store.Store, lease, caller string) (<-chan bool, func()) {

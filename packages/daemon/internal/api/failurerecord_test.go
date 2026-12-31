@@ -40,8 +40,8 @@ func failedWorker(t *testing.T, h *harness, issue, session string) supervise.Cla
 		t.Fatalf("the relaunches of %s the runtime refused answered no error", token)
 	}
 	failed := h.stored(token)
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("%s is %s, want it failed: the rows below read the record its failure wrote", token, failed.State)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("%s is %s, want it exhausted: the rows below read the record its spent budget wrote", token, failed.State)
 	}
 	return failed
 }

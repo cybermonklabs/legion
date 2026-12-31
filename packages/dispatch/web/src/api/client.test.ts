@@ -57,6 +57,39 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
   };
 }
 
+test("the machine logins and the sign-ins are read whole from /api/v2, and a revoke of one deletes it there", async () => {
+  const logins = Array.from({ length: 201 }, (_, index) => ({ credential_id: `cred-${index}` }));
+  const signIns = Array.from({ length: 201 }, (_, index) => ({ signin_id: `signin-${index}` }));
+  const pages = (rows: readonly object[]) =>
+    [0, 199].map(
+      (offset) => () =>
+        Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
+    );
+  const { fetch, requests } = scriptedFetch([
+    ...pages(logins),
+    ...pages(signIns),
+    () => new Response(null, { status: 204 }),
+    () => Response.json({ tokens_ended: 3 }),
+  ]);
+  const client = createApiClient(fetch);
+
+  expect((await client.getMachineLogins()).map(({ credential_id }) => ({ credential_id }))).toEqual(
+    logins
+  );
+  expect((await client.getSignIns()).map(({ signin_id }) => ({ signin_id }))).toEqual(signIns);
+  await client.revokeMachineLogin("cred/1", { key: "press-1" });
+  await client.revokeSignIn("signin/1", { key: "press-2" });
+
+  expect(requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/machine-logins?limit=200&offset=0"],
+    ["GET", "/api/v2/machine-logins?limit=200&offset=199"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=0"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=199"],
+    ["DELETE", "/api/v2/machine-logins/cred%2F1"],
+    ["DELETE", "/api/v2/me/signins/signin%2F1"],
+  ]);
+});
+
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/auth/whoami"),
@@ -313,6 +346,16 @@ test("a large single fetch chunk reaches the response reader in bounded slices",
   }
   expect(received).toBe(bytes.length);
   expect(last).toBe(37);
+});
+
+test("a media reread can bypass the browser's immutable response cache", async () => {
+  const stub = scriptedFetch([
+    () => new Response("synthetic", { headers: { "Content-Disposition": "attachment" } }),
+  ]);
+  const api = createApiClient(stub.fetch);
+  await api.getArtifactVersion("artifact-1", 1, { cache: "no-store" });
+  expect(stub.requests).toHaveLength(1);
+  expect(stub.requests[0]?.init?.cache).toBe("no-store");
 });
 
 test("a hidden Inbox tab downloads an attachment without waiting for timers", async () => {

@@ -1,8 +1,15 @@
-import type { FinishedIssue, PlanRating, PlanRecord, SetModelSteps } from "@legion/contracts";
 import { DISPATCH_PLANS_DEFAULT_COUNT, LEGION_PLAN_RATING_MOST } from "@legion/contracts";
+import type {
+  FinishedIssue,
+  PlanRating,
+  PlanRecord,
+  SetModelSteps,
+} from "@legion/contracts/dispatch-api-v2";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { leftOutWords, orLeftOut } from "./as-of";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { optionalString, stringArg } from "./context";
+import { dispatchAnswered, refusalWithCode } from "./failures";
 import { oneLineJson } from "./one-line-json";
 
 function planText(plan: PlanRecord | null | undefined): string {
@@ -54,38 +61,45 @@ function issueLine(issue: FinishedIssue): string {
   ].join(" ");
 }
 
+function givenTime(args: CommandContext["args"], name: string): string | undefined {
+  const given = goTrimSpace(optionalString(args, name) ?? "");
+  return given === "" ? undefined : given;
+}
+
 export async function plansCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = stringArg(args, "project");
-  const given = optionalString(args, "since");
-  const since = given?.trim() === "" ? undefined : given;
-  const until = optionalString(args, "until");
-  if (since !== undefined) {
-    const read = await client.listProjectPlans(project, { since, until });
-    const finished = read.issues ?? [];
+  const from = givenTime(args, "since");
+  const to = givenTime(args, "until");
+  try {
+    if (from !== undefined) {
+      const finished = await client.listFinishedIssues(project, { from, to });
+      return {
+        text: [`${project}: ${finished.length} finished issues`, ...finished.map(issueLine)].join(
+          "\n"
+        ),
+        details: { project, issues: finished },
+      };
+    }
+    const [planned, all] = await Promise.all([
+      client.listFinishedIssuePage(project, {
+        to,
+        planned_or_rated: true,
+        limit: DISPATCH_PLANS_DEFAULT_COUNT,
+      }),
+      client.listFinishedIssuePage(project, { to, limit: 1 }),
+    ]);
+    const listed = planned.items ?? [];
+    const total: number | undefined = planned.total;
+    const header =
+      `${project}: ${listed.length} of ${orLeftOut(total, undefined)} finished issues with a plan or a rating; ` +
+      `${all.total} finished in all; --since <RFC 3339 time> prints every finished issue closed since then`;
     return {
-      text: [
-        `${read.project}: ${finished.length} finished issues`,
-        ...finished.map(issueLine),
-      ].join("\n"),
-      details: { project: read.project, issues: finished },
+      text: [header, ...listed.map(issueLine)].join("\n"),
+      details: { project, issues: listed },
     };
+  } catch (error) {
+    if (!dispatchAnswered(error, 400)) throw error;
+    throw refusalWithCode(error, "from is the value of --since, to the value of --until");
   }
-  const read = await client.listProjectPlans(project, {
-    until,
-    planned_or_rated: true,
-    limit: DISPATCH_PLANS_DEFAULT_COUNT,
-  });
-  const finished = read.issues ?? [];
-  const planned = finished.filter(
-    (issue) => issue.plan !== null || (issue.ratings ?? []).length > 0
-  );
-  const listed = planned.slice(0, DISPATCH_PLANS_DEFAULT_COUNT);
-  const header =
-    `${read.project}: ${listed.length} of ${read.total ?? planned.length} finished issues with a plan or a rating; ` +
-    `${read.finished_total ?? finished.length} finished in all; --since <RFC 3339 time> prints every finished issue closed since then`;
-  return {
-    text: [header, ...listed.map(issueLine)].join("\n"),
-    details: { project: read.project, issues: listed },
-  };
 }

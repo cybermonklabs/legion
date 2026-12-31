@@ -197,7 +197,7 @@ async function seedInbox(): Promise<SeededInbox> {
     asker
   );
 
-  const expiredDeadline = new Date(Date.now() - 3_600_000).toISOString();
+  const expiredSecond = new Date(Date.now() - 3_600_000).toISOString().split(".")[0];
   await setPendingCredentialRequests([
     {
       approve_url: "https://secrets.internal.example/approve/record-inbox-cli",
@@ -222,7 +222,7 @@ async function seedInbox(): Promise<SeededInbox> {
         requested_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
         session: { enrollment: worker.session_id, request: worker.session_id },
       },
-      expiredDeadline
+      `${expiredSecond}.910Z`
     ),
   ]);
 
@@ -247,7 +247,7 @@ async function seedInbox(): Promise<SeededInbox> {
   return {
     approvalAsk: approval.ask.id,
     deferredAsk: deferredAsk.id,
-    expiredDeadline,
+    expiredDeadline: `${expiredSecond}.91Z`,
     gateIssue: gate.key,
     ordinaryAsk: ordinaryAsk.id,
     reviewedArtifact: reviewed.primary_artifact_id,
@@ -357,7 +357,9 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
       "answered through your token"
     );
     const answerCard = await pressChangeAnswer(page, seeded.ordinaryAsk);
-    await expect(answerCard.getByLabel("Your answer")).toHaveValue("Read DISPATCH_INBOX_FLAG.");
+    await expect(answerCard.getByLabel("Your answer", { exact: true })).toHaveValue(
+      "Read DISPATCH_INBOX_FLAG."
+    );
     await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toContainText(
       "Read DISPATCH_INBOX_FLAG."
     );

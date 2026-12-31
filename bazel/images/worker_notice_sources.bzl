@@ -9,7 +9,7 @@ _NOTICE_PINS = {
     "GH_STACK_TOOL": "github:github/gh-stack@0.3.0",
     "GH_TOOL": "gh@2.98.0",
     "GOPLS_VERSION": "0.23.0",
-    "GO_VERSION": "1.27.3",
+    "GO_VERSION": "1.27.5",
     "JJ_TOOL": "github:sjawhar/jj@0.48.0-sami.20261222-110855",
     "KUBECTL_VERSION": "1.35.9",
     "MISE_VERSION": "v2026.8.12",

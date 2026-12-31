@@ -1,0 +1,10 @@
+# nats-mailrules-list-entry-forgets-first-write: list conversion loses the first writing of a service copy.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListNamesTheFirstWritingAcrossRenewalAndRewrite
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -26,3 +26,3 @@
+ func (list *List) entry() ListEntry {
+-	return ListEntry{LogID: list.LogID, Number: list.Name, WriteID: list.WriteID, FirstWrite: list.FirstWrite, OfWrite: list.OfWrite, OfList: list.OfList, Kind: list.Kind, TopicsMissing: list.TopicsMissing, OwnEnd: list.OwnEnd, BeforeMove: list.BeforeMove}
++	return ListEntry{LogID: list.LogID, Number: list.Name, WriteID: list.WriteID, OfWrite: list.OfWrite, OfList: list.OfList, Kind: list.Kind, TopicsMissing: list.TopicsMissing, OwnEnd: list.OwnEnd, BeforeMove: list.BeforeMove}
+ }

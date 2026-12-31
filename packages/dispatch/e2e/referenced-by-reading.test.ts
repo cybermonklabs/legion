@@ -152,7 +152,7 @@ describe("the access-log parser", () => {
   test("matches a read of this script's own to its one line by its user agent, among other readers' lines", () => {
     const agent = readUserAgent("20261218T120000Z", "reference-rows", "header", "ACME-481", 1);
     const line = (userAgent: string, elapsed: number) =>
-      `time=2026-12-18T12:00:01.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/reference-rows path=/api/v1/reference-rows user_agent="${userAgent}" status=200 elapsed_ms=${elapsed} bytes=100 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0`;
+      `time=2026-12-18T12:00:01.000Z level=INFO msg="dispatch: request" method=GET route=/api/v2/reference-rows path=/api/v2/reference-rows user_agent="${userAgent}" status=200 elapsed_ms=${elapsed} bytes=100 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0`;
     const other = readUserAgent("20261218T120000Z", "reference-rows", "header", "ACME-481", 2);
     const byAgent = linesByUserAgent(
       [line("Bun/1.4.4", 7), line(agent, 41), line(other, 55)].flatMap(
@@ -421,11 +421,11 @@ describe("the reading's timing verdict", () => {
           const timed: Record<string, number> =
             url.searchParams.get("to") === "dispatch://ACME-12"
               ? {
-                  "/api/v1/reference-row-count":
+                  "/api/v2/reference-row-count":
                     url.searchParams.get("surface") === "header"
                       ? row.headerCount
                       : row.detailsCount,
-                  "/api/v1/reference-rows":
+                  "/api/v2/reference-rows":
                     url.searchParams.get("surface") === "header" ? row.header : row.details,
                   "/api/v1/references": row.whole,
                 }
@@ -436,10 +436,10 @@ describe("the reading's timing verdict", () => {
             logPath,
             `time=2026-12-18T12:00:01.000Z level=INFO msg="dispatch: request" method=GET route=${url.pathname} path=${url.pathname} user_agent="${agent}" status=200 elapsed_ms=${elapsed} bytes=100 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0\n`
           );
-          if (url.pathname === "/api/v1/reference-row-count") {
+          if (url.pathname === "/api/v2/reference-row-count") {
             return Response.json({ count: 0 });
           }
-          if (url.pathname === "/api/v1/reference-rows") {
+          if (url.pathname === "/api/v2/reference-rows") {
             return Response.json({ items: [], more: false, sources: [] });
           }
           if (url.pathname === "/api/v1/references") return Response.json({ edges: [] });

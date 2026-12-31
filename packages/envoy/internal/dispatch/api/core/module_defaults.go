@@ -1,6 +1,6 @@
 package core
 
 var (
-	apiModuleDefaults      = Policy{RefusalForm: RefusalPlain}
-	v1LegacyModuleDefaults = Policy{RefusalForm: RefusalPlain}
+	apiModuleDefaults      = Policy{}
+	v1LegacyModuleDefaults = Policy{}
 )
