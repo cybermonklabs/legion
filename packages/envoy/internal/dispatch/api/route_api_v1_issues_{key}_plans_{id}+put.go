@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:     core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"},
 	Sight:      core.SightPathForAPI,
 	OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
-	Description: "Write the plan for one generation of the issue. The Legion daemon writes its plan at the start of work " +
-		"and again at each version it takes. The source is owner, with artifact_id and version, or default, with neither. " +
+	Description: "Write the plan for one generation of the issue. " +
+		"The source is owner, with artifact_id and version, or default, with neither. " +
 		"In a positional plan, each task of the tasks array has a unique id and steps (role or role:key, with + between joined steps). " +
 		"It can also have block_id, needs and attesters. " +
 		"block_id distinguishes different occurrences of the same task slug. A positional task's needs are ids of tasks in the same plan. Attesters name {task, place}, " +

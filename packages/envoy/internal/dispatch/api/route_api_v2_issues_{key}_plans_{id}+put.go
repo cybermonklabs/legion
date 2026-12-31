@@ -35,8 +35,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A text edit's answer also lists the plan's live attempts (attempts), which its plan.recorded event omits. " +
 			"Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. " +
 			"Like a task-form write, a text edit needs an active Legion issue while the issue's own team holds its plan task. " +
-			"For an ordinary positional record, write the plan one run of the issue ran from, " +
-			"a bearer naming its session in actor. source is owner, with the document artifact_id and the version " +
+			"For an ordinary positional record, write the plan one run of the issue ran from; " +
+			"a bearer without a proven session names its session in actor. source is owner, with the document artifact_id and the version " +
 			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
 			"experiment's group takes none from its owner, with neither; each task's id is unique in the plan and " +
 			"its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), " +
