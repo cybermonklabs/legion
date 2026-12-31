@@ -1362,6 +1362,63 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 	conn.Empty(t, "the frame clearing the stale sources")
 }
 
+// TestAStaleLimitThatPassesWhileTheWorkerReadsTheClockIsStillSent moves the clock past the limit of the last
+// reconcile right after one of the worker's readings that follow the hub's first read. Until that read ends the hub
+// knows no reconcile, so no timer for the limit stands: where the worker judged just before the limit, only a timer
+// for a moment that has passed since makes it judge again.
+func TestAStaleLimitThatPassesWhileTheWorkerReadsTheClockIsStillSent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		reading int32
+	}{{"after the look for a view that is due", 1}, {"after the judgement", 2}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := testserver.NewStillHubClock()
+			limit := clock.Now().Add(time.Second)
+			var left atomic.Int32
+			clock.On = clocktest.WithNow(clock.Fake, func() time.Time {
+				at := clock.Fake.Now()
+				if left.Load() > 0 && left.Add(-1) == 0 {
+					clock.Fake.Set(limit.Add(time.Second))
+				}
+				return at
+			})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			apitest.SeedHubSettings(t, database)
+			if err := delivery.RecordReconcileSuccess(t.Context(), database.Pool, limit.Add(-core.DeliveryStaleAfterForTest)); err != nil {
+				t.Fatalf("record a reconcile: %v", err)
+			}
+			var pause *notePause
+			var ended sync.Once
+			rig := testserver.HubOn(t, handler, database, deps, clock, func(hub *core.DeliveryHubForTest) {
+				pause = pauseNotes(hub)
+				observe := *core.DeliveryHubObserveForTest(hub)
+				*core.DeliveryHubObserveForTest(hub) = func(note core.DeliveryHubNoteForTest) {
+					observe(note)
+					if core.DeliveryHubNoteWhatForTest(&note) == "recompute end" {
+						ended.Do(func() { left.Store(row.reading) })
+					}
+				}
+			})
+			read := pause.At(testserver.NoteIs("recompute read"))
+			conn := testserver.NewFakeLiveConn()
+			rig.Hub.Subscribe(conn, testserver.SubscribeFrame("p", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
+			read.Wait(t, "of the hub's first read")
+			testwait.Until(t, "the intake to owe nothing while the first read is held", func() (string, bool) {
+				owes := rig.IntakeOwes()
+				return owes, owes == ""
+			})
+			read.proceed()
+			conn.Snapshot(t, "p")
+			stale := conn.Freshness(t, "the freshness frame naming the stale sources")
+			if !slices.Equal(stale.Stale, []string{"prs", "runs", "ci"}) {
+				t.Fatalf("the stale freshness frame names %v, want [prs runs ci]", stale.Stale)
+			}
+		})
+	}
+}
+
 func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2155,6 +2212,28 @@ func TestAChangeOutsideAWindowRecomputesNothing(t *testing.T) {
 	}
 }
 
+// TestAReaderWhoWaitsForAReadIsToldNothingOfTheReadBefore: a read finds no settings, and they are
+// written before the hub answers it. A reader who misses a project joins meanwhile. The page that asked
+// is told that delivery is not configured. The one that joined gets the timeline.
+func TestAReaderWhoWaitsForAReadIsToldNothingOfTheReadBefore(t *testing.T) {
+	t.Parallel()
+	var pause *notePause
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	refused := pause.At(testserver.NoteIs("recompute read"))
+	view := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")
+	asked, joined := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(asked, testserver.SubscribeFrame("p", view))
+	refused.Wait(t, "of the read without settings")
+	apitest.SeedHubSettings(t, rig.Database)
+	joining := testserver.SubscribeFrame("p", view)
+	joining.MissesProject = true
+	rig.Hub.Subscribe(joined, joining)
+	refused.proceed()
+
+	asked.Refusal(t, "p", "DELIVERY_NOT_CONFIGURED")
+	joined.Snapshot(t, "p")
+}
+
 func TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2179,7 +2258,8 @@ func TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured(t *testing.T) {
 // TestALegionBoardsSnapshotAndDeltasLandOnItsGET: the fourth view kind holds the hub's own rule —
 // the snapshot plus every delta a page applies is the GET route's body — through a record of the
 // daemon the Legion intake announces (legion.StateChannel) and through a write of one of the
-// board's issues, the two things that move it.
+// board's issues, the two things that move it. A reader who does not see every project resumes the
+// board with a delta, as each other reader does.
 func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2214,6 +2294,11 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	if !strings.Contains(string(held), "The reviewer's child") {
 		t.Fatalf("the board a page holds after the deltas does not carry the new title: %s", held)
 	}
+
+	resumed, frame := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("INFRA"))
+	frame.MissesProject, frame.Resume = true, &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
+	rig.Hub.Subscribe(resumed, frame)
+	testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, snapshot.Body, resumed.Delta(t, "b"), "")
 }
 
 // TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce: a view of a project that names no daemon is

@@ -16,8 +16,8 @@ var issueClaimTypes = []string{"issue.claimed", "issue.released"}
 func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
 
 var (
-	issueStateList = sqlList(issueStateTypes)
-	issueClaimList = sqlList(issueClaimTypes)
+	issueStateList = sqlList(IssueStateTypes())
+	issueClaimList = sqlList(IssueClaimTypes())
 )
 
 func IssueStateList() string { return issueStateList }

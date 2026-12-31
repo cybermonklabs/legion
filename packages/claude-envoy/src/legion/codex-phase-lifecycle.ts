@@ -12,7 +12,11 @@ import {
   withBound,
 } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
-import { createPhaseReminder, OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
+import {
+  createPhaseReminder,
+  type EnvoyPublish,
+  OWED_READ_BOUND_MS,
+} from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
 import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { z } from "zod"
@@ -134,6 +138,32 @@ export async function sendCodexReminder(
   })
 }
 
+export async function codexEnvoyPublisher(
+  env: NodeJS.ProcessEnv,
+  session: () => string,
+  stopping: AbortSignal,
+  warn: (message: string) => void,
+): Promise<EnvoyPublish | undefined> {
+  const envoy = await sessionEnvoySettings(sessionConfigFile("codex", env), env, {
+    cwd: process.cwd(),
+    nats: false,
+    session,
+  })
+  if (!envoy.enabled) return undefined
+  return createEnvoyClient({
+    baseUrl: envoy.url,
+    credential: envoy.credential,
+    noCredential: envoy.noCredential,
+    withoutCredential: withoutCredentialOncePerSession(warn, session),
+    stopping: () => stopping.aborted,
+    fetch: (url, init) =>
+      fetch(url, {
+        ...init,
+        signal: init?.signal ? AbortSignal.any([stopping, init.signal]) : stopping,
+      }),
+  }).publish
+}
+
 /** Run the phase reminder for root turn events supplied by the native bridge on stdin. */
 export async function runCodexPhaseLifecycle(deps: {
   readonly entry: string
@@ -188,28 +218,7 @@ export async function runCodexPhaseLifecycle(deps: {
   const warn = (message: string): void => {
     process.stderr.write(`${message}\n`)
   }
-  const parentSession = (): string => claim.sessionID
-  const envoy = await sessionEnvoySettings(sessionConfigFile("codex", env), env, {
-    cwd: process.cwd(),
-    nats: false,
-    session: parentSession,
-  })
-  const publish = envoy.enabled
-    ? createEnvoyClient({
-        baseUrl: envoy.url,
-        credential: envoy.credential,
-        noCredential: envoy.noCredential,
-        withoutCredential: withoutCredentialOncePerSession(warn, parentSession),
-        stopping: () => stopping.signal.aborted,
-        fetch: (url, init) =>
-          fetch(url, {
-            ...init,
-            signal: init?.signal
-              ? AbortSignal.any([stopping.signal, init.signal])
-              : stopping.signal,
-          }),
-      }).publish
-    : undefined
+  const publish = await codexEnvoyPublisher(env, () => claim.sessionID, stopping.signal, warn)
   const log = { warn, debug: () => undefined }
   const saveEntry = (entry: PhaseStallEntry): void => {
     if (stopping.signal.aborted) return
