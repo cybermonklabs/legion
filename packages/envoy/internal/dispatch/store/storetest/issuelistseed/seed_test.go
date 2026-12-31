@@ -926,3 +926,32 @@ func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
 		t.Errorf("%d issues are resolved, the corpus says %d", resolved, corpus.Issues)
 	}
 }
+
+// A schema from before issue_resolved_recompute (20261205103100) has no function that fills the
+// derived tables in batches. A seed in batches leaves every trigger on there, so those that the
+// schema has write priority_members and session_titles.
+func TestASeedInBatchesKeepsTheTriggersOnWithoutIssueResolvedRecompute(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		drop function issues_issue_resolved() cascade;
+		drop function issue_components_issue_resolved() cascade;
+		drop function issue_resolved_recompute(text[], boolean)`); err != nil {
+		t.Fatalf("drop issue_resolved_recompute and the triggers that call it: %v", err)
+	}
+	corpus, err := Seed(t.Context(), database.Pool, Scale(120))
+	if err != nil {
+		t.Fatalf("seed Scale(120) on a schema without issue_resolved_recompute: %v", err)
+	}
+	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
+		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
+	}
+	for _, table := range []string{"priority_members", "session_titles"} {
+		if number(t, database, table, `select count(*) from `+table) == 0 {
+			t.Errorf("no trigger wrote a row of %s", table)
+		}
+	}
+	if off := number(t, database, "the triggers off", `select count(*) from pg_trigger where not tgisinternal and tgenabled = 'D'`); off != 0 {
+		t.Errorf("the seed left %d triggers off", off)
+	}
+}
