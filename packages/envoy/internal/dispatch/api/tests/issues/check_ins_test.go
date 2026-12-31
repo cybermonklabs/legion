@@ -118,6 +118,16 @@ func (f checkInFixture) listOf(t *testing.T, session string) sessionCheckIns {
 	return apitest.DecodeBody[sessionCheckIns](t, response)
 }
 
+// lastChange is the newest check_in.changed event of the issue, which step wrote.
+func (f checkInFixture) lastChange(t *testing.T, step string) model.CheckInChangedPayload {
+	t.Helper()
+	changes := f.changes(t)
+	if len(changes) == 0 {
+		t.Fatalf("%s wrote no check_in.changed event of %s", step, f.Issue)
+	}
+	return changes[len(changes)-1]
+}
+
 func (f checkInFixture) reply(t *testing.T, thread, body, as string) string {
 	t.Helper()
 	return f.Comment(t, map[string]any{"body": body, "reply_to": thread}, as)
@@ -303,8 +313,7 @@ func TestATakeoverMovesTheCheckInAndItsSilence(t *testing.T) {
 	if got := f.issueCheckIn(t, f.Issue, thread); got.SessionID != apitest.AnswersOther || got.Mark.Kind != "" {
 		t.Fatalf("after the takeover the check-in reads %+v, want %s and no mark", got, apitest.AnswersOther)
 	}
-	changes := f.changes(t)
-	if last := changes[len(changes)-1]; last.Change != model.CheckInChangeClaimTakeover || last.SessionID != apitest.AnswersOther ||
+	if last := f.lastChange(t, "the takeover"); last.Change != model.CheckInChangeClaimTakeover || last.SessionID != apitest.AnswersOther ||
 		last.PreviousSessionID != apitest.AnswersSession || last.CheckInID != view.ID {
 		t.Fatalf("the takeover wrote %+v, want claim_takeover from %s to %s", last, apitest.AnswersSession, apitest.AnswersOther)
 	}
@@ -604,8 +613,7 @@ func TestResumeAndReopenStartANewInterval(t *testing.T) {
 	f.clock.Set(due.Add(2 * time.Hour))
 	requireStatus(t, "a record while the issue is closed", f.record(t, view.ID, apitest.AnswersSession), http.StatusConflict, "ISSUE_CLOSED")
 	f.setIssueStatus(t, f.Issue, "todo")
-	changes := f.changes(t)
-	if last := changes[len(changes)-1]; last.Change != model.CheckInChangeReopened || last.CheckInID != view.ID {
+	if last := f.lastChange(t, "the reopen"); last.Change != model.CheckInChangeReopened || last.CheckInID != view.ID {
 		t.Fatalf("the reopen wrote %+v, want change reopened", last)
 	}
 	requireNotDueUntil("a record after the reopen", due.Add(4*time.Hour))
@@ -880,8 +888,7 @@ func TestAReopenThatOpensTheParentStartsTheParentsInterval(t *testing.T) {
 	if status, _ := f.issueState(t, f.Issue); status == "done" {
 		t.Fatalf("the child's reopen left its parent %s done; the parent status rule did not open it", f.Issue)
 	}
-	changes := f.changes(t)
-	if last := changes[len(changes)-1]; last.Change != model.CheckInChangeReopened || last.CheckInID != view.ID {
+	if last := f.lastChange(t, "the parent's reopen"); last.Change != model.CheckInChangeReopened || last.CheckInID != view.ID {
 		t.Fatalf("the parent's reopen wrote %+v, want change reopened of %s", last, view.ID)
 	}
 	refused := f.record(t, view.ID, apitest.AnswersSession)
