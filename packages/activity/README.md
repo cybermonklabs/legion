@@ -24,6 +24,11 @@ Without it, `bun test` skips them with a warning, and under Bazel or on GitHub A
 `bazel test //packages/activity:bun_test_clickhouse` starts the pinned ClickHouse server (`//bazel/clickhouse:server`) and gives them its URL; CI runs that target.
 Its check (`scripts/clickhouse-cases-check.py`) fails the target when a case skips or when fewer than 25 cases run.
 
+The store-fixture cases (`storeTest` in `server/sources/store-fixture.test-helper.ts`) send SQL to a ClickHouse kept for tests.
+They skip unless `ACTIVITY_TEST_STORE_URL` names one, such as `http://127.0.0.1:8123/`, and they never read `TRANSCRIPT_STORE_URL` or `ACTIVITY_TRANSCRIPT_STORE_URL`, which name the production store.
+The test store needs a `transcripts` database (`CREATE DATABASE transcripts`) and no credential.
+A URL whose host is not a loopback address is refused unless `ACTIVITY_TEST_STORE_ALLOW_REMOTE=1` is also set.
+
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
