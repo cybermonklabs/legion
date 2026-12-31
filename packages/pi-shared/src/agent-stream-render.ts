@@ -439,11 +439,11 @@ function* eventTexts(content: unknown, origins?: number[]): Generator<string> {
   for (let index = 0; index < content.length; index += 1) {
     const raw: unknown = content[index];
     if (typeof raw !== "object" || raw === null) continue;
-    const part = raw as HostPart;
+    const { text: words, type } = raw as HostPart;
     const text =
-      part.type === "text" && typeof part.text === "string"
-        ? part.text
-        : blockPlaceholder(part.type === "image" ? "image" : "unknown");
+      type === "text" && typeof words === "string"
+        ? words
+        : blockPlaceholder(type === "image" ? "image" : "unknown");
     if (text === "") continue;
     origins?.push(index);
     yield text;
@@ -460,6 +460,38 @@ function reachedParts(texts: Iterable<string>, origins: readonly number[]): numb
   return Number.POSITIVE_INFINITY;
 }
 
+class TextWalk {
+  readonly #texts: Iterator<string>;
+  readonly #origins: readonly number[];
+  readonly #seen: string[] = [];
+  #done = false;
+
+  constructor(texts: Iterable<string>, origins: readonly number[]) {
+    this.#texts = texts[Symbol.iterator]();
+    this.#origins = origins;
+  }
+
+  get empty(): boolean {
+    return !this.#has(0);
+  }
+
+  *read(into: number[]): Generator<string> {
+    for (let index = 0; this.#has(index); index += 1) {
+      into.push(this.#origins[index] ?? -1);
+      yield this.#seen[index] as string;
+    }
+  }
+
+  #has(index: number): boolean {
+    while (!this.#done && this.#seen.length <= index) {
+      const step = this.#texts.next();
+      if (step.done === true) this.#done = true;
+      else this.#seen.push(step.value);
+    }
+    return index < this.#seen.length;
+  }
+}
+
 export function hiddenMessage(message: ReadableMessage): boolean {
   if (message.host.knownHidden?.() === true) return true;
   return (
@@ -469,16 +501,20 @@ export function hiddenMessage(message: ReadableMessage): boolean {
   );
 }
 
-function outputText(content: unknown): string {
+function outputText(content: unknown): { readonly output: string; readonly parts: number } {
+  const reached = { parts: 0 };
   let output = "";
   let first = true;
-  for (const piece of contentPieces(content)) {
+  for (const piece of contentPieces(content, reached)) {
     const newline = first ? "" : "\n";
     output += newline + piece.slice(0, PAST_CAP_CHARS - output.length - newline.length);
     first = false;
     if (output.length >= PAST_CAP_CHARS) break;
   }
-  return capAgentStreamText(output, AGENT_STREAM_LIMITS.toolChars);
+  return {
+    output: capAgentStreamText(output, AGENT_STREAM_LIMITS.toolChars),
+    parts: reached.parts,
+  };
 }
 
 function fillEventParts(
@@ -975,11 +1011,12 @@ function renderResult(
     details: host.details,
     timestamp: host.timestamp,
   };
-  const pictures = scanPictures(content, outcome.details, options.picked);
+  const joined = outputText(content);
+  const pictures = scanPictures(content, outcome.details, options.picked, joined.parts);
   const body: ResultData = { toolCallId, toolName, isError, output: "" };
   const room = emptyRoom("tool-result", body, facts, pictures);
   if (room < 0) return unshowable;
-  const { output, cut } = fitOutput(outputText(content), room);
+  const { output, cut } = fitOutput(joined.output, room);
   const result = describedResult(facts.tools, host, () => outcome);
   return storeBody(
     "tool-result",
@@ -1019,14 +1056,14 @@ function cardBlocks(
   for (; index < content.length && room >= 0; index += 1) {
     const raw: unknown = content[index];
     if (typeof raw !== "object" || raw === null) continue;
-    const part = raw as HostPart;
-    if (part.type === "text" && typeof part.text === "string") {
-      head = part.text;
+    const { text: words, type } = raw as HostPart;
+    if (type === "text" && typeof words === "string") {
+      head = words;
       index += 1;
       break;
     }
-    if (typeof part.type !== "string") continue;
-    const text = blockPlaceholder(part.type);
+    if (typeof type !== "string") continue;
+    const text = blockPlaceholder(type);
     leading.push({ text, part: index });
     room -= jsonBytes(text) + TEXT_PART_BYTES;
   }
@@ -1193,16 +1230,15 @@ function renderTexts(
   if (role === "event") {
     const heading = `${host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
     const eventKind = readAgentStreamEventKind(host.eventKind);
+    const order: number[] = [];
+    const walk = new TextWalk(eventTexts(content, order), order);
+    if (host.hiddenWhenEmpty === true && walk.empty) return noFrame;
     origins.push(-1);
-    const body = eventTexts(content, origins);
-    const first = body.next();
-    if (host.hiddenWhenEmpty === true && first.done) return noFrame;
     const texts = (function* () {
       yield heading;
-      if (!first.done) yield first.value;
-      yield* body;
+      yield* walk.read(origins);
     })();
-    const pictures = scan(reachedParts(eventTexts(content, reached), reached));
+    const pictures = scan(reachedParts(walk.read(reached), reached));
     return fittedTexts(
       "event",
       { ...base, heading, ...(eventKind !== undefined && { eventKind }) },
@@ -1235,37 +1271,30 @@ function renderTexts(
       { retain: () => picked(pictures) }
     );
   }
-  const { head, headPart, rest } = cardBlocks(content, FRAME_LIMIT, origins);
+  const order: number[] = [];
+  const { head, headPart, rest } = cardBlocks(content, FRAME_LIMIT, order);
   const card = head === undefined ? undefined : agentStreamCard(head, CARD_HEAD_CAP);
   const cardId =
     card?.message === undefined ? undefined : storedFacts(host).details?.dispatchMessageId;
   const cardMessage = cardId === undefined ? undefined : card?.message;
-  const headTexts = function* (into: number[]): Generator<string> {
-    if (cardMessage !== undefined) {
-      for (const text of deliveredTexts(cardMessage)) {
-        into.push(-1);
-        yield text;
+  const walk = new TextWalk(
+    (function* () {
+      if (cardMessage !== undefined) {
+        for (const text of deliveredTexts(cardMessage)) {
+          order.push(-1);
+          yield text;
+        }
+      } else if (head !== undefined) {
+        order.push(headPart);
+        yield formatAgentStreamPiCardText(card?.from, card?.words ?? fenced(head, FRAME_LIMIT));
       }
-    } else if (head !== undefined) {
-      into.push(headPart);
-      yield formatAgentStreamPiCardText(card?.from, card?.words ?? fenced(head, FRAME_LIMIT));
-    }
-  };
-  const walkedRest = cardBlocks(content, FRAME_LIMIT, reached).rest;
-  const pictures = scan(
-    reachedParts(
-      (function* () {
-        yield* headTexts(reached);
-        yield* walkedRest;
-      })(),
-      reached
-    )
+      yield* rest;
+    })(),
+    order
   );
+  const pictures = scan(reachedParts(walk.read(reached), reached));
   const retain = retaining(pictures);
-  const texts = (function* () {
-    yield* headTexts(origins);
-    yield* rest;
-  })();
+  const texts = walk.read(origins);
   if (cardMessage !== undefined && cardId !== undefined) {
     return fittedTexts(
       "texts",

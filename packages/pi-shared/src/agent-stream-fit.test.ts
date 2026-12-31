@@ -420,3 +420,57 @@ test.each([
     expect(size(pictured)).toBeLessThanOrEqual(frameLimit);
   }
 );
+
+test("T9 the tool-result path opens no picture part after its output's text cut", () => {
+  const reads = { before: 0, after: 0 };
+  const counted = (side: keyof typeof reads) => ({
+    type: "image",
+    mimeType: "image/png",
+    get data() {
+      reads[side] += 1;
+      return picture.data;
+    },
+  });
+  const after = counted("after");
+  const host = {
+    role: "toolResult",
+    toolCallId: "call",
+    toolName: "bash",
+    timestamp: 1,
+    content: [
+      counted("before"),
+      { type: "text", text: "x".repeat(2 * historyBytes) },
+      ...Array.from({ length: 10_000 }, () => after),
+    ],
+  };
+  const { message } = readable(host);
+  const body = rendered(
+    renderBody(
+      { kind: "message", message: { ...message, toolCallId: "call", toolName: "bash" } },
+      rowFacts()
+    )
+  );
+  expect(decoded(body.plain).output.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(decoded(body.pictures)).toEqual({
+    listed: [expect.objectContaining({ part: 0 })],
+    omitted: 0,
+  });
+  expect(reads).toEqual({ before: 1, after: 0 });
+});
+
+test.each([
+  ["event", { role: "event", origin: "Fixture" }],
+  ["card", { role: "custom" }],
+] as const)("T9 the %s path reads each part's text once", (_kind, host) => {
+  const reads: number[] = [];
+  const content = Array.from({ length: 50 }, (_, index) => ({
+    type: "text",
+    get text() {
+      reads[index] = (reads[index] ?? 0) + 1;
+      return `part ${index}`;
+    },
+  }));
+  const body = rendered(renderBody(readable({ ...host, timestamp: 1, content }), rowFacts()));
+  expect(decoded(body.plain).texts.at(-1)).toContain("part 49");
+  expect(reads).toEqual(Array.from({ length: 50 }, () => 1));
+});

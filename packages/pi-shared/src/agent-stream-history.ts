@@ -252,13 +252,31 @@ export function sealAgentStreamReply(
   trim?: (keepLast: boolean) => AgentStreamReply | undefined,
   limit = AGENT_STREAM_REPLY_MAX_BYTES
 ): string | undefined {
+  const measured = new WeakMap<object, number>();
+  const bytesOf = (value: object): number => {
+    let bytes = measured.get(value);
+    if (bytes === undefined) {
+      bytes = jsonBytes(value);
+      measured.set(value, bytes);
+    }
+    return bytes;
+  };
   let current = answer;
   let reduced = false;
   for (;;) {
-    const json = JSON.stringify(
-      reduced ? { ...current, transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES } : current
-    );
-    if (Buffer.byteLength(json) <= limit) return json;
+    const sources = reduced ? UNKNOWN_TRANSCRIPT_SOURCES : current.transcriptSources;
+    let bytes =
+      jsonBytes({ ...current, frames: [], transcriptSources: sources && null }) +
+      Math.max(0, current.frames.length - 1) +
+      (sources === undefined ? 0 : bytesOf(sources) - jsonBytes(null));
+    for (const frame of current.frames) {
+      if (bytes > limit) break;
+      bytes += bytesOf(frame);
+    }
+    if (bytes <= limit) {
+      const json = JSON.stringify({ ...current, transcriptSources: sources });
+      if (Buffer.byteLength(json) <= limit) return json;
+    }
     const next = trim?.(!reduced);
     if (next !== undefined) current = next;
     else if (reduced) return undefined;

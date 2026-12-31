@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { blockPlaceholder } from "@legion/contracts";
 
-export function* contentPieces(content: unknown): Generator<string> {
+export function* contentPieces(content: unknown, reached?: { parts: number }): Generator<string> {
   if (typeof content === "string") {
     yield content;
     return;
   }
   if (!Array.isArray(content)) return;
-  for (const raw of content) {
+  for (let index = 0; index < content.length; index += 1) {
+    const raw: unknown = content[index];
+    if (reached !== undefined) reached.parts = index + 1;
     if (typeof raw !== "object" || raw === null) continue;
     const text: unknown = "text" in raw ? raw.text : undefined;
     const type: unknown = "type" in raw ? raw.type : undefined;

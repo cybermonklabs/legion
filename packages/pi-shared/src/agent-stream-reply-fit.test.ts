@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import {
   AGENT_STREAM_HISTORY_PROBE,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_REPLY_MAX_BYTES,
+  type AgentStreamFrame,
+  type AgentStreamReplay,
   agentStreamFramesSubject,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
@@ -9,7 +12,7 @@ import {
 import { assistant, ids, materializedHistory, SESSION } from "../test/history-pages";
 import { AgentStreamPublisher } from "./agent-stream";
 import { AgentStreamChildren } from "./agent-stream-children";
-import { historyCursor, readHistoryCursor } from "./agent-stream-history";
+import { historyCursor, readHistoryCursor, sealAgentStreamReply } from "./agent-stream-history";
 
 const LIMIT = AGENT_STREAM_REPLY_MAX_BYTES;
 const SECRET = new Uint8Array(32);
@@ -142,4 +145,65 @@ test("T3 refuses a nonempty page when the one remaining row cannot advance the c
   setMetadata(90);
   expect(await stream.historyReply(SESSION, TAIL)).toBeUndefined();
   expect(failures).toEqual(["reply-envelope"]);
+});
+
+test("T3 reads oversize source metadata once however many rows the seal trims", async () => {
+  let reads = 0;
+  const statement = "x".repeat(LIMIT);
+  const stream = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({
+      kind: "sessions",
+      get sessions() {
+        reads += 1;
+        return [statement];
+      },
+    }),
+  });
+  stream.noteViewer();
+  for (let at = 1; at <= 200; at += 1) {
+    stream.record(SUBJECT, assistant(at, "short"), false, undefined, "journal");
+  }
+  expect(stream.replay(SESSION).frames).toHaveLength(200);
+  reads = 0;
+  const reply = JSON.parse(required(await stream.requestReplay(SESSION)));
+  expect(ids(reply.frames)).toEqual(["a200"]);
+  expect(reply.transcriptSources).toEqual(UNKNOWN_TRANSCRIPT_SOURCES);
+  expect(reads).toBe(1);
+});
+
+test("T3 serializes each frame of a trimmed reply at most twice: to measure it and to send it", () => {
+  const serialized = new Map<number, number>();
+  const frames = Array.from(
+    { length: 200 },
+    (_, index) =>
+      ({
+        kind: "message",
+        seq: index + 1,
+        v: AGENT_STREAM_PROTOCOL,
+        get message() {
+          serialized.set(index, (serialized.get(index) ?? 0) + 1);
+          return { at: index, id: `a${index}`, parts: [], role: "assistant", streaming: false };
+        },
+      }) as unknown as AgentStreamFrame
+  );
+  const answer: AgentStreamReplay = {
+    frames,
+    seq: 200,
+    session_id: SESSION,
+    transcriptSources: { kind: "none" },
+    v: AGENT_STREAM_PROTOCOL,
+  };
+  let dropped = 0;
+  const limit = 1_000;
+  const json = sealAgentStreamReply(
+    answer,
+    () =>
+      dropped + 1 < frames.length ? { ...answer, frames: frames.slice(++dropped) } : undefined,
+    limit
+  );
+  expect(Buffer.byteLength(required(json))).toBeLessThanOrEqual(limit);
+  expect(dropped).toBeGreaterThan(150);
+  expect(Math.max(...serialized.values())).toBeLessThanOrEqual(2);
 });
