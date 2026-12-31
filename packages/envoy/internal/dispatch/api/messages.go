@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -116,16 +115,10 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 }
 
 func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, _ []byte) {
-	who, ok := s.ActingReader(w, r)
+	comment, _, ok := s.repeatedDirectPost(w, r, point)
 	if !ok {
 		return
 	}
-	comment, err := s.FreshComment(r.Context(), who, point.Post())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	accesslog.NoteDirectMessage(r.Context(), comment.ID, point.LiveView && core.HasLiveViewMessageSource(r))
 	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(core.MessageOfComment(comment), texttrees.Wanted(r)))
 }
 

@@ -21,6 +21,8 @@
 ["TestADPoPPresentationWithoutABrokerIsRefusedAsItAlwaysWas"]	300
 ["TestADaemonsWriteRecordsNoScopeAnActCannotCarry"]	300
 ["TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument"]	300
+["TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds"]	300
+["TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows"]	300
 ["TestADismissThatWaitedForAnOwnReplyNamesItsDismissal"]	300
 ["TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal"]	300
 ["TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong"]	300
@@ -123,6 +125,7 @@
 ["TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs"]	300
 ["TestAStatusChangeLeavesOutAPrivateProjectsIssue"]	300
 ["TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne"]	300
+["TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy"]	300
 ["TestATokenFromItsExpiryOnGets401TokenExpired"]	300
 ["TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed"]	300
 ["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]	300

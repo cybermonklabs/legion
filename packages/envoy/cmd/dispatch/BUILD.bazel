@@ -1776,6 +1776,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestAPersonsReplyAfterARollbackReachesItsThreadsAgentOnce",
     "TestAPersonsReplyGoesToTheSameAgentsOnTheBaseAndOnReleaseOne",
     "TestReleaseOneSendsAPersonsReplyOfTheBaseOnce",
+    "TestADirectConversationOfAPrivateProjectReadsAsMissingByIDOnBothBuilds",
 ]
 
 _RELEASE_ONE_TWOBUILD_PARTS = {

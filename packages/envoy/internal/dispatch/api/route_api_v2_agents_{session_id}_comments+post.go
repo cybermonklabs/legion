@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Post to one session's direct conversation, which needs the person scope: a comment the session " +
 			"owns, whose direct_session_id names it, and, with reply_to, the person's next post in that conversation, " +
 			"which keeps the thread's head in reply_to and the post it answers in answers. delivery is btw, aside or " +
@@ -19,7 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"now. It goes to that session alone: a mentions list that names anybody, also the session itself, is 400 " +
 			"MENTION_INPUT and stores nothing, and a party the body names stays a plain reference. The person is recorded with the " +
 			"credential's act, so a post an agent's token writes is a card and never the person's turn. Answers 201 " +
-			"the post with its attempt as the relay settled it within a second, or pending. A repeat under its " +
+			"the post with its attempt as the relay settled it within a second, or pending. While a project is private, a post to a session the " +
+			"caller may not see, or that Dispatch does not know, answers its attempt pending and write_recipients with known false and no item, " +
+			"whatever becomes of the attempt. A repeat under its " +
 			"Idempotency-Key answers the post as it stands, and the person's own Send keeps its key, which only they " +
 			"read back (send_request_key). " + core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  (&server{Server: s}).createDirectPost,
@@ -27,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: directPostInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: displaymodel.ShapedComment{}},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
-		Replay: core.ReplayRecovered(s, s.ReplayComment),
+		Replay: core.ReplayRecovered(s, (&server{Server: s}).replayDirectPost),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.CommentInvalidRefusal, core.MentionInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
 			core.PostDeletedRefusal, core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, sessionIDMalformedRefusal,

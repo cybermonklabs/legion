@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -245,9 +244,6 @@ func (s *Server) ReplayComment(w http.ResponseWriter, r *http.Request, point com
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if comment.DirectSessionID != nil {
-		accesslog.NoteDirectMessage(ctx, comment.ID, point.LiveView && HasLiveViewMessageSource(r))
 	}
 	s.WriteRefreshed(w, r, http.StatusCreated, stored, replayedComment{
 		ShapedComment: texttrees.NewShapedComment(hydrated[0], texttrees.Wanted(r)), JoinedThread: point.JoinedThread, Under: point.Under,

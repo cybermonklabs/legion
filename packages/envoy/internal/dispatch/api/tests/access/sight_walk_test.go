@@ -75,6 +75,8 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v2/agents/{session_id}/comments": "the walk's HIDDEN session holds no conversation, so the list is empty at every value; " +
+		"TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds holds it, with a member of the project as the control",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {

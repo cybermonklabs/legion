@@ -617,12 +617,13 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}
-	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), core.RequestKeyClaimKeyForTest{},
+	alice := model.BrowserActor("alice")
+	slow := context.WithValue(core.WithRequestViewerForTest(poolguard.WithTransactionTracking(context.Background()), alice), core.RequestKeyClaimKeyForTest{},
 		testserver.ReadSeededRequestKeyClaim(t, database, "alice", "slow", 1))
 	request := httptest.NewRequestWithContext(slow, http.MethodPost, "/api/v1/agents/s1/messages", nil)
 	request.SetPathValue("session_id", "s1")
 	response := httptest.NewRecorder()
-	api.ServerSendAgentMessageForTest(testserver.DirectServer(deps), response, request, model.Actor{Kind: "user", ID: "alice"},
+	api.ServerSendAgentMessageForTest(testserver.DirectServer(deps), response, request, alice,
 		api.CreateAgentMessageInputForTest{Body: "Status?", Delivery: "btw"})
 	if response.Code != http.StatusConflict || apitest.RefusalCode(response.Body.Bytes()) != apicode.KeyInFlight.V1Name() {
 		t.Fatalf("the slow holder's write: status=%d body=%s, want 409 %s", response.Code, response.Body.String(), apicode.KeyInFlight.V1Name())

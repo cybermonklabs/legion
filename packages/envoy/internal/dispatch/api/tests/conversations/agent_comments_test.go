@@ -106,6 +106,9 @@ func TestTheAgentListShowsNoCommentTheCallerCannotRead(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the visibility write: %v", err)
 	}
+	apitest.SeedExec(t, rig.Database, "the marker of the filled session projects", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, rig.Database, "place S in REL", `insert into session_projects (session_id, project_key) values ($1, 'REL')`, apitest.DirectSession)
+	apitest.SeedExec(t, rig.Database, "tie S to bob", `insert into session_owners (session_id, login) values ($1, 'bob') on conflict do nothing`, apitest.DirectSession)
 	mention := func(path, what string) (string, string) {
 		text := apitest.DirectText(what)
 		id := apitest.DecodeBody[struct {

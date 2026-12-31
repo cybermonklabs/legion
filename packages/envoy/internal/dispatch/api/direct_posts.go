@@ -57,16 +57,94 @@ func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
+	visibility, err := s.agentRosterVisibility(r.Context(), []string{session}, false)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	unseen := !visibility.seen[session]
+	if unseen {
+		core.WithholdWriteRecipients(r.Context())
+	}
 	direct := &core.DirectPost{
 		Actor: actor, Session: session, Urgency: input.Urgency, ConnectedOnly: input.ConnectedOnly,
 		LiveView:      core.HasLiveViewMessageSource(r),
-		ReturnPending: actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
+		ReturnPending: unseen || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
 	}
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		direct.SendRequestKey = &claim.Logical
 	}
 	s.ValidateAndWriteComment(w, r, core.SessionOwner(session), input.comment(), direct)
+}
+
+func (s *server) replayDirectPost(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
+	comment, unseen, ok := s.repeatedDirectPost(w, r, point)
+	if !ok {
+		return
+	}
+	shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
+	if unseen {
+		core.WriteJSON(w, http.StatusCreated, shaped)
+		return
+	}
+	s.WriteRefreshed(w, r, http.StatusCreated, stored, shaped)
+}
+
+func (s *server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, point core.MessageRecovery) (comment model.Comment, unseen, ok bool) {
+	who, ok := s.ActingReader(w, r)
+	if !ok {
+		return model.Comment{}, false, false
+	}
+	comment, unseen, err := s.directPostAsItsWriterSees(r.Context(), who, point.Post(), r.PathValue("session_id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.Comment{}, false, false
+	}
+	if unseen {
+		core.WithholdWriteRecipients(r.Context())
+	}
+	accesslog.NoteDirectMessage(r.Context(), comment.ID, point.LiveView && core.HasLiveViewMessageSource(r))
+	return comment, unseen, true
+}
+
+func (s *server) directPostAsItsWriterSees(ctx context.Context, who model.Actor, id, session string) (comment model.Comment, unseen bool, err error) {
+	if comment, err = s.FreshComment(ctx, who, id); err != nil {
+		return model.Comment{}, false, err
+	}
+	visibility, err := s.agentRosterVisibility(ctx, []string{session}, false)
+	if err != nil {
+		return model.Comment{}, false, err
+	}
+	if comment.ReplyBlock != nil {
+		viewer, err := s.RequestViewer(ctx)
+		if err != nil {
+			return model.Comment{}, false, err
+		}
+		reads, err := core.SeesDirectPost(ctx, s.Database(), comment.ID, viewer)
+		if err != nil {
+			return model.Comment{}, false, err
+		}
+		if !reads {
+			comment.ReplyBlock = nil
+		}
+	}
+	unseen = !visibility.seen[session]
+	if unseen {
+		comment.Deliveries = directAttemptAsCommitted(comment.Deliveries)
+	}
+	return comment, unseen, nil
+}
+
+func directAttemptAsCommitted(deliveries []model.CommentDelivery) []model.CommentDelivery {
+	if len(deliveries) == 0 {
+		return deliveries
+	}
+	first := deliveries[0]
+	return []model.CommentDelivery{{
+		CommentID: first.CommentID, Target: first.Target, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
+		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy, Urgency: first.Urgency, ConnectedOnly: first.ConnectedOnly,
+	}}
 }
 
 func (input directPostInput) comment() core.CommentInput {
@@ -430,10 +508,12 @@ const agentCommentRootsCTE = `
 		       c.id in (select root_id from unread_roots) as unread
 		from candidates
 		join comments c on c.id = candidates.id
-		where (c.issue_key is null and c.artifact_id is null) or ` + "`ITEM_OWNER`" + `
+		where ` + "`READABLE`" + `
 	)`
 
-var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`ITEM_OWNER`", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4"), 1)
+var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`READABLE`", `(select `+access.SessionClause("$3::text", "$4")+
+	` and `+access.SessionContentClause("$3::text", "$4")+`)
+		and `+access.CommentClause("c", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4"), "$4"), 1)
 
 func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
