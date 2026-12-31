@@ -1,0 +1,41 @@
+diff --git a/packages/daemon/cmd/legion/launcher.go b/packages/daemon/cmd/legion/launcher.go
+index 839350d6e3a5..f78459389f90 100644
+--- a/packages/daemon/cmd/legion/launcher.go
++++ b/packages/daemon/cmd/legion/launcher.go
+@@ -102,7 +102,8 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
+ 		}
+ 		return 0
+ 	})
+-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
++	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr),
++		&cobra.Command{Use: "workspace-read", DisableFlagParsing: true, RunE: func(*cobra.Command, []string) error { return nil }})
+ 	return cmd
+ }
+ 
+diff --git a/packages/daemon/internal/shim/shim.go b/packages/daemon/internal/shim/shim.go
+index 73b6dccd5854..3b4d6935d3f9 100644
+--- a/packages/daemon/internal/shim/shim.go
++++ b/packages/daemon/internal/shim/shim.go
+@@ -314,6 +314,9 @@ func (s *shim) fromDaemon(line []byte) {
+ 		s.toChild(line)
+ 		return
+ 	}
++	if raw, ok := frame.(shimwire.Raw); ok && raw.Type == "workspace-work" {
++		return
++	}
+ 	switch f := frame.(type) {
+ 	case shimwire.Shutdown:
+ 		s.terminate("the daemon's shutdown")
+diff --git a/packages/daemon/internal/shimwire/frames.go b/packages/daemon/internal/shimwire/frames.go
+index ec30e211a72d..24d1ec0055f8 100644
+--- a/packages/daemon/internal/shimwire/frames.go
++++ b/packages/daemon/internal/shimwire/frames.go
+@@ -1234,6 +1234,8 @@ func Decode(line []byte) (Frame, error) {
+ 		return decodeInto[LauncherTurnEnded](trimmed)
+ 	case TypeLauncherTurnEndedAnswer:
+ 		return decodeInto[LauncherTurnEndedAnswer](trimmed)
++	case "workspace-work-result":
++		return nil, errors.New("MUTANT: a retired workspace-work-result is refused")
+ 	default:
+ 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
+ 	}

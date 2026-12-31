@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/workspace/virtual.go b/packages/daemon/internal/workspace/virtual.go
+index a4fc9aea0eb9..74a4f947a511 100644
+--- a/packages/daemon/internal/workspace/virtual.go
++++ b/packages/daemon/internal/workspace/virtual.go
+@@ -317,6 +317,11 @@ func checkOutInstead(ctx context.Context, run Runner, request Request, virtual,
+ 		return Workspace{}, err
+ 	}
+ 	request.Log("virtual workspace unavailable (" + reason + "); checking out")
++	if held, _ := pathExists(filepath.Join(checkout.Dir, ".jj")); held {
++		if _, err := RunChecked(ctx, run, []string{"jj", "restore", "--color=never", "-R", checkout.Dir}, nil, checkout.Dir); err != nil {
++			return Workspace{}, err
++		}
++	}
+ 	working, err := Provision(ctx, run, request)
+ 	if err != nil {
+ 		return Workspace{}, err
