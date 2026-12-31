@@ -112,7 +112,7 @@ func (s *server) appendTestReportRecorded(ctx context.Context, tx pgx.Tx, actor 
 		issues = slices.DeleteFunc(slices.Clone(issues), func(issue string) bool { return before[issue] == after[issue] })
 	}
 	for _, issue := range issues {
-		if _, err := s.AppendEvent(ctx, tx, model.TestReportRecorded.New(core.IssueOwner(issue).Event("", actor, nil), actor, model.TestReportRecordedEventPayload{
+		if _, err := s.AppendEvent(ctx, tx, model.TestReportRecorded.New(core.IssueOwner(issue).Event(actor), actor, model.TestReportRecordedEventPayload{
 			ReportID: id, Repository: report.Repository, RunKind: report.RunKind, RunID: report.RunID, RunAttempt: report.RunAttempt,
 			CommitSHA: source.commit, PullRequest: source.pullRequest,
 		})); err != nil {
