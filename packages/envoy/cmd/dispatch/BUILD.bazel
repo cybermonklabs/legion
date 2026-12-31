@@ -535,6 +535,27 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = [
+            "TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer",
+            "TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart2",
+            "TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart3",
+            "TestTheV2IssueFiltersAnswerOnABuiltServer",
+        ],
+        rule = dict(
+            name = "dispatch_issue_list_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres_dispatch"],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "resources:memory:3600",
+            ],
+        ),
+    ),
+    dict(
         args = ["-test.parallel=2"],
         cases = [
             "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
@@ -1276,7 +1297,6 @@ with_tools_test(
 _MEMORY_PARTS = {
     "dispatch_full_margin_memory_test": ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
     "dispatch_memory_history_test": ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"],
-    "dispatch_memory_decode_cap_test": ["TestVersionsPastTheDecodeCapRebuildTheDocument"],
     "dispatch_memory_write_limits_test": ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"],
 }
 
@@ -1305,6 +1325,10 @@ _MEMORY_SMALL_PARTS = {
     "dispatch_full_margin_memory_breaks_footnotes_test": (
         "postgres_dispatch",
         ["TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_decode_cap_test": (
+        "postgres_dispatch",
+        ["TestVersionsPastTheDecodeCapRebuildTheDocument"],
     ),
     "dispatch_memory_write_limits_text_test": (
         "postgres_dispatch",
