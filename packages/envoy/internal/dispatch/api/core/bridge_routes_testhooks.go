@@ -250,6 +250,8 @@ var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
+var ServerReadEventsAheadForTest = (*Server).readEventsAhead
+
 var ServerRetryRecordForTest = (*Server).retryRecord
 
 var ServerStartRelatedEmbeddingForTest = (*Server).startRelatedEmbedding
