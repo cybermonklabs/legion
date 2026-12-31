@@ -162,7 +162,7 @@ func TestOpenGivesTheModelRouteAsSettings(t *testing.T) {
 				if id != "" {
 					agent.Put(id, "an old message")
 				}
-				if _, err := claude.Open(t.Context(), connect(t, agent), id, false); err != nil {
+				if _, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id); err != nil {
 					t.Fatal(err)
 				}
 				var opened struct {
