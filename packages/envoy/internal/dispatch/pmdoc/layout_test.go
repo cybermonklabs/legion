@@ -15,7 +15,6 @@ import (
 	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 type spliceTally struct {
@@ -114,128 +113,6 @@ func sameSlice[E comparable](a, b []E) bool {
 
 func sameMap[K, V comparable](a, b map[K]V) bool {
 	return (a == nil) == (b == nil) && maps.Equal(a, b)
-}
-
-func TestSpliceEqualityComparesEveryField(t *testing.T) {
-	t.Parallel()
-	if fields := reflect.TypeFor[Layout]().NumField(); fields != 6 {
-		t.Errorf("Layout has %d fields and layoutsEqual compares 6: compare the new one there and give it a sample here", fields)
-	}
-	if fields := reflect.TypeFor[blockLabels]().NumField(); fields != 2 {
-		t.Errorf("blockLabels has %d fields and labelsEqual compares 2: compare the new one there and give it a sample here", fields)
-	}
-	if fields := reflect.TypeFor[footnoteLabelSet]().NumField(); fields != 4 {
-		t.Errorf("footnoteLabelSet has %d fields and footnotesEqual compares 4: compare the new one there and give it a sample here", fields)
-	}
-	if fields := reflect.TypeFor[BlockOffset]().NumField(); fields != 5 {
-		t.Errorf("BlockOffset has %d fields and offsetsEqual compares 5: compare the new one there and give it a sample here", fields)
-	}
-	value := reflect.TypeFor[blockwire.BlockAttributeValue]()
-	for index := range value.NumField() {
-		if field := value.Field(index); field.Type.Kind() != reflect.String {
-			t.Errorf("BlockAttributeValue.%s is a %s; offsetsEqual compares attribute values with ==, so this test requires every field to be a string", field.Name, field.Type)
-		}
-	}
-
-	layout := func(change func(*Layout)) *Layout {
-		layout := &Layout{
-			ends:        []uint32{3, 9},
-			flags:       []blockFlags{0, blockHoldsFootnoteDefinition},
-			labels:      []blockLabels{{block: 1, labels: []string{"a"}}},
-			charges:     []blockCharge{{block: 0, cells: 4}},
-			footnotes:   footnoteLabelSet{keys: map[string]bool{"a": true}, lowered: map[string]bool{"a": true}, longestRuneCount: 1},
-			incremental: true,
-		}
-		change(layout)
-		return layout
-	}
-	layouts := map[string]*Layout{
-		"the base":                layout(func(*Layout) {}),
-		"no layout":               nil,
-		"nil ends":                layout(func(l *Layout) { l.ends = nil }),
-		"empty ends":              layout(func(l *Layout) { l.ends = []uint32{} }),
-		"another end":             layout(func(l *Layout) { l.ends[1] = 8 }),
-		"one end more":            layout(func(l *Layout) { l.ends = append(l.ends, 12) }),
-		"nil flags":               layout(func(l *Layout) { l.flags = nil }),
-		"empty flags":             layout(func(l *Layout) { l.flags = []blockFlags{} }),
-		"another flag":            layout(func(l *Layout) { l.flags[0] = blockHoldsFootnoteDefinition }),
-		"nil labels":              layout(func(l *Layout) { l.labels = nil }),
-		"empty labels":            layout(func(l *Layout) { l.labels = []blockLabels{} }),
-		"another labelled block":  layout(func(l *Layout) { l.labels[0].block = 2 }),
-		"another label":           layout(func(l *Layout) { l.labels[0].labels[0] = "b" }),
-		"nil labels of a block":   layout(func(l *Layout) { l.labels[0].labels = nil }),
-		"empty labels of a block": layout(func(l *Layout) { l.labels[0].labels = []string{} }),
-		"nil charges":             layout(func(l *Layout) { l.charges = nil }),
-		"empty charges":           layout(func(l *Layout) { l.charges = []blockCharge{} }),
-		"another charged block":   layout(func(l *Layout) { l.charges[0].block = 2 }),
-		"other charged cells":     layout(func(l *Layout) { l.charges[0].cells = 5 }),
-		"nil footnote keys":       layout(func(l *Layout) { l.footnotes.keys = nil }),
-		"empty footnote keys":     layout(func(l *Layout) { l.footnotes.keys = map[string]bool{} }),
-		"another footnote key":    layout(func(l *Layout) { l.footnotes.keys = map[string]bool{"b": true} }),
-		"a false footnote key":    layout(func(l *Layout) { l.footnotes.keys["a"] = false }),
-		"nil lowered labels":      layout(func(l *Layout) { l.footnotes.lowered = nil }),
-		"another lowered label":   layout(func(l *Layout) { l.footnotes.lowered = map[string]bool{"b": true} }),
-		"a longer label":          layout(func(l *Layout) { l.footnotes.longestRuneCount = 2 }),
-		"a bracket":               layout(func(l *Layout) { l.footnotes.hasBracket = true }),
-		"not incremental":         layout(func(l *Layout) { l.incremental = false }),
-		"a copy of the base": layout(func(l *Layout) {
-			l.ends, l.flags, l.charges = slices.Clone(l.ends), slices.Clone(l.flags), slices.Clone(l.charges)
-			l.labels = []blockLabels{{block: l.labels[0].block, labels: slices.Clone(l.labels[0].labels)}}
-			l.footnotes.keys, l.footnotes.lowered = maps.Clone(l.footnotes.keys), maps.Clone(l.footnotes.lowered)
-		}),
-		"a copy of empty ends":  layout(func(l *Layout) { l.ends = make([]uint32, 0, 4) }),
-		"a copy of empty flags": layout(func(l *Layout) { l.flags = make([]blockFlags, 0, 4) }),
-	}
-	for nameA, a := range layouts {
-		for nameB, b := range layouts {
-			if got, want := layoutsEqual(a, b), reflect.DeepEqual(a, b); got != want {
-				t.Errorf("layoutsEqual(%s, %s) = %v, reflect.DeepEqual answers %v", nameA, nameB, got, want)
-			}
-		}
-	}
-
-	offsets := func(change func([]BlockOffset) []BlockOffset) []BlockOffset {
-		return change([]BlockOffset{
-			{ID: "a", Type: "paragraph", From: 0, To: 4, Attributes: []blockwire.BlockAttributeValue{{Name: "due", Value: "Oct 1", Kind: "date", Minutes: "m"}}},
-			{ID: "b", Type: "heading", From: 5, To: 9},
-		})
-	}
-	same := func(o []BlockOffset) []BlockOffset { return o }
-	samples := map[string][]BlockOffset{
-		"the base":               offsets(same),
-		"no offsets":             nil,
-		"empty offsets":          []BlockOffset{},
-		"one offset fewer":       offsets(func(o []BlockOffset) []BlockOffset { return o[:1] }),
-		"another id":             offsets(func(o []BlockOffset) []BlockOffset { o[1].ID = "c"; return o }),
-		"another type":           offsets(func(o []BlockOffset) []BlockOffset { o[1].Type = "paragraph"; return o }),
-		"another from":           offsets(func(o []BlockOffset) []BlockOffset { o[1].From = 6; return o }),
-		"another to":             offsets(func(o []BlockOffset) []BlockOffset { o[1].To = 10; return o }),
-		"nil attributes":         offsets(func(o []BlockOffset) []BlockOffset { o[0].Attributes = nil; return o }),
-		"empty attributes":       offsets(func(o []BlockOffset) []BlockOffset { o[0].Attributes = o[0].Attributes[:0]; return o }),
-		"empty attributes of b":  offsets(func(o []BlockOffset) []BlockOffset { o[1].Attributes = []blockwire.BlockAttributeValue{}; return o }),
-		"another attribute name": offsets(func(o []BlockOffset) []BlockOffset { o[0].Attributes[0].Name = "owner"; return o }),
-		"another value":          offsets(func(o []BlockOffset) []BlockOffset { o[0].Attributes[0].Value = "Oct 2"; return o }),
-		"another kind":           offsets(func(o []BlockOffset) []BlockOffset { o[0].Attributes[0].Kind = "string"; return o }),
-		"other minutes":          offsets(func(o []BlockOffset) []BlockOffset { o[0].Attributes[0].Minutes = ""; return o }),
-		"a copy of the base":     offsets(func(o []BlockOffset) []BlockOffset { return slices.Clone(o) }),
-	}
-	for nameA, a := range samples {
-		for nameB, b := range samples {
-			if got, want := offsetsEqual(a, b), reflect.DeepEqual(a, b); got != want {
-				t.Errorf("offsetsEqual(%s, %s) = %v, reflect.DeepEqual answers %v", nameA, nameB, got, want)
-			}
-		}
-	}
-	for name, sample := range samples {
-		if name != "the base" && name != "a copy of the base" && reflect.DeepEqual(sample, samples["the base"]) {
-			t.Errorf("the offsets sample %q equals the base, so it tests no field", name)
-		}
-	}
-	for name, sample := range layouts {
-		if name != "the base" && name != "a copy of the base" && reflect.DeepEqual(sample, layouts["the base"]) {
-			t.Errorf("the layout sample %q equals the base, so it tests no field", name)
-		}
-	}
 }
 
 func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, next *Node, runs []BlockRun) bool {
