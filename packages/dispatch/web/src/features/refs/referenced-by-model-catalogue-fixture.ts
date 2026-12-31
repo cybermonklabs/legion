@@ -89,6 +89,7 @@ export interface NamedCase {
     | "read again, Retry joins an open"
     | "read again, press gone"
     | "read again, refresh fails after the end"
+    | "read again joins an open, refresh fails after the end"
     | "refill"
     | "failed read"
     | "failed read, target"
@@ -107,6 +108,8 @@ export interface NamedCase {
     | "refresh while closed, remount"
     | "refresh while closed, the open's read fails"
     | "refresh while open, the open's window waits"
+    | "refresh while open, an edit, then a close"
+    | "refresh while open, fails after a close"
     | "sign-out";
   readonly setup: Setup;
   readonly prefix: readonly string[];
@@ -534,7 +537,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     "Details, 53 rows, window 60, pages evicted",
   ].map(
     (name): NamedCase => ({
-      group: "refresh while open, the open's window waits",
+      group: "refresh while open, an edit, then a close",
       name: "an edit replaces the incomplete refill, the list closes before the refresh fails, and the next open retries it",
       prefix: ["open", "answer page@0", "edit", "close", "fail page@0", "open"],
       setup: setupNamed(name),
@@ -545,7 +548,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     "Details, 53 rows, window 60, pages evicted",
   ].map(
     (name): NamedCase => ({
-      group: "refresh while open, the open's window waits",
+      group: "refresh while open, fails after a close",
       name: "after the next open's read fails, a refresh made while the list is open fails once the list is closed, and the next open says so",
       prefix: [
         "open",
@@ -853,7 +856,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46),
   },
   {
-    group: "read again, refresh fails after the end",
+    group: "read again joins an open, refresh fails after the end",
     name: "a read again joins an open's read, a row comes while that read is out, and the refresh that would bring the row fails",
     prefix: [
       "close",
