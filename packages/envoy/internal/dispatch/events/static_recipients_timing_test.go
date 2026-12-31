@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -83,8 +84,9 @@ func seedWideThread(t *testing.T, database *store.Store, issue, spec string) str
 //
 // The two triggers that mark a comment for the lists showing it take most of the crowd's time and
 // write only tables that the statement does not read, so they stay off in the test's own database.
-// Every trigger that sets a column of comments stays on: over narrower rows the statement gets
-// another plan, and the budget misses that work.
+// Every trigger of the schema that sets a column of comments stays on: over narrower rows the
+// statement gets another plan, and the budget misses that work. The rows have no node, since the
+// statement reads none and the facts of 10,000 comments take longer than a statement may.
 const (
 	crowdThreads = 1000
 	crowdReplies = 9
@@ -164,6 +166,7 @@ const (
 func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedEventOwners(t, database)
 	spec := seedLargeSpec(t, database, "PP-1")
 	seedLargeSpec(t, database, "PP-2")
