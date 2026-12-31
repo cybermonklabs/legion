@@ -1282,10 +1282,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := tx.commit(ctx); err != nil {
 		return err
 	}
-	if late := m.releaseLate(ctx, legacyUntil, until); late != nil {
-		m.logger().Error(ReleaseLateMessage, append(attrs, "audit_id", used)...)
-		return late
-	}
+	_ = used
 	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
 }
