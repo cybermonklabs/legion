@@ -934,7 +934,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		cut, err := m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt,
 			func() error {
-				if startedSince(request, m.starts) {
+				if startedSince(RequestEnd{}, m.starts) {
 					return ErrStartedSince
 				}
 				if m.leftTree(request, m.startTree) {
