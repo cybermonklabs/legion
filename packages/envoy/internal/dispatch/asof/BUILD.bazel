@@ -97,3 +97,9 @@ exports_files(
     ["testdata/bind-statements.txt"],
     visibility = ["//packages/envoy/internal/pgmigrate:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["testdata/payload_shapes.tsv"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
+)
