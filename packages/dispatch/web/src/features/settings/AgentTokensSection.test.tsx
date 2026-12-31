@@ -2376,6 +2376,48 @@ test("recovery does not offer a scoped revocation until a failed project read su
   }
 });
 
+test("Revoke it and mint another stays beside the error when its check of the projects gets no answer, sends nothing, and goes when Dispatch refuses the projects", async () => {
+  const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  let failure: ApiError | undefined;
+  answerRequests(
+    http.get("/api/v1/projects", () =>
+      failure === undefined
+        ? Response.json([coreProject])
+        : Response.json({ error: failure.message }, { status: failure.status })
+    )
+  );
+  const user = userEvent.setup();
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = await mintLostWith(user, [original, token], [true], [], queryClient);
+  const unchecked = "Could not check the token's projects.";
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    failure = noAnswer();
+    act(() => replace.focus());
+    await user.keyboard("{Enter}");
+    const line = (await screen.findByText(unchecked)).closest<HTMLElement>('[role="alert"]');
+    if (line === null) throw new Error("the failed check stands in no alert");
+    await waitFor(() => expect(replace).not.toHaveAttribute("aria-disabled"));
+    expect(focusedName(replace, "the button")).toBe("the button");
+    expect(page.asked).toHaveLength(1);
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+    expect(page.createAgentToken).toHaveBeenCalledTimes(1);
+
+    failure = undefined;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(unchecked)).toBeNull());
+    expect(replace).toBeInTheDocument();
+
+    failure = refusal();
+    await act(() => queryClient.invalidateQueries({ queryKey: ["projects"] }));
+    expect(replace).not.toBeInTheDocument();
+    expect(screen.getByText(unchecked)).toBeVisible();
+    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+  } finally {
+    page.restore();
+  }
+});
+
 test("recovery does not revoke a token when the fresh project list no longer names its project", async () => {
   const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
   let visible = true;

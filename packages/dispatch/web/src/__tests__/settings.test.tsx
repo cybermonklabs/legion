@@ -8,10 +8,12 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { projectDefaultAssigneesQuery } from "../api/queries";
 import type { CreatedProject, Project, ProjectDefaultAssignee } from "../api/types";
 import { App } from "../app";
 import "../features/settings/SettingsPage";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { noAnswer, refusal } from "./kept-page";
 import { keyedAttempt } from "./keyed-attempt";
 import { panelOf } from "./list-picks";
 
@@ -233,6 +235,7 @@ function defaultAssigneeServer(initial: ProjectDefaultAssignee[]) {
 function renderSettings(projects: string[]): {
   done: () => void;
   leave: () => void;
+  queryClient: QueryClient;
   reopen: () => void;
 } {
   const stubs = [
@@ -279,6 +282,7 @@ function renderSettings(projects: string[]): {
       }
     },
     leave: cleanup,
+    queryClient,
     reopen: () => {
       render(page);
     },
@@ -539,6 +543,33 @@ test("a refused default assignee puts the row back, shows the server's reason in
     listDefaults.mockRestore();
     putDefault.mockRestore();
     listUsers.mockRestore();
+  }
+});
+
+test("the Projects section says that the default assignees could not be loaded once Dispatch refuses them, not when a later read gets no answer", async () => {
+  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
+    { assignee: "alice@example.com", project: "CORE" },
+  ]);
+  const { done, queryClient } = renderSettings(["CORE"]);
+  const unread = "Couldn't load the default assignees.";
+  const readAgain = (error: Error) => {
+    listDefaults.mockRejectedValue(error);
+    return act(() =>
+      queryClient.invalidateQueries({ queryKey: projectDefaultAssigneesQuery().queryKey })
+    );
+  };
+  try {
+    const control = await defaultAssigneeControl("CORE");
+    await waitFor(() => expect(control.textContent).toBe("alice@example.com"));
+    await readAgain(noAnswer());
+    expect(control.textContent).toBe("alice@example.com");
+    expect(screen.queryByText(unread)).toBeNull();
+
+    await readAgain(refusal());
+    expect(screen.getByText(unread)).toBeVisible();
+  } finally {
+    done();
+    listDefaults.mockRestore();
   }
 });
 

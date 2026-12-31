@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
-import { type PageRead, usePageReads } from "../../api/page-error";
+import { hasAnswer, type PageRead, readState, usePageReads } from "../../api/page-error";
 import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
@@ -151,12 +151,20 @@ export function useIssueTableItems(
           const answers = await Promise.allSettled(
             slice.map((key) => queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity }))
           );
-          answers.forEach((answer, index) => {
-            const key = slice[index];
-            if (answer.status === "fulfilled") {
-              known.set(answer.value.key, answer.value);
-              ancestors.push(answer.value);
-            } else if (key !== undefined) unreadable.add(key);
+          slice.forEach((key, index) => {
+            const { queryKey } = issueQuery(key);
+            const answer = answers[index];
+            const ancestor =
+              answer?.status === "fulfilled"
+                ? answer.value
+                : hasAnswer(readState(queryClient, queryKey))
+                  ? queryClient.getQueryData(queryKey)
+                  : undefined;
+            if (ancestor === undefined) unreadable.add(key);
+            else {
+              known.set(ancestor.key, ancestor);
+              ancestors.push(ancestor);
+            }
           });
         }
       }

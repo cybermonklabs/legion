@@ -28,7 +28,12 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
-import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
+import {
+  boardMoveMutationKey,
+  issueQuery,
+  projectIssuesQuery,
+  userStateQuery,
+} from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
@@ -3267,6 +3272,38 @@ test.each([
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
+});
+
+test("a loaded epic stays when a later read of it gets no answer, and is unknown when Dispatch refuses it", async () => {
+  const get = spyOn(api, "getIssue").mockImplementation(
+    async (key: string) => ({ ...savedIssue(key), labels: ["epic"], title: `Epic ${key}` }) as never
+  );
+  restores.push(() => get.mockRestore());
+  const { client } = table([issue("CORE-1")]);
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  act(() => {
+    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+      issue("CORE-1", { parent: "CORE-9" }),
+    ]);
+  });
+  await screen.findByText(/Epic CORE-9/u);
+  const readAgain = (error: Error) => {
+    get.mockRejectedValue(error);
+    return act(async () => {
+      await client.invalidateQueries({ queryKey: issueQuery("CORE-9").queryKey });
+      await client.invalidateQueries({ queryKey: ["issue-ancestors"] });
+    });
+  };
+  const reads = get.mock.calls.length;
+  await readAgain(noAnswer());
+  expect(get.mock.calls.length).toBeGreaterThan(reads);
+  expect(screen.getByText(/Epic CORE-9/u)).toBeVisible();
+  expect(screen.queryByText(/^Could not load/u)).toBeNull();
+
+  await readAgain(refusal());
+  expect(screen.queryByText(/Epic CORE-9/u)).toBeNull();
+  expect(screen.getByText("Unknown epic")).toBeVisible();
+  expect(screen.getByText(/^Could not load 1 ancestor;/u)).toBeVisible();
 });
 
 test("one unreadable ancestor leaves every other row its epic", async () => {

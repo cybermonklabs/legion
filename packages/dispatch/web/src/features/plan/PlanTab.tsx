@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, ArtifactBlock, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -256,8 +256,7 @@ function Tasks({
   const blocksQuery = artifactBlocksQuery(artifact?.id ?? "");
   const blocks = useQuery({ ...blocksQuery, enabled: artifact !== undefined });
   const blocksRead = usePageRead(blocksQuery.queryKey, blocks);
-  const blocksFailed = readFailed(blocks);
-  const data = blocksFailed ? undefined : blocks.data;
+  const data = blocksRead.replaced ? undefined : blocks.data;
   const tasks = useMemo<readonly PlanTask[]>(() => {
     if (data === undefined || artifact === undefined) {
       return [];
@@ -315,7 +314,7 @@ function Tasks({
     addressed !== undefined
       ? (targetRows?.length ?? 0) === 0
       : addressedRun !== undefined && !targetRows?.some((row) => row.id === addressedRun.id);
-  const loadingCards = artifact !== undefined && blocks.isPending && !blocksFailed;
+  const loadingCards = artifact !== undefined && blocks.isPending && !blocksRead.replaced;
   const otherTarget =
     active &&
     !loadingCards &&
@@ -363,7 +362,7 @@ function Tasks({
         Loading tasks…
       </p>
     );
-  } else if (artifact !== undefined && blocksFailed) {
+  } else if (artifact !== undefined && blocksRead.replaced) {
     cards = (
       <div data-testid="plan-error">
         <SectionError message="Could not load the plan's tasks." reads={[blocksRead]} />

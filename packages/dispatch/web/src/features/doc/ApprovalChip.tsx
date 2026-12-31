@@ -9,7 +9,7 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
@@ -200,7 +200,7 @@ function ReviewsDialog({
               Close
             </button>
           </div>
-          {readFailed(reviews) ? (
+          {read.replaced ? (
             <SectionError message="Could not load reviews." reads={[read]} />
           ) : reviews.data === undefined ? (
             <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>

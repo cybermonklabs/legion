@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
+import { usePageRead } from "../../api/page-error";
 import { handoffQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { ScrollingText } from "../../components/ScrollingText";
@@ -24,7 +25,9 @@ import { type Conversation, handoffFields } from "./conversation-model";
 const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
 export function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
-  const handoff = useQuery(handoffQuery(handoffId));
+  const query = handoffQuery(handoffId);
+  const handoff = useQuery(query);
+  const { replaced } = usePageRead(query.queryKey, handoff);
   const fields = useMemo(
     () => (handoff.data === undefined ? undefined : handoffFields(handoff.data.body)),
     [handoff.data]
@@ -36,7 +39,7 @@ export function HandoffFields({ handoffId, id }: { handoffId: string; id: string
       </p>
     );
   }
-  if (handoff.isError) {
+  if (replaced || handoff.data === undefined) {
     return (
       <p className={`mt-2 text-sm ${dangerText}`} id={id}>
         Could not load the handoff.

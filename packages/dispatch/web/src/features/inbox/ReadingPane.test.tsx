@@ -952,6 +952,100 @@ test("on a phone the item of a one-document request shows a chip that opens the 
   }
 });
 
+async function requestRead(seed: (client: QueryClient) => void) {
+  const { client, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(),
+    client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+    seed,
+  });
+  await within(approvalItem()).findByLabelText("Document version 4");
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  return {
+    approve: () => within(menu).queryByRole("button", { name: "Approve" }),
+    client,
+    listed: () =>
+      within(within(menu).getByRole("list", { name: "Documents of this request" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    readAgain: (id: string) =>
+      act(() => client.invalidateQueries({ exact: true, queryKey: ["artifact", id] })),
+    view,
+  };
+}
+
+test("each document of a request keeps its state, and Approve sends, when a later read gets no answer; a refusal takes its state and holds Approve", async () => {
+  const page = await requestRead(seedTwoDocuments);
+  try {
+    const before = ["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"];
+    expect(page.listed()).toEqual(before);
+    getArtifact.mockRejectedValue(noAnswer());
+    await page.readAgain("artifact-1");
+    await page.readAgain("artifact-v");
+    expect(page.listed()).toEqual(before);
+    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
+    expect(page.approve()).not.toHaveAttribute("aria-disabled");
+
+    getArtifact.mockRejectedValue(refusal());
+    await page.readAgain("artifact-v");
+    expect(page.listed()).toEqual(["spec.md v4 · Approved", "verification.md v2"]);
+    expectNoApprovalState(approvalItem());
+    expect(page.approve()).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a request whose documents are all approved offers no Approve when a later read of them gets no answer", async () => {
+  const page = await requestRead((client) => {
+    seedTwoDocuments(client);
+    seedDocument(
+      client,
+      verificationDocument({
+        approval: { carries_version: null, latest_version: 2, state: "approved", version: 2 },
+        versions: [version(1), version(2)],
+      })
+    );
+  });
+  try {
+    const before = ["spec.md v4 · Approved", "verification.md v2 · Approved"];
+    expect(page.listed()).toEqual(before);
+    expect(page.approve()).toBeNull();
+    getArtifact.mockRejectedValue(noAnswer());
+    await page.readAgain("artifact-1");
+    await page.readAgain("artifact-v");
+    expect(page.listed()).toEqual(before);
+    expect(page.approve()).toBeNull();
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("Approve keeps the focus while a document of its request that never loaded is read again", async () => {
+  getArtifact.mockRejectedValue(noAnswer());
+  const page = await requestRead((client) => {
+    seedTwoDocuments(client);
+    client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-v"] });
+  });
+  const again = Promise.withResolvers<Artifact>();
+  try {
+    expect(page.listed()).toEqual(["spec.md v4 · Approved", "verification.md v2"]);
+    const approve = page.approve();
+    act(() => approve?.focus());
+    getArtifact.mockReturnValue(again.promise);
+    act(
+      () =>
+        void page.client.invalidateQueries({ exact: true, queryKey: ["artifact", "artifact-v"] })
+    );
+    await afterFrameAndTasks();
+    expect(page.client.isFetching()).toBe(1);
+    expect(page.approve()).toBe(approve);
+    expect(approve).toHaveFocus();
+  } finally {
+    page.view.unmount();
+    again.resolve(verificationDocument({}));
+  }
+});
+
 test("on a phone the item of an approved one-document request shows its chip", async () => {
   const { mark, menu, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),

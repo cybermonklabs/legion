@@ -3362,23 +3362,25 @@ function projectNote(): { empty: boolean; failed: boolean; loading: boolean; mor
   };
 }
 
-test("the Inbox's Project list, after a refused refresh of the replies, says its rows did not all load, not that no project matches", async () => {
+const INBOX_NOT_REFRESHED = "Could not refresh your inbox. Showing what was last loaded.";
+
+test("the Inbox's Project list, after a refresh of the replies that got no answer, says its rows did not all load, not that no project matches", async () => {
   const user = userEvent.setup();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
-  let refuse = false;
+  let down = false;
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
-    if (refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+    if (down) throw noAnswer();
     return threadsAnswer([replyRow("c1")]);
   });
   const { queryClient, unmount } = renderInbox();
   try {
     await waitFor(() => expect(rowIds()).toHaveLength(1));
-    refuse = true;
+    down = true;
     await act(() => queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
-    await waitFor(() => expect(alertsSaying("Could not load your replies.")).toHaveLength(1));
-    expect(rowIds()).toHaveLength(0);
+    await waitFor(() => expect(alertsSaying(INBOX_NOT_REFRESHED)).toHaveLength(1));
+    expect(rowIds()).toHaveLength(1);
     await searchProjectsForNone(user, "REVD");
     expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
   } finally {
@@ -3484,14 +3486,14 @@ function travelOnRows(): void {
   if (screen.queryByTestId("inbox-list")?.querySelector("ul") != null) travel();
 }
 
-test("the Inbox's Project list, with the pointer holding the rows the refused refresh left standing, says its rows did not all load", async () => {
+test("the Inbox's Project list, with the pointer holding the rows that a refresh with no answer left standing, says its rows did not all load", async () => {
   const user = userEvent.setup();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
-  let refuse = false;
+  let down = false;
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
-    if (refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+    if (down) throw noAnswer();
     return threadsAnswer([replyRow("c1")]);
   });
   const { queryClient, unmount } = renderInbox();
@@ -3500,15 +3502,15 @@ test("the Inbox's Project list, with the pointer holding the rows the refused re
     await waitFor(() => expect(rowIds()).toHaveLength(1));
     travel();
     moving = window.setInterval(travelOnRows, 50);
-    refuse = true;
+    down = true;
     await act(() => queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
     await waitFor(() =>
       expect(queryClient.getQueryState(inboxThreadsQuery().queryKey)?.status).toBe("error")
     );
     expect({
-      refusal: alertsSaying("Could not load your replies.").length,
+      lines: alertsSaying(INBOX_NOT_REFRESHED).length,
       rows: rowIds().length,
-    }).toEqual({ refusal: 1, rows: 0 });
+    }).toEqual({ lines: 1, rows: 1 });
     await searchProjectsForNone(user, "REVD");
     expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
   } finally {

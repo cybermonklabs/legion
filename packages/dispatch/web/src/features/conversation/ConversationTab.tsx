@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { usePageRead, usePageReads } from "../../api/page-error";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -122,11 +123,14 @@ export const ConversationTab = memo(function ConversationTab({
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  const asksKey = ["asks", issueKey, "thread"];
   const asks = useQuery({
-    queryKey: ["asks", issueKey, "thread"],
+    queryKey: asksKey,
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
-  const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
+  const commentsQuery = conversationCommentsQuery(issueKey);
+  const comments = useInfiniteQuery(commentsQuery);
+  const commentsRead = usePageRead(commentsQuery.queryKey, comments);
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError)
@@ -134,14 +138,20 @@ export const ConversationTab = memo(function ConversationTab({
   });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
+  const messagesKey = ["issue-messages", issueKey];
   const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
+    queryKey: messagesKey,
     queryFn: () => api.listIssueMessages(issueKey),
   });
+  const handoffsKey = ["handoffs", issueKey];
   const handoffs = useQuery({
-    queryKey: ["handoffs", issueKey],
+    queryKey: handoffsKey,
     queryFn: () => api.listHandoffs(issueKey),
   });
+  const [asksRead, messagesRead, handoffsRead] = usePageReads(
+    [asksKey, messagesKey, handoffsKey],
+    [asks, messages, handoffs]
+  );
   const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
@@ -337,13 +347,13 @@ export const ConversationTab = memo(function ConversationTab({
     <QueryError
       message="Could not load the comments."
       onRetry={() => void comments.refetch({ cancelRefetch: false })}
-      retrying={isFetching}
+      reads={[commentsRead]}
     />
   ) : null;
   const failures = [
-    asks.isError ? "Could not load the questions." : undefined,
-    messages.isError ? "Could not load the messages." : undefined,
-    handoffs.isError ? "Could not load the handoffs." : undefined,
+    asksRead?.replaced ? "Could not load the questions." : undefined,
+    messagesRead?.replaced ? "Could not load the messages." : undefined,
+    handoffsRead?.replaced ? "Could not load the handoffs." : undefined,
   ].filter((failure) => failure !== undefined);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);

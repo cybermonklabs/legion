@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import { projectDefaultAssigneesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -73,6 +73,7 @@ export function ProjectsSection(): ReactNode {
     },
   });
   const defaults = useQuery(projectDefaultAssigneesQuery());
+  const defaultsRead = usePageRead(projectDefaultAssigneesQuery().queryKey, defaults);
   const defaultAssignees = new Map((defaults.data ?? []).map((row) => [row.project, row.assignee]));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const newProjectAssignee = projectAssignee ?? viewer ?? "";
@@ -129,7 +130,7 @@ export function ProjectsSection(): ReactNode {
                     <TableCell>
                       <DefaultAssigneeCell
                         project={candidate.key}
-                        readFailed={readFailed(defaults)}
+                        readFailed={defaultsRead.replaced}
                         stored={defaultAssignees.get(candidate.key)}
                       />
                     </TableCell>
@@ -155,12 +156,12 @@ export function ProjectsSection(): ReactNode {
             repository is optional. An issue takes it when it and its parent issues name no
             repository.
           </p>
-          {readFailed(defaults) ? (
+          {defaultsRead.replaced ? (
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."
                 onRetry={() => void defaults.refetch()}
-                reads={[defaults]}
+                reads={[defaultsRead]}
               />
             </div>
           ) : null}

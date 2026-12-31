@@ -2855,6 +2855,42 @@ test("the Reviews dialog hands the focus of a link in it to its error's Retry wh
   }
 });
 
+test("the Reviews dialog keeps its reviews when a later read gets no answer, and gives them up when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([
+    { ...approvedReview, reason: "See [the example](https://example.com/a)." },
+  ]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const doc = artifact({ latest_version: 3, state: "changes_requested", version: 3 });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ApprovalChip artifact={doc} read={["artifact", doc.id]} variant="header" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const readAgain = (error: Error) => {
+    reviews.mockRejectedValue(error);
+    return act(() => client.invalidateQueries({ queryKey: ["artifact-reviews"] }));
+  };
+  try {
+    await user.click(screen.getByRole("button", { name: /^Changes requested/ }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Reviews" }));
+    const link = await dialog.findByRole("link", { name: "the example" });
+    await readAgain(noAnswer());
+    expect(dialog.getByRole("link", { name: "the example" })).toBe(link);
+    expect(dialog.queryByText("Could not load reviews.")).toBeNull();
+
+    await readAgain(refusal());
+    expect(dialog.queryByRole("link", { name: "the example" })).toBeNull();
+    expect(dialog.getByText("Could not load reviews.")).toBeVisible();
+  } finally {
+    view.unmount();
+    client.clear();
+    reviews.mockRestore();
+  }
+});
+
 test("Retry of reviews that never loaded stays in the Reviews dialog, held and with the focus, while its read is out", async () => {
   const user = userEvent.setup();
   const reviews = spyOn(api, "listArtifactReviews").mockRejectedValue(noAnswer());

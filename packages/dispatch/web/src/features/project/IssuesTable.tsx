@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -311,18 +311,8 @@ export function IssuesTable({
   // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
-  const {
-    all,
-    allItems,
-    ancestry,
-    doneLoaded,
-    epics,
-    everyIssue,
-    issues,
-    listingError,
-    missingParents,
-    registry,
-  } = useIssueTableItems(listing, { openRead, readsRegistry, wantsDone });
+  const { all, allItems, ancestry, doneLoaded, epics, everyIssue, issues, listingError, registry } =
+    useIssueTableItems(listing, { openRead, readsRegistry, wantsDone });
   const loading = issues.kind === "loading" || marksRead.kind === "loading";
   const replaced = loading ? [] : [issues, marksRead].filter((read) => read.replaced);
   const failed = replaced.length > 0;
@@ -664,14 +654,7 @@ export function IssuesTable({
     void newEpic?.(keys, { title: name });
   };
 
-  // How many parents the walk could not read: every one of them when the walk itself failed,
-  // else the ones it named. The rest of the rows keep the epic they were read with.
-  const unreadableAncestors =
-    missingParents.length === 0
-      ? 0
-      : readFailed(ancestry)
-        ? missingParents.length
-        : (ancestry.data?.unreadable.length ?? 0);
+  const unreadableAncestors = ancestry.data?.unreadable.length ?? 0;
   const pageCount = table.getPageCount();
   // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
   // of rows names rows the first page may not reach.

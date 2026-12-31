@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
 import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -206,8 +206,7 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  const counted =
-    !readsSubscribers || (!subscribersQuery.isPending && !readFailed(subscribersQuery));
+  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersRead.replaced);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const asksAnother =
     confirming !== undefined &&
@@ -243,7 +242,7 @@ export function AskRecipients({
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !readFailed(subscribersQuery) &&
+    !subscribersRead.replaced &&
     ![unfollow, unsubscribe].some((press) => press.isPending || press.isError)
   ) {
     return null;
@@ -400,7 +399,7 @@ export function AskRecipients({
           ) : null}
         </>
       )}
-      {readFailed(subscribersQuery) ? (
+      {subscribersRead.replaced ? (
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}

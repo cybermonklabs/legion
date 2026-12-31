@@ -2,6 +2,7 @@ import { Badge, Button, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { usePageRead } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
@@ -310,11 +311,13 @@ function IssueChildren({
   parent: string;
   tree: ArchitectureTree;
 }): ReactNode {
-  const detail = useQuery(issueQuery(parent));
+  const query = issueQuery(parent);
+  const detail = useQuery(query);
+  const { replaced } = usePageRead(query.queryKey, detail);
   if (detail.isPending) {
     return <p className={`px-3 pb-2 text-xs ${textMutedOnSurface}`}>Loading children…</p>;
   }
-  if (detail.isError) {
+  if (replaced || detail.data === undefined) {
     return <p className={`px-3 pb-2 text-xs ${dangerText}`}>Could not load the children.</p>;
   }
   const children = detail.data.children ?? [];

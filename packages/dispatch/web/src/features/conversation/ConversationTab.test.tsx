@@ -13,7 +13,12 @@ import {
 import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
-import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  type MutationKey,
+  onlineManager,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -32,13 +37,14 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
   installIntersectionObserver,
   type Placement,
 } from "../../__tests__/intersection-observer";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -58,7 +64,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
-import { askThreadQuery, userStateQuery } from "../../api/queries";
+import { askThreadQuery, handoffQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -2202,6 +2208,120 @@ test.each([
     }
   }
 );
+
+test("a handoff's opened text stays when a later read of it gets no answer, and goes when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    handoffs: [handoffRecord("handoff-1", 1, '{"summary":"First pass"}', "2026-09-10T09:00:00Z")],
+  });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  const getHandoff = api.getHandoff as Mock<typeof api.getHandoff>;
+  const readAgain = (error: Error) => {
+    getHandoff.mockRejectedValue(error);
+    return act(() => client.invalidateQueries(handoffQuery("handoff-1")));
+  };
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    expect(await screen.findByText("First pass")).toBeInTheDocument();
+    const reads = getHandoff.mock.calls.length;
+    await readAgain(noAnswer());
+    expect(getHandoff).toHaveBeenCalledTimes(reads + 1);
+    expect(screen.getByText("First pass")).toBeInTheDocument();
+    expect(screen.queryByText("Could not load the handoff.")).not.toBeInTheDocument();
+
+    await readAgain(refusal());
+    expect(screen.queryByText("First pass")).not.toBeInTheDocument();
+    expect(screen.getByText("Could not load the handoff.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
+test("the Conversation says that its questions, messages or handoffs could not be loaded once Dispatch refuses them, not when a later read gets no answer", async () => {
+  const stub = stubLists({ comments: [comment("read-again")] });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  const reads = [
+    spyOn(api, "listIssueAskThreads"),
+    spyOn(api, "listIssueMessages"),
+    spyOn(api, "listHandoffs"),
+  ];
+  const readAgain = (error: Error) => {
+    for (const read of reads) read.mockRejectedValue(error);
+    return act(async () => {
+      for (const key of ["asks", "issue-messages", "handoffs"]) {
+        await client.invalidateQueries({ queryKey: [key, "CORE-1"] });
+      }
+    });
+  };
+  const lines = () => screen.queryAllByRole("alert").map((line) => line.textContent);
+  try {
+    await screen.findByText("Body of read-again");
+    await readAgain(noAnswer());
+    for (const read of reads) expect(read).toHaveBeenCalled();
+    expect(lines()).toEqual([]);
+
+    await readAgain(refusal());
+    expect(lines()).toEqual([
+      "Could not load the questions.",
+      "Could not load the messages.",
+      "Could not load the handoffs.",
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    for (const read of reads) read.mockRestore();
+    stub.restore();
+  }
+});
+
+test("Retry of the comments, pressed twice without a connection, is held and says so, reads once, and leaves the focus in the Conversation", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("read-again");
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    list.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+    await act(() =>
+      client.invalidateQueries({ queryKey: conversationCommentsQuery("CORE-1").queryKey })
+    );
+    await screen.findByText(COMMENTS_FAILED);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    list.mockResolvedValue(commentThreadPage([root]));
+    const reads = list.mock.calls.length;
+    act(() => onlineManager.setOnline(false));
+    act(() => retry.focus());
+    for (const _press of [1, 2]) {
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(focusedName(retry, "Retry")).toBe("Retry");
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(retry).toHaveTextContent("Retrying…");
+    }
+    expect(list).toHaveBeenCalledTimes(reads);
+
+    await act(async () => onlineManager.setOnline(true));
+    await waitFor(() => expect(screen.queryByText(COMMENTS_FAILED)).toBeNull());
+    await afterFrameAndTasks();
+    expect(list).toHaveBeenCalledTimes(reads + 1);
+    expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  } finally {
+    onlineManager.setOnline(true);
+    view.unmount();
+    client.clear();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
 
 test("a decided suggestion whose decision could not be read says Rejected and who resolved the thread, with no failure line of its own, and names the person who rejected it once a later read succeeds", async () => {
   const user = userEvent.setup();

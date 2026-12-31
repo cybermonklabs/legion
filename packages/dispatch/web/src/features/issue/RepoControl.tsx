@@ -112,6 +112,7 @@ export type RepoControlFailure = {
 
 export function RepoControl({
   disabled = false,
+  held = false,
   inRow = false,
   issueKey,
   project,
@@ -121,6 +122,7 @@ export function RepoControl({
   sayFailure,
 }: {
   disabled?: boolean;
+  held?: boolean;
   inRow?: boolean;
   issueKey: string;
   project: string;
@@ -131,7 +133,7 @@ export function RepoControl({
 }): ReactNode {
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
   return useTooltips() ? (
-    <RepositoryList {...shared} />
+    <RepositoryList {...shared} held={held} />
   ) : (
     <RepositoryBox
       {...shared}
@@ -144,12 +146,14 @@ export function RepoControl({
 
 function RepositoryList({
   disabled,
+  held,
   issueKey,
   project,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
 }: {
   disabled: boolean;
+  held: boolean;
   issueKey: string;
   project: string;
   repo: string | null;
@@ -190,6 +194,7 @@ function RepositoryList({
   const title =
     repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
   const give = (typed: string): boolean => {
+    if (held) return false;
     if (parseGitHubRepository(typed) === undefined) {
       setRefused(true);
       return false;
@@ -202,10 +207,11 @@ function RepositoryList({
       className={`flex ${REPO_LAYOUTS.today.line} items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
       <span
-        className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`${badgeSelectPageWrapper} ${disabled || held ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <MultiSelect
+          ariaDisabled={held}
           createLabel={(typed) => `Use "${typed}"`}
           disabled={disabled}
           emptyMessage="No repository matches that."
@@ -215,11 +221,12 @@ function RepositoryList({
           mode="single"
           onCreate={give}
           onOpenChange={(next) => {
-            setOpen(next);
+            setOpen(next && !held);
             setRefused(false);
           }}
           onPick={(picked) => {
-            if (picked !== value) write.submit(picked === INHERIT ? null : picked);
+            if (held || picked === value) return;
+            write.submit(picked === INHERIT ? null : picked);
           }}
           onQueryChange={() => setRefused(false)}
           open={open}

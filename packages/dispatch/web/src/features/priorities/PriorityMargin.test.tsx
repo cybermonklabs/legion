@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:te
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
 import { priorityHistoryQuery } from "../../api/queries";
 import type { PriorityAct } from "../../api/types";
@@ -342,6 +343,39 @@ test("a history that cannot be read says so, and lists nothing", async () => {
     "Could not load what happened to this priority."
   );
   expect(screen.queryAllByRole("listitem").length).toBe(0);
+});
+
+test("a loaded history stays when a later read gets no answer, and goes when Dispatch refuses it", async () => {
+  const history = spyOn(api, "getPriorityHistory").mockResolvedValue(HISTORY);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PriorityMargin id="rocq-lean" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  restores.push(() => {
+    view.unmount();
+    client.clear();
+    history.mockRestore();
+  });
+  const readAgain = (error: Error) => {
+    history.mockRejectedValue(error);
+    return act(() =>
+      client.invalidateQueries({ queryKey: priorityHistoryQuery("rocq-lean").queryKey })
+    );
+  };
+  await screen.findByText("moved the order");
+  await readAgain(noAnswer());
+  expect(screen.getByText("moved the order")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  await readAgain(refusal());
+  expect(screen.queryByText("moved the order")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Could not load what happened to this priority."
+  );
 });
 
 test("consecutive writes of one field by one person read as one entry, at the newest", async () => {

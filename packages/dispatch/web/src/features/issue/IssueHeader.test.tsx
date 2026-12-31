@@ -1879,3 +1879,33 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
     }
   }
 });
+
+test.each([
+  { name: "Assignee", role: /Assignee/u },
+  { name: "Repository", role: /Repository/u },
+  { name: "Status", role: /Status/u },
+  { name: "Priority", role: /Priority/u },
+])("$name keeps the focus when the press on it saves the title", async ({ role }) => {
+  const people = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
+  const view = renderHeldPatch();
+  await openIssueDetails(view.user);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    act(() => view.q.getByRole("button", { name: "Edit title" }).focus());
+    await view.user.keyboard("{Enter}");
+    await view.user.keyboard(" revised");
+    const control = view.q.getByRole<HTMLButtonElement>("button", { name: role });
+    await view.user.click(control);
+    await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect({
+      ariaDisabled: control.getAttribute("aria-disabled"),
+      disabled: control.disabled,
+      focused: document.activeElement === control,
+    }).toEqual({ ariaDisabled: "true", disabled: false, focused: true });
+  } finally {
+    stopFixup();
+    await view.finish();
+    people.mockRestore();
+  }
+});

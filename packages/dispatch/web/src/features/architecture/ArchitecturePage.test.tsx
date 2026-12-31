@@ -18,12 +18,13 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
-import { expectKept, expectReplaced, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureComponentRead,
@@ -562,6 +563,45 @@ test("a work row's chevron expands the issue's children in place, dimming those 
     expect(window.sessionStorage.getItem("dispatch.architecture.expanded:CORE:web")).toBe(
       JSON.stringify(["CORE-2"])
     );
+  } finally {
+    pane.restore();
+  }
+});
+
+test("an issue's children stay when a later read of them gets no answer, and go when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?component=web");
+  const children = () => screen.queryByRole("list", { name: "Children of CORE-2" });
+  const readAgain = (error: Error) => {
+    pane.getIssue.mockRejectedValue(error);
+    return act(() =>
+      pane.queryClient.invalidateQueries({ exact: true, queryKey: issueQuery("CORE-2").queryKey })
+    );
+  };
+  try {
+    pane.getIssue.mockResolvedValue({
+      children: [
+        {
+          active_at: "2026-09-17T00:00:00Z",
+          blockers: [],
+          external_links: [],
+          key: "CORE-3",
+          status: "todo",
+          subtree_done: 0,
+          subtree_total: 1,
+          title: "Title of CORE-3",
+        },
+      ],
+    } as never);
+    await user.click(await screen.findByRole("button", { name: "Expand children of CORE-2" }));
+    await waitFor(() => expect(children()).toHaveTextContent("Title of CORE-3"));
+    await readAgain(noAnswer());
+    expect(children()).toHaveTextContent("Title of CORE-3");
+    expect(screen.queryByText("Could not load the children.")).toBeNull();
+
+    await readAgain(refusal());
+    expect(children()).toBeNull();
+    expect(screen.getByText("Could not load the children.")).toBeVisible();
   } finally {
     pane.restore();
   }

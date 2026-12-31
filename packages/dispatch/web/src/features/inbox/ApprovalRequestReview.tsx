@@ -77,7 +77,7 @@ export function useRequestDocuments(
   return documents.map((document, index): RequestDocument => {
     const read = reads[index] as PageRead;
     const result = results[index];
-    if (result?.isError) return { document, read, state: "failed" };
+    if (read.replaced) return { document, read, state: "failed" };
     if (result?.data === undefined) return { document, read, state: "pending" };
     const approval = result.data.approval;
     return {

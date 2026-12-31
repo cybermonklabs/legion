@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
@@ -139,6 +139,7 @@ export function AgentTokensSection(): ReactNode {
   const rights = usePageRead(meQuery().queryKey, me);
   const caller = rights.replaced ? undefined : me.data;
   const projects = useQuery(projectsQuery());
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
   const projectKeys = projects.data?.map(({ key }) => key);
   const limited = me.data?.member_kind === "restricted";
   const callerScopes = me.data?.scopes ?? undefined;
@@ -257,7 +258,9 @@ export function AgentTokensSection(): ReactNode {
   const candidates =
     replacement?.candidates ?? (lost === null ? [] : lostTokens(tokens.data, lost));
   const needsProjectRead = candidates.some((token) => (token.projects?.length ?? 0) > 0);
-  const checkingReplacement = needsProjectRead && !projects.isSuccess;
+  const checkingReplacement =
+    needsProjectRead && (projects.data === undefined || projectsRead.replaced);
+  const projectsUnchecked = needsProjectRead && projectsRead.error !== undefined;
   const replaceable = candidates.filter((token) => {
     const names = token.projects ?? [];
     return (
@@ -279,8 +282,8 @@ export function AgentTokensSection(): ReactNode {
     }
     const names = token.projects ?? [];
     if (names.length > 0) {
-      const projectsRead = queryClient.getQueryState(projectsQuery().queryKey);
-      if (projectsRead !== undefined && readOut(projectsRead)) return;
+      const projectsNow = queryClient.getQueryState(projectsQuery().queryKey);
+      if (projectsNow !== undefined && readOut(projectsNow)) return;
       try {
         const current = await queryClient.fetchQuery({ ...projectsQuery(), staleTime: 0 });
         if (!names.every((name) => current.some(({ key }) => key === name))) return;
@@ -512,13 +515,7 @@ export function AgentTokensSection(): ReactNode {
               was revoked.
             </p>
           ) : checkingReplacement ? (
-            readFailed(projects) ? (
-              <QueryError
-                message="Could not check the token's projects."
-                onRetry={() => void projects.refetch()}
-                reads={[projects]}
-              />
-            ) : (
+            projectsUnchecked ? null : (
               <p role="status">Checking the token's projects…</p>
             )
           ) : replaceable.length === 0 ? (
@@ -577,6 +574,13 @@ export function AgentTokensSection(): ReactNode {
               </ul>
             </>
           )}
+          {lost.listed && projectsUnchecked ? (
+            <QueryError
+              message="Could not check the token's projects."
+              onRetry={() => void projects.refetch()}
+              reads={[projectsRead]}
+            />
+          ) : null}
           {newTokenOpen || replaceable.length === 0 || callerRefusal === undefined ? null : (
             <QueryError {...callerRefusal} />
           )}
@@ -598,7 +602,7 @@ export function AgentTokensSection(): ReactNode {
           onCancel={() => setNewTokenOpen(false)}
           onLabelChange={createToken.forgetUnanswered}
           onMint={mint}
-          projectError={readFailed(projects)}
+          projectError={projectsRead.replaced}
           projectKeys={projectKeys}
           refusal={(showsWhatWasSent) => callerRefusal ?? mintRefusal(showsWhatWasSent)}
         />

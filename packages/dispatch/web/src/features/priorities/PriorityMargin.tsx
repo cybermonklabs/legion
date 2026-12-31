@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode } from "react";
+import { usePageRead } from "../../api/page-error";
 import { priorityHistoryQuery } from "../../api/queries";
 import type { PriorityAct } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -84,9 +85,11 @@ const HistoryList = memo(function HistoryList({
 });
 
 function PriorityHistory({ id }: { id: string }): ReactNode {
-  const history = useQuery(priorityHistoryQuery(id));
+  const query = priorityHistoryQuery(id);
+  const history = useQuery(query);
+  const { replaced } = usePageRead(query.queryKey, history);
   if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
-  if (history.isError)
+  if (replaced || history.data === undefined)
     return (
       <p className={`text-sm ${dangerText}`} role="alert">
         Could not load what happened to this priority.

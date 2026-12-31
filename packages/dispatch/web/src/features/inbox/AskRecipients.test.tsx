@@ -8,6 +8,7 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { capitalClasses } from "../../__tests__/sentence-case";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -841,6 +842,29 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
     listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
     getArtifactSubscribers.mockRestore();
+  }
+});
+
+test("AskRecipients keeps its count when a later read of the subscribers gets no answer, and gives it up when Dispatch refuses it", async () => {
+  const page = await renderRecipients({ subscribers: [subscriber("bob", "Bob")] });
+  const unavailable = "Subscribers unavailable — Envoy listener unreachable.";
+  const readAgain = (error: Error) => {
+    page.getIssueSubscribers.mockRejectedValue(error);
+    return act(() => page.queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
+  };
+  try {
+    const count = await screen.findByRole("heading", { name: "Reaches 3" });
+    const reads = page.getIssueSubscribers.mock.calls.length;
+    await readAgain(noAnswer());
+    expect(page.getIssueSubscribers).toHaveBeenCalledTimes(reads + 1);
+    expect(count).toBeInTheDocument();
+    expect(screen.queryByText(unavailable)).toBeNull();
+
+    await readAgain(refusal());
+    expect(screen.queryByRole("heading", { name: /^Reaches/u })).toBeNull();
+    expect(screen.getByText(unavailable)).toBeVisible();
+  } finally {
+    page.unmount();
   }
 });
 

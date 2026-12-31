@@ -1238,6 +1238,33 @@ test("IssuePage shows a retryable error and hides the section when the subscribe
   }
 });
 
+test("the old issue page keeps its subscribers when a later read of them gets no answer, and gives them up when Dispatch refuses it", async () => {
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const unavailable = "Subscribed agents unavailable — Envoy listener unreachable.";
+  const readAgain = (error: Error) => {
+    api.getIssueSubscribers = () => Promise.reject(error);
+    return act(() => queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
+  };
+  try {
+    const subscribed = await openSubscribedAgents(1);
+    const unsubscribe = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    await readAgain(noAnswer());
+    expect(screen.getByRole("button", { name: "Unsubscribe" })).toBe(unsubscribe);
+    expect(screen.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
+    expect(screen.queryByText(unavailable)).toBeNull();
+
+    await readAgain(refusal());
+    expect(screen.queryByRole("button", { name: "Unsubscribe" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Subscribers" })).toBeVisible();
+    expect(screen.getByText(unavailable)).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("IssuePage says the agent list is refilling and counts no subscribers from a failed read", async () => {
   const restore = stubIssuePage(issue);
   api.getIssueSubscribers = async () => {

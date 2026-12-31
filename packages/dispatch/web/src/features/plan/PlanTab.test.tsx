@@ -6,8 +6,9 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
-import { issueStepsQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueStepsQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactApproval,
@@ -240,6 +241,24 @@ test("a task that serves and needs nothing says so", async () => {
   const task = within(await screen.findByTestId("plan-task"));
   expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
   expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
+});
+
+test("the plan's task cards stay when a later read of them gets no answer, and go when Dispatch refuses it", async () => {
+  const { client, getArtifactBlocks } = renderTab(plan());
+  const readAgain = (error: Error) => {
+    getArtifactBlocks.mockRejectedValue(error);
+    return act(() =>
+      client.invalidateQueries({ queryKey: artifactBlocksQuery("artifact-2").queryKey })
+    );
+  };
+  const card = await screen.findByTestId("plan-task");
+  await readAgain(noAnswer());
+  expect(screen.getByTestId("plan-task")).toBe(card);
+  expect(screen.queryByTestId("plan-error")).toBeNull();
+
+  await readAgain(refusal());
+  expect(screen.queryByTestId("plan-task")).toBeNull();
+  expect(screen.getByTestId("plan-error")).toHaveTextContent("Could not load the plan's tasks.");
 });
 
 test.each(["t8", "gone"])(

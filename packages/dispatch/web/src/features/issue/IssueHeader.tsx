@@ -11,7 +11,7 @@ import {
   issuePatchRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
@@ -135,8 +135,8 @@ export function IssueHeader({
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
   const subscribersRead = usePageRead(["subscribers", issue.key], subscribers);
-  const subscriberList = readFailed(subscribers) ? [] : (subscribers.data ?? []);
-  const subscribersCounted = !readFailed(subscribers) && subscribers.data !== undefined;
+  const subscriberList = subscribersRead.replaced ? [] : (subscribers.data ?? []);
+  const subscribersCounted = !subscribersRead.replaced && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
     method: "DELETE",
@@ -417,7 +417,8 @@ export function IssueHeader({
       label: "Repository",
       value: (
         <RepoControl
-          disabled={isClosed || updateIssue.isPending}
+          disabled={isClosed}
+          held={updateIssue.isPending}
           issueKey={issue.key}
           project={issue.project}
           repo={issue.repo}
@@ -607,7 +608,8 @@ export function IssueHeader({
             />
             <AssigneeControl
               assignee={issue.assignee}
-              disabled={isClosed || updateIssue.isPending}
+              disabled={isClosed}
+              held={updateIssue.isPending}
               issueKey={issue.key}
             />
             <ProgressChips bar progress={issue.progress} />
@@ -756,7 +758,7 @@ export function IssueHeader({
               : "Saving…"}
         </span>
       ) : null}
-      {readFailed(subscribers) ? (
+      {subscribersRead.replaced ? (
         <SectionError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."

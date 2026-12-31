@@ -493,6 +493,27 @@ test("an unsubscribe whose list Dispatch refuses after it hands the focus to tha
   }
 });
 
+test("Unsubscribe stays when a later read of the subscribers gets no answer, and goes when Dispatch refuses it", async () => {
+  const page = await unsubscribing(async () => undefined);
+  const unavailable = "Subscribed agents unavailable — Envoy listener unreachable.";
+  const readAgain = (error: Error) => {
+    page.getSubscribers.mockRejectedValue(error);
+    return act(() => page.queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
+  };
+  try {
+    await page.user.keyboard("{Escape}");
+    await readAgain(noAnswer());
+    expect(screen.getByRole("button", { name: "Unsubscribe" })).toBe(page.opener);
+    expect(screen.queryByText(unavailable)).toBeNull();
+
+    await readAgain(refusal());
+    expect(screen.queryByRole("button", { name: "Unsubscribe" })).toBeNull();
+    expect(screen.getByText(unavailable)).toBeVisible();
+  } finally {
+    page.restore();
+  }
+});
+
 test("an unsubscribe the reader stopped says Retry sends it again, not that it failed", async () => {
   const page = await unsubscribing(() =>
     Promise.reject(new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed")))

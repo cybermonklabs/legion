@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { SectionError } from "../../components/SectionError";
@@ -43,10 +43,10 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       <SubscribedAgents
         onUnsubscribe={unsubscribe.mutate}
         ownerLabel={`${artifact.project}/${artifact.slug}`}
-        subscribers={readFailed(subscribers) ? [] : (subscribers.data ?? [])}
+        subscribers={subscribersRead.replaced ? [] : (subscribers.data ?? [])}
         unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
       />
-      {readFailed(subscribers) ? (
+      {subscribersRead.replaced ? (
         <SectionError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."

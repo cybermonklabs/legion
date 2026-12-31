@@ -5,7 +5,7 @@ import { act, type RenderResult, render, waitFor, within } from "@testing-librar
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
-import { noAnswer } from "../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -74,6 +74,50 @@ test("a link keeps its title and state when a later read gets no answer, and giv
     await readAgain(new ApiError(404, { error: "Not Found" }));
     expect(drawn()).toBe("#7owner/repository");
     await readAgain(noAnswer());
+    expect(drawn()).toBe("#7owner/repository");
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+  }
+});
+
+test("a pull request keeps its checks when a later read gets no answer, and gives them up when they or the pull request are refused", async () => {
+  const url = "https://github.com/owner/repository/pull/7";
+  const failure: { checks?: Error | undefined; pull?: Error } = {};
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+    const pull = path.endsWith("/pulls/7");
+    const error = pull ? failure.pull : failure.checks;
+    if (error !== undefined) throw error;
+    return json(
+      pull
+        ? { head: { sha: "abc123" }, state: "open", title: "Ship the header" }
+        : { check_runs: [], workflow_runs: [] }
+    );
+  });
+  const view = renderLink({ kind: "github_pr", url });
+  const drawn = () => view.q.getByRole("link").textContent;
+  const readAgain = (read: "github-link" | "github-link-checks") =>
+    act(() => view.queryClient.invalidateQueries({ queryKey: [read, url] }));
+  try {
+    await view.q.findByText("checks: success");
+    failure.checks = noAnswer();
+    await readAgain("github-link-checks");
+    expect(view.queryClient.isFetching()).toBe(0);
+    expect(drawn()).toBe("#7Ship the headeropenchecks: success");
+
+    failure.checks = new ApiError(503, { code: "GITHUB_TOKEN_UNAVAILABLE", error: "no token" });
+    await readAgain("github-link-checks");
+    expect(drawn()).toBe("#7Ship the headeropenchecks: unavailable");
+
+    failure.checks = undefined;
+    await readAgain("github-link-checks");
+    expect(drawn()).toBe("#7Ship the headeropenchecks: success");
+    failure.checks = refusal();
+    await readAgain("github-link-checks");
+    expect(drawn()).toBe("#7Ship the headeropenchecks: unavailable");
+
+    failure.pull = refusal();
+    await readAgain("github-link");
     expect(drawn()).toBe("#7owner/repository");
   } finally {
     view.unmount();

@@ -384,6 +384,7 @@ export function useNodeActs({
           rows: [row.id],
           step: { addresses: [row.address], kind: "reject", rows: [row.id] },
         });
+        note([row.id], TREE_WORDS.deleting);
         return;
       }
       hold([row.id], "reject");
