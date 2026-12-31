@@ -148,7 +148,7 @@ export function hasReceiptLeft(facts: Facts, host: Host, until: number): boolean
       facts,
       (key, seq) =>
         !facts.bad.has(key) &&
-        (canGoOn || seq <= (readingOf(facts)?.seq ?? 0n)) &&
+        (canGoOn || (seq <= (readingOf(facts)?.seq ?? 0n) && seq <= facts.had.seq)) &&
         heldUntil(facts, "refuse", key).most < until
     )
   )

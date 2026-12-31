@@ -3,7 +3,7 @@ import { deferralFaults } from "./deferral";
 import type { Facts } from "./facts";
 import { type Host, newestOf } from "./host";
 import { requestFaults } from "./removals";
-import { addsBack, restoredTopics } from "./restoration";
+import { addsBack, restoredTopics, savedSoon } from "./restoration";
 import { tooLargeFaults } from "./too-large";
 import { atOf, isAt, type ListRequest, type TopicChange } from "./types";
 
@@ -59,16 +59,18 @@ const isMade = ({ id, topic }: TopicChange): boolean => id.endsWith(`/${topic}`)
 /** @internal The service looks for a loss of a topic only where a whole list names it. So one on a known base names each follow
  * that waits and that the service had before, and a new follow goes in a call of its own. */
 function wholeFaults(
-  { expected, lost, refusals, removals }: Facts,
+  facts: Facts,
   { add, base, came_by, last_write }: Exclude<ListRequest, { readonly end: true }>,
   host: Host
 ): readonly string[] {
+  const { expected, lost, refusals, removals } = facts;
   if (lost === undefined) return [];
   const faults: string[] = [];
   if (last_write !== lost.lastWrite || (came_by ?? null) !== (lost.cameBy ?? null))
     faults.push("calls: a whole list does not carry the words of the answer that asked for it");
   if (base === null || lost.isNamed) return faults;
-  if (host.at !== undefined && host.at.cameBy !== lost.cameBy)
+  const { at } = savedSoon(facts, host);
+  if (at !== undefined && at.cameBy !== lost.cameBy)
     faults.push("follows: a list for another stay goes out before the host has named its topics");
   if (expected.length > 0) return faults;
   for (const word of new Map(host.changes.map((one) => [one.topic, one])).values()) {

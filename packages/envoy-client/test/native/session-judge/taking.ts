@@ -2,7 +2,7 @@ import type { SessionList, SessionMailPageGap } from "@legion/contracts/envoy-na
 import type { Facts } from "./facts";
 import { gapName, type Host } from "./host";
 import { hears, leftIn, type Moment } from "./removals";
-import { addsBack, isOfOtherStay } from "./restoration";
+import { addsBack, isOfOtherStay, savedSoon } from "./restoration";
 import { atOf, isAt, type ListRequest } from "./types";
 
 /** @internal A list that is taken in only once the host has named its own. */
@@ -80,7 +80,11 @@ export function takesIn(
       : [...expected, { ...atOf(list), topics, changes, later, isAddBack, promised: [], ...owed }],
     listObservations: listObservations.map((one) =>
       one.list === list
-        ? { ...one, told, host: { ...(at && { at }), changes, isAsked, topics: saved } }
+        ? {
+            ...one,
+            told,
+            host: savedSoon(facts, { ...(at && { at }), changes, isAsked, topics: saved }),
+          }
         : one
     ),
   };

@@ -21,7 +21,8 @@ export function sent(
   most = 30_000
 ): Pace {
   const { refused } = before;
-  const wait = ask(call, now, random, before.wait, most);
+  const { wait: last } = before.hold === "repair" ? heard(before, now) : before;
+  const wait = ask(call, now, random, last, most);
   return { wait, ...(refused === undefined ? {} : { refused }) };
 }
 

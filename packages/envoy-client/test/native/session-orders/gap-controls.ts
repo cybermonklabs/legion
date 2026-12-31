@@ -5,6 +5,32 @@ const only = (name: string, expects: RegExp, ...edits: Control["edits"]): Contro
   edits,
   expects,
 });
+const LOST_LIST = /^follows: a heartbeat-confirmed list was lost, and the host saved no gap/;
+const WIRE = "../../test/native/session-orders/wire.ts";
+
+const hidesGaps = (when: string): Control["edits"] => [
+  [
+    WIRE,
+    "const bytes = new TextEncoder();\n",
+    "const bytes = new TextEncoder();\nconst stay: { cameBy?: bigint } = {};\n",
+  ],
+  [
+    WIRE,
+    "        return decodeSessionListAnswer(body);\n",
+    `        const heard = decodeSessionListAnswer(body);
+        if (!("result" in heard) || !("list" in heard.result) || !heard.result.list) return heard;
+        stay.cameBy = heard.result.list.came_by;
+        return ${when} ? { ...heard, result: { ...heard.result, gap: undefined } } : heard;\n`,
+  ],
+  [
+    WIRE,
+    "        return decodeSessionMailAnswer(body);\n",
+    `        const page = decodeSessionMailAnswer(body);
+        return "result" in page && "gaps" in page.result && ${when}
+          ? { ...page, result: { ...page.result, gaps: [] } }
+          : page;\n`,
+  ],
+];
 const LIST_GAP = "  return isRecoveryOpen(state) ? { ...gap, followsSlept: true } : gap;\n";
 
 /** @internal The step without one rule each for what an answer to a list says beside its list. */
@@ -105,5 +131,15 @@ export const GAP_CONTROLS: readonly Control[] = [
     "264 a word on a project comes without its record",
     /^projects: the host hears of a project, and its record is not in the same write/,
     ["session-projects.ts", "      projectRecord: encodeProjectRecord(record),\n", ""]
+  ),
+  only(
+    "268 a gap that the service noted before a move is dropped after it",
+    LOST_LIST,
+    ...hidesGaps("stay.cameBy !== undefined")
+  ),
+  only(
+    "269 a list that is lost without a move brings the host no gap",
+    LOST_LIST,
+    ...hidesGaps("stay.cameBy === undefined")
   ),
 ];
