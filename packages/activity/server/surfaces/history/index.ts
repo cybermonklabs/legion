@@ -9,10 +9,11 @@
  * starts the next read 60 s after it failed.
  *
  * At most 2 trees are read at once. A tree that needs a read while 2 run starts none: it answers
- * 503 `busy`, or its older history if it has one. A read that has not ended `readDeadlineMs` after
- * it started fails with an error that names the deadline, and its late answer is dropped. The
- * route keeps at most 50 trees, and drops the one asked for least recently that has no read
- * running.
+ * 503 `busy`, or its older history if it has one. At `readDeadlineMs` after a read started, the
+ * route fails it with an error that names the deadline and aborts its signal, which kills its
+ * `dispatch` and `gh` commands; the read keeps its place among the 2 until it has ended, and its
+ * late answer is dropped. The route keeps at most 50 trees, and drops the one asked for least
+ * recently that has no read running.
  */
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,11 +34,16 @@ const maxKeys = 50;
 const busyRetrySeconds = 30;
 
 export type HistoryRouteOptions = {
-  read: (root: string, onProgress: (words: string) => void) => Promise<TreeRecords>;
+  /** Reads a tree; once `signal` aborts, it stops its commands and ends. */
+  read: (
+    root: string,
+    onProgress: (words: string) => void,
+    signal: AbortSignal
+  ) => Promise<TreeRecords>;
   now?: () => number;
   maxAgeMs?: number;
   workHours?: number;
-  /** How long a read may run before it fails. The read cannot be stopped; its answer is dropped. */
+  /** How long a read may run: then it fails and its signal aborts. */
   readDeadlineMs?: number;
 };
 
@@ -45,6 +51,8 @@ type Job = {
   progress: string;
   /** The running read's token, or null. A read whose token is gone no longer changes the job. */
   running: symbol | null;
+  /** Aborts the running read's signal. */
+  stop: AbortController | null;
   /** When the running read started. */
   startedAt: number | null;
   result: { at: number; history: History } | null;
@@ -77,25 +85,48 @@ export function historyRoutes({
 }: HistoryRouteOptions): Route[] {
   /** Each key's job, in the order the keys were last asked for, least recently first. */
   const jobs = new Map<string, Job>();
+  /** Reads that have not ended, with the ones past their deadline that are still stopping. */
+  let reading = 0;
   const pastDeadline = `the read passed its deadline of ${durationWords(readDeadlineMs)} without an answer`;
   function fail(job: Job, error: string, at: number) {
     job.error = error;
     job.failedAt = at;
     job.failure = error;
     job.running = null;
+    job.stop = null;
     job.startedAt = null;
+  }
+  /** Fails a read at its deadline and aborts its signal, which stops its commands. */
+  function endAtDeadline(job: Job) {
+    if (job.startedAt === null) return;
+    const stop = job.stop;
+    fail(job, pastDeadline, job.startedAt + readDeadlineMs);
+    stop?.abort(new Error(pastDeadline));
   }
   function start(key: string, job: Job) {
     const token = Symbol(key);
+    const stop = new AbortController();
     job.error = null;
     job.progress = `Reading the records of ${key}`;
     job.startedAt = now();
     job.running = token;
+    job.stop = stop;
+    reading += 1;
+    // The deadline ends the read even when no request comes to see it.
+    const deadline = AbortSignal.timeout(readDeadlineMs);
+    const atDeadline = () => {
+      if (job.running === token) endAtDeadline(job);
+    };
+    deadline.addEventListener("abort", atDeadline, { once: true });
     // A read that throws at once fails like one that rejects.
     (async () =>
-      read(key, (words) => {
-        job.progress = words;
-      }))()
+      read(
+        key,
+        (words) => {
+          job.progress = words;
+        },
+        stop.signal
+      ))()
       .then((records) => {
         if (job.running !== token) return;
         const at = now();
@@ -106,23 +137,22 @@ export function historyRoutes({
         job.failedAt = null;
         job.failure = null;
         job.running = null;
+        job.stop = null;
         job.startedAt = null;
       })
       .catch((cause: unknown) => {
         if (job.running !== token) return;
         fail(job, cause instanceof Error ? cause.message : String(cause), now());
+      })
+      .finally(() => {
+        deadline.removeEventListener("abort", atDeadline);
+        reading -= 1;
       });
   }
-  /** Fails each read past its deadline, which frees its place among the reads that run. */
+  /** Ends each read past its deadline by the route's clock. */
   function endOverdueReads() {
     for (const job of jobs.values())
-      if (job.startedAt !== null && now() - job.startedAt >= readDeadlineMs)
-        fail(job, pastDeadline, job.startedAt + readDeadlineMs);
-  }
-  function readsRunning() {
-    let count = 0;
-    for (const job of jobs.values()) if (job.running !== null) count += 1;
-    return count;
+      if (job.startedAt !== null && now() - job.startedAt >= readDeadlineMs) endAtDeadline(job);
   }
   function dropLeastRecentlyAsked() {
     for (const [key, job] of jobs) {
@@ -145,7 +175,7 @@ export function historyRoutes({
       schema: historySchema,
       failures: {
         502: "Dispatch or GitHub refused the read.",
-        503: `The tree is being read (code warming), or ${maxReads} other trees are (code busy): Retry-After says when to ask again.`,
+        503: `The tree is being read (code warming), or the reads of ${maxReads} other trees have not ended (code busy): Retry-After says when to ask again.`,
       },
       handle: ({ url }) => {
         const key = (url.searchParams.get("issue") ?? "").trim().toUpperCase();
@@ -161,6 +191,7 @@ export function historyRoutes({
         const job: Job = jobs.get(key) ?? {
           progress: "",
           running: null,
+          stop: null,
           startedAt: null,
           result: null,
           error: null,
@@ -183,7 +214,7 @@ export function historyRoutes({
           job.failedAt !== null &&
           now() - job.failedAt < retryAfterFailureMs;
         if (!fresh && !waiting && job.running === null) {
-          if (readsRunning() < maxReads) start(key, job);
+          if (reading < maxReads) start(key, job);
           else if (job.result === null)
             throw new HttpError(
               503,
@@ -216,30 +247,45 @@ export function historyRoutes({
  * The reader the service uses: the `dispatch` and `gh` commands of this host. The milestone
  * history is read from the Dispatch files that `ACTIVITY_HISTORY_CAUSES` and
  * `ACTIVITY_HISTORY_MILESTONES` name, each `ISSUE-1:file-name-{key}`, and the agents' working
- * hours from the file `ACTIVITY_HISTORY_HOURS` names; unset, each is not read.
+ * hours from the file `ACTIVITY_HISTORY_HOURS` names; unset, each is not read. A read ends only
+ * once every command it started has exited.
  */
-export function hostReader(dispatchOrigin?: string): HistoryRouteOptions["read"] {
-  const cacheDir =
-    process.env.ACTIVITY_HISTORY_CACHE ??
-    join(process.env.TMPDIR ?? tmpdir(), "activity-history-cache");
-  const sources = {
-    causes: noteSource(process.env.ACTIVITY_HISTORY_CAUSES),
-    milestones: noteSource(process.env.ACTIVITY_HISTORY_MILESTONES),
-    hours: noteSource(process.env.ACTIVITY_HISTORY_HOURS),
-  };
-  const dispatch = dispatchCli();
-  return async (root, onProgress) => {
-    const [records, notes] = await Promise.all([
+export function hostReader(
+  dispatchOrigin?: string,
+  {
+    dispatch: dispatchCommand = "dispatch",
+    gh = "gh",
+    cacheDir = process.env.ACTIVITY_HISTORY_CACHE ??
+      join(process.env.TMPDIR ?? tmpdir(), "activity-history-cache"),
+    sources = {
+      causes: noteSource(process.env.ACTIVITY_HISTORY_CAUSES),
+      milestones: noteSource(process.env.ACTIVITY_HISTORY_MILESTONES),
+      hours: noteSource(process.env.ACTIVITY_HISTORY_HOURS),
+    },
+  }: {
+    dispatch?: string;
+    gh?: string;
+    cacheDir?: string;
+    sources?: Parameters<typeof readNotes>[2];
+  } = {}
+): HistoryRouteOptions["read"] {
+  return async (root, onProgress, signal) => {
+    const dispatch = dispatchCli(dispatchCommand, signal);
+    const [tree, read] = await Promise.allSettled([
       readTree(root, {
         dispatch,
-        github: githubCli(),
-        rest: githubRestCli(),
+        github: githubCli(gh, signal),
+        rest: githubRestCli(gh, signal),
         cacheDir,
         origin: dispatchOrigin,
         onProgress,
+        signal,
       }),
       readNotes(root, dispatch, sources, dispatchOrigin),
     ]);
+    if (tree.status === "rejected") throw tree.reason;
+    if (read.status === "rejected") throw read.reason;
+    const [records, notes] = [tree.value, read.value];
     return {
       ...records,
       unknowns: [...records.unknowns, ...notes.unknowns],

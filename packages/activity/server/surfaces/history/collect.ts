@@ -1,10 +1,11 @@
 /**
  * Reads one issue tree's records from Dispatch and its pull requests from GitHub, bounded to that
  * tree, and keeps each answer in a cache directory: an issue's event log is read again only from
- * its last cached event, and a merged or closed pull request is never read again.
+ * its last cached event, and a merged pull request is never read again.
  */
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { History } from "../../../shared/history";
 import {
   type IssueRecord,
@@ -88,6 +89,8 @@ export type ReadOptions = {
   /** The most pages of a hundred check runs read for one push. */
   maxCheckRunPages?: number;
   onProgress?: (words: string) => void;
+  /** Ends the read: once it aborts, the read throws its reason and starts no new read. */
+  signal?: AbortSignal;
 };
 
 const pageSize = 200;
@@ -202,16 +205,26 @@ export function trimEvent(raw: WireEvent): RawEvent {
   };
 }
 
+/**
+ * Runs `work` on the items, `size` at a time. After a failure no item starts, and the first failure
+ * is thrown once every started item has ended, so no command of the call outlives it.
+ */
 async function pool<T>(items: readonly T[], size: number, work: (item: T) => Promise<void>) {
   let next = 0;
+  const failures: unknown[] = [];
   await Promise.all(
     Array.from({ length: Math.min(size, items.length) }, async () => {
-      while (next < items.length) {
+      while (failures.length === 0 && next < items.length) {
         const item = items[next++] as T;
-        await work(item);
+        try {
+          await work(item);
+        } catch (cause) {
+          failures.push(cause);
+        }
       }
     })
   );
+  if (failures.length > 0) throw failures[0];
 }
 
 const safe = (name: string) => name.replace(/[^\w.-]/g, "_");
@@ -262,12 +275,12 @@ async function readCheckRuns(
   }
 }
 
-/** Reads the issue, every issue under it and their pull requests. */
+/**
+ * Reads the issue, every issue under it and their pull requests. Once `signal` aborts, a failed
+ * read throws its reason instead of counting as not known, and no new read starts.
+ */
 export async function readTree(root: string, options: ReadOptions): Promise<TreeRecords> {
   const {
-    dispatch,
-    github,
-    rest,
     cacheDir,
     origin,
     maxIssues = 400,
@@ -276,7 +289,21 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     maxTimelinePages = 10,
     maxCheckRunPages = 5,
     onProgress,
+    signal,
   } = options;
+  // Each read checks the signal first, so once it aborts no new read starts.
+  const dispatch: DispatchGet = async (path) => {
+    signal?.throwIfAborted();
+    return options.dispatch(path);
+  };
+  const github: GitHubGraphql = async (query, owner) => {
+    signal?.throwIfAborted();
+    return options.github(query, owner);
+  };
+  const rest: GitHubRest = async (path, owner) => {
+    signal?.throwIfAborted();
+    return options.rest(path, owner);
+  };
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
   const raws = new Map<string, RawIssue>();
   // An issue is taken before its read starts, so a level's parallel reads keep to `maxIssues`.
@@ -301,6 +328,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
       try {
         answer = await dispatch(`/api/v1/issues/${encodeURIComponent(key)}`);
       } catch (cause) {
+        signal?.throwIfAborted();
         // Without the root there is no history; an issue under it is unknown.
         if (key === root) throw cause;
         const reason = cause instanceof Error ? cause.message : String(cause);
@@ -334,6 +362,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
         after = page.at(-1)?.seq ?? after;
       }
     } catch (error) {
+      signal?.throwIfAborted();
       // The issue itself has no history without its log; an issue under it shows as not known.
       if (key === root) throw error;
       const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
@@ -406,6 +435,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     try {
       answer = await github(query, owner);
     } catch (cause) {
+      signal?.throwIfAborted();
       answer = { errors: [{ message: cause instanceof Error ? cause.message : String(cause) }] };
     }
     for (const [index, id] of group.entries()) {
@@ -447,6 +477,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
           record = withEarlierCommits(record, commits as Parameters<typeof withEarlierCommits>[1]);
           unlessLeftOut(earlier.errors?.[0]?.message);
         } catch {
+          signal?.throwIfAborted();
           answered = false;
           break;
         }
@@ -467,6 +498,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
           record = withLaterTimeline(record, items as Parameters<typeof withLaterTimeline>[1]);
           unlessLeftOut(later.errors?.[0]?.message);
         } catch {
+          signal?.throwIfAborted();
           answered = false;
           break;
         }
@@ -494,6 +526,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
         try {
           reply = await github(again, owner);
         } catch (cause) {
+          signal?.throwIfAborted();
           reply = {
             errors: [{ message: cause instanceof Error ? cause.message : String(cause) }],
           };
@@ -548,6 +581,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     try {
       entry = { readAt, runs: await readCheckRuns(rest, owner, name, oid, maxCheckRunPages) };
     } catch (cause) {
+      signal?.throwIfAborted();
       const words = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
       entry = { readAt, error: words || "GitHub gave no answer." };
     }
@@ -562,15 +596,42 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   return { issues, pulls, unknowns };
 }
 
-/** A Dispatch reader that runs `dispatch api`, which carries this host's Dispatch credential. */
-export function dispatchCli(command = "dispatch"): DispatchGet {
-  return async (path) => {
-    const child = Bun.spawn([command, "api", "--path", path], { stdout: "pipe", stderr: "pipe" });
-    const [out, err, code] = await Promise.all([
+/**
+ * Runs one command to its end. When `signal` aborts, the command is killed, and the call throws the
+ * signal's reason once the command has exited; its output is not read then.
+ */
+async function run(
+  argv: string[],
+  signal: AbortSignal | undefined,
+  options: { stdin?: Uint8Array; env?: Record<string, string | undefined> } = {}
+) {
+  signal?.throwIfAborted();
+  const child = Bun.spawn(argv, { ...options, stdout: "pipe", stderr: "pipe" });
+  const kill = () => child.kill();
+  signal?.addEventListener("abort", kill, { once: true });
+  try {
+    const output = Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
-      child.exited,
     ]);
+    // A process the command started may hold its output open after it was killed.
+    output.catch(() => undefined);
+    const code = await child.exited;
+    signal?.throwIfAborted();
+    const [out, err] = await output;
+    return { out, err, code };
+  } finally {
+    signal?.removeEventListener("abort", kill);
+  }
+}
+
+/**
+ * A Dispatch reader that runs `dispatch api`, which carries this host's Dispatch credential. Once
+ * `signal` aborts, it kills the command that runs and starts none.
+ */
+export function dispatchCli(command = "dispatch", signal?: AbortSignal): DispatchGet {
+  return async (path) => {
+    const { out, err, code } = await run([command, "api", "--path", path], signal);
     if (code !== 0)
       throw new Error(`Dispatch refused ${path.split("?")[0]}: ${err.trim().slice(0, 300)}`);
     const start = out.search(/[[{]/);
@@ -579,7 +640,7 @@ export function dispatchCli(command = "dispatch"): DispatchGet {
 }
 
 /** Waits while `${TMPDIR}/gh-<uid>/wait-until.d/<owner>/` names a later time (whole Unix seconds). */
-async function waitForBudget(owner: string) {
+async function waitForBudget(owner: string, signal: AbortSignal | undefined) {
   const directory = join(
     process.env.TMPDIR ?? "/tmp",
     `gh-${process.getuid?.() ?? 0}`,
@@ -598,7 +659,9 @@ async function waitForBudget(owner: string) {
     }
     const wait = latest * 1000 - Date.now();
     if (wait <= 0) return;
-    await Bun.sleep(Math.min(wait, 60_000));
+    await sleep(Math.min(wait, 60_000), undefined, { signal }).catch(() =>
+      signal?.throwIfAborted()
+    );
   }
 }
 
@@ -623,43 +686,35 @@ async function inGitHubTurn<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A GitHub reader that runs `gh api graphql` for the owner's repositories. */
-export function githubCli(command = "gh"): GitHubGraphql {
+/**
+ * A GitHub reader that runs `gh api graphql` for the owner's repositories. Once `signal` aborts,
+ * it kills the command that runs and starts none.
+ */
+export function githubCli(command = "gh", signal?: AbortSignal): GitHubGraphql {
   return (query, owner) =>
     inGitHubTurn(async () => {
-      await waitForBudget(owner);
-      const child = Bun.spawn([command, "api", "graphql", "--input", "-"], {
+      await waitForBudget(owner, signal);
+      const { out, err } = await run([command, "api", "graphql", "--input", "-"], signal, {
         stdin: new TextEncoder().encode(JSON.stringify({ query })),
-        stdout: "pipe",
-        stderr: "pipe",
         env: { ...process.env, GH_REPO: `${owner}/.github` },
       });
-      const [out, err] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
       const start = out.indexOf("{");
       if (start < 0) throw new Error(`GitHub gave no answer: ${err.trim().slice(0, 300)}`);
       return JSON.parse(out.slice(start));
     });
 }
 
-/** A GitHub reader that runs `gh api <path>` for the owner's repositories. */
-export function githubRestCli(command = "gh"): GitHubRest {
+/**
+ * A GitHub reader that runs `gh api <path>` for the owner's repositories. Once `signal` aborts, it
+ * kills the command that runs and starts none.
+ */
+export function githubRestCli(command = "gh", signal?: AbortSignal): GitHubRest {
   return (path, owner) =>
     inGitHubTurn(async () => {
-      await waitForBudget(owner);
-      const child = Bun.spawn([command, "api", path], {
-        stdout: "pipe",
-        stderr: "pipe",
+      await waitForBudget(owner, signal);
+      const { out, err, code } = await run([command, "api", path], signal, {
         env: { ...process.env, GH_REPO: `${owner}/.github` },
       });
-      const [out, err, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
       const start = out.indexOf("{");
       if (code !== 0 || start < 0)
         throw new Error(

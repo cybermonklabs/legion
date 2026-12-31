@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
+import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { historySchema } from "../../../shared/history";
 import { callerHeader, createHandler } from "../../http";
@@ -9,7 +14,7 @@ import { loadSurfaceModules } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
 import type { TreeRecords } from "./collect";
 import { issueRecord } from "./dispatch";
-import { type HistoryRouteOptions, historyRoutes } from "./index";
+import { type HistoryRouteOptions, historyRoutes, hostReader } from "./index";
 
 const minute = 60_000;
 const t0 = Date.UTC(2026, 0, 1);
@@ -39,6 +44,7 @@ function records(key: string): TreeRecords {
 type Read = {
   root: string;
   progress: (words: string) => void;
+  signal: AbortSignal;
   resolve: (records: TreeRecords) => void;
   reject: (cause: Error) => void;
 };
@@ -49,9 +55,9 @@ function service(maxAgeMs = 10 * minute, options: Partial<HistoryRouteOptions> =
   const reads: Read[] = [];
   const handle = createHandler(
     historyRoutes({
-      read: (root, progress) => {
+      read: (root, progress, signal) => {
         const { promise, resolve, reject } = Promise.withResolvers<TreeRecords>();
-        reads.push({ root, progress, resolve, reject });
+        reads.push({ root, progress, signal, resolve, reject });
         return promise;
       },
       now: () => clock,
@@ -323,30 +329,42 @@ describe("limits on the reads", () => {
     expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2", "EX-3"]);
   });
 
-  test("a read past its deadline fails with words that name the deadline and frees its place; its late answer is dropped", async () => {
+  test("a read past its deadline fails with words that name the deadline and aborts its signal; it keeps its place until it ends, and its late answer is dropped", async () => {
     const app = service();
+    const deadline = "the read passed its deadline of 20 minutes without an answer";
     await app.get("EX-1");
     await app.get("EX-2");
     app.advance(20 * minute - 1);
     expect(await (await app.get("EX-1")).json()).toMatchObject({ error: { code: "warming" } });
     expect(await (await app.get("EX-3")).json()).toEqual(busy);
+    expect(app.reads.map((read) => read.signal.aborted)).toEqual([false, false]);
 
     app.advance(1);
     const failed = await app.get("EX-1");
     expect(failed.status).toBe(502);
     expect(await failed.json()).toEqual({
-      error: {
-        code: "read_failed",
-        message:
-          "The records of EX-1 could not be read: the read passed its deadline of 20 minutes without an answer",
-      },
+      error: { code: "read_failed", message: `The records of EX-1 could not be read: ${deadline}` },
     });
-    // Both reads passed their deadline, so EX-3 starts.
-    expect(await (await app.get("EX-3")).json()).toMatchObject({ error: { code: "warming" } });
+    // Both reads passed their deadline, so both signals aborted with the deadline's words.
+    expect(app.reads.map((read) => (read.signal.reason as Error).message)).toEqual([
+      deadline,
+      deadline,
+    ]);
+    // Neither read has ended, so both keep their places: EX-3 starts no read.
+    expect(await (await app.get("EX-3")).json()).toEqual(busy);
+    expect(app.reads).toHaveLength(2);
 
-    // The next request for EX-1 reads again, and the first read's late words and answer change
-    // nothing.
-    expect((await app.get("EX-1")).status).toBe(503);
+    // EX-2's read ends, refused late: EX-2 still answers why its read failed, and EX-3 starts.
+    app.reads[1]?.reject(new Error("Dispatch refused /api/v1/issues/EX-2: busy"));
+    await nextTurn();
+    expect(await (await app.get("EX-2")).json()).toEqual({
+      error: { code: "read_failed", message: `The records of EX-2 could not be read: ${deadline}` },
+    });
+    expect(await (await app.get("EX-3")).json()).toMatchObject({ error: { code: "warming" } });
+    expect(await (await app.get("EX-1")).json()).toMatchObject({ error: { code: "busy" } });
+
+    // EX-1's first read ends late with words and an answer, which change nothing; its place is
+    // free, so the next request for EX-1 reads again.
     app.reads[0]?.progress("Read 9 issues of EX-1");
     app.reads[0]?.resolve(records("EX-1"));
     await nextTurn();
@@ -354,17 +372,6 @@ describe("limits on the reads", () => {
       error: { code: "warming", message: "Reading the records of EX-1…" },
     });
     expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2", "EX-3", "EX-1"]);
-
-    // EX-2's read, past its deadline too, refuses late: EX-2 still answers why its read failed.
-    app.reads[1]?.reject(new Error("Dispatch refused /api/v1/issues/EX-2: busy"));
-    await nextTurn();
-    expect(await (await app.get("EX-2")).json()).toEqual({
-      error: {
-        code: "read_failed",
-        message:
-          "The records of EX-2 could not be read: the read passed its deadline of 20 minutes without an answer",
-      },
-    });
   });
 
   test("a refresh past its deadline keeps the older history and says that the read failed, not that a newer read runs", async () => {
@@ -430,6 +437,144 @@ describe("limits on the reads", () => {
     expect((await app.settledAnswer("EX-51")).status).toBe(200);
     expect(await (await app.get("EX-3")).json()).toMatchObject({ error: { code: "warming" } });
     expect(app.reads.map((read) => read.root).slice(50)).toEqual(["EX-51", "EX-3"]);
+  });
+
+  describe("with this host's reader over stand-in commands", () => {
+    const directories = temporaryDirectories("activity-history-commands");
+    const deadlineMs = 20 * minute;
+    const failed = (key: string) => ({
+      status: 502,
+      body: {
+        error: {
+          code: "read_failed",
+          message: `The records of ${key} could not be read: the read passed its deadline of 20 minutes without an answer`,
+        },
+      },
+    });
+
+    /**
+     * The route over this host's reader, with a stand-in for `dispatch` and `gh` that writes its
+     * process id and the path it reads to a file, and runs until it is killed, or for 30 s at most.
+     * A killed stand-in whose path matches the shell pattern `lingering` exits only once the test
+     * releases it. With `notes`, the reader also reads a milestone history file.
+     */
+    async function hostRoute({ lingering = "", notes = false } = {}) {
+      const directory = directories();
+      const pids = join(directory, "pids");
+      const release = join(directory, "release");
+      const command = join(directory, "command");
+      await writeFile(
+        command,
+        [
+          "#!/bin/sh",
+          `echo "$$ $3" >> '${pids}'`,
+          'case "$3" in',
+          `  ${lingering || "/never"})`,
+          `    trap 'j=0; until [ -e "${release}" ] || [ $j -ge 1500 ]; do sleep 0.02; j=$((j+1)); done; exit 143' TERM`,
+          "    i=0; while [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done ;;",
+          "  *) exec sleep 30 ;;",
+          "esac",
+        ].join("\n"),
+        { mode: 0o755 }
+      );
+      const handle = createHandler(
+        historyRoutes({
+          read: hostReader(undefined, {
+            dispatch: command,
+            gh: command,
+            cacheDir: join(directory, "cache"),
+            sources: {
+              causes: notes ? { issue: "DEMO-90", slug: "causes-{key}" } : null,
+              milestones: null,
+            },
+          }),
+          readDeadlineMs: deadlineMs,
+        })
+      );
+      const started = async () =>
+        (await readFile(pids, "utf8").catch(() => ""))
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line) => {
+            const [pid, path] = line.split(" ");
+            return { pid: Number(pid), path: path ?? "" };
+          });
+      return {
+        get: async (issue: string) => {
+          const response = await handle(
+            new Request(`http://activity.test/api/history?${new URLSearchParams({ issue })}`, {
+              headers: { [callerHeader]: "avery.lee@example.test" },
+            })
+          );
+          return { status: response.status, body: await response.json() };
+        },
+        /** The commands started so far, once there are `count`. */
+        started: (count: number) =>
+          until(`${count} stand-in commands to start`, async () => {
+            const commands = await started();
+            return commands.length >= count && commands;
+          }),
+        release: () => writeFile(release, ""),
+        /** Kills each stand-in still running, so a failed row leaves none behind. */
+        cleanUp: async () => {
+          for (const { pid } of await started())
+            if (processRunning(pid)) process.kill(pid, "SIGKILL");
+        },
+      };
+    }
+
+    test("at its deadline a read's commands are killed, though no request comes, and the tree answers why its read failed", async () => {
+      const deadlines = holdDeadlines(deadlineMs);
+      const app = await hostRoute();
+      try {
+        expect((await app.get("EX-1")).body).toMatchObject({ error: { code: "warming" } });
+        const pid = (await app.started(1))[0]?.pid ?? 0;
+        expect(processRunning(pid)).toBe(true);
+        deadlines.end();
+        await processEnded(pid);
+        expect(await app.get("EX-1")).toEqual(failed("EX-1"));
+      } finally {
+        deadlines.restore();
+        await app.cleanUp();
+      }
+    });
+
+    test("a read past its deadline keeps its place among the 2 until every command it started has exited", async () => {
+      const deadlines = holdDeadlines(deadlineMs);
+      // Each read's issue read exits when killed; its milestone history read lingers.
+      const app = await hostRoute({ lingering: "*/artifacts/*", notes: true });
+      try {
+        await app.get("EX-1");
+        await app.get("EX-2");
+        const first = await app.started(4);
+        const tree = first.filter(({ path }) => !path.includes("/artifacts/"));
+        const notes = first.filter(({ path }) => path.includes("/artifacts/"));
+        expect([tree.length, notes.length]).toEqual([2, 2]);
+        deadlines.end();
+        // Both reads failed at their deadline. Their issue reads are gone; their milestone
+        // history reads got the signal and still run.
+        expect(await app.get("EX-1")).toEqual(failed("EX-1"));
+        expect(await app.get("EX-2")).toEqual(failed("EX-2"));
+        await Promise.all(tree.map(({ pid }) => processEnded(pid)));
+        expect(notes.filter(({ pid }) => processRunning(pid))).toEqual(notes);
+        expect(await app.get("EX-3")).toEqual({ status: 503, body: busy });
+
+        // Once those exit, the reads end and EX-3 starts.
+        await app.release();
+        await Promise.all(notes.map(({ pid }) => processEnded(pid)));
+        await until(
+          "EX-3 to start its read",
+          async () => (await app.get("EX-3")).body.error?.code === "warming"
+        );
+        // EX-3's read ends at its deadline too, and its commands exit when killed.
+        const all = await app.started(first.length + 2);
+        deadlines.end();
+        await Promise.all(all.map(({ pid }) => processEnded(pid)));
+      } finally {
+        deadlines.restore();
+        await app.cleanUp();
+      }
+    });
   });
 });
 

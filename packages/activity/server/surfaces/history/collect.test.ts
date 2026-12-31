@@ -1,10 +1,15 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { processRunning } from "@legion/test-fixtures/process-end";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import {
   type DispatchGet,
+  dispatchCli,
   type GitHubGraphql,
   type GitHubRest,
   githubCli,
@@ -1686,5 +1691,171 @@ describe("githubRestCli", () => {
     }
     expect(lines).toHaveLength(20);
     expect(most).toBe(4);
+  });
+});
+
+describe("a read whose signal aborts", () => {
+  test("readTree throws the signal's reason, not an unknown, starts no new read, and ends only once every read it started has ended", async () => {
+    const dispatch = fakeDispatch(
+      world({ "EX-1": { children: ["EX-2", "EX-3"] }, "EX-2": {}, "EX-3": {} })
+    );
+    const stop = new AbortController();
+    const asked: string[] = [];
+    // The children's reads run until they are killed, as a command does.
+    const killed = new Map<string, () => void>();
+    const get: DispatchGet = async (path) => {
+      asked.push(path);
+      if (path === "/api/v1/issues/EX-1") return dispatch.get(path);
+      const kill = Promise.withResolvers<void>();
+      killed.set(path, kill.resolve);
+      await kill.promise;
+      throw new Error(`Dispatch refused ${path}: killed`);
+    };
+    let ended = false;
+    const read = readTree("EX-1", {
+      dispatch: get,
+      github: noGitHub,
+      rest: noRest,
+      cacheDir: cacheDir(),
+      signal: stop.signal,
+    }).finally(() => {
+      ended = true;
+    });
+    await until("both child reads to start", () => killed.size === 2);
+    stop.abort(new Error("the read passed its deadline"));
+    killed.get("/api/v1/issues/EX-2")?.();
+    await nextTurn();
+    // EX-3's read has not ended, so the tree's read has not either.
+    expect(ended).toBe(false);
+    killed.get("/api/v1/issues/EX-3")?.();
+    await expect(read).rejects.toThrow("the read passed its deadline");
+    expect(asked).toEqual(["/api/v1/issues/EX-1", "/api/v1/issues/EX-2", "/api/v1/issues/EX-3"]);
+  });
+
+  test("a GitHub read killed by the abort fails readTree with the signal's reason: its pull requests do not count as not returned, and no later group is asked", async () => {
+    const ids = ["example-org/example-repo#1", "example-org/example-repo#2"];
+    const stop = new AbortController();
+    const asked: string[] = [];
+    const github: GitHubGraphql = async (query) => {
+      asked.push(query);
+      stop.abort(new Error("the read passed its deadline"));
+      throw new Error("GitHub gave no answer: killed");
+    };
+    await expect(
+      readTree("EX-1", {
+        dispatch: fakeDispatch(world({ "EX-1": { pulls: ids } })).get,
+        github,
+        rest: noRest,
+        cacheDir: cacheDir(),
+        batch: 1,
+        signal: stop.signal,
+      })
+    ).rejects.toThrow("the read passed its deadline");
+    expect(asked).toHaveLength(1);
+  });
+
+  test("a check-run read killed by the abort fails readTree with the signal's reason: its push does not keep it as GitHub's words, and no later push is asked", async () => {
+    const id = "example-org/example-repo#84";
+    const stop = new AbortController();
+    const asked: string[] = [];
+    const rest: GitHubRest = async (path) => {
+      asked.push(path);
+      stop.abort(new Error("the read passed its deadline"));
+      throw new Error("GitHub refused repos: killed");
+    };
+    await expect(
+      readTree("EX-1", {
+        dispatch: fakeDispatch(world({ "EX-1": { pulls: [id] } })).get,
+        github: fakeGitHub({
+          [id]: pullWithSuites({
+            long8: [actionsSuite(iso(0), iso(300))],
+            long9: [actionsSuite(iso(400), iso(700))],
+          }),
+        }).graphql,
+        rest,
+        cacheDir: cacheDir(),
+        signal: stop.signal,
+      })
+    ).rejects.toThrow("the read passed its deadline");
+    expect(asked).toHaveLength(1);
+  });
+
+  test("once the signal aborts, readTree starts no new read, though the read that runs then answers", async () => {
+    const dispatch = fakeDispatch(world({ "EX-1": { children: ["EX-2"] }, "EX-2": {} }));
+    const stop = new AbortController();
+    const get: DispatchGet = async (path) => {
+      stop.abort(new Error("the read passed its deadline"));
+      return dispatch.get(path);
+    };
+    await expect(
+      readTree("EX-1", {
+        dispatch: get,
+        github: noGitHub,
+        rest: noRest,
+        cacheDir: cacheDir(),
+        signal: stop.signal,
+      })
+    ).rejects.toThrow("the read passed its deadline");
+    expect(dispatch.asked).toEqual(["/api/v1/issues/EX-1"]);
+  });
+
+  describe("the host's commands", () => {
+    const directories = temporaryDirectories("activity-history-cli");
+
+    /** A stand-in command that writes its process id to a file, then sleeps as that process. */
+    async function sleeper() {
+      const directory = directories();
+      const pidFile = join(directory, "pid");
+      const command = join(directory, "command");
+      await writeFile(command, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`, {
+        mode: 0o755,
+      });
+      return {
+        command,
+        pidFile,
+        pid: () =>
+          until("the command to write its process id", async () =>
+            Number((await readFile(pidFile, "utf8").catch(() => "")).trim())
+          ),
+      };
+    }
+
+    test.each([
+      ["dispatch", (command: string, signal: AbortSignal) => dispatchCli(command, signal)("/x")],
+      [
+        "gh graphql",
+        (command: string, signal: AbortSignal) =>
+          githubCli(command, signal)("{ viewer { login } }", "example-owner"),
+      ],
+      [
+        "gh api",
+        (command: string, signal: AbortSignal) =>
+          githubRestCli(command, signal)(
+            "repos/example-owner/app/commits/a1/check-runs",
+            "example-owner"
+          ),
+      ],
+    ])(
+      "a %s command that runs when the signal aborts is killed; the read throws the signal's reason once it has exited, and starts no command after",
+      async (_name, read) => {
+        const stand = await sleeper();
+        const stop = new AbortController();
+        const reading = read(stand.command, stop.signal);
+        const pid = await stand.pid();
+        expect(processRunning(pid)).toBe(true);
+        try {
+          stop.abort(new Error("the read passed its deadline"));
+          await expect(reading).rejects.toThrow("the read passed its deadline");
+          expect(processRunning(pid)).toBe(false);
+        } finally {
+          if (processRunning(pid)) process.kill(pid, "SIGKILL");
+        }
+        await rm(stand.pidFile);
+        await expect(read(stand.command, stop.signal)).rejects.toThrow(
+          "the read passed its deadline"
+        );
+        expect(await Bun.file(stand.pidFile).exists()).toBe(false);
+      }
+    );
   });
 });
