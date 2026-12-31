@@ -20,6 +20,8 @@ var envExpansions = map[string][]string{
 	"dispatchRoleEnv":                    {"dispatchRoleEnv", "dispatchConnectionBudget.appendEnv"},
 }
 
+var envMakers = []string{"valueEnv", "secretEnv", "secretListEnv"}
+
 type infraCode struct {
 	t    *testing.T
 	fset *token.FileSet
@@ -154,7 +156,7 @@ func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[st
 	case *ast.UnaryExpr:
 		c.names(e.X, file, dir, into)
 	case *ast.CallExpr:
-		if fn, ok := e.Fun.(*ast.Ident); ok && (fn.Name == "valueEnv" || fn.Name == "secretEnv") {
+		if fn, ok := e.Fun.(*ast.Ident); ok && slices.Contains(envMakers, fn.Name) {
 			if exprName(e.Args[0]) == "row.setting" {
 				c.poolSettings(dir, into)
 				return
@@ -191,7 +193,7 @@ func (c *infraCode) expand(text string, pos token.Pos, dir string, into map[stri
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.CallExpr:
-				if id, ok := n.Fun.(*ast.Ident); ok && (id.Name == "valueEnv" || id.Name == "secretEnv") {
+				if id, ok := n.Fun.(*ast.Ident); ok && slices.Contains(envMakers, id.Name) {
 					c.names(n, fnFile, dir, into)
 					return false
 				}

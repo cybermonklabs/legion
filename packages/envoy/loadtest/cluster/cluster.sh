@@ -1982,7 +1982,7 @@
 # window, the claim and the bytes. state.json keeps the claim (hub_claim_gi). After its applies up
 # waits 120 s for the hub's claims, and dies naming those still missing, their size and the run's
 # sum of claims, since a namespace quota below them (which the runner cannot read) refuses them and
-# the hub's rollout would wait its 15 minutes. JetStream's max_file_store (1510Gi, production's rule
+# the hub's rollout would wait its 15 minutes. JetStream's max_file_store (1514Gi, production's rule
 # applied to the topology's streams) is above the claim, so a pod's disk can fill before any
 # stream's limit holds. So the sampler's store watch reads each hub pod's data volume (df -Pk of
 # /data in its nats container, a read) every HUB_STORE_POLL_SECONDS (20 s) from up until the run

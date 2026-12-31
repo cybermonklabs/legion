@@ -350,6 +350,9 @@ var mixOwnSessionReads = map[string]bool{
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests": true,
 }
 
+const mixReferencedBy = "to={key_ref}&surface=header&kind=affects,anchored_to,answers,attached_to,attests,authored_by,blocked_by,changed_by_run,child_of,constrained_by,depends_on,followed_by,has_kind,mentions,needs,owned_by,parent,part_of,prevented_by,replies_to,serves,shaped,triggered_by" +
+	"&node_kind=artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"
+
 var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/access/person":                                          {Subject: []string{"person"}},
 	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
@@ -406,6 +409,8 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/projects/{key}/related":                                 {Subject: []string{"title", "text"}, Query: "title={words}"},
 	"GET /api/v1/projects/{key}/results":                                 {Subject: []string{"commit"}},
 	"GET /api/v1/reference-reads":                                        {Subject: []string{"read"}, Query: "{items}"},
+	"GET /api/v1/reference-row-count":                                    {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
+	"GET /api/v1/reference-rows":                                         {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
 	"GET /api/v1/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
 	"GET /api/v1/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
 	"GET /api/v1/references/questions":                                   {Subject: []string{"kind", "id"}, Query: "{question}"},
@@ -476,6 +481,8 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/projects/{key}/near-copy-checks":                        {},
 	"GET /api/v2/projects/{key}/plans":                                   {},
 	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}, Query: "{items}"},
+	"GET /api/v2/reference-row-count":                                    {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
+	"GET /api/v2/reference-rows":                                         {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
 	"GET /api/v2/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
 	"GET /api/v2/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
 	"GET /api/v2/related-check-stats":                                    {},
@@ -543,6 +550,8 @@ var mixBrowserTrees = map[string]string{
 	"GET /api/v1/projects/{key}/legion/daemon":            "client.ts getLegionDaemon",
 	"GET /api/v1/projects/{key}/related":                  "client.ts relatedItems",
 	"GET /api/v1/reference-reads":                         "capture",
+	"GET /api/v1/reference-row-count":                     "client.ts getReferencedByCount",
+	"GET /api/v1/reference-rows":                          "client.ts getReferencedByPage",
 	"GET /api/v1/reference-targets":                       "capture",
 	"GET /api/v1/references":                              "capture",
 	"GET /api/v1/references/questions":                    "client.ts getReferenceQuestions",
