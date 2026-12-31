@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,6 +35,7 @@ import (
 const (
 	listedMember  = "listed@example.com"
 	outsideMember = "outside@example.com"
+	secondOutside = "outside-too@example.com"
 
 	vaultSession = "019a1c0b-7777-7000-8000-000000000001"
 	hubSession   = "019a1c0b-7777-7000-8000-000000000002"
@@ -57,8 +60,12 @@ type outsiderViewWorld struct {
 
 func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 	t.Helper()
+	return newOutsiderViewWorldOn(t, storetest.Open(t))
+}
+
+func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWorld {
+	t.Helper()
 	clock := clocktest.New(core.NextUTCMidnightForTest(time.Now()).Add(-12 * time.Hour))
-	database := storetest.Open(t)
 	notices := apitest.NewNoticeHub(database)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database, Notices: notices.Hub, Clock: clock}, nil)
 	world := &outsiderViewWorld{rig: rig, hub: rig.HubOnClock(clock), notices: notices}
@@ -66,6 +73,7 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 	apitest.SeedLegionProjects(t, rig.Handler, "HUB", "VAULT")
 	testserver.SeedMember(t, database, world.hub.Deps, listedMember, "full", "")
 	testserver.SeedMember(t, database, world.hub.Deps, outsideMember, "full", "")
+	testserver.SeedMember(t, database, world.hub.Deps, secondOutside, "full", "")
 	for project, component := range map[string]string{"HUB": "Orchard", "VAULT": "Pangolin burrow"} {
 		apitest.SeedExec(t, database, project+"'s architecture source", `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
 			values ($1, 1, 'acme/' || lower($1), 'main', 1, '{"kind":"system","id":"test"}')`, project)
@@ -226,10 +234,15 @@ func (world *outsiderViewWorld) openListed(t *testing.T) *outsiderPage {
 
 func (world *outsiderViewWorld) openOutsiders(t *testing.T) []*outsiderPage {
 	t.Helper()
-	return []*outsiderPage{
+	pages := []*outsiderPage{
 		world.open(t, "the outsider", apitest.AsUser(outsideMember)),
 		world.open(t, "the listed member's agent", apitest.WithBearer(world.agentToken)),
 	}
+	for _, page := range pages {
+		page.takeUntil(t, "the freshness of each view it opened", func(page *outsiderPage) bool { return page.frames[""] >= len(outsiderViews) })
+		clear(page.frames)
+	}
+	return pages
 }
 
 func (world *outsiderViewWorld) openAll(t *testing.T) (listed *outsiderPage, outsiders []*outsiderPage) {
@@ -247,30 +260,16 @@ type outsiderFrame struct {
 	answered json.RawMessage
 }
 
-func withoutFreshness(t *testing.T, body json.RawMessage) json.RawMessage {
-	t.Helper()
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
-		t.Fatalf("read a view's fields: %v: %s", err, body)
-	}
-	delete(fields, "freshness")
-	kept, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return kept
-}
-
 func (page *outsiderPage) take(t *testing.T, what string) outsiderFrame {
 	t.Helper()
 	taken := outsiderFrame{sent: page.client.Take(t, what)}
 	switch frame := testserver.DecodeSocketFrame(t, taken.sent).(type) {
 	case core.DeliveryLiveSnapshot:
-		taken.view, taken.answered = frame.Sub, frame.Body
 		page.bodies[frame.Sub] = frame.Body
+		taken.view, taken.answered = frame.Sub, frame.Body
 	case core.DeliveryLiveDelta:
 		page.bodies[frame.Sub] = testserver.ApplyLiveDelta(t, outsiderViews[frame.Sub], page.bodies[frame.Sub], frame)
-		taken.view, taken.answered = frame.Sub, withoutFreshness(t, page.bodies[frame.Sub])
+		taken.view, taken.answered = frame.Sub, page.bodies[frame.Sub]
 	case dispatchwire.LiveError:
 		t.Fatalf("waiting for %s: the socket sent %+v", what, frame)
 	}
@@ -387,9 +386,8 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 // listed member, and each later answer of the timeline and the measures holds nothing of it for the
 // two others. That is so where another error of VAULT's, a P0 of VAULT's and one of HUB's follow, and
 // no frame has the words of that error or of VAULT's P0; and where nothing is written and only the
-// clock moves on, until a pull request of HUB's leaves the window. The last error of before the
-// switch stays in what a page holds until a view is sent whole or the next error comes: a delta never
-// carries it.
+// clock moves on, until a pull request of HUB's leaves the window. Each view comes whole first, so no
+// frame names what the page held of VAULT's, nor the last error of before the switch.
 func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 	t.Parallel()
 	for name, follows := range map[string]struct {
@@ -424,16 +422,14 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 				requireAllOf(t, page.who+"'s timeline while VAULT is public", page.bodies["timeline"], append([]string{"sloe wine"}, world.shownToListed...))
 			}
 
-			for _, page := range append(outsiders, listed) {
-				clear(page.frames)
-			}
+			clear(listed.frames)
 			world.turnVault(t, model.ProjectPrivate)
 			follows.drive(t, world, listed)
 			listed.takeUntil(t, "views once "+name, follows.reached)
 			requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], world.shownToListed)
 			for _, page := range outsiders {
 				for _, frame := range page.takeUntil(t, "views once "+name, follows.reached) {
-					requireNothingOfVault(t, "a frame to "+page.who+" after VAULT turned private", frame.sent, []string{"Ibex", "ibis"})
+					requireNothingOfVault(t, "a frame to "+page.who+" after VAULT turned private", frame.sent, append([]string{"Ibex", "ibis"}, world.vaultMarkers...))
 					if frame.view != "" {
 						requireNothingOfVault(t, "after a frame since VAULT turned private "+page.who+"'s "+frame.view, frame.answered, world.vaultMarkers)
 					}
@@ -461,12 +457,6 @@ func TestAViewThatIsCheckedFirstTellsNoWordsThatAnotherWouldStillSee(t *testing.
 	}
 	testcleanup.Add(t, func() { close(held) })
 	_, outsiders := world.openAll(t)
-	for _, page := range outsiders {
-		page.takeUntil(t, "the freshness of each view it opened", func(page *outsiderPage) bool {
-			return page.frames[""] >= len(outsiderViews)
-		})
-		clear(page.frames)
-	}
 
 	stands.Store(true)
 	epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
@@ -479,11 +469,7 @@ func TestAViewThatIsCheckedFirstTellsNoWordsThatAnotherWouldStillSee(t *testing.
 		for _, frame := range page.takeUntil(t, "views with HUB's next P0 and the freshness of each", func(page *outsiderPage) bool {
 			return showsP0("Quince outage")(page) && page.frames[""] >= 2
 		}) {
-			held := frame.sent
-			if frame.view != "" {
-				held = frame.answered
-			}
-			requireNothingOfVault(t, "a frame to "+page.who+" whose other views were not checked yet", held, world.vaultMarkers)
+			requireNothingOfVault(t, "a frame to "+page.who+" whose other views were not checked yet", frame.sent, world.vaultMarkers)
 		}
 	}
 }
@@ -512,5 +498,62 @@ func TestTheDeliveryViewsAreTheSameBytesForEveryMemberWhileNothingIsPrivate(t *t
 	world.turnVault(t, model.ProjectPublic)
 	for _, page := range world.openOutsiders(t) {
 		same("once VAULT is public again", page)
+	}
+}
+
+// TestAPullRequestThatMovesBeforeItIsJudgedStaysOut: VAULT is private, and the outsider opens the
+// timeline alone. Once its rows are read, and before the stored rows say which of them are hidden, one
+// pull request that VAULT-1 held is HUB's, and another no longer names it in its title. The rows still
+// say so, and the first timeline names neither.
+func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	world := newOutsiderViewWorldOn(t, apitest.TracePublicSocketStore(t, storetest.Open(t), gate))
+	world.makeVault(t, model.ProjectPrivate)
+	world.notices.Run(t)
+	moved := make(chan error, 1)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "as given(number)") },
+		func(ctx context.Context, _ *pgx.Conn) {
+			_, err := world.rig.Database.Pool.Exec(ctx, `
+				with delivered as (
+					update delivery_pull_requests set issue_key = $1, title = replace(title, $2, 'it') where number in (9071, 9080)
+				)
+				update pull_request_heads set issue_key = $1, title = replace(title, $2, 'it') where number in (9071, 9080)`, world.plum, world.vault)
+			moved <- err
+		})
+
+	page := &outsiderPage{who: "the outsider", client: world.rig.DialBuild(t, "dev", apitest.AsUser(outsideMember)), bodies: map[string]json.RawMessage{}, frames: map[string]int{}}
+	page.client.Send(t, testserver.DeliverySubscribe("timeline", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
+	page.takeUntil(t, "first timeline", func(page *outsiderPage) bool { return page.frames["timeline"] > 0 })
+	select {
+	case err := <-moved:
+		if err != nil {
+			t.Fatalf("move the pull requests: %v", err)
+		}
+	default:
+		t.Fatal("the timeline came before anything read which pull requests are hidden")
+	}
+	requireNothingOfVault(t, "the first timeline", page.bodies["timeline"], append([]string{"#9071", "#9080"}, world.vaultMarkers...))
+	requireAllOf(t, "the first timeline", page.bodies["timeline"], []string{"plum jam"})
+}
+
+// TestPeopleWhoSeeTheSameShareADeliveryView: VAULT is private, and the outsider holds the three views. A
+// second person who sees as little then opens them and gets the same bytes, and the hub reads nothing
+// again.
+func TestPeopleWhoSeeTheSameShareADeliveryView(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	world.makeVault(t, model.ProjectPrivate)
+	_, outsiders := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	mark := world.hub.Mark()
+	second := world.open(t, "the second outsider", apitest.AsUser(secondOutside))
+	if reads := world.hub.Count(mark, testserver.NoteIs("recompute begin")); reads != 0 {
+		t.Errorf("the hub read %d views again for a second person who sees the same, want none", reads)
+	}
+	for view, body := range second.bodies {
+		if got, want := string(body), string(outsiders[0].bodies[view]); got != want {
+			t.Errorf("the second outsider's %s is\n%s\nwant the outsider's\n%s", view, got, want)
+		}
 	}
 }

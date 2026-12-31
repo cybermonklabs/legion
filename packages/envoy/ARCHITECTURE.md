@@ -1402,10 +1402,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
-- A view of the deliveries (`timeline`, `measures`, `pipeline`) is read once for all subscribers who see the same (`deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
-  Before a body is read, and again before it is sent, the hub asks what a subscriber sees if the socket's access epoch closed since it last asked, so an open view asks nothing while access stays as it is.
-  A subscriber whose sight changed goes on in the view of what it sees now, from the revisions that it holds, and nothing that the hub kept for its old view reaches it.
-  The pull requests that `PullRequestSights` hides go before anything is counted from them, so the figures, the facets and the runs' lists agree.
+- A view of the deliveries (`timeline`, `measures`, `pipeline`) is read once for all people who see the same projects (`deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
+  While a project is private, each agent session has a read of its own, because its answer names its own session.
+  Before a body is read, and again before it is sent, the hub asks what a subscriber sees if the socket's access epoch closed since it last asked.
+  The epoch closes with each change of access, when a session is tied to its person, when the notices connect again, and every five seconds while a project is private or a member is limited: the next read of an open view then costs one statement for each person or token that holds it, also while nothing is private.
+  A subscriber whose sight changed goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
+  Whether a subscriber misses a project is asked with its sight and stays with the subscriber: a private project that it never saw changes no body.
+  The pull requests that `PullRequestSights` hides go before anything is counted from them, so the lists, the facets and their counts agree.
+  The row that was read is judged too, because a pull request can move to a visible issue before `PullRequestSights` reads.
+  Three bare numbers count every pull request all the same: `unfetchable_count`, and `deploys_with_prs` and `with_prs_per_day` of `measures`.
+  The check runs of `pipeline` go with their pull requests, because the view names their jobs and links them; a run that no stored pull request explains goes too.
   The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
   A subscriber whose sight is not known at the moment of a `freshness` frame gets that sentence too, and the words with its next answer.
 

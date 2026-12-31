@@ -13,8 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -194,7 +193,7 @@ type deliveryPopulation struct {
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
 	missesProject bool
-	untitled      map[string]bool
+	seenSessions  map[string]bool
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -319,54 +318,59 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 
 func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer) error {
 	numbers := map[string][]int{}
+	var keys []string
 	for _, pr := range slices.Concat(p.prs, p.waiting) {
 		numbers[pr.Repo] = append(numbers[pr.Repo], pr.Number)
+		keys = append(keys, issuesNamedBy(pr)...)
 	}
-	hidden := map[string]map[int]PullRequestSight{}
+	for _, issue := range p.unownedP0 {
+		keys = append(keys, issue.Key)
+	}
+	sights := map[string]map[int]PullRequestSight{}
 	for repository, asked := range numbers {
-		sights, err := PullRequestSights(ctx, q, viewer, repository, asked)
-		if err != nil {
+		var err error
+		if sights[repository], err = PullRequestSights(ctx, q, viewer, repository, asked); err != nil {
 			return err
 		}
-		hidden[repository] = sights
-	}
-	unseen := func(pr delivery.DeliveryPullRequest) bool { return hidden[pr.Repo][pr.Number].Hidden }
-	p.prs, p.waiting = slices.DeleteFunc(p.prs, unseen), slices.DeleteFunc(p.waiting, unseen)
-
-	keys := make([]string, len(p.unownedP0))
-	for i, issue := range p.unownedP0 {
-		keys[i] = issue.Key
 	}
 	seen, err := SeenIssues(ctx, q, keys)
 	if err != nil {
 		return err
 	}
+	unseen := func(pr delivery.DeliveryPullRequest) bool {
+		return sights[pr.Repo][pr.Number].Hidden || slices.ContainsFunc(issuesNamedBy(pr), func(key string) bool { return !seen[key] })
+	}
+	p.prs, p.waiting = slices.DeleteFunc(p.prs, unseen), slices.DeleteFunc(p.waiting, unseen)
 	p.unownedP0 = slices.DeleteFunc(p.unownedP0, func(issue delivery.UnownedIssue) bool { return !seen[issue.Key] })
 	return nil
 }
 
+func issuesNamedBy(pr delivery.DeliveryPullRequest) []string {
+	keys := attributiontext.Keys(pr.Title)
+	if pr.IssueKey != nil {
+		keys = append(keys, *pr.IssueKey)
+	}
+	return keys
+}
+
 func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer, sessionIDs []string) error {
 	for _, group := range p.groups {
-		sessionIDs = append(sessionIDs, group.Sessions...)
+		sessionIDs = append(append(sessionIDs, group.Sessions...), group.CreatedBy.ID, group.UpdatedBy.ID)
 	}
-	rows, err := q.Query(ctx, access.RosterSessionsSQL, sessionIDs, access.VisibilityArgument(viewer))
-	if err != nil {
-		return fmt.Errorf("read which sessions the caller sees: %w", err)
+	var err error
+	if p.seenSessions, err = SeenSessions(ctx, q, viewer, sessionIDs); err != nil {
+		return err
 	}
-	seenSessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("read which sessions the caller sees: %w", err)
-	}
-	p.untitled = map[string]bool{}
-	for _, session := range sessionIDs {
-		p.untitled[session] = true
-	}
-	for _, session := range seenSessions {
-		delete(p.untitled, session)
-	}
-	unseenSession := func(session string) bool { return p.untitled[session] }
+	unseenSession := func(session string) bool { return !p.seesSession(session) }
 	maps.DeleteFunc(p.titles, func(session, _ string) bool { return unseenSession(session) })
 	p.groups = slices.DeleteFunc(p.groups, func(group delivery.SessionGroup) bool { return slices.ContainsFunc(group.Sessions, unseenSession) })
+	for i := range p.groups {
+		for _, by := range []*model.Actor{&p.groups[i].CreatedBy, &p.groups[i].UpdatedBy} {
+			if by.Kind == "session" && unseenSession(by.ID) {
+				*by = model.Actor{Kind: by.Kind, ID: by.ID}
+			}
+		}
+	}
 
 	var sources []string
 	for _, issue := range p.issues {
@@ -385,6 +389,10 @@ func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, 
 		}
 	}
 	return nil
+}
+
+func (p deliveryPopulation) seesSession(session string) bool {
+	return !p.missesProject || p.seenSessions[session]
 }
 
 func deliveryIssueProjects(issues map[string]deliveryIssue) []string {

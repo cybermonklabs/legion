@@ -137,7 +137,7 @@ func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked boo
 
 func (g *hubGeneration) missesLocked(conn deliveryLiveConn, epoch <-chan struct{}) bool {
 	for _, sub := range g.conns[conn] {
-		if !sub.view.missesProject && (!sub.checksSight() || sub.epoch == epoch) {
+		if !sub.missesProject && (!sub.checksSight() || sub.epoch == epoch) {
 			return false
 		}
 	}

@@ -132,7 +132,6 @@ type deliveryViewRead struct {
 	p0                map[string]struct{}
 	prs, runs         int
 	unfetchable       int
-	missesProject     bool
 	lastError         *string
 	times             deliveryRecomputeTimes
 	marks             map[string]int
@@ -193,9 +192,6 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			read.seq, read.changedAt = 0, nil
 		}
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
-		if classes.reads == viewReadsDelivery {
-			view.missesProject = read.missesProject
-		}
 		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
@@ -315,7 +311,7 @@ func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 }
 
 func (read *deliveryViewRead) noteSight(pop deliveryPopulation) {
-	read.missesProject, read.lastError = pop.missesProject, read.settings.LastError
+	read.lastError = read.settings.LastError
 	read.settings.LastError = SeenDeliveryError(pop.missesProject, read.lastError)
 }
 
@@ -372,7 +368,7 @@ func (h *DeliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 			read.issues[*issue] = struct{}{}
 		}
 		for _, session := range sessions {
-			if !read.pop.untitled[session] {
+			if read.pop.seesSession(session) {
 				read.sessions[session] = delivery.SessionTitle(read.pop.titles, session)
 			}
 		}

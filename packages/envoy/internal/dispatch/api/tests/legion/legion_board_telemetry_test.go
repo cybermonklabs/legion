@@ -914,7 +914,7 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 // public, and then becomes a restricted member whom no project lists. Released, the recompute answers
 // alice its delta and Bob nothing, since it read nothing of his projects, and marks the view again; the
 // next recompute reads them and refuses him PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board.
-// Control: answer every sub of the view from the recompute (sendLocked in place of sendCheckedLocked)
+// Control: answer every sub of the view from the recompute (joinedUncheckedLocked answering false)
 // and Bob is sent the board's snapshot before his refusal.
 func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead(t *testing.T) {
 	t.Parallel()

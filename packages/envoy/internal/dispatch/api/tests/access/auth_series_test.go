@@ -818,7 +818,7 @@ func TestReadsBesideEachOtherAreObservedForTheTimeTheyTookTogether(t *testing.T)
 // (AgentListener.serveRead) carries none, and gets none. The row reads the timer each send of the
 // statement carries.
 //
-// Controls: projectVisibleSessions without its span leaves the request's observation under the
+// Controls: core.SeenSessions without its span leaves the request's observation under the
 // hold; serveRead keeping the run's context as it is gives the agent's read a timer of its own.
 func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *testing.T) {
 	t.Parallel()

@@ -192,6 +192,30 @@ func SeenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string
 	return seen, nil
 }
 
+// SeenSessions reads which of the sessions ids viewer sees.
+func SeenSessions(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	if access.SeesEveryRow(viewer) || len(ids) == 0 {
+		for _, id := range ids {
+			seen[id] = true
+		}
+		return seen, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions the caller sees: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions the caller sees: %w", err)
+	}
+	for _, id := range found {
+		seen[id] = true
+	}
+	return seen, nil
+}
+
 func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (bool, error) {
 	if access.SeesEveryRow(reader) {
 		return false, nil

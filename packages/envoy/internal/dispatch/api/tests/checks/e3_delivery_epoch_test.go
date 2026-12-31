@@ -56,17 +56,17 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	}
 	assertViewer := func(phase string, viewer *model.Viewer, canSeeVault bool) {
 		t.Helper()
-		if viewer == nil || viewer.Person != bob || !viewer.AnyPrivate ||
+		if viewer == nil || !viewer.AnyPrivate ||
 			!slices.Contains(viewer.Sees, "OPEN") || slices.Contains(viewer.Sees, "VAULT") != canSeeVault {
-			t.Fatalf("%s viewer = %+v; want Bob with OPEN, a private project in the deployment, and VAULT access = %t", phase, viewer, canSeeVault)
+			t.Fatalf("%s viewer = %+v; want one with OPEN, a private project in the deployment, and VAULT access = %t", phase, viewer, canSeeVault)
 		}
 	}
 	assertRead := func(phase string, seen <-chan model.Actor, canSeeVault bool) {
 		t.Helper()
 		select {
 		case reader := <-seen:
-			if reader.Kind != "user" || reader.ID != bob {
-				t.Fatalf("%s timeline SQL reader = %q %q; want user %q", phase, reader.Kind, reader.ID, bob)
+			if reader.ID != "" || reader.Viewer != nil && reader.Viewer.Person != "" {
+				t.Fatalf("%s timeline SQL reader = %+v; want one that names no person, since all who see the same share the view", phase, reader)
 			}
 			assertViewer(phase, reader.Viewer, canSeeVault)
 		default:
