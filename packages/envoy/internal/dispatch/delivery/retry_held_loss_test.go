@@ -73,12 +73,15 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 		connected := conn.IsConnected()
 		return connected, !connected
 	})
-	firstCallEnds := holdClock.Now().Add(takeOverCallTimeout)
-	waiting := holdClock.AwaitArmedWhere(t, "the step to wait after the try the cut lost", func(armed []time.Time) bool {
-		return len(armed) > 0 && !slices.ContainsFunc(armed, firstCallEnds.Equal)
-	})
-	if !slices.EqualFunc(waiting, []time.Time{hold.Deadline()}, time.Time.Equal) {
-		t.Fatalf("after the lost try the step waits until %v, want only its hold's deadline %s: a wait that ends before it tries the step again while the connection is down", waiting, hold.Deadline())
+	now := holdClock.Now()
+	besidesTheRenewal := func(armed []time.Time) []time.Time {
+		return slices.DeleteFunc(slices.Clone(armed), now.Add(intakeHoldRenew).Equal)
+	}
+	waiting := besidesTheRenewal(holdClock.AwaitArmedWhere(t, "the step to wait beside its hold's deadline after the try the cut lost", func(armed []time.Time) bool {
+		return len(besidesTheRenewal(armed)) > 1 && !slices.ContainsFunc(armed, now.Add(takeOverCallTimeout).Equal)
+	}))
+	if !slices.EqualFunc(waiting, []time.Time{hold.Deadline(), hold.Deadline()}, time.Time.Equal) {
+		t.Fatalf("after the lost try the hold's deadline and the step's wait are armed for %v, want both for %s: a wait that ends before it tries the step again while the connection is down", waiting, hold.Deadline())
 	}
 	holdClock.Advance(takeOverLossOutage)
 	replies.Restore()
