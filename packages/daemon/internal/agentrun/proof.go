@@ -153,6 +153,9 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 			r.log.Error("the place of a message in the conversation is not saved", "message", s.id, "error", err)
 			return false
 		}
+		if place.Row != "" && place.Message == "" {
+			r.watchers.Go(func() { r.nameRow(s.conversation, line) })
+		}
 	}
 	if s.turn != "" {
 		if err := r.failure(r.journal.Shown(s.turn, s.id)); err != nil {
@@ -170,9 +173,6 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 	}
 	delete(r.messages, s.id)
 	delete(r.unshown, s.id)
-	if place.Row != "" && place.Message == "" {
-		r.watchers.Go(func() { r.nameRow(s.conversation, line) })
-	}
 	if first {
 		r.hub.MessageState(s.id, legionacp.MessageSaved)
 		if r.journal.Message(s.id).Unread {
