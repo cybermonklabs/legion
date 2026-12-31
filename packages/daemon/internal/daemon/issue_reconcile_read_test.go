@@ -989,10 +989,12 @@ func TestAHeldFirstTodoDoesNotAdmitARootClosedMeanwhile(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-970"
 	for _, tc := range []struct {
-		name      string
-		delivered bool
+		name              string
+		delivered         bool
+		releaseDuringRead bool
 	}{
 		{name: "the close is given up too"},
+		{name: "catch-up releases during the close read", releaseDuringRead: true},
 		{name: "control: the close is delivered", delivered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1017,13 +1019,26 @@ func TestAHeldFirstTodoDoesNotAdmitARootClosedMeanwhile(t *testing.T) {
 				rig.consume(t, closed)
 			} else {
 				rig.giveUp(t, closed, 12)
+				takeLaterEvent := func() {
+					rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
+						summary.Title = "An edit after the give-up"
+					}))
+				}
+				var hooks *hookedRecords
+				if tc.releaseDuringRead {
+					takeLaterEvent()
+					hooks = &hookedRecords{Store: rig.w.records, afterSlots: func() { rig.finishCatchUp(t, key) }}
+					rig.w.records = hooks
+				}
 				if owed := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key}); owed.all || len(owed.issues) != 0 {
 					t.Fatalf("the recovery read of %s at Done still owes %+v", key, owed)
 				}
 				rig.settleNativeAdmission(t)
-				rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
-					summary.Title = "An edit after the give-up"
-				}))
+				if hooks == nil {
+					takeLaterEvent()
+				} else if hooks.afterSlots != nil {
+					t.Fatal("the close read never reached the hold release")
+				}
 			}
 			rig.finishCatchUp(t, key)
 

@@ -3381,7 +3381,13 @@ func (a *Admission) replaceHeldSummary(hold heldSummary, observation intake.Disp
 }
 
 func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
-	releasing := a.releasable(position)
+	var releasing map[string]heldSummary
+	if a.Held() {
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return nil, err
+		}
+		releasing = a.releasable(position)
+	}
 	caughtUp := releasing != nil
 	if caughtUp {
 		issues, err := a.liveIssues(ctx, tx)

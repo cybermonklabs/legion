@@ -42,6 +42,16 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context, listed []dispatch.IssueSummary, boot bool,
 	waitForCatchUp func(string) bool,
 ) error {
+	if w.admission.Held() {
+		// Replace a withdrawn listing before classifying unrecorded issues. If release won
+		// the lock first, the records read below include the issue it admitted.
+		if err := store.TransactAdmission(ctx, w.pool, func(_ context.Context, _ pgx.Tx) error {
+			w.admission.RefreshHeldListings(listed)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("refresh held admission listings: %w", err)
+		}
+	}
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err
@@ -312,7 +322,6 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 		if err := blockers.Reconcile(asked, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
-		w.admission.RefreshHeldListings(listed)
 		// The catch-up hold comes after the priorities: their WriteIssue derives the phase that
 		// record.CatchesUp reads (workflow.derivedStanding).
 		ready := retained
