@@ -149,7 +149,7 @@ func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, 
 			switch {
 			case mine.Turn > rest.end.Number:
 				return false, errNoLongerIdle
-			case rest.state.Turn == "" && mine.Turn == rest.end.Number:
+			case (rest.state.Turn == "" || rest.state.Turn == rest.end.Turn) && mine.Turn == rest.end.Number:
 				ownJob = ownJob || mine.OwnJob
 				continue
 			}
