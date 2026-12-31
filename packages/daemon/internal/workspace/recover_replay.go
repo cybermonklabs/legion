@@ -130,6 +130,12 @@ func (copy staleWorkspace) replayPaths(before, kept string, paths []string) ([]s
 	return strings.Split(names, "\x00"), nil
 }
 
+func (copy staleWorkspace) replayDiff(before, kept string, paths []string) (string, error) {
+	args := append([]string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", before, kept, "--"}, paths...)
+	result, err := copy.recoveryGit(copy.ws.Dir, "", recoveryPatchLimit, args...)
+	return string(result.stdoutBytes), err
+}
+
 func (copy staleWorkspace) stageReplay(root *os.Root, jj *os.File, pending pendingStaleUpdate, name, operation, before, kept, body string, paths []string) error {
 	names, err := copy.replayPaths(before, kept, paths)
 	if err != nil {
@@ -164,7 +170,19 @@ func (copy staleWorkspace) stageReplay(root *os.Root, jj *os.File, pending pendi
 		}
 		staged.Files = append(staged.Files, stagedReplayFile{Path: []byte(path), Preimage: preimage})
 	}
-	if _, err := copy.recoveryGit(tree, body, 0, "apply", "--whitespace=nowarn", "-"); err != nil {
+	var gitExit workspaceCommandExit
+	if _, checkErr := copy.recoveryGit(tree, body, 0, "apply", "--check", "--whitespace=nowarn", "-"); checkErr != nil {
+		if !errors.As(checkErr, &gitExit) {
+			return checkErr
+		}
+		staged.Files, err = copy.applyIndependentReplay(tree, before, kept, staged.Files)
+		if err != nil {
+			return err
+		}
+		if len(staged.Files) == 0 {
+			return checkErr
+		}
+	} else if _, err := copy.recoveryGit(tree, body, 0, "apply", "--whitespace=nowarn", "-"); err != nil {
 		return err
 	}
 	for index := range staged.Files {
@@ -200,6 +218,60 @@ func (copy staleWorkspace) stageReplay(root *os.Root, jj *os.File, pending pendi
 		return err
 	}
 	return nil
+}
+
+func (copy staleWorkspace) applyIndependentReplay(tree, before, kept string, files []stagedReplayFile) ([]stagedReplayFile, error) {
+	changed := make(map[string]bool, len(files))
+	for _, file := range files {
+		changed[string(file.Path)] = true
+	}
+	groups := make(map[string]int, len(files))
+	var related [][]stagedReplayFile
+	for _, file := range files {
+		path := string(file.Path)
+		anchor := path
+		for dir := filepath.Dir(path); dir != "."; dir = filepath.Dir(dir) {
+			if changed[dir] {
+				anchor = dir
+			}
+		}
+		group, exists := groups[anchor]
+		if !exists {
+			group = len(related)
+			groups[anchor] = group
+			related = append(related, nil)
+		}
+		related[group] = append(related[group], file)
+	}
+	var applied []stagedReplayFile
+	var gitExit workspaceCommandExit
+	for _, files := range related {
+		if err := copy.ctx.Err(); err != nil {
+			return nil, err
+		}
+		paths := make([]string, 0, len(files))
+		for _, file := range files {
+			paths = append(paths, string(file.Path))
+		}
+		body, err := copy.replayDiff(before, kept, paths)
+		if err != nil {
+			return nil, err
+		}
+		if body == "" {
+			continue
+		}
+		if _, err := copy.recoveryGit(tree, body, 0, "apply", "--check", "--whitespace=nowarn", "-"); err != nil {
+			if errors.As(err, &gitExit) {
+				continue
+			}
+			return nil, err
+		}
+		if _, err := copy.recoveryGit(tree, body, 0, "apply", "--whitespace=nowarn", "-"); err != nil {
+			return nil, err
+		}
+		applied = append(applied, files...)
+	}
+	return applied, copy.ctx.Err()
 }
 
 func stageReplayPreimage(root *os.Root, path, staged string) error {

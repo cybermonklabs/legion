@@ -450,11 +450,15 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 		committed, afterUpdate, afterApply              bool
 		beforeApply, duringApply, laterCommitAfterApply bool
 		commitDuringReplay, inheritedFile               bool
+		rawAfterSecondStop                              string
 	}{
 		{name: "integrated=false"},
 		{name: "integrated=true", integrated: true},
 		{name: "after-snapshot-publish", afterSnapshot: true},
 		{name: "after-snapshot-publish-later-edit", afterSnapshot: true, later: true},
+		{name: "after-second-published-stop-add", afterSnapshot: true, later: true, rawAfterSecondStop: "add"},
+		{name: "after-second-published-stop-delete", afterSnapshot: true, later: true, rawAfterSecondStop: "delete"},
+		{name: "after-second-published-stop-modify", afterSnapshot: true, later: true, rawAfterSecondStop: "modify"},
 		{name: "after-update-later-edit", integrated: true, beforeEdit: true, later: true},
 		{name: "after-update-later-commit", integrated: true, beforeEdit: true, later: true, committed: true},
 		{name: "after-update-later-commit-with-inherited-file", integrated: true, beforeEdit: true, later: true, committed: true, inheritedFile: true},
@@ -591,6 +595,22 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 					}
 				}
 			}
+			wantLater := laterText
+			if cut.rawAfterSecondStop != "" {
+				interruptStaleRetryAfterOperation(t, run, req, working, nonce)
+				switch cut.rawAfterSecondStop {
+				case "delete":
+					if err := os.Remove(filepath.Join(working.Dir, "later.txt")); err != nil {
+						t.Fatal(err)
+					}
+				case "modify":
+					wantLater = "replacement after second stop\n"
+					writeFiles(t, working.Dir, map[string]string{"later.txt": wantLater})
+				}
+				if cut.rawAfterSecondStop != "modify" {
+					writeFiles(t, working.Dir, map[string]string{"later2.txt": "new after second stop\n"})
+				}
+			}
 			if cut.afterApply || cut.beforeApply {
 				baseline, err := os.ReadFile(filepath.Join(working.Dir, "tracked.txt"))
 				if err != nil {
@@ -673,14 +693,28 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 			if _, err := Provision(t.Context(), run, req); err != nil {
 				t.Fatalf("resume the interrupted stale update: %v", err)
 			}
+			if cut.rawAfterSecondStop != "" {
+				filter := fmt.Sprintf(`if(attributes.contains(%q), id.short(12) ++ " " ++ parents.map(|p| p.id().short(12)).join(",") ++ " " ++ time.end().utc().format("%%Y-%%m-%%dT%%H:%%M:%%S%%.3fZ") ++ " " ++ description ++ " " ++ attributes ++ "\n")`, nonce)
+				t.Logf("recovery operations after reopening:\n%s", runSetup(t, working.Dir, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "-T", filter))
+			}
 			if laterCommit == "" {
 				if actual := commitOf(t, working.Dir, "@"); actual != kept {
 					t.Errorf("the recovered working copy is at %s, want the retained commit %s", actual, kept)
 				}
 			}
 			if cut.later {
-				if got, err := os.ReadFile(filepath.Join(working.Dir, "later.txt")); err != nil || string(got) != laterText {
-					t.Errorf("post-interruption later.txt on disk = %q (%v), want %q", got, err, laterText)
+				got, err := os.ReadFile(filepath.Join(working.Dir, "later.txt"))
+				if cut.rawAfterSecondStop == "delete" {
+					if !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("raw deletion of later.txt was undone after the second stop: %q (%v)", got, err)
+					}
+				} else if err != nil || string(got) != wantLater {
+					t.Errorf("post-interruption later.txt on disk = %q (%v), want %q", got, err, wantLater)
+				}
+				if cut.rawAfterSecondStop == "add" || cut.rawAfterSecondStop == "delete" {
+					if got, err := os.ReadFile(filepath.Join(working.Dir, "later2.txt")); err != nil || string(got) != "new after second stop\n" {
+						t.Errorf("later2.txt on disk = %q (%v)", got, err)
+					}
 				}
 				if laterCommit != "" {
 					got := runSetup(t, working.Dir, "jj", "--ignore-working-copy", "log", "--no-graph",
@@ -726,6 +760,36 @@ func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
 	}
 }
 
+func interruptStaleRetryAfterOperation(t *testing.T, run Runner, req Request, working Workspace, nonce string) {
+	t.Helper()
+	const stopped = "stopped after publishing the retry operation and before publishing the checkout"
+	interrupted := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+		if !commandWith(command.Argv, "jj", "workspace", "update-stale") {
+			return Result{}, false
+		}
+		before := make(map[string]string)
+		for _, path := range []string{"tracked.txt", "new.txt", "later.txt", ".jj/working_copy/checkout", ".jj/working_copy/tree_state"} {
+			body, err := os.ReadFile(filepath.Join(working.Dir, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			before[path] = string(body)
+		}
+		if result, err := run.Run(t.Context(), command); err != nil || result.ExitCode != 0 {
+			t.Fatalf("run the real repeated native update: %+v (%v)", result, err)
+		}
+		writeFiles(t, working.Dir, before)
+		return Result{ExitCode: 1, Stderr: stopped}, true
+	}}
+	if _, err := Provision(t.Context(), interrupted, req); err == nil || !strings.Contains(err.Error(), stopped) {
+		t.Fatalf("the second interrupted attempt did not reach update publication: %v", err)
+	}
+	filter := fmt.Sprintf(`if(description == "snapshot working copy" && attributes.contains(%q), id ++ "\n")`, nonce+retrySnapshotSuffix)
+	if ops := runSetup(t, working.Dir, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "-T", filter); !operationIDPattern.MatchString(strings.TrimSpace(ops)) {
+		t.Fatalf("the second stop did not publish one real retry snapshot: %s", ops)
+	}
+}
+
 type replayInterruption struct {
 	context.Context
 	stop    context.CancelFunc
@@ -737,6 +801,98 @@ func (ctx replayInterruption) Err() error {
 		ctx.stop()
 	}
 	return ctx.Context.Err()
+}
+
+func TestRestoreEditsKeepsIndependentFileBesideConflict(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, later string
+		cancel      bool
+	}{
+		{name: "all paths apply"},
+		{name: "preserve independent input beside one conflict", later: "later overlapping edit\n"},
+		{name: "resume after cancellation during independent staging", later: "later overlapping edit\n", cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run, req := newLocalRunner(t), provisionRequest(t)
+			pin := fixturegit.PinnedJJ(t)
+			run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+			working, err := Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, working.Dir, map[string]string{"tracked.txt": "common line\n", "nested/tracked.txt": "common line\n"})
+			runSetup(t, working.Dir, pin, "commit", "-m", "base of the saved work")
+			before := commitOf(t, working.Dir, "@-")
+			snapshot := filepath.Join(t.TempDir(), "lost-snapshot")
+			runSetup(t, working.Dir, pin, "workspace", "add", "--name", "lost-snapshot", "-r", before, snapshot)
+			const lost = "independent unpublished file\n"
+			saved := "saved overlapping edit\n"
+			writeFiles(t, snapshot, map[string]string{
+				"tracked.txt": saved, "nested/tracked.txt": saved, "independent.txt": lost, "nested/independent[copy].txt": lost,
+			})
+			runSetup(t, snapshot, pin, "commit", "-m", "capture unpublished changes")
+			kept := commitOf(t, snapshot, "@-")
+			wantTracked := saved
+			if tc.later != "" {
+				wantTracked = tc.later
+				writeFiles(t, working.Dir, map[string]string{"tracked.txt": tc.later, "nested/tracked.txt": tc.later})
+			}
+			jj, err := openJJ(working.Dir, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer jj.Close()
+			pending := pendingStaleUpdate{nonce: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+			if tc.cancel {
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				interrupted := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+					if !slices.Contains(command.Argv, "apply") || slices.Contains(command.Argv, "--check") ||
+						!strings.Contains(command.Dir, "-preparing-") ||
+						!strings.HasPrefix(command.Stdin, "diff --git a/independent.txt b/independent.txt\n") ||
+						strings.Contains(command.Stdin, "nested/") {
+						return Result{}, false
+					}
+					result, err := run.Run(t.Context(), command)
+					if err != nil || result.ExitCode != 0 {
+						t.Fatalf("stage the first independent file before interruption: %+v (%v)", result, err)
+					}
+					stop()
+					return result, true
+				}}
+				copy := staleWorkspace{ctx, interrupted, working}
+				if err := copy.restoreEdits(jj, pending, before, kept); !errors.Is(err, context.Canceled) {
+					t.Fatalf("stop between independent staging operations: %v", err)
+				}
+			}
+			copy := staleWorkspace{t.Context(), run, working}
+			if err := copy.restoreEdits(jj, pending, before, kept); err != nil {
+				t.Fatal(err)
+			}
+			for path, want := range map[string]string{
+				"tracked.txt": wantTracked, "nested/tracked.txt": wantTracked, "independent.txt": lost, "nested/independent[copy].txt": lost,
+			} {
+				if got, err := os.ReadFile(filepath.Join(working.Dir, path)); err != nil || string(got) != want {
+					t.Errorf("%s on disk = %q (%v), want %q", path, got, err, want)
+				}
+			}
+			notices, err := RecoveryNotices(working.Dir, req.Issue)
+			if tc.later == "" {
+				if err != nil || len(notices) != 0 {
+					t.Errorf("edits already on disk have recovery notices %q (%v)", notices, err)
+				}
+			} else {
+				if err != nil || len(notices) != 1 || !strings.Contains(notices[0], kept) {
+					t.Errorf("the conflicted edit has no notice for %s: %q (%v)", kept, notices, err)
+				}
+				if got := strings.TrimSpace(runSetup(t, working.Clone, "git", "rev-parse", "refs/legion/workspace-recovery/"+kept)); got != kept {
+					t.Errorf("the conflicted edit has no ref at %s: %s", kept, got)
+				}
+			}
+		})
+	}
 }
 
 func TestRestoreEditsReplacesDirectoryWithoutDroppingLaterFiles(t *testing.T) {

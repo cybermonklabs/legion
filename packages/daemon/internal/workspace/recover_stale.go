@@ -433,19 +433,12 @@ func (copy staleWorkspace) restoreRetryEdits(jj *os.File, pending pendingStaleUp
 			}
 		}
 	}
-	template := fmt.Sprintf(`if(description == "snapshot working copy" && attributes.contains(%q) && (attributes.contains(%q) || attributes.contains("legion.recovery-edit=")), id ++ " " ++ parents.map(|p| p.id()).join(" ") ++ "\n")`, pending.nonce, pending.nonce+retrySnapshotSuffix)
-	snapshots, err := copy.read("op", "log", "--no-graph", "-T", template)
+	snapshots, err := copy.retrySnapshots(pending)
 	if err != nil {
 		return err
 	}
-	rows := OutputLines(snapshots)
-	slices.Reverse(rows)
-	for _, line := range rows {
-		ids := strings.Fields(line)
-		if len(ids) != 2 || !operationIDPattern.MatchString(ids[0]) || !operationIDPattern.MatchString(ids[1]) {
-			return fmt.Errorf("jj op log in %s gave no snapshot operation and parent", copy.ws.Dir)
-		}
-		base := ids[1]
+	for _, snapshot := range snapshots {
+		base := snapshot.parent
 		if base == pending.operation {
 			base, err = copy.recoverySnapshot(pending)
 			if err != nil {
@@ -456,7 +449,7 @@ func (copy staleWorkspace) restoreRetryEdits(jj *os.File, pending pendingStaleUp
 		if err != nil {
 			return err
 		}
-		kept, err := copy.commitAt(ids[0])
+		kept, err := copy.commitAt(snapshot.id)
 		if err != nil {
 			return err
 		}
@@ -465,6 +458,63 @@ func (copy staleWorkspace) restoreRetryEdits(jj *os.File, pending pendingStaleUp
 		}
 	}
 	return nil
+}
+
+type retrySnapshot struct{ id, parent string }
+
+func (copy staleWorkspace) retrySnapshots(pending pendingStaleUpdate) ([]retrySnapshot, error) {
+	template := fmt.Sprintf(`if(attributes.contains(%q) && (attributes.contains(%q) || attributes.contains("legion.recovery-edit=")) && (description == "snapshot working copy" || description == "reconcile divergent operations"), if(description == "snapshot working copy", "snapshot", "reconcile") ++ " " ++ id ++ " " ++ parents.map(|p| p.id()).join(" ") ++ "\n")`, pending.nonce, pending.nonce+retrySnapshotSuffix)
+	output, err := copy.read("op", "log", "--no-graph", "-T", template)
+	if err != nil {
+		return nil, err
+	}
+	var snapshots []retrySnapshot
+	var reconciled [][]string
+	bases := make(map[string]string)
+	for _, line := range OutputLines(output) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] == "snapshot" && len(fields) != 3 {
+			return nil, fmt.Errorf("jj op log in %s gave no retry operation and parents", copy.ws.Dir)
+		}
+		for _, op := range fields[1:] {
+			if !operationIDPattern.MatchString(op) {
+				return nil, fmt.Errorf("jj op log in %s gave an invalid retry operation", copy.ws.Dir)
+			}
+		}
+		if fields[0] == "snapshot" {
+			snapshots = append(snapshots, retrySnapshot{id: fields[1], parent: fields[2]})
+			bases[fields[1]] = fields[2]
+		} else {
+			reconciled = append(reconciled, fields[2:])
+		}
+	}
+	observed := make(map[string]bool)
+	latest := make(map[string]string)
+	for _, parents := range reconciled {
+		chosen := make(map[string]string)
+		for _, op := range parents {
+			base, isSnapshot := bases[op]
+			if !isSnapshot {
+				continue
+			}
+			observed[op] = true
+			if _, exists := chosen[base]; exists {
+				chosen[base] = ""
+			} else {
+				chosen[base] = op
+			}
+		}
+		for base, op := range chosen {
+			if _, exists := latest[base]; !exists {
+				latest[base] = op
+			}
+		}
+	}
+	slices.Reverse(snapshots)
+	return slices.DeleteFunc(snapshots, func(snapshot retrySnapshot) bool {
+		preferred := latest[snapshot.parent]
+		return observed[snapshot.id] && preferred != "" && preferred != snapshot.id
+	}), nil
 }
 
 func (copy staleWorkspace) recover(jj *os.File, pending pendingStaleUpdate, recorded string, justUpdated bool) error {
@@ -609,13 +659,12 @@ func (copy staleWorkspace) restoreEditsFrom(jj *os.File, pending pendingStaleUpd
 			return nil
 		}
 	}
-	args := append([]string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", before, kept, "--"}, paths...)
-	patch, err := copy.recoveryGit(copy.ws.Dir, "", recoveryPatchLimit, args...)
+	body, err := copy.replayDiff(before, kept, paths)
 	if err == nil {
-		if len(patch.stdoutBytes) == 0 {
+		if body == "" {
 			return nil
 		}
-		applied, err := copy.replayPatch(jj, pending, before, kept, string(patch.stdoutBytes), paths)
+		applied, err := copy.replayPatch(jj, pending, before, kept, body, paths)
 		var syncErr replaySyncError
 		if errors.As(err, &syncErr) {
 			return err
