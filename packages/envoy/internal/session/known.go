@@ -224,10 +224,9 @@ type knownSessionsOpts struct {
 	serveWait  time.Duration
 	watch      []kvwatch.Option
 	touches    KnownSessionTouches
-	openings   func(nats.JetStreamContext) nats.JetStreamContext
 	counters   KnownSessionCounters
 	bucketWrap bus.KeyValueWrap
-	repairs    func(error)
+	knownHooks
 	unrecorded UnrecordedScopes
 }
 
@@ -277,10 +276,6 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 	return func(o *knownSessionsOpts) { o.counters = counters }
 }
 
-func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.repairs = report }
-}
-
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		if d > 0 {
@@ -310,10 +305,10 @@ type KnownSessions struct {
 	chunkBarrierWait time.Duration
 	bucketMissing    atomic.Bool
 	touches          KnownSessionTouches
-	openings         func(nats.JetStreamContext) nats.JetStreamContext
 	counters         KnownSessionCounters
 	bucketWrap       bus.KeyValueWrap
-	repairs          func(error)
+	hooks            knownHooks
+	writeFault       registrationWriteFault
 	unrecorded       UnrecordedScopes
 
 	mu                sync.RWMutex
@@ -335,19 +330,10 @@ type KnownSessions struct {
 	repairing  bool
 	moveFailed bool
 
-	wake                   chan struct{}
-	firstRead              chan struct{}
-	stopped                chan struct{}
-	stopOnce               sync.Once
-	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string, value []byte) error]
-}
-
-func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string, value []byte) error) {
-	if fault == nil {
-		s.registrationWriteFault.Store(nil)
-		return
-	}
-	s.registrationWriteFault.Store(&fault)
+	wake      chan struct{}
+	firstRead chan struct{}
+	stopped   chan struct{}
+	stopOnce  sync.Once
 }
 
 func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
@@ -362,10 +348,9 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
 		touches:      opts.touches,
-		openings:     opts.openings,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
-		repairs:      opts.repairs,
+		hooks:        opts.knownHooks,
 		unrecorded:   opts.unrecorded,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
@@ -434,9 +419,7 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 		}
 		timer.Stop()
 		result, err := s.retryRepair()
-		if s.repairs != nil {
-			s.repairs(err)
-		}
+		s.hooks.repairEnded(err)
 		switch {
 		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff), errors.Is(err, nats.ErrPermissionViolation):
 			s.openMu.RLock()
@@ -734,10 +717,8 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			return err
 		}
 		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-			if fault := s.registrationWriteFault.Load(); admission != nil && fault != nil {
-				if err := (*fault)(ctx, record.SessionID, value); err != nil {
-					return 0, err
-				}
+			if err := s.writeFault.met(ctx, admission, record.SessionID, value); err != nil {
+				return 0, err
 			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, prior.revision)
 		}
