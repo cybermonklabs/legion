@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,22 +27,35 @@ import (
 //
 // Adapter is the command of the ACP adapter, and Codex the binary of Codex. Environment is the
 // environment of the role, to which the package adds its own variables. Directory is the directory that
-// the agent works in. Home is Codex's own directory, with its config.toml, which names the provider of the
-// model, and its conversations. Socket is the path of the agent's socket.
+// the agent works in. Home is Codex's own directory, with its conversations. Socket is the path of the
+// agent's socket.
 //
-// RoleText is the file with the role's text. Model is the model, or empty for the one of config.toml.
-// ToolServers are the tool servers that the agent gets beside those of config.toml.
+// RoleText is the file with the role's text. Model is the model and Effort how much it thinks, and each
+// is empty for Codex's own choice. Gateway is where Codex reaches the model, and is empty for the provider
+// that Codex or its config.toml names. ToolServers are the tool servers that the agent gets beside those
+// of config.toml. Codex gives such a server only the environment that the request names, so the package
+// adds the role's.
+//
+// ConversationFile is the file of Conversation in another home of Codex. Prepare copies it when Home holds
+// no file of the conversation.
 type Settings struct {
-	Adapter     []string
-	Codex       string
-	Environment []string
-	Directory   string
-	Home        string
-	Socket      string
-	RoleText    string
-	Model       string
-	ToolServers []acp.McpServer
+	Adapter          []string
+	Codex            string
+	Environment      []string
+	Directory        string
+	Home             string
+	Socket           string
+	RoleText         string
+	Model            string
+	Effort           string
+	Gateway          Gateway
+	ToolServers      []acp.McpServer
+	Conversation     string
+	ConversationFile string
 }
+
+// Gateway is a server of the Responses API at URL. Codex reads TokenFile again while it runs.
+type Gateway struct{ URL, TokenFile string }
 
 // Codex is Codex behind its adapter, for one run.
 type Codex struct {
@@ -49,11 +63,17 @@ type Codex struct {
 	roleText string
 }
 
-// Prepare reads the role's text and gives the program for one run.
+// Prepare reads the role's text, makes the home and gives the program for one run.
 func Prepare(settings Settings) (*Codex, error) {
 	text, err := os.ReadFile(settings.RoleText)
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
+	}
+	if err := os.MkdirAll(settings.Home, 0o700); err != nil {
+		return nil, fmt.Errorf("make the home of Codex: %w", err)
+	}
+	if err := bringConversation(settings); err != nil {
+		return nil, fmt.Errorf("bring the conversation %s from %s: %w", settings.Conversation, settings.ConversationFile, err)
 	}
 	return &Codex{settings: settings, roleText: string(text)}, nil
 }
@@ -64,10 +84,40 @@ func (c *Codex) Skills() (host, directory string) {
 }
 
 type config struct {
-	Model    string `json:"model,omitempty"`
-	Approval string `json:"approval_policy"`
-	Sandbox  string `json:"sandbox_mode"`
-	Tools    tools  `json:"tools"`
+	Model     string              `json:"model,omitempty"`
+	Effort    string              `json:"model_reasoning_effort,omitempty"`
+	Provider  string              `json:"model_provider,omitempty"`
+	Providers map[string]provider `json:"model_providers,omitempty"`
+	Approval  string              `json:"approval_policy"`
+	Sandbox   string              `json:"sandbox_mode"`
+	Updates   bool                `json:"check_for_update_on_startup"`
+	Features  features            `json:"features"`
+	Tools     tools               `json:"tools"`
+}
+
+type provider struct {
+	Name     string       `json:"name"`
+	URL      string       `json:"base_url"`
+	Protocol string       `json:"wire_api"`
+	Login    bool         `json:"requires_openai_auth"`
+	Token    tokenCommand `json:"auth"`
+}
+
+type tokenCommand struct {
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+	Refresh int      `json:"refresh_interval_ms"`
+}
+
+type features struct {
+	CodeMode  bool      `json:"code_mode"`
+	Subagents subagents `json:"multi_agent_v2"`
+}
+
+type subagents struct {
+	Enabled      bool `json:"enabled"`
+	OnlyWithout  bool `json:"non_code_mode_only"`
+	WaitForAgent bool `json:"wait_agent_enabled"`
 }
 
 type tools struct {
@@ -81,30 +131,61 @@ type enabled struct {
 // Command starts the adapter, which starts Codex. Codex uses each tool without a question, and the model
 // has no tool that asks a person.
 func (c *Codex) Command() agentrun.Command {
-	settings, err := json.Marshal(config{Model: c.settings.Model, Approval: "never", Sandbox: "danger-full-access"})
+	chosen := config{Model: c.settings.Model, Effort: c.settings.Effort, Approval: "never", Sandbox: "danger-full-access",
+		Features: features{CodeMode: true, Subagents: subagents{Enabled: true, WaitForAgent: true}}}
+	if gateway := c.settings.Gateway; gateway != (Gateway{}) {
+		chosen.Provider = "legion"
+		chosen.Providers = map[string]provider{chosen.Provider: {Name: "Legion Responses gateway", URL: gateway.URL, Protocol: "responses",
+			Token: tokenCommand{Command: "/bin/cat", Args: []string{gateway.TokenFile}, Refresh: 300_000}}}
+	}
+	settings, err := json.Marshal(chosen)
 	if err != nil {
 		panic(err)
 	}
 	return agentrun.Command{
 		Argv: c.settings.Adapter,
-		Environment: append(slices.Clone(c.settings.Environment),
-			"CODEX_HOME="+c.settings.Home,
+		Environment: append(c.environment(),
 			"CODEX_PATH="+c.settings.Codex,
 			"CODEX_CONFIG="+string(settings),
 			"CODEX_ACP_PROMPT_SUGGESTIONS=false",
 			"NO_BROWSER=1",
-			launcherwire.SocketVariable+"="+c.settings.Socket,
 		),
 		Directory: c.settings.Directory,
 	}
 }
 
+func (c *Codex) environment() []string {
+	return append(slices.Clone(c.settings.Environment), "CODEX_HOME="+c.settings.Home, launcherwire.SocketVariable+"="+c.settings.Socket)
+}
+
+func (c *Codex) toolServers() []acp.McpServer {
+	servers := make([]acp.McpServer, 0, len(c.settings.ToolServers))
+	for _, server := range c.settings.ToolServers {
+		if server.Stdio == nil {
+			servers = append(servers, server)
+			continue
+		}
+		values := make(map[string]string)
+		for _, pair := range c.environment() {
+			name, value, _ := strings.Cut(pair, "=")
+			values[name] = value
+		}
+		for _, given := range server.Stdio.Env {
+			values[given.Name] = given.Value
+		}
+		stdio := *server.Stdio
+		stdio.Env = make([]acp.EnvVariable, 0, len(values))
+		for _, name := range slices.Sorted(maps.Keys(values)) {
+			stdio.Env = append(stdio.Env, acp.EnvVariable{Name: name, Value: values[name]})
+		}
+		servers = append(servers, acp.McpServer{Stdio: &stdio})
+	}
+	return servers
+}
+
 // Open opens the conversation, with the role's text after Codex's own instructions.
 func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
-	servers := c.settings.ToolServers
-	if servers == nil {
-		servers = []acp.McpServer{}
-	}
+	servers := c.toolServers()
 	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock(c.roleText)}}
 	if id == "" {
 		return conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, SystemPrompt: role})

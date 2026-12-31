@@ -59,24 +59,40 @@ const LauncherExitConversationUnknown = -4
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
 //
+// Effort is how much the model thinks, in the program's own words, and is empty for the program's own
+// choice. ModelGateway is where the program reaches its model, for a program that takes it from the order.
+//
+// ConversationFile is the file in which Conversation was kept before the launcher ran the program. The
+// launcher copies it into the program's home when the home holds no file of the conversation.
+//
 // Beside are the commands of programs that run beside the agent and join it as ACP clients (package
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 type LauncherAgentOrder struct {
-	Program        string               `json:"program"`
-	Issue          string               `json:"issue,omitempty"`
-	Role           string               `json:"role"`
-	RoleType       string               `json:"roleType"`
-	Directory      string               `json:"directory"`
-	Conversation   string               `json:"conversation,omitempty"`
-	Executable     string               `json:"executable,omitempty"`
-	Model          string               `json:"model,omitempty"`
-	RoleTextFile   string               `json:"roleTextFile,omitempty"`
-	PluginDirs     []string             `json:"pluginDirs,omitempty"`
-	ToolServers    []LauncherToolServer `json:"toolServers,omitempty"`
-	SkillInstaller string               `json:"skillInstaller,omitempty"`
-	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
-	NewTries       int                  `json:"newTries,omitempty"`
-	Beside         [][]string           `json:"beside,omitempty"`
+	Program          string                `json:"program"`
+	Issue            string                `json:"issue,omitempty"`
+	Role             string                `json:"role"`
+	RoleType         string                `json:"roleType"`
+	Directory        string                `json:"directory"`
+	Conversation     string                `json:"conversation,omitempty"`
+	ConversationFile string                `json:"conversationFile,omitempty"`
+	Executable       string                `json:"executable,omitempty"`
+	Model            string                `json:"model,omitempty"`
+	Effort           string                `json:"effort,omitempty"`
+	ModelGateway     *LauncherModelGateway `json:"modelGateway,omitempty"`
+	RoleTextFile     string                `json:"roleTextFile,omitempty"`
+	PluginDirs       []string              `json:"pluginDirs,omitempty"`
+	ToolServers      []LauncherToolServer  `json:"toolServers,omitempty"`
+	SkillInstaller   string                `json:"skillInstaller,omitempty"`
+	ProviderEnvDir   string                `json:"providerEnvDir,omitempty"`
+	NewTries         int                   `json:"newTries,omitempty"`
+	Beside           [][]string            `json:"beside,omitempty"`
+}
+
+// LauncherModelGateway is a server of models at URL. TokenFile holds the token for it, which can change
+// while the program runs.
+type LauncherModelGateway struct {
+	URL       string `json:"url"`
+	TokenFile string `json:"tokenFile"`
 }
 
 type LauncherToolServer struct {

@@ -100,6 +100,34 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 	}
 }
 
+func TestCodexGetsItsModelAndItsConversationFromTheOrder(t *testing.T) {
+	t.Parallel()
+	m, dir, state := agentManager(t), t.TempDir(), t.TempDir()
+	role := filepath.Join(dir, "role.md")
+	if err := os.WriteFile(role, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rollout := filepath.Join("sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
+	old := filepath.Join(t.TempDir(), rollout)
+	write(t, old, "{}\n", time.Now())
+	_, program, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/codex-acp"}, Agent: &shimwire.LauncherAgentOrder{
+		Program: shimwire.AgentProgramCodex, Role: "tester", RoleTextFile: role, Conversation: codexThread, ConversationFile: old,
+		Model: "gpt-example", Effort: "xhigh", ModelGateway: &shimwire.LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"},
+	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := shimwire.EnvValue(program.Command().Environment, "CODEX_CONFIG")
+	for _, want := range []string{`"model":"gpt-example"`, `"model_reasoning_effort":"xhigh"`, `"base_url":"https://models.example/v1"`, `"/run/token"`} {
+		if !strings.Contains(config, want) {
+			t.Errorf("Codex is configured with %s, which lacks %s", config, want)
+		}
+	}
+	if got := local(t, filepath.Join(state, codexHomeDir, rollout)); got != "{}\n" {
+		t.Errorf("the home of Codex holds the conversation %q, want the one of the order's file", got)
+	}
+}
+
 // The file that the role reads names the session database as the role sees it. The launcher reaches it by
 // its own URL of the generation's proxy.
 func TestLauncherReadsOhMyPisDatabase(t *testing.T) {

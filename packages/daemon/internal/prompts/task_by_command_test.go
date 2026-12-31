@@ -16,7 +16,7 @@ import (
 var legionToolWords = []string{
 	"read_record", "handoff_complete", "request_backward_move", "ready_for_update", "declare_wait",
 	"acknowledge_wait", "read_build", "report_defect", "`legion` tool", "mcp__legion__legion",
-	"task_report", "after_receipt", "wake_at", "<!--",
+	"task_report", "after_receipt", "wake_at", "prepare_working_copy", "<!--",
 }
 
 func TestTheImplementersTextForATaskByCommandNamesNoLegionOperation(t *testing.T) {
@@ -39,6 +39,7 @@ func TestTheImplementersTextForATaskByCommandNamesNoLegionOperation(t *testing.T
 			"the implementer's text": composed.RolePromptPaths[0],
 			"the text of an implementer whose repository replaces its role": replaced.RolePromptPaths[0],
 			"the Claude Code part": composer.Part("claude-mechanics.md"),
+			"the Codex part":       composer.Part("codex-mechanics.md"),
 		} {
 			body, err := os.ReadFile(path)
 			if err != nil {
@@ -59,7 +60,7 @@ func TestTheImplementersTextForATaskByCommandNamesNoLegionOperation(t *testing.T
 		if len(named(today[name])) == 0 {
 			t.Errorf("today's %s holds none of %q, so this test could not see one", name, legionToolWords)
 		}
-		if name != "the Claude Code part" && !strings.Contains(text, "`dispatch start-task`") {
+		if !strings.HasSuffix(name, " part") && !strings.Contains(text, "`dispatch start-task`") {
 			t.Errorf("%s for a task by command does not name `dispatch start-task`", name)
 		}
 	}
@@ -107,7 +108,7 @@ func TestATaskByCommandHasATextForTheImplementerOnly(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"claude-mechanics.md", "implementer+pod+common.md", "pod+common.md"}; !slices.Equal(written, want) {
+	if want := []string{"claude-mechanics.md", "codex-mechanics.md", "implementer+pod+common.md", "pod+common.md"}; !slices.Equal(written, want) {
 		t.Errorf("the composer for tasks by command writes %q, want only %q", written, want)
 	}
 }

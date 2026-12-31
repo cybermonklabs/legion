@@ -1567,7 +1567,7 @@ Enable `dispatch_token_broker: true` so the worker can trade credentials under t
 A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Dispatch token file. Panes that share a Unix account can still read any old copies that account can access.
 The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` and the Legion role server under `LEGION_CLAUDE_PLUGIN_DIR`.
 A replacement pane resumes the exact native thread recorded by the daemon.
-Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with [a kept volume](kubernetes/a-kept-volume-on-a-microvm-pod.md).
+Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with [a kept volume](kubernetes/a-kept-volume-on-a-microvm-pod.md), unless `acp_roles` names the implementer.
 An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
 An explicit fresh-session operation opens a new thread after the previous native process stops.
 Nobody can approve a tool call in a worker, so Codex refuses each call that needs an approval, and Legion approves the tools of the worker's role in advance.
@@ -1575,6 +1575,15 @@ The worker's own thread may call `legion`, `dispatch`, `envoy_send`, `envoy_publ
 The plugin refuses the Envoy tools to a child thread that the worker delegates to.
 Legion approves neither `envoy_role_set`, since the plugin claims the worker's role, nor `slack_post`, so Codex refuses both.
 Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
+
+With `acp_roles: [implementer]` beside `worker_backends.implementer: codex`, the pod's launcher runs Codex itself, as it runs Claude Code, and the implementer reads its task with `dispatch start-task`.
+The gateway, the model with its effort, the token projection and the broker's exchange identity are the settings above, and `legion config check` names the one that is missing.
+Codex's home is in the role's state directory in the pod, and it goes with the pod.
+The launcher saves the conversation in the session database (`session_dsn_secret`) every two seconds, and the next pod gets it back before Codex starts, so this way needs no kept volume and no microVM.
+A conversation that an implementer had before `acp_roles` named it goes on in the new way where its file is still on the issue's disk.
+When you take the implementer out of `acp_roles` again, an implementer whose conversation is only in the session database does not start until you give it [a fresh session](kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md).
+The launcher installs the skills of the role into Codex's home before each start.
+Codex runs with full access inside the role's own namespaces, asks for no approval, and has the Envoy tool server and no `legion` tool.
 
 ## No limit on a session's GitHub REST calls
 

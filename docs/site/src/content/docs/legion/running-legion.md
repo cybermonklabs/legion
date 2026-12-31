@@ -629,8 +629,9 @@ Dispatch read them, delete the files, then install every App from
   disk is the pod's own: Kubernetes creates its claim with the pod, names it `<pod>-issue`, and
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
   and no longer. What outlives a pod is what was pushed to the issue's branch and each Oh My Pi or
-  Claude Code agent's conversation, which the session database holds. A Codex role's session home
-  is on the issue's disk, so it outlives the pod only where that disk does.
+  Claude Code agent's conversation, which the session database holds. It also holds the conversation
+  of a Codex role that `acp_roles` names. Any other Codex role's session home is on the issue's disk,
+  so it outlives the pod only where that disk does.
   The daemon keeps admitted issues' pods between turns.
   Ordinary issue teardown can delete the pod without reading its workspace.
   A separate cleanup pass for a departed child's pod still standing while its tree runs on requires a clean workspace read or, when no path can read the disk, a valid recorded confirmation for that exact pod, subject to the close's pod and turn checks.

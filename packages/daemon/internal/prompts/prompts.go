@@ -28,6 +28,7 @@ const (
 	architectOperationsPart = "architect-operations.md"
 	controllerPart          = "controller.md"
 	claudePart              = "claude-mechanics.md"
+	codexPart               = "codex-mechanics.md"
 )
 
 type Parts struct {
@@ -166,7 +167,7 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 	c := &Composer{dir: dir, taskByCommand: options.TaskByCommand}
 	parts := slices.Sorted(maps.Keys(resolved))
 	if c.taskByCommand {
-		parts = []string{claudePart}
+		parts = []string{claudePart, codexPart}
 	}
 	for _, name := range parts {
 		if err := syncPrompt(filepath.Join(dir, name), resolved[name]); err != nil {

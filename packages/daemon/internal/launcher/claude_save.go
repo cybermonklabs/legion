@@ -211,11 +211,11 @@ func (k *claudeKeeper) incarnation() string {
 func (k *claudeKeeper) startSocket(path string) error {
 	listener, err := net.Listen("unix", path)
 	if err != nil {
-		return fmt.Errorf("listen for save requests of Claude Code session %s: %w", k.session, err)
+		return fmt.Errorf("listen for save requests of %s session %s: %w", k.program.name, k.session, err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		_ = listener.Close()
-		return fmt.Errorf("make the save socket of Claude Code session %s private: %w", k.session, err)
+		return fmt.Errorf("make the save socket of %s session %s private: %w", k.program.name, k.session, err)
 	}
 	k.listener = listener
 	go func() {

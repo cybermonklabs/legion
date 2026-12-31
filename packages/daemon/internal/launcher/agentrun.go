@@ -604,6 +604,10 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramCodex:
+		var gateway codex.Gateway
+		if order.ModelGateway != nil {
+			gateway = codex.Gateway(*order.ModelGateway)
+		}
 		program, err = codex.Prepare(codex.Settings{
 			Adapter:     command.Argv,
 			Codex:       order.Executable,
@@ -613,7 +617,12 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Socket:      roleSocket,
 			RoleText:    roleText,
 			Model:       order.Model,
+			Effort:      order.Effort,
+			Gateway:     gateway,
 			ToolServers: servers,
+
+			Conversation:     order.Conversation,
+			ConversationFile: order.ConversationFile,
 		})
 	case shimwire.AgentProgramOhMyPi:
 		program, err = ohmypi.Prepare(ohmypi.Settings{

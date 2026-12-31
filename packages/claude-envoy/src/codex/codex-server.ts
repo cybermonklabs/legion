@@ -9,6 +9,7 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
@@ -115,6 +116,7 @@ import {
   inboxItemName,
   putInbox,
 } from "./codex-inbox"
+import { agentEnd, startCodexLauncherAgent } from "./codex-launcher-agent"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -762,6 +764,9 @@ export async function runCodexEnvoyServer(): Promise<void> {
 
 async function serveCodex(): Promise<void> {
   const codexPid = process.ppid
+  const socketPath = configuredValue(process.env[LAUNCHER_SOCKET_VARIABLE])
+  const launcher =
+    socketPath === undefined ? undefined : { socketPath, endAgent: agentEnd(codexPid) }
   const stopping = new AbortController()
   onStop(() => stopping.abort())
   const stopped = (): boolean => stopping.signal.aborted
@@ -772,6 +777,7 @@ async function serveCodex(): Promise<void> {
   let notReady = "this session's Envoy side starts at its first prompt"
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
+  if (launcher !== undefined) process.chdir(dirname(dirname(resolve(process.argv[1] ?? ""))))
   const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
   const { build, configFile, stateDirectory } = options
   keepInstall(build, warn)
@@ -825,7 +831,7 @@ async function serveCodex(): Promise<void> {
         `Envoy is off in this Codex: ${options.podRefusal}; its dispatch tool still works`,
       )
     }
-    if (await within(sharedness, signal)) {
+    if (launcher !== undefined || (await within(sharedness, signal))) {
       return mcpResult(
         await callSharedCodexTool(
           serversDirectory,
@@ -892,6 +898,24 @@ async function serveCodex(): Promise<void> {
       )
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
+    if (launcher !== undefined) {
+      const agent = startCodexLauncherAgent({
+        ...launcher,
+        configFile,
+        stateDirectory,
+        signal: stopping.signal,
+        warn,
+      })
+      const closeTools = await serveSharedCodexTools(serversDirectory, owning, ({ name, args }) =>
+        agent.call(name, args),
+      )
+      try {
+        await agent.done
+      } finally {
+        await closeTools()
+      }
+      return
+    }
     const shared = await within(sharedness)
     if (shared === undefined) return
     if (shared) {
