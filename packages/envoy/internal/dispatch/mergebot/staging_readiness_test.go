@@ -115,6 +115,13 @@ func TestStagingReadsNoCauseOfAFailedRunWithNoReadyMemberLeft(t *testing.T) {
 				}
 			}
 			reads.refuseChanges.Store(false)
+			members := r.group.Members
+			r.group.Members, r.group.LeftOut = nil, nil
+			for _, m := range members {
+				r.group.LeftOut = append(r.group.LeftOut, mergebot.LeftOut{Number: m.Number, Reason: mergebot.LeftOutDraft})
+			}
+			r.recordGroup(t)
+			r.group.Members, r.group.LeftOut = members, nil
 			for i := range r.readiness.Snapshot.PullRequests {
 				r.readiness.Snapshot.PullRequests[i].Draft = false
 			}
