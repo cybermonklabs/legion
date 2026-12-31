@@ -14,11 +14,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -74,7 +74,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 	asked := func(words, line string, decisions *apitest.ScriptedDecisions, writer core.ChangeWriter, ends string) func(*testing.T, testserver.CommandWitness) string {
 		return func(t *testing.T, w testserver.CommandWitness) string {
 			testserver.StartChangePlanner(t, w.Server, decisions, "", testserver.AgentWrites(writer))
-			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: words, Line: line})
+			run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: words, Line: line})
 			if got := barRunEnds(t, w.Bob, run); !strings.HasPrefix(got, ends) {
 				t.Fatalf("the run ends %q, want %s", got, ends)
 			}
@@ -92,7 +92,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 		{"a run that its person stopped while it wrote", "VAULT-1", func(t *testing.T, w testserver.CommandWitness) string {
 			writer := writerThatWaits{entered: make(chan struct{}, 1), left: make(chan error, 1)}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
-			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "what is VAULT-1 about", Line: "ask"})
+			run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "what is VAULT-1 about", Line: "ask"})
 			testwait.Receive(t, "the answer to be asked for", writer.entered)
 			apitest.RequireCommandStatus(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, apitest.CommandBarRuns+"/"+run+"/state",
 				map[string]string{"state": "stopped"}, ""), http.StatusOK)
@@ -101,7 +101,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 		{"an answer and the plan after it", apitest.HarbourAnswer, func(t *testing.T, w testserver.CommandWitness) string {
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:VAULT-1": "done"}}, "",
 				testserver.AgentWrites(&apitest.RecordedWriter{Answer: apitest.HarbourAnswer}))
-			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "why is VAULT-1 still open, and close it", Line: "do"})
+			run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "why is VAULT-1 still open, and close it", Line: "do"})
 			testwait.Until(t, "the plan to wait", func() (string, bool) {
 				res := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
 				state := apitest.DecodeBody[struct{ State string }](t, res).State
@@ -248,7 +248,7 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 		{"names an issue that is not there", apitest.CommandWitnessProject, nowhere},
 		{"was made from a hidden project", "VAULT", nowhere},
 	} {
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "what is the ferry work about", Line: "ask"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "what is the ferry work about", Line: "ask"})
 		id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 		var lease string
 		if len(paths) == 0 {
@@ -283,7 +283,7 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 				res = apitest.AgentRequest(t, handler, http.MethodGet, path, nil, token)
 			}
 			apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-			run, told := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res), replayEvents(t, handler, path, token, "")
+			run, told := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res), replayEvents(t, handler, path, token, "")
 			named := nowhere
 			if name == "names a hidden issue" {
 				named = private
@@ -338,7 +338,7 @@ func TestTheReadOfARunHoldsItsAnswerAndTheQuestionAfterIt(t *testing.T) {
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status", "key:FERRY-1", "key:FERRY-999"},
 		Picks: map[string]string{"status:FERRY-1": "done"}}, "", testserver.AgentWrites(&apitest.RecordedWriter{Answer: "The winter timetable waits for the harbour."}))
-	run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "why is FERRY-1 still open, and close FERRY-999", Line: "do"})
+	run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "why is FERRY-1 still open, and close FERRY-999", Line: "do"})
 	if ends := barRunEnds(t, w.Bob, run); ends != "done" {
 		t.Fatalf("the run ends %q, want done", ends)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 type countedAnswerer struct{ calls atomic.Int64 }
@@ -34,10 +35,10 @@ func TestWithTheDecisionModelOffTheBarOnlySearches(t *testing.T) {
 		"the ramp sticks in frost, make it a bug",
 		"why is FERRY-1 late, and close it",
 	} {
-		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: words,
-			Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, apiMoveGoing.GoingLineInputForTest{Words: words,
+			Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
 		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
-		if got := apitest.DecodeBody[api.GoingLineForTest](t, res); got.Line != question.LineSearch || !got.Decided {
+		if got := apitest.DecodeBody[apiMoveGoing.GoingLineForTest](t, res); got.Line != question.LineSearch || !got.Decided {
 			t.Errorf("with no decision model, %q gives the line %+v, want search, decided: the first hit stays on top", words, got)
 		}
 	}

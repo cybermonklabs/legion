@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,7 +59,7 @@ func TestEachLevelBoundsTheModelCallsOfARun(t *testing.T) {
 			var made atomic.Int64
 			testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: yes, Seen: func([]byte) { made.Add(1) }})
 			api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
-			path := w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: level})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Level: level})
 			setRunCalls(t, w, apitest.RunIDOf(path), calls-2)
 			testserver.RunPlanner(t, w.Server)
 			run := w.Settled(t, path)
@@ -91,7 +92,7 @@ func TestEachLevelBoundsTheOutputTokensAndEffortOfEachCall(t *testing.T) {
 			prose := newBoundProse()
 			api.ServerDepsForTest(w.Server).ChangeWriter = prose
 			testserver.RunPlanner(t, w.Server)
-			path := w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do", Level: level})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do", Level: level})
 			if got := testwait.Receive(t, "the run's prose call", prose.bounds); got != want {
 				t.Fatalf("a %s run's prose call may write %d tokens at %q effort; want %d at %q", level, got.OutputTokens, got.Effort, want.OutputTokens, want.Effort)
 			}
@@ -114,7 +115,7 @@ func TestAProseCallIsOneOfTheRunsModelCalls(t *testing.T) {
 	words := "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject
 
 	stop := testserver.StartPausedPlanner(t, w.Server)
-	first := w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"})
+	first := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"})
 	w.Reaches(t, first, "waiting")
 	stop()
 	if used := testserver.RunUsedOf(t, w, apitest.RunIDOf(first)); used.Calls != int(made.Load())+1 || prose.calls.Load() != 1 {
@@ -122,7 +123,7 @@ func TestAProseCallIsOneOfTheRunsModelCalls(t *testing.T) {
 	}
 
 	const fastCalls = 6
-	second := w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"})
+	second := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"})
 	setRunCalls(t, w, apitest.RunIDOf(second), fastCalls-int(beforeProse.Load()))
 	made.Store(0)
 	testserver.RunPlanner(t, w.Server)
@@ -168,7 +169,7 @@ func TestAModelCallPastItsDeadlineStopsTheRunAtThatBound(t *testing.T) {
 			testserver.RunPlanner(t, w.Server, func(_ *goingagent.Agent, a *core.AgentListener) {
 				*core.AgentListenerDecisionTimeForTest(a) = 200 * time.Millisecond
 			})
-			run := w.Settled(t, w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"}))
+			run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"}))
 			testserver.RequireStoppedAtBound(t, w, run, "MODEL_CALL_TIME")
 			if !strings.HasSuffix(testserver.StopReason(run), core.GoingBoundContinueForTest) {
 				t.Errorf("the run says %q; want it to say %q", testserver.StopReason(run), core.GoingBoundContinueForTest)
@@ -188,7 +189,7 @@ func TestARunCutAtItsOutputTokensStopsAtThatBound(t *testing.T) {
 	prose.fault = agentloop.FaultLength
 	api.ServerDepsForTest(w.Server).ChangeWriter = prose
 	testserver.RunPlanner(t, w.Server)
-	run := w.Settled(t, w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do", Level: "fast"}))
+	run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do", Level: "fast"}))
 	testserver.RequireStoppedAtBound(t, w, run, "OUTPUT_TOKEN_BUDGET")
 	if !strings.Contains(testserver.StopReason(run), "the 4000 tokens a call of a fast run may") {
 		t.Errorf("the run says %q; want the 4000 tokens of a fast run's call", testserver.StopReason(run))

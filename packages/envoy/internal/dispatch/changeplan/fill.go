@@ -218,8 +218,11 @@ func (f *filler) fields() []field {
 	if len(f.operation.Body) != 0 && json.Unmarshal(f.operation.Body, &schema) != nil {
 		schema = nil
 	}
-	fields := f.bodyFields(schema)
+	fields := slices.DeleteFunc(f.bodyFields(schema), func(field field) bool { return field.name == goingapi.TrialMember })
 	for _, parameter := range f.operation.Query {
+		if parameter.Name == goingapi.TrialMember {
+			continue
+		}
 		var member map[string]any
 		if json.Unmarshal(parameter.Schema, &member) != nil {
 			member = map[string]any{}

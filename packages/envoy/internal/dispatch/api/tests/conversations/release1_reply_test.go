@@ -19,7 +19,7 @@ import (
 // addresses an attempt to may accept it and answer it before any sender names a session on it,
 // as that release would let it, and another session may not.
 //
-// The later release's rows are written by SQL, comments_one_owner dropped in the test's own
+// The later release's rows are written by SQL, comments_one_owner_or_session dropped in the test's own
 // database: three direct posts to S that it carried from messages into comments (a comment with no
 // issue and no document and a message of one id), each with its mention, its comment attempt 1,
 // the message attempt 1 it mirrored and its comment intent addressed to S, both attempts pending
@@ -37,7 +37,7 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	const addressee, other = "ses_release1_addressee", "ses_release1_other"
 	rig := testserver.NewRoleRouteRepliesPending(t)
 	seed := testserver.SweepRig{T: t, Database: rig.Database}
-	seed.Exec(`alter table comments drop constraint comments_one_owner`)
+	seed.Exec(`alter table comments drop constraint comments_one_owner_or_session`)
 	accepted := seed.UnpinnedCarriedDirectPost(addressee, "Take this as your turn.")
 	answered := seed.UnpinnedCarriedDirectPost(addressee, "Please answer on the message side.")
 	mirrored := seed.UnpinnedMirroredMessage(rig.Issue, "session:"+addressee)

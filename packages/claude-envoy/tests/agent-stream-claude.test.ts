@@ -10,6 +10,7 @@ import {
   capAgentStreamText,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
@@ -439,7 +440,7 @@ test("an Envoy card names its sender both during a turn and while idle", () => {
   ])
 })
 
-test("a Claude Dispatch event keeps its entire rendered card live and on replay", () => {
+test("a Claude Dispatch event keeps its entire rendered card, without its mark, live and on replay", () => {
   const live = harness()
   const card = [
     "envoy:",
@@ -460,7 +461,16 @@ test("a Claude Dispatch event keeps its entire rendered card live and on replay"
   live.feed(
     appendRow(
       "prompt",
-      [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
+      [
+        {
+          text: `The claude-envoy plugin sent a message:\n${addCardMarks(
+            card,
+            { sessionId: "session-1", source: "dispatch", eventId: "event-1", dedupeKey: "key-1" },
+            "secret",
+          )}`,
+          type: "text",
+        },
+      ],
       { origin: { kind: "plugin", name: "claude-envoy" }, uuid: "row-dispatch-event" },
     ),
   )

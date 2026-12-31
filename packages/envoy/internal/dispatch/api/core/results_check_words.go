@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -23,7 +24,8 @@ type checkWordStamp struct {
 }
 
 type checkWordsHistory struct {
-	current string
+	current []string
+	stored  bool
 	moved   map[checkWordStamp]bool
 }
 
@@ -57,22 +59,22 @@ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 		return false, nil
 	}
 	key := checkWordsKey{check.ArtifactID, check.BlockID, check.Version}
-	history, held := m.checks[key]
-	if !held {
-		current, err := m.recordedCheckText(ctx, q, key.artifact, key.block, key.version, check.SHA256)
+	history := m.checks[key]
+	if !history.stored {
+		stored, err := m.recordedCheckText(ctx, q, key.artifact, key.block, key.version, check.SHA256)
 		if err != nil {
 			return false, err
 		}
-		history.current = current
-		if history.current != "" {
-			history.moved = make(map[checkWordStamp]bool)
+		if stored != "" {
+			history.current = append(history.current, stored)
 		}
+		history.stored, history.moved = true, make(map[checkWordStamp]bool)
 		if m.checks == nil {
 			m.checks = make(map[checkWordsKey]checkWordsHistory)
 		}
 		m.checks[key] = history
 	}
-	if history.current == "" {
+	if len(history.current) == 0 {
 		return true, nil
 	}
 	stamp := checkWordStamp{result.CheckVersion, result.CheckSHA256}
@@ -82,7 +84,7 @@ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 		if err != nil {
 			return false, err
 		}
-		moved = previous == "" || !EqualCheckWords(previous, history.current)
+		moved = !slices.ContainsFunc(history.current, func(current string) bool { return EqualCheckWords(previous, current) })
 		history.moved[stamp] = moved
 	}
 	return moved, nil
@@ -122,6 +124,10 @@ func checkTextsOfTree(tree *pmdoc.Node) map[string]string {
 	if err != nil {
 		return nil
 	}
+	return checkTexts(markdown, offsets)
+}
+
+func checkTexts(markdown string, offsets []pmdoc.BlockOffset) map[string]string {
 	texts := make(map[string]string)
 	for _, offset := range offsets {
 		if offset.Type == "check" {

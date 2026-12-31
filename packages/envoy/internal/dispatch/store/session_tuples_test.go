@@ -415,42 +415,60 @@ func TestSessionTuplesIndexCursorUsesAllKindsAndBothDirections(t *testing.T) {
 	requireSessionTupleProject(t, database, "order", "ALPHA")
 }
 
-func TestSessionTuplesBackgroundPacesPublicMarksOnly(t *testing.T) {
-	for _, privacy := range []string{"public", "private", "preparing", "limited", "limited without a control row"} {
-		t.Run(privacy, func(t *testing.T) {
+func TestTheSessionWorkerKeepsThePaceUnlessAPersonIsLimited(t *testing.T) {
+	for _, state := range []struct {
+		name, enter string
+		limited     bool
+	}{
+		{name: "public", enter: `select 1`},
+		{name: "a private project", enter: `update projects set visibility = 'private' where key = 'BETA'`},
+		{name: "a project being made private", enter: `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('BETA', 1, 'preparing', 'carol', now())`},
+		{name: "a limited member", limited: true, enter: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
+		{name: "a limited member without a control row", limited: true, enter: `with gone as (delete from key_fill_control)
+			insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
+	} {
+		t.Run(state.name, func(t *testing.T) {
 			database, _ := openSessionTuplesStore(t)
 			sessionTupleSeed(t, database, "paced", 201, 0, 0)
 			sessionTupleUse(t, database, "paced", "ALPHA")
-			switch privacy {
-			case "private":
-				changeRow(t, database, `update projects set visibility='private' where key='BETA'`)
-			case "preparing":
-				changeRow(t, database, `insert into project_privacy_preparations(project_key,revision,state,asked_by,asked_at) values('BETA',1,'preparing','carol',now())`)
-			case "limited", "limited without a control row":
-				plant(t, database, "people", map[string]any{"email": "limited@example.com", "member_kind": "restricted"})
-			}
 			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('graph_tuples', now())`)
-			changeRow(t, database, `update key_fill_control set paused = $1`, privacy != "public")
-			if privacy == "limited without a control row" {
-				changeRow(t, database, `delete from key_fill_control`)
-			}
+			changeRow(t, database, `update key_fill_control set paused = true`)
+			changeRow(t, database, state.enter)
 			clock := clocktest.New(time.Unix(0, 0))
 			clock.MoveAtEachArm(t)
-			waited := 0
-			if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
-				waited++
-				return time.Second
-			}); err != nil {
+			drain := func() (waited int) {
+				t.Helper()
+				if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
+					waited++
+					return time.Second
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return waited
+			}
+			if waited := drain(); waited != 0 || sessionTupleMarked(t, database, "paced") == state.limited {
+				t.Fatalf("while the fill is paused the worker waited %d times and the mark is there: %t, want 0 and %t", waited, sessionTupleMarked(t, database, "paced"), !state.limited)
+			}
+			if state.limited {
+				return
+			}
+			changeRow(t, database, `update key_fill_control set paused = false`)
+			if waited := drain(); waited == 0 || sessionTupleMarked(t, database, "paced") {
+				t.Errorf("once the fill goes on the worker waited %d times and the mark is there: %t, want a wait for each step and the mark gone", waited, sessionTupleMarked(t, database, "paced"))
+			}
+			var turn string
+			if err := database.Pool.QueryRow(t.Context(), `select coalesce(rest_by, 'nobody') from key_fill_control`).Scan(&turn); err != nil {
 				t.Fatal(err)
 			}
-			if sessionTupleMarked(t, database, "paced") || (waited > 0) != (privacy == "public") {
-				t.Fatalf("privacy=%s paced steps=%d mark=%t", privacy, waited, sessionTupleMarked(t, database, "paced"))
+			if turn != database.sessionTuplesTurn() {
+				t.Errorf("the last batch was the turn of %s, want %s: a step without a turn gives way to no migration", turn, database.sessionTuplesTurn())
 			}
 		})
 	}
 }
 
-func TestTheSessionWorkerWaitsForTheKeyFillWhileEverythingIsPublic(t *testing.T) {
+func TestTheSessionWorkerWaitsForTheKeyFillWhileNobodyIsLimited(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	drain := func() (steps int) {
 		t.Helper()

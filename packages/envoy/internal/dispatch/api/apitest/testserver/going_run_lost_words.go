@@ -3,22 +3,21 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (w CommandWitness) ApproveEveryRow(t *testing.T, as http.Handler, path string, plan goingplan.Plan) *httptest.ResponseRecorder {
 	t.Helper()
 	tick := true
-	input := api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}
+	input := apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}
 	for _, row := range plan.Rows {
 		input.Rows = append(input.Rows, goingplan.Tick{Row: row.Number, Tick: &tick})
 	}
@@ -39,7 +38,7 @@ func (w CommandWitness) PlanFromVault(t *testing.T, words string, decisions *api
 	c.Ask(t, "what is VAULT-1 about", apitest.HarbourAnswer, &apitest.ScriptedDecisions{})
 	c.Script.Store(decisions)
 	c.Writer.Say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
-	res := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words, Line: "do", Continues: c.Last}, "")
+	res := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Continues: c.Last}, "")
 	apitest.RequireCommandStatus(t, "start a change run", res, http.StatusCreated)
 	path := apitest.CommandBarRuns + "/" + apitest.DecodeBody[struct{ ID string }](t, res).ID
 	testwait.Until(t, "the plan to wait for its person", func() (string, bool) {

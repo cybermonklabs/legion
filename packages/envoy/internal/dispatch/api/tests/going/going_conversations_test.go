@@ -4,16 +4,15 @@ package going_test
 
 import (
 	"encoding/json"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestCommandBarConversationsAnswerOnlyTheirPerson(t *testing.T) {
@@ -59,10 +58,10 @@ func TestCommandBarConversationsAnswerOnlyTheirPerson(t *testing.T) {
 		}
 	}
 
-	followed := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "Now close it", Continues: id}, "")
+	followed := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "Now close it", Continues: id}, "")
 	apitest.RequireCommandStatus(t, "follow up", followed, http.StatusCreated)
 	followUp := apitest.DecodeBody[struct{ ID string }](t, followed).ID
-	other := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "What is open on the ferry?"}, "")
+	other := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "What is open on the ferry?"}, "")
 	apitest.RequireCommandStatus(t, "start another conversation", other, http.StatusCreated)
 	second := apitest.DecodeBody[struct{ ID string }](t, other).ID
 	if _, err := w.Db.Pool.Exec(t.Context(), `update going_runs set created_at = created_at - interval '1 minute' where id = $1`, second); err != nil {
@@ -125,13 +124,13 @@ func TestAFollowUpKeepsTheEarlierTurnsWithTheirPlanAndTheirUndo(t *testing.T) {
 		w.Review(t, apitest.CommandBarRuns+"/"+first, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	apitest.ApplyCommandRows(t, client, first, []int{0})
 
-	second, _ := w.ParkProposalOf(t, api.GoingRunInputForTest{Words: "Now call it the autumn one", Continues: first,
-		Context: &api.GoingContextInputForTest{Path: "/issues/" + issue, Project: apitest.CommandWitnessProject}},
+	second, _ := w.ParkProposalOf(t, apiMoveGoing.GoingRunInputForTest{Words: "Now call it the autumn one", Continues: first,
+		Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + issue, Project: apitest.CommandWitnessProject}},
 		apitest.E4Rename(t, issue, "Autumn harbour rota"))
 
 	read := testserver.ReadGoingConversation(t, w.Alice, first)
 	if read.ID != first || read.TurnCount != 2 || read.Latest != second || len(read.Turns) != 2 {
-		t.Fatalf("the conversation after a follow-up = %+v with %d turns", api.GoingConversationReadGoingConversationForTest(&read), len(read.Turns))
+		t.Fatalf("the conversation after a follow-up = %+v with %d turns", apiMoveGoing.GoingConversationReadGoingConversationForTest(&read), len(read.Turns))
 	}
 	if read.Turns[0].ID != first || read.Turns[1].ID != second {
 		t.Fatalf("the turns are %s then %s; want the oldest, %s, first", read.Turns[0].ID, read.Turns[1].ID, first)
@@ -184,7 +183,7 @@ func TestASavedConversationLeavesOutWhatItsPersonLost(t *testing.T) {
 func TestTheListOfConversationsHoldsAStoppedRunWithItsReason(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
-	run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "What is open on the ferry?"})
+	run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "What is open on the ferry?"})
 	stopped := apitest.DispatchRequest(t, w.Bob, http.MethodPut, apitest.CommandBarRuns+"/"+run+"/state", map[string]string{"state": "stopped"}, "")
 	apitest.RequireCommandStatus(t, "stop the run", stopped, http.StatusOK)
 	listed := testserver.ListGoingConversations(t, w.Bob, "")

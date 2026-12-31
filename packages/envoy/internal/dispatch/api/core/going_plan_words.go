@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -429,24 +430,23 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 		return err
 	}
 	var keys []string
-	name := func(value any) {
-		if key, ok := value.(string); ok && text.IsIssueKey(key) {
+	name := func(key string) {
+		if text.IsIssueKey(key) {
 			keys = append(keys, key)
 		}
 	}
 	for _, row := range plan.Rows {
 		name(row.Issue)
 		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
-			var fields map[string]any
+			var fields goingtools.Arguments
 			if json.Unmarshal(written, &fields) != nil {
 				continue
 			}
 			for _, field := range []string{"parent", "before", "after", "blocked_by"} {
-				name(fields[field])
-				if several, ok := fields[field].([]any); ok {
-					for _, one := range several {
-						name(one)
-					}
+				name(goingtools.ArgumentText(fields[field]))
+				several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
+				for _, one := range several {
+					name(goingtools.ArgumentText(one))
 				}
 			}
 		}
@@ -466,7 +466,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			answer.Message = goingRowRefusedWords
 		}
 		reasons[landing.Row] = answer.Message
-		for _, key := range goingWordsKey.FindAllString(answer.Message, -1) {
+		for _, key := range issueKeyInText.FindAllString(answer.Message, -1) {
 			name(key)
 		}
 	}
@@ -478,7 +478,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	for i := range plan.Rows {
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && (plan.Rows[i].State != "done" || told[plan.Rows[i].Number]) {
 			plan.Rows[i].Reason = reason
-			for _, key := range goingWordsKey.FindAllString(reason, -1) {
+			for _, key := range issueKeyInText.FindAllString(reason, -1) {
 				if _, visible := plan.Titles[key]; !visible {
 					plan.Rows[i].Reason = goingRowRefusedWords
 				}

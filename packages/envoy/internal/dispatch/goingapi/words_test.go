@@ -67,3 +67,17 @@ func TestAWriteThatMakesAnothersChangeNamesAWriteOrStandsForItself(t *testing.T)
 		}
 	}
 }
+
+func TestMembersOnlyOneWriteCarriesStandBesideTheWriteThatMakesItsOtherChanges(t *testing.T) {
+	t.Parallel()
+	change := Operation{Name: "PATCH /api/v2/issues/{key}", Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}"}
+	state := Operation{Name: "PUT /api/v2/issues/{key}/state", Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/state",
+		Beyond: []string{"include_children"}}
+	if _, err := New([]Operation{change, state}, nil, nil); err == nil {
+		t.Error("a write that names members only it carries, and no write that makes its other changes, was taken into the catalogue")
+	}
+	state.Same = change.Name
+	if _, err := New([]Operation{change, state}, nil, nil); err != nil {
+		t.Errorf("a write that names members only it carries beside the write that makes its other changes: %v", err)
+	}
+}
