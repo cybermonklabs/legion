@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -28,6 +29,11 @@ var ordinaryGradeHTTPS = func() *http.Transport {
 		DisableCompression: true,
 	}
 }()
+
+// OrdinaryGradeTransport is the transport of the forwards and the roster's reads, which the
+// broker's other GitHub reads for ordinary grades take too: HTTP/1.1 alone, no proxy, a new
+// connection for each request and no compression.
+func OrdinaryGradeTransport() http.RoundTripper { return ordinaryGradeHTTPS }
 
 type ordinaryGradeBudgetStore interface {
 	ReserveOrdinaryGradeBudget(context.Context, int64) (store.OrdinaryGradeBudgetLease, error)
@@ -62,7 +68,7 @@ func forwardOrdinaryGradeWithTransport(ctx context.Context, budget ordinaryGrade
 		return ordinarygrade.ForwardResponse{}, 0, ordinarygrade.ErrForwardDenied
 	}
 	if budget == nil || transport == nil {
-		return ordinarygrade.ForwardResponse{}, 0, ordinarygrade.ErrForwardUnknown
+		return ordinarygrade.ForwardResponse{}, 0, ordinarygrade.UnknownEvidence("the forward has no GitHub budget or transport", nil)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ordinaryGradeGitHubOrigin+target, nil)
 	if err != nil || req.URL.RequestURI() != target {
@@ -143,21 +149,27 @@ func (a *ordinaryGradeHTTPAttempt) githubResponse(req *http.Request, transport h
 	if req.Context().Err() != nil {
 		return ordinarygrade.ForwardResponse{}, nil, nil, errOrdinaryGradeNotSent
 	}
+	// step names the read by its path alone: a query of the API can carry a cursor, never a
+	// secret, but the path is all an operator needs.
+	step := "read GitHub's " + req.URL.Path
 	resp, transportErr := transport.RoundTrip(req)
 	if resp != nil && resp.Body != nil {
 		defer func() {
 			if closeErr := resp.Body.Close(); closeErr != nil {
 				a.cancel()
-				err = ordinarygrade.ErrForwardUnknown
+				err = ordinarygrade.UnknownEvidence(step+": close the answer", ordinarygrade.WithoutURL(closeErr))
 			}
 		}()
 	}
-	if transportErr != nil || resp == nil {
-		return ordinarygrade.ForwardResponse{}, nil, nil, ordinarygrade.ErrForwardUnknown
+	if transportErr != nil {
+		return ordinarygrade.ForwardResponse{}, nil, nil, ordinarygrade.UnknownEvidence(step, ordinarygrade.WithoutURL(transportErr))
+	}
+	if resp == nil {
+		return ordinarygrade.ForwardResponse{}, nil, nil, ordinarygrade.UnknownEvidence(step+": the transport gave no answer", nil)
 	}
 	reading = ordinaryGradeRateReading(resp.Header, installationID, time.Now())
 	if resp.Body == nil {
-		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.ErrForwardUnknown
+		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(step+": the answer has no body", nil)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -168,24 +180,29 @@ func (a *ordinaryGradeHTTPAttempt) githubResponse(req *http.Request, transport h
 		case http.StatusNotFound, http.StatusGone:
 			return ordinarygrade.ForwardResponse{Status: resp.StatusCode}, nil, reading, nil
 		default:
-			return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.ErrForwardUnknown
+			return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(fmt.Sprintf("%s: GitHub answered %d", step, resp.StatusCode), nil)
 		}
 	}
 	if resp.ContentLength > limit {
-		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.ErrForwardUnknown
+		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(fmt.Sprintf("%s: the answer is over %d bytes", step, limit), nil)
 	}
 	header := make(http.Header)
 	for name, values := range resp.Header {
 		switch {
 		case strings.EqualFold(name, "Location") && len(values) > 0:
-			return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.ErrForwardUnknown
+			return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(step+": GitHub's 200 carries a Location", nil)
 		case strings.EqualFold(name, "Link"):
 			header["Link"] = append(header["Link"], values...)
 		}
 	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if readErr != nil || len(body) == 0 || int64(len(body)) > limit {
-		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.ErrForwardUnknown
+	switch {
+	case readErr != nil:
+		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(step+": read the answer", ordinarygrade.WithoutURL(readErr))
+	case len(body) == 0:
+		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(step+": the answer is empty", nil)
+	case int64(len(body)) > limit:
+		return ordinarygrade.ForwardResponse{}, nil, reading, ordinarygrade.UnknownEvidence(fmt.Sprintf("%s: the answer is over %d bytes", step, limit), nil)
 	}
 	return ordinarygrade.ForwardResponse{Status: resp.StatusCode, Header: header, Body: body}, nil, reading, nil
 }

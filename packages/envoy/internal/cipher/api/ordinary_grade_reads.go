@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -130,13 +132,27 @@ func (s *ordinaryGradeReadService) allowed(admission ordinarygrade.InstallAdmiss
 // compare it (readCallerTip). A ticket the roster issued before a rename so reads nothing under the
 // old name, which another repository can hold now, and an installation token can read any public
 // repository. A renamed repository, and a token answer that names no repository, are unknown
-// evidence.
+// evidence. Each failure names its cause: the token source's own error, or the two names.
 func (s *ordinaryGradeReadService) forwardToken(ctx context.Context, r store.OrdinaryGradeObservationReservation) (string, error) {
 	token, current, err := s.sources.RepositoryToken(ctx, r.Admission.InstallationID, r.Scope.RepositoryID)
-	if err != nil || !strings.EqualFold(current, r.Scope.Repository) {
-		return "", ordinarygrade.ErrForwardUnknown
+	if err != nil {
+		return "", ordinaryGradeTokenUnknown(r.Scope.RepositoryID, err)
+	}
+	if !strings.EqualFold(current, r.Scope.Repository) {
+		return "", ordinarygrade.UnknownEvidence(fmt.Sprintf("GitHub names repository %d %q, not %q", r.Scope.RepositoryID, current, r.Scope.Repository), nil)
 	}
 	return token, nil
+}
+
+// ordinaryGradeTokenUnknown is the failure err of RepositoryToken for repositoryID as unknown
+// evidence with err as its cause. A refusal (ordinarygrade.ErrForwardDenied) is named and not
+// wrapped, so that it stays unknown evidence and the route still answers 503, as before.
+func ordinaryGradeTokenUnknown(repositoryID int64, err error) error {
+	step := fmt.Sprintf("take a read token for repository %d", repositoryID)
+	if errors.Is(err, ordinarygrade.ErrForwardDenied) {
+		return ordinarygrade.UnknownEvidence(step+": "+err.Error(), nil)
+	}
+	return ordinarygrade.UnknownEvidence(step, err)
 }
 
 // readBudget reads the installation's stored allowance. When it is unverified, it reads GitHub's
@@ -294,6 +310,7 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 			if selected[0].row.PendingGrade == nil && roster.OldestDeferred == nil {
 				return OrdinaryGradeRoster{}, err
 			}
+			logRosterFailure(err, len(selected))
 			for _, candidate := range selected {
 				roster.Rows = append(roster.Rows, candidate.row)
 			}
@@ -465,6 +482,9 @@ func (s *ordinaryGradeReadService) readRosterTips(ctx context.Context, started t
 		})
 	}
 	readers.Wait()
+	if reads.firstFailure != nil {
+		logRosterFailure(reads.firstFailure, reads.failures)
+	}
 	reported := false
 	for i, candidate := range selected {
 		outcome := outcomes[i]
@@ -498,6 +518,28 @@ type ordinaryGradeRosterReads struct {
 	service *ordinaryGradeReadService
 	mu      sync.Mutex
 	tokens  map[[2]int64]*ordinaryGradeRosterToken
+	// firstFailure is the cause of the first row whose read or ticket failed, and failures counts
+	// those rows, for the roster's one line (logRosterFailure).
+	firstFailure error
+	failures     int
+}
+
+// failed notes a row whose token, tip or caller read, or whose ticket, failed with err.
+func (r *ordinaryGradeRosterReads) failed(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.firstFailure == nil {
+		r.firstFailure = err
+	}
+	r.failures++
+}
+
+// logRosterFailure writes the one line of a roster that could not read some rows from GitHub, at
+// WARN: the cause of the first failure, and how many rows failed. The roster still answers 200 with
+// the rows it read and sets pending_evidence_unavailable; the line tells an operator why, such as a
+// secret store that refuses the broker, a refused App key, an unreachable GitHub or GitHub's 5xx.
+func logRosterFailure(cause error, rows int) {
+	slog.Warn("broker: an ordinary grade roster could not read some rows from GitHub", "error", cause, "rows", rows)
 }
 
 type ordinaryGradeRosterToken struct {
@@ -558,12 +600,14 @@ func (r *ordinaryGradeRowReads) rosterRow(ctx, readCtx context.Context, candidat
 		// An in-flight refusal is asked again until the time budget ends.
 		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnreached}
 	case err != nil:
+		r.roster.failed(err)
 		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnavailable}
 	}
 	service := r.roster.service
 	id, err := service.createTicket(ctx, service.ticketScope(candidate.admission, row), row.PendingGrade)
 	switch {
 	case errors.Is(err, ordinarygrade.ErrForwardDenied):
+		r.roster.failed(fmt.Errorf("the ticket's scope check refused the row: %w", err))
 		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnavailable}
 	case err != nil && ctx.Err() != nil:
 		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnreached}
@@ -635,7 +679,7 @@ func (r *ordinaryGradeRowReads) withCallerTip(ctx context.Context, admission ord
 	}
 	if known, ok := row.CallerBlobs[tip]; ok {
 		if known != blob {
-			return OrdinaryGradeRow{}, ordinarygrade.ErrForwardUnknown
+			return OrdinaryGradeRow{}, ordinarygrade.UnknownEvidence("the caller blob at the tip is not the one the broker verified there", nil)
 		}
 		return row, nil
 	}
@@ -643,7 +687,7 @@ func (r *ordinaryGradeRowReads) withCallerTip(ctx context.Context, admission ord
 	blobs[tip] = blob
 	row.CallerBlobs = blobs
 	if err := store.CheckOrdinaryGradeObservationScope(r.roster.service.ticketScope(admission, row)); err != nil {
-		return OrdinaryGradeRow{}, ordinarygrade.ErrForwardUnknown
+		return OrdinaryGradeRow{}, ordinarygrade.UnknownEvidence("the row with the tip's caller fails the ticket's scope check", err)
 	}
 	return row, nil
 }
@@ -663,11 +707,14 @@ func (r *ordinaryGradeRowReads) readCallerTip(ctx context.Context, admission ord
 	branch, isBranch := strings.CutPrefix(install.Ref, "refs/heads/")
 	owner, name, isRepository := strings.Cut(install.Repository, "/")
 	if !isBranch || !isRepository || branch == "" || install.CallerPath == "" {
-		return "", "", ordinarygrade.ErrForwardUnknown
+		return "", "", ordinarygrade.UnknownEvidence("the admission's ref, repository or caller path has no shape a roster reads", nil)
 	}
 	token, current, err := r.roster.rosterToken(ctx, admission.InstallationID, install.RepositoryID)
-	if err != nil || !strings.EqualFold(current, install.Repository) {
-		return "", "", ordinarygrade.ErrForwardUnknown
+	if err != nil {
+		return "", "", ordinaryGradeTokenUnknown(install.RepositoryID, err)
+	}
+	if !strings.EqualFold(current, install.Repository) {
+		return "", "", ordinarygrade.UnknownEvidence(fmt.Sprintf("GitHub names repository %d %q, not %q", install.RepositoryID, current, install.Repository), nil)
 	}
 	repository := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
 	var ref struct {
@@ -682,7 +729,7 @@ func (r *ordinaryGradeRowReads) readCallerTip(ctx context.Context, admission ord
 		return "", "", err
 	}
 	if ref.Ref != install.Ref || ref.Object.Type != "commit" || !ordinaryGradeObjectID.MatchString(ref.Object.SHA) {
-		return "", "", ordinarygrade.ErrForwardUnknown
+		return "", "", ordinarygrade.UnknownEvidence("GitHub's ref answer is not a commit of the admitted ref", nil)
 	}
 	revision = ref.Object.SHA
 	if blob, ok := known[revision]; ok {
@@ -699,7 +746,7 @@ func (r *ordinaryGradeRowReads) readCallerTip(ctx context.Context, admission ord
 		return revision, "", err
 	}
 	if file.Type != "file" || file.Path != install.CallerPath || !ordinaryGradeObjectID.MatchString(file.SHA) {
-		return "", "", ordinarygrade.ErrForwardUnknown
+		return "", "", ordinarygrade.UnknownEvidence("GitHub's caller file answer is not a file at the admitted caller path", nil)
 	}
 	return revision, file.SHA, nil
 }
@@ -714,7 +761,7 @@ const ordinaryGradeRosterReadLimit = 1 << 20
 func (r *ordinaryGradeRowReads) rosterRead(ctx context.Context, installationID int64, token, target string, answer any) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ordinaryGradeGitHubOrigin+target, nil)
 	if err != nil || req.URL.RequestURI() != target {
-		return false, ordinarygrade.ErrForwardUnknown
+		return false, ordinarygrade.UnknownEvidence("make a roster read of GitHub", nil)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -728,12 +775,12 @@ func (r *ordinaryGradeRowReads) rosterRead(ctx context.Context, installationID i
 	case err != nil:
 		return false, err
 	case redirect != nil:
-		return false, ordinarygrade.ErrForwardUnknown
+		return false, ordinarygrade.UnknownEvidence("read GitHub's "+req.URL.Path+": GitHub redirected it", nil)
 	case response.Status == http.StatusNotFound || response.Status == http.StatusGone:
 		return false, nil
 	}
 	if err := json.Unmarshal(response.Body, answer); err != nil {
-		return false, ordinarygrade.ErrForwardUnknown
+		return false, ordinarygrade.UnknownEvidence("decode GitHub's "+req.URL.Path, nil)
 	}
 	return true, nil
 }
@@ -903,13 +950,21 @@ func (s *ordinaryGradeReadService) fetch(ctx context.Context, r store.OrdinaryGr
 		return nil, ordinarygrade.ForwardResponse{}, err
 	}
 	budget := ordinaryGradeLeasedBudget{Store: s.store, observation: &r}
-	response, remaining, err := forwardOrdinaryGradeWithTransport(ctx, budget, r.Admission.InstallationID, token, f, permit, s.transport)
-	if err != nil && (errors.Is(err, errOrdinaryGradeNotSent) || !errors.Is(err, ordinarygrade.ErrForwardUnknown)) {
-		return nil, ordinarygrade.ForwardResponse{}, err
+	response, remaining, sendErr := forwardOrdinaryGradeWithTransport(ctx, budget, r.Admission.InstallationID, token, f, permit, s.transport)
+	if sendErr != nil && (errors.Is(sendErr, errOrdinaryGradeNotSent) || !errors.Is(sendErr, ordinarygrade.ErrForwardUnknown)) {
+		return nil, ordinarygrade.ForwardResponse{}, sendErr
 	}
 	next, safe, err := f.Observe(r.Envelope, permit, response)
-	if err == nil && remaining > 0 && safe.Header != nil {
-		safe.Header.Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+	switch {
+	case err == nil:
+		if remaining > 0 && safe.Header != nil {
+			safe.Header.Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+		}
+	case sendErr != nil && errors.Is(err, ordinarygrade.ErrForwardUnknown):
+		// The read's own failure names its step and GitHub's status or the transport's error.
+		err = sendErr
+	case errors.Is(err, ordinarygrade.ErrForwardUnknown):
+		err = fmt.Errorf("%w: GitHub's %d answer to %s failed the forward's check", err, response.Status, permit.Target())
 	}
 	return next, safe, err
 }

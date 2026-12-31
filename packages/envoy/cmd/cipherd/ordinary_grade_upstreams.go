@@ -23,7 +23,10 @@ const ordinaryGradeProviderTimeout = 8 * time.Second
 var errOrdinaryGradeRepositoryUnreadable = fmt.Errorf("%w: %w", ordinarygrade.ErrForwardUnknown, secrets.ErrRepositoryUnreadable)
 
 // repositoryToken mints a read token for one numeric repository and returns the repository's
-// full name as GitHub reports it for that ID.
+// full name as GitHub reports it for that ID. Each failure is unknown evidence that names its step
+// and cause (ordinarygrade.UnknownEvidence): the secret store's error, the App secret's fault, or
+// the mint's own error, which carries GitHub's status, so that the lines of an admission's 503 and
+// of a roster tell a refusing secret store, a refused App key and an unreachable GitHub apart.
 func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation, repository int64) (string, string, error) {
 	if installation != s.settings.GitHubInstallationID || repository <= 0 {
 		return "", "", ordinarygrade.ErrForwardDenied
@@ -33,23 +36,32 @@ func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation,
 	name := s.settings.GitHubAppSecret
 	slug, err := policy.NameToSlug(name)
 	if err != nil {
-		return "", "", ordinarygrade.ErrForwardUnknown
+		return "", "", ordinarygrade.UnknownEvidence("name the App secret", err)
 	}
 	// The store keys an agent secret by its slug, as the policy and the unservable-secrets gauge do.
 	// The secret must have the one shape the gauge leaves out (policy.BrokerCredentialFault): no
 	// owner or tier tag, a GitHub App type, a source and a current value.
 	secret, err := s.secretStore.Describe(ctx, s.secretPrefix+slug, secretstore.ReadOptions{})
-	if err != nil || policy.BrokerCredentialFault(secret) != "" || secret.OnKey == nil {
-		return "", "", ordinarygrade.ErrForwardUnknown
+	if err != nil {
+		return "", "", ordinarygrade.UnknownEvidence("describe the App secret", ordinarygrade.WithoutURL(err))
+	}
+	if fault := policy.BrokerCredentialFault(secret); fault != "" {
+		return "", "", ordinarygrade.UnknownEvidence("the App secret cannot be used: "+fault, nil)
+	}
+	if secret.OnKey == nil {
+		return "", "", ordinarygrade.UnknownEvidence("the App secret cannot be used: its store cannot tell its key", nil)
 	}
 	kind := secret.Tags[policy.TagType]
 	onKey, err := secret.OnKey(ctx)
-	if err != nil || !onKey {
-		return "", "", ordinarygrade.ErrForwardUnknown
+	if err != nil {
+		return "", "", ordinarygrade.UnknownEvidence("read the App secret's key", ordinarygrade.WithoutURL(err))
+	}
+	if !onKey {
+		return "", "", ordinarygrade.UnknownEvidence("the App secret cannot be used: it is off the agent-secrets key", nil)
 	}
 	value, err := s.secretStore.Read(ctx, secret.Source, secretstore.ReadOptions{})
 	if err != nil {
-		return "", "", ordinarygrade.ErrForwardUnknown
+		return "", "", ordinarygrade.UnknownEvidence("read the App secret", ordinarygrade.WithoutURL(err))
 	}
 	value, _ = policy.TrimLineEnding(value)
 	token, fullName, err := s.app.MintRepositoryRead(ctx, name, kind, value, s.settings.GitHubOwner, installation, repository)
@@ -57,7 +69,7 @@ func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation,
 		return "", "", errOrdinaryGradeRepositoryUnreadable
 	}
 	if err != nil {
-		return "", "", ordinarygrade.ErrForwardUnknown
+		return "", "", ordinarygrade.UnknownEvidence(fmt.Sprintf("mint a read token for repository %d", repository), ordinarygrade.WithoutURL(err))
 	}
 	return token, fullName, nil
 }
@@ -72,7 +84,7 @@ func (s ordinaryGradeSources) readRate(ctx context.Context, installation, reposi
 	started := time.Now()
 	answer, err := ordinaryGradeGET(ctx, s.http, "https://api.github.com/rate_limit", token, 64<<10)
 	if err != nil {
-		return store.OrdinaryGradeRateReading{}, ordinarygrade.ErrForwardUnknown
+		return store.OrdinaryGradeRateReading{}, ordinarygrade.UnknownEvidence("read GitHub's rate limit", err)
 	}
 	var data struct {
 		Resources struct {
@@ -84,17 +96,17 @@ func (s ordinaryGradeSources) readRate(ctx context.Context, installation, reposi
 		} `json:"resources"`
 	}
 	if jsonv2.Unmarshal(answer.body, &data) != nil {
-		return store.OrdinaryGradeRateReading{}, ordinarygrade.ErrForwardUnknown
+		return store.OrdinaryGradeRateReading{}, ordinarygrade.UnknownEvidence("decode GitHub's rate limit", nil)
 	}
 	core := data.Resources.Core
 	dates := answer.header.Values("Date")
 	if len(dates) != 1 || core.Limit <= 0 || core.Limit > 15000 || core.Remaining == nil || *core.Remaining < 0 || *core.Remaining > core.Limit {
-		return store.OrdinaryGradeRateReading{}, ordinarygrade.ErrForwardUnknown
+		return store.OrdinaryGradeRateReading{}, ordinarygrade.UnknownEvidence("GitHub's rate limit is out of its bounds or has no single Date", nil)
 	}
 	observed, err := time.Parse(http.TimeFormat, dates[0])
 	if err != nil || observed.Format(http.TimeFormat) != dates[0] || observed.Before(started.Truncate(time.Second).Add(-5*time.Second)) ||
 		observed.After(time.Now()) || core.Reset <= observed.Unix() || core.Reset > observed.Add(time.Hour).Unix() {
-		return store.OrdinaryGradeRateReading{}, ordinarygrade.ErrForwardUnknown
+		return store.OrdinaryGradeRateReading{}, ordinarygrade.UnknownEvidence("GitHub's rate limit has a Date or reset out of its bounds", nil)
 	}
 	return store.OrdinaryGradeRateReading{
 		InstallationID: installation, Remaining: *core.Remaining, ObservedAt: observed, ResetAt: time.Unix(core.Reset, 0).UTC(),
@@ -106,28 +118,40 @@ type ordinaryGradeProviderAnswer struct {
 	header http.Header
 }
 
+// ordinaryGradeGET reads one GitHub answer of target with bearer. A 404 is errOrdinaryGradeNotFound.
+// Any other failure is unknown evidence that names the path it read and its cause: GitHub's
+// status, the transport's error without the URL, or an answer over maxBytes or empty.
 func ordinaryGradeGET(ctx context.Context, client *http.Client, target, bearer string, maxBytes int64) (ordinaryGradeProviderAnswer, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return ordinaryGradeProviderAnswer{}, ordinarygrade.ErrForwardUnknown
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence("make a GitHub read", nil)
 	}
+	step := "read GitHub's " + req.URL.Path
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cache-Control", "no-cache")
 	answer, err := client.Do(req)
 	if err != nil {
-		return ordinaryGradeProviderAnswer{}, ordinarygrade.ErrForwardUnknown
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(step, ordinarygrade.WithoutURL(err))
 	}
 	defer answer.Body.Close()
 	if answer.StatusCode == http.StatusNotFound {
 		return ordinaryGradeProviderAnswer{}, errOrdinaryGradeNotFound
 	}
-	if answer.StatusCode != http.StatusOK || answer.ContentLength > maxBytes {
-		return ordinaryGradeProviderAnswer{}, ordinarygrade.ErrForwardUnknown
+	if answer.StatusCode != http.StatusOK {
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(fmt.Sprintf("%s: GitHub answered %d", step, answer.StatusCode), nil)
+	}
+	if answer.ContentLength > maxBytes {
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(fmt.Sprintf("%s: the answer is over %d bytes", step, maxBytes), nil)
 	}
 	body, err := io.ReadAll(io.LimitReader(answer.Body, maxBytes+1))
-	if err != nil || len(body) == 0 || int64(len(body)) > maxBytes {
-		return ordinaryGradeProviderAnswer{}, ordinarygrade.ErrForwardUnknown
+	switch {
+	case err != nil:
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(step+": read the answer", ordinarygrade.WithoutURL(err))
+	case len(body) == 0:
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(step+": the answer is empty", nil)
+	case int64(len(body)) > maxBytes:
+		return ordinaryGradeProviderAnswer{}, ordinarygrade.UnknownEvidence(fmt.Sprintf("%s: the answer is over %d bytes", step, maxBytes), nil)
 	}
 	return ordinaryGradeProviderAnswer{body: body, header: answer.Header}, nil
 }

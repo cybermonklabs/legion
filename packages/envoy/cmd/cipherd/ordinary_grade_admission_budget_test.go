@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -48,6 +51,41 @@ type admissionBudgetBroker struct {
 	calls map[string]int
 	// tokenSeen, when set, is closed at the next installation token request (nextToken).
 	tokenSeen chan struct{}
+	// grades is the service that the broker serves.
+	grades *api.OrdinaryGrades
+	// outage is the outageKind in force, none until a test stores one.
+	outage atomic.Value
+}
+
+// outageKind is one way the broker's own sources fail.
+type outageKind string
+
+const (
+	outageSecretStore    outageKind = "the secret store refuses the broker"
+	outageUnusableSecret outageKind = "the App secret carries a tier tag"
+	outageAppKey         outageKind = "GitHub refuses the App's key"
+	outageNetwork        outageKind = "GitHub cannot be reached"
+	outageGitHub         outageKind = "GitHub answers 502"
+)
+
+// outageSecrets is the App secret's store with the outages of its own: a store that refuses the
+// broker, and a secret that has gained a tier tag, which the broker's read refuses.
+type outageSecrets struct {
+	secretstore.Store
+	b *admissionBudgetBroker
+}
+
+func (s outageSecrets) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	switch s.b.outage.Load() {
+	case outageSecretStore:
+		return secretstore.Listing{}, errors.New("fixture: permission denied on the secret")
+	case outageUnusableSecret:
+		listing, err := s.Store.Describe(ctx, id, opts)
+		listing.Tags = maps.Clone(listing.Tags)
+		listing.Tags[policy.TagTier] = "1"
+		return listing, err
+	}
+	return s.Store.Describe(ctx, id, opts)
 }
 
 // take returns the GitHub requests by kind since the last take.
@@ -139,9 +177,20 @@ func newAdmissionBudgetBroker(t *testing.T) *admissionBudgetBroker {
 		}
 		status, header, kind := http.StatusOK, make(http.Header), "read"
 		var answer any
+		outage := b.outage.Load()
+		if outage == outageNetwork {
+			return nil, errors.New("fixture: no route to host")
+		}
+		if outage == outageGitHub && r.Method == http.MethodGet {
+			return &http.Response{StatusCode: http.StatusBadGateway, Header: header, Body: io.NopCloser(strings.NewReader("bad gateway"))}, nil
+		}
 		switch r.Method + " " + r.URL.Path {
 		case fmt.Sprintf("POST /app/installations/%d/access_tokens", admissionBudgetInstallation):
 			kind = "token"
+			if outage == outageAppKey {
+				status, answer = http.StatusUnauthorized, map[string]any{"message": "A JSON web token could not be decoded"}
+				break
+			}
 			var scope struct {
 				RepositoryIDs []int64           `json:"repository_ids"`
 				Permissions   map[string]string `json:"permissions"`
@@ -167,6 +216,9 @@ func newAdmissionBudgetBroker(t *testing.T) *admissionBudgetBroker {
 			}
 			answer = []any{map[string]any{"id": 1000 + run, "ref": ref, "before": zero, "after": after,
 				"activity_type": "branch_creation", "timestamp": pushedAt}}
+		case "GET /repos/example/grades/git/ref/heads/run-1", "GET /repos/example/grades/git/ref/heads/run-2":
+			answer = map[string]any{"ref": strings.Replace(r.URL.Path, "/repos/example/grades/git/ref/", "refs/", 1),
+				"object": map[string]any{"type": "commit", "sha": after}}
 		case "GET /repos/example/grades/contents/.github/workflows/caller.yml":
 			answer = map[string]any{"type": "file", "path": ".github/workflows/caller.yml", "sha": caller}
 		case "GET /repos/example/grades/actions/workflows/caller.yml":
@@ -189,10 +241,11 @@ func newAdmissionBudgetBroker(t *testing.T) *admissionBudgetBroker {
 	})
 	appStore := memory.New(memory.Secret{Name: secretPrefix + appSlug, Tags: map[string]string{policy.TagType: policy.TypeGitHubApp},
 		Value: policytest.TypeValue(policy.TypeGitHubApp)})
-	grades := newOrdinaryGradeService(cfg.OrdinaryGrades, st, appStore, cfg.Secrets.Prefix(), secrets.GitHubApp{}, &http.Client{Transport: transport})
+	grades := newOrdinaryGradeService(cfg.OrdinaryGrades, st, outageSecrets{appStore, b}, cfg.Secrets.Prefix(), secrets.GitHubApp{}, &http.Client{Transport: transport})
 	if grades == nil || grades.Installer == nil {
 		t.Fatal("deployment file did not configure the ordinary grade service")
 	}
+	b.grades = grades
 	enroller := &enroll.Service{Store: st}
 	mux := http.NewServeMux()
 	broker := httptest.NewServer(mux)

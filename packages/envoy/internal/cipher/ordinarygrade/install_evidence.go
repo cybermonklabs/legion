@@ -105,7 +105,7 @@ func (e *InstallEngine) now() time.Time {
 // the repository ID outside the installation, or another name for it. Any other failure (a
 // network error, a 5xx, a rate limit, a lease the broker's GitHub budget refused, an answer that
 // cannot be decoded, an ended request) is unavailable evidence, which the route answers 503 so the
-// installer retries.
+// installer retries, with the failure as its cause (UnknownEvidence).
 func installReadError(ctx context.Context, err error) error {
 	if errors.Is(err, ErrInstallUnverified) || errors.Is(err, ErrForwardDenied) {
 		return err
@@ -113,7 +113,7 @@ func installReadError(ctx context.Context, err error) error {
 	if err == nil {
 		err = ctx.Err()
 	}
-	return errors.Join(ErrForwardUnknown, err)
+	return UnknownEvidence("read the admission's GitHub evidence", err)
 }
 
 // validEvent compares the facts GitHub's activity answer supplies. The reader takes the

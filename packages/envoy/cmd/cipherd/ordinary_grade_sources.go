@@ -49,10 +49,8 @@ func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, v
 	if settings == nil {
 		return nil
 	}
-	// The broker's GitHub reads take the client's transport: nil, the broker's direct HTTPS
-	// transport, unless a test supplies one.
+	client = ordinaryGradeClient(client)
 	transport := client.Transport
-	client = redirects.Refused(client)
 	app.Base, app.HTTP = "", client
 	s := ordinaryGradeSources{settings: settings, secretStore: values, secretPrefix: prefix, app: app, http: client, budget: st}
 	engine := &ordinarygrade.InstallEngine{
@@ -72,6 +70,18 @@ func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, v
 		ConfiguredInstaller:    s.configuredInstaller,
 		RepositoryToken:        s.repositoryToken, ReadRate: s.readRate, Transport: transport,
 	})
+}
+
+// ordinaryGradeClient is client for every GitHub read of ordinary grades, an admission's and the
+// mint's included: it refuses redirects and takes the forwards' own transport
+// (api.OrdinaryGradeTransport), not Go's default one, unless a test supplies one. The client's
+// transport is nil in production. The client given is not changed.
+func ordinaryGradeClient(client *http.Client) *http.Client {
+	withTransport := *client
+	if withTransport.Transport == nil {
+		withTransport.Transport = api.OrdinaryGradeTransport()
+	}
+	return redirects.Refused(&withTransport)
 }
 
 // allowsInstall is the deployment's static scope: a configured installer, for a repository of the
@@ -161,7 +171,7 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 			Timestamp string `json:"timestamp"`
 		}
 		if jsonv2.Unmarshal(answer.body, &rows) != nil {
-			return ordinarygrade.InstallEvent{}, ordinarygrade.ErrForwardUnknown
+			return ordinarygrade.InstallEvent{}, ordinarygrade.UnknownEvidence("decode GitHub's activity", nil)
 		}
 		for _, row := range rows {
 			if row.ID != req.Push.EventID {
@@ -234,14 +244,14 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 		if jsonv2.Unmarshal(answer.body, &listing) == nil {
 			return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
 		}
-		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrForwardUnknown
+		return ordinarygrade.InstallCaller{}, ordinarygrade.UnknownEvidence("decode GitHub's caller file", nil)
 	}
 	if file.Type != "file" {
 		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
 	}
 	answer, err = s.get(ctx, req, repository+"/actions/workflows/"+url.PathEscape(path.Base(req.CallerPath)), token)
 	if errors.Is(err, errOrdinaryGradeNotFound) {
-		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrForwardUnknown
+		return ordinarygrade.InstallCaller{}, ordinarygrade.UnknownEvidence("read GitHub's workflow: GitHub answered 404, so it has not registered the workflow yet", nil)
 	}
 	if err != nil {
 		return ordinarygrade.InstallCaller{}, err
@@ -251,7 +261,7 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 		Path string `json:"path"`
 	}
 	if jsonv2.Unmarshal(answer.body, &workflow) != nil {
-		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrForwardUnknown
+		return ordinarygrade.InstallCaller{}, ordinarygrade.UnknownEvidence("decode GitHub's workflow", nil)
 	}
 	if workflow.Path != file.Path {
 		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
@@ -297,7 +307,7 @@ func (s ordinaryGradeSources) get(ctx context.Context, req ordinarygrade.Install
 // refusal ErrInstallUnverified, as in installToken.
 func (s ordinaryGradeSources) admissionLease(ctx context.Context, req ordinarygrade.InstallRequest) (store.OrdinaryGradeBudgetLease, error) {
 	if s.budget == nil {
-		return store.OrdinaryGradeBudgetLease{}, ordinarygrade.ErrForwardUnknown
+		return store.OrdinaryGradeBudgetLease{}, ordinarygrade.UnknownEvidence("the broker has no GitHub budget store", nil)
 	}
 	installation := s.settings.GitHubInstallationID
 	lease, err := s.reserveAdmissionLease(ctx)
@@ -308,17 +318,17 @@ func (s ordinaryGradeSources) admissionLease(ctx context.Context, req ordinarygr
 		case errors.Is(rateErr, secrets.ErrRepositoryUnreadable):
 			return store.OrdinaryGradeBudgetLease{}, ordinarygrade.ErrInstallUnverified
 		case rateErr != nil:
-			return store.OrdinaryGradeBudgetLease{}, errors.Join(ordinarygrade.ErrForwardUnknown, rateErr)
+			return store.OrdinaryGradeBudgetLease{}, ordinarygrade.UnknownEvidence("read GitHub's rate limit for the budget", rateErr)
 		case reading.InstallationID != installation:
-			return store.OrdinaryGradeBudgetLease{}, ordinarygrade.ErrForwardUnknown
+			return store.OrdinaryGradeBudgetLease{}, ordinarygrade.UnknownEvidence("GitHub's rate reading names another installation", nil)
 		}
 		if err := s.budget.SeedOrdinaryGradeBudget(ctx, reading); err != nil {
-			return store.OrdinaryGradeBudgetLease{}, errors.Join(ordinarygrade.ErrForwardUnknown, err)
+			return store.OrdinaryGradeBudgetLease{}, ordinarygrade.UnknownEvidence("open the GitHub budget's rate window", err)
 		}
 		lease, err = s.reserveAdmissionLease(ctx)
 	}
 	if err != nil {
-		return store.OrdinaryGradeBudgetLease{}, errors.Join(ordinarygrade.ErrForwardUnknown, err)
+		return store.OrdinaryGradeBudgetLease{}, ordinarygrade.UnknownEvidence("take a lease of the GitHub budget", err)
 	}
 	return lease, nil
 }
@@ -359,5 +369,5 @@ func (s ordinaryGradeSources) settleAdmissionLease(ctx context.Context, lease st
 			return nil
 		}
 	}
-	return errors.Join(ordinarygrade.ErrForwardUnknown, err)
+	return ordinarygrade.UnknownEvidence("settle the lease of the GitHub budget", err)
 }

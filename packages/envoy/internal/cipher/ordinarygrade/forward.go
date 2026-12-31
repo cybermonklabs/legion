@@ -20,6 +20,31 @@ var (
 	ErrForwardUnknown = errors.New("ordinary grade forward evidence unknown")
 )
 
+// UnknownEvidence is ErrForwardUnknown with the step that failed and, when there is one, its
+// cause, such as GitHub's status, the mint's own error, or a transport's error without its URL
+// (WithoutURL), so that the line a 503 or a roster logs tells one failure from another. A cause
+// that is unknown evidence already names its own step and is returned as it is. The cause must
+// never carry a token, a signed URL or an answer's body.
+func UnknownEvidence(step string, cause error) error {
+	switch {
+	case cause == nil:
+		return fmt.Errorf("%w: %s", ErrForwardUnknown, step)
+	case errors.Is(cause, ErrForwardUnknown):
+		return cause
+	}
+	return fmt.Errorf("%w: %s: %w", ErrForwardUnknown, step, cause)
+}
+
+// WithoutURL is err with the URL of a *url.Error left out, since a URL can carry a signed query:
+// its operation and its cause, which the errors chain still reaches.
+func WithoutURL(err error) error {
+	var failed *url.Error
+	if !errors.As(err, &failed) {
+		return err
+	}
+	return fmt.Errorf("%s: %w", failed.Op, failed.Err)
+}
+
 const (
 	forwardSchema      = 1
 	githubAPI          = "https://api.github.com"
