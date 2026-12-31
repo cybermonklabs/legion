@@ -541,6 +541,9 @@ function skillsRoute(
           if (mappedCoverage) sessions[0].cutCoverage = mappedCoverage;
           return { receipt, sessions };
         }
+      ).finally(() =>
+        // A hold recorded during the read withholds what the read found, also when it failed.
+        refuseWithheld(model, target.host, target.session)
       );
       checkGeneration();
       return result;

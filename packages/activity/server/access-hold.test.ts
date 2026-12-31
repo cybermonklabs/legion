@@ -709,44 +709,73 @@ test("no route reads the store for a session whose transcript a hold withholds",
   }
 });
 
+/**
+ * Each route's answer for the shared session in the project OTHER and whether a hold landed. With
+ * `holdDuringRead`, a hold of DEMO is recorded as the route's first store read starts.
+ */
+async function answersWithHoldDuringRead(
+  routes: readonly (readonly [string, () => Record<string, string>])[],
+  holdDuringRead: boolean
+) {
+  const scope = { ...window, project: "OTHER" };
+  const answers: Record<string, { status: number; code: string | null; held: boolean }> = {};
+  for (const [path, query] of routes) {
+    let held = false;
+    service.duringStoreRead(() => {
+      if (!holdDuringRead || held) return;
+      held = true;
+      holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+    });
+    try {
+      const answer = await call(path, { ...scope, ...query() });
+      const code = answer.status === 200 ? null : body(answer).error.code;
+      answers[path] = { status: answer.status, code, held };
+    } finally {
+      service.duringStoreRead(undefined);
+      if (held) restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    }
+  }
+  return answers;
+}
+const sharedSession = { issue: "OTHER-1", host: "gamma", session: "shared-run" };
+const withheldAnswer = { status: 403, code: "transcript_withheld", held: true };
+
 // Fails if the Timeline or Ask transcript route serves the transcript of a session that a hold
 // recorded during the route's store read withholds: each route checks again after its read.
 test("a hold recorded while a transcript is read withholds that transcript", async () => {
-  const scope = { ...window, project: "OTHER" };
-  const shared = { issue: "OTHER-1", host: "gamma", session: "shared-run" };
   const routes = [
-    ["/api/timeline/transcript", () => ({ ...shared, generation: service.generation() })],
-    ["/api/ask/transcript", () => ({ host: shared.host, session: shared.session })],
+    ["/api/timeline/transcript", () => ({ ...sharedSession, generation: service.generation() })],
+    ["/api/ask/transcript", () => ({ host: sharedSession.host, session: sharedSession.session })],
   ] as const;
-  const read = async (holdDuringRead: boolean) => {
-    const answers: Record<string, { status: number; code: string | null; held: boolean }> = {};
-    for (const [path, query] of routes) {
-      let held = false;
-      service.duringStoreRead(() => {
-        if (!holdDuringRead || held) return;
-        held = true;
-        holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
-      });
-      try {
-        const answer = await call(path, { ...scope, ...query() });
-        const code = answer.status === 200 ? null : body(answer).error.code;
-        answers[path] = { status: answer.status, code, held };
-      } finally {
-        service.duringStoreRead(undefined);
-        if (held) restoreIssueTimelineVisibility(service.db, ["DEMO"]);
-      }
-    }
-    return answers;
-  };
   const paths = routes.map(([path]) => path);
   // Without a hold each route serves the transcript; the hold lands only once a read started.
-  expect(await read(false)).toEqual(
+  expect(await answersWithHoldDuringRead(routes, false)).toEqual(
     Object.fromEntries(paths.map((path) => [path, { status: 200, code: null, held: false }]))
   );
-  expect(await read(true)).toEqual(
+  expect(await answersWithHoldDuringRead(routes, true)).toEqual(
+    Object.fromEntries(paths.map((path) => [path, withheldAnswer]))
+  );
+});
+
+// Fails if the Timeline Skills or subagents route answers for a session that a hold recorded during
+// the route's store read withholds, with what it read or with an error about it: each route checks
+// again once its read ends.
+test("a hold recorded while a session's Skills or subagents are read withholds them", async () => {
+  const query = () => ({ ...sharedSession, generation: service.generation() });
+  const routes = [
+    ["/api/timeline/skills", query],
+    ["/api/timeline/skill-subagents", query],
+  ] as const;
+  const paths = routes.map(([path]) => path);
+  // The fixture's store answers no Skills evidence, so without a hold each route reads the store
+  // and then fails by itself.
+  expect(await answersWithHoldDuringRead(routes, false)).toEqual(
     Object.fromEntries(
-      paths.map((path) => [path, { status: 403, code: "transcript_withheld", held: true }])
+      paths.map((path) => [path, { status: 500, code: "internal_error", held: false }])
     )
+  );
+  expect(await answersWithHoldDuringRead(routes, true)).toEqual(
+    Object.fromEntries(paths.map((path) => [path, withheldAnswer]))
   );
 });
 
