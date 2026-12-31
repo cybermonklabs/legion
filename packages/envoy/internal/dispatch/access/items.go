@@ -66,7 +66,7 @@ func ResultClause(resultExpr, viewerParam string) string {
 
 // StoreNodeClause passes a node the graph store holds alone, the graph_nodes row at alias: by the project where the row
 // names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
-// scope write can store either). A node of neither goes to every reader, except a question that was asked of the command
+// scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
 // bar: it can hold a private project's words, and nobody can tell from its row. So once a project is private, it passes
 // a person at their own sign-in and the session that asked it, and no other agent or token of the person. The caller of
 // the clause holds such a question to its author.
