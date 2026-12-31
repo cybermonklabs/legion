@@ -674,7 +674,7 @@ A later pass goes on. Without that rule the walks would follow each other for as
 During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
 `ReadMeaningReach` answers `MeaningReachMoving` for such a project, and each search that reads it in `meaning_vectors` is marked `meaning_partial` with the cause `graph_missing`.
 The search reads the reach of its reader's projects alone, so the mark tells a reader without access nothing of the move.
-Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once no name holds the key of a private project, no later step may make one.
 A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
 A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
 Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
