@@ -39,7 +39,7 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 		return false, nil
 	}
 	reason := fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
-	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Claim: held.Token, Reason: reason, StartRow: fence})
+	ended, err := endClaim(ctx, machine, supervise.RequestEnd{Reason: reason, StartRow: fence}.Of(held))
 	if err != nil {
 		return false, err
 	}

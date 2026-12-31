@@ -283,7 +283,7 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	if c, stoppable := claimToStop(machine); !stoppable {
 		return r.pauseStopAnswered(ctx, row, held, c)
 	}
-	err = machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, Pause: held.ID})
+	err = machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, Pause: held.ID}.AnyRun())
 	switch {
 	case err == nil:
 		ended := machine.View().Claim
