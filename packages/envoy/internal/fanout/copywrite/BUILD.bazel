@@ -37,6 +37,7 @@ go_test(
     shards = 5,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/seededcases",
         "//packages/envoy/internal/fanout/unanswered",
@@ -67,6 +68,7 @@ go_test(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/seededcases",
         "//packages/envoy/internal/fanout/unanswered",
@@ -75,15 +77,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-)
-
-# keep
-exports_files(
-    [
-        "copywrite.go",
-        "faults/one-copy-in-flight.patch",
-    ],
-    visibility = ["//packages/envoy/internal/fanout/fanouttest/pace:__pkg__"],
 )
 
 # keep
@@ -113,6 +106,7 @@ _CONTROLS = [
     ("read-ends-at-a-proof", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
     ("own-word-counts-as-another-owners", "TestAnOwnersOwnWordStartsNoReadToTheEnd", "want the newest alone"),
     ("gap-told-twice", "TestAGapStandsOnceForTwoOwners", "want each copy and each gap once"),
+    ("refusal-at-zero-tried-again", "TestARefusalAtZeroEndsTheCopyAndHoldsItsSession", "the copy whose mailbox the server cannot read has no result"),
     ("definite-refusal-tried-again", "TestADefiniteRefusalEndsTheCopyAndHoldsItsSession", "want its refusal"),
 ]
 

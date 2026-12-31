@@ -53,7 +53,7 @@ Before its first gap or `project_removed` word the writer therefore reads down f
 No message is written late, so what one log entry owes stands above all earlier messages.
 No gap and no word ends the read: a word that was written once more can stand above what a later entry owed.
 A read that ended at the proof of one copy goes on from there for the next gap or word; one that ended at an earlier entry is the last for this `Known`.
-No message starts this read.
+A message starts this read only where `Known` releases a held session with copies already in its queue, and then for the first of them: the caller cannot take those back, and the entry that it names can be one of them.
 A word that stands only in an earlier stay, below the entry that ended the last read, is written once more for the present stay, under the same `message_id`.
 
 A copy whose session already holds an entry of a later stay is not written: another process has moved the session on.
@@ -73,6 +73,11 @@ A row writer ignores such a result for its row and history, but still settles th
 A server that answers with an error other than a wrong last number or a missing answer has decided: the copy ends with `Refused` and that error.
 Each outcome but `Stored` holds the session: its queue waits until `Known` is called for it, which its callback may do.
 Unreadable copies, a broken chain, a lower number and a header that does not read end the copy with `Unknown`.
+So does a refusal that names number 0 for a write to an empty mailbox: the server could not read whether the mailbox is empty, and each further write would get the same answer.
+The server answers "not found" for an entry that it let go and for one that it holds and cannot read.
+So after such an answer the writer asks for the stream's state: a number below the stream's first entry, or in its list of removed ones, is the mailbox's end, and any other one ends the copy with `Unknown`.
+A stream that cannot read its own first entry removes nothing at its start any more, and then lists everything that ends by its age.
+With more than 100,000 removed entries the writer asks for no list and takes the entry as gone: the worst is a notice that stands twice, and the other answer would hold every session with old mail.
 The caller must establish the session's state before it calls `Known` again.
 This package does not infer that mail it cannot read was delivered.
 `Close` stops new admission and waits for queued work within its context, including the work of held sessions.
@@ -88,8 +93,6 @@ A control cannot run a shard, so `copywrite_control_test` holds the same cases a
 The helper's file stores use shared memory in the pod, so these rates are not disk-capacity measurements.
 
 `faults/one-copy-in-flight.patch` adds a writer-wide mutex around each copy's write and settlement.
-The short multi-session control applies this patch to a private build; no full-day fault run is required.
-The patch also applies with `patch --batch --forward --fuzz=0 -p1`.
 
 `faults/copy-with-message-id.patch` publishes each copy under its message id as `Nats-Msg-Id`.
 `TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay` must fail: the second stay's copy is not stored.
@@ -121,4 +124,5 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`written-behind-a-later-stay`: writes a copy behind an entry of a later stay|`TestACopyIsNotWrittenBehindALaterStay`|
 |`written-behind-another-log`: asks nothing where another log's entry stands|`TestOnlyTheSessionsProcessWritesBehindAnotherLog`|
 |`another-log-asked-once`: asks only after the read that finds another log's entry|`TestAnotherLogsEntryIsAskedAboutUntilTheSessionIsKnownAnew`|
+|`refusal-at-zero-tried-again`: takes a refusal that names 0 for an empty mailbox|`TestARefusalAtZeroEndsTheCopyAndHoldsItsSession`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
