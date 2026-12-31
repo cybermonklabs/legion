@@ -349,8 +349,9 @@ const envoyMetricsPrefix = "envoy_dispatch_"
 const judgeScrapeInterval = 5 * time.Second
 
 type processScrape struct {
-	At     time.Time
-	Series map[string]float64
+	At          time.Time
+	CompletedAt time.Time
+	Series      map[string]float64
 }
 
 type finalMetrics struct {

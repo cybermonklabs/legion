@@ -45,6 +45,7 @@ type webhooksSummary struct {
 	Split         *webhookSplit       `json:"split,omitempty"`
 	Hour          string              `json:"hour"`
 	RateMultiple  float64             `json:"rate_multiple"`
+	Share         float64             `json:"share,omitempty"`
 	Copies        int                 `json:"copies"`
 	Started       time.Time           `json:"started"`
 	Ended         time.Time           `json:"ended"`
@@ -524,7 +525,11 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	p := bg.Prewindow
 	fmt.Fprint(b, "\n### Pre-window phase\n\n")
 	if p == nil {
-		fmt.Fprintf(b, "Unmeasured: the step holds no %s. Whether work was drained, fed or raised before the window is unknown.\n", prewindowFile)
+		if bg.PrewindowNotPart != "" {
+			fmt.Fprintf(b, "It is %s.\n", bg.PrewindowNotPart)
+		} else {
+			fmt.Fprintf(b, "Unmeasured: the step holds no %s. Whether work was drained, fed or raised before the window is unknown.\n", prewindowFile)
+		}
 		renderWebhooksMarkdown(b, "The window's webhook sender", bg.Webhooks)
 		return
 	}
@@ -737,6 +742,9 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 		return
 	}
 	at := fmt.Sprintf("at %g times the day's rate", w.RateMultiple)
+	if w.Share > 0 {
+		at += fmt.Sprintf(" and a share of %g of that", w.Share)
+	}
 	if w.Copies > 0 {
 		at = fmt.Sprintf("each delivery %d times", w.Copies)
 	}

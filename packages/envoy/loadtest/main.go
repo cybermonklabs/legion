@@ -31,6 +31,8 @@ var loadgenCommands = []struct {
 	{"mix-fetch", "Capture a day's request and session mix", runMixFetch},
 	{"mix-top-up", "Write per-route rate floors from a mix and an hour's request counters", runMixTopUpFile},
 	{"search-prepare", "Prepare private search pools and an aggregate availability plan before load", runSearchPrepare},
+	{"mix-week", "Decide which days and hours of a captured week count, and name its peak hour", runMixWeek},
+	{"mix-agents", "Make the mix of a load set by agents from a week, its peak hour and its captures", runMixAgents},
 	{"mix-redact", "Redact a captured request-log entry or HTTP response to a fixture", runMixRedact},
 	{"sample-filter", "Keep only the fields a stand-in reads from a sample before it enters the run", runSampleFilter},
 	{"mix-credentials", "Create throwaway caller credentials for a guarded test copy", runMixCredentialsCommand},

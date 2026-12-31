@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -109,5 +110,40 @@ func TestRosterSessionsCommandRecordsASeedShortfallAndRefusesAProductionShortfal
 		if readErr != nil || population.FromCopy != 1 || population.MadeUp != 3 || population.AddedWithoutEvents != 3 || population.IDs[0] != "copy-only" {
 			t.Fatalf("recorded shortfall: %+v: %v", population, readErr)
 		}
+	}
+}
+
+func TestTheRosterOfALoadByAgentsRegistersAndAddsTheSessionsItsFileNames(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	writeSmallCopySource(t, database, "ROS", 1)
+	dir := t.TempDir()
+	pgPath, mixPath, copyPath, rosterPath := filepath.Join(dir, "pg-url"), filepath.Join(dir, "mix.json"), filepath.Join(dir, "copy.json"), filepath.Join(dir, "roster.json")
+	if err := os.WriteFile(pgPath, []byte(database.Pool.Config().ConnConfig.ConnString()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	doc := mixDocument{Schema: mixAgentsSchema, FamiliesVersion: familiesVersion, Source: mixSource{From: day, To: day.Add(24 * time.Hour), Complete: true},
+		Agents: &mixAgents{Hour: day.Add(9 * time.Hour), Multiple: 2.5, Connected: 4, Target: 10, Registered: 3, ScheduleSHA256: "the judged hour's",
+			Page: mixAgentsPage{Rules: "4"}, Closes: &mixCloses{Source: mixClosesGiven}},
+		Sessions: mixSessions{Day: mixSessionStat{Peak: 4}}}
+	rec := copyRecord{Schema: copySchema, Multiple: 1, Source: copySource{Kind: copySourceSeed}, ProjectSpans: []copyProjectSpan{{Project: "ROS", Issues: 1}}}
+	for path, v := range map[string]any{mixPath: doc, copyPath: rec} {
+		if err := writeIndentedJSON(path, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := func(flags ...string) error {
+		return rosterSessionsCommand(t.Context(), append([]string{"-pg-file", pgPath, "-mix", mixPath, "-copy", copyPath, "-session-multiple", "2.5", "-out", rosterPath}, flags...), io.Discard)
+	}
+	if err := command("-registered-session-multiple", "1"); err == nil || !strings.Contains(err.Error(), "registers 3 sessions") {
+		t.Fatalf("a registered multiple beside a load by agents: %v", err)
+	}
+	if err := command(); err != nil {
+		t.Fatal(err)
+	}
+	roster, err := readRosterSessions(rosterPath)
+	if err != nil || roster.Registered != 3 || roster.Added != 7 {
+		t.Fatalf("registered %d and added %d, want the file's 3 registered and the other 7 of its 10 agents: %v", roster.Registered, roster.Added, err)
 	}
 }
