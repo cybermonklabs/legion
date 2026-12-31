@@ -165,6 +165,8 @@ func TestEachWriteThatCanMakeAWindowARepeatQueuesItsOwner(t *testing.T) {
 			update embeddings set content_hash = 'h2' where kind = 'issue' and id = 'LABL-9'`, nil},
 		{"give each window the vector of its older text", `update embeddings set embedding = ` + readableCopiesVector + `, model = 'model', embedded_hash = 'h1'
 			where project_key = 'LABL'`, nil},
+		{"embed another older text of each window to the vector that stood", `update embeddings set embedding = ` + readableCopiesVector + `, model = 'model', embedded_hash = 'h0'
+			where project_key = 'LABL'`, nil},
 		{"embed each window's text to the vector that stood", `update embeddings set embedding = ` + readableCopiesVector + `, model = 'model', embedded_hash = content_hash
 			where project_key = 'LABL'`,
 			[]string{"LABL comment_block " + textRepeatComment, "LABL document_block " + textRepeatDocument}},
