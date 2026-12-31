@@ -10,7 +10,7 @@
 -- and queue later readers and writers behind it, so the wait ends after 3 seconds and the runner
 -- tries again.
 --
--- No .down.sql: no release that can serve this schema needs the trigger.
+-- The down file makes the trigger again: run it before a build older than the bridge serves.
 set local lock_timeout = '3s';
 drop trigger issues_open_notify on issues;
 drop function issues_open_notify();

@@ -563,6 +563,7 @@ go_test(
         "lock_order_test.go",
         "lock_waits_test.go",
         "log_base_test.go",
+        "login_channels_test.go",
         "lone_cr_versions_test.go",
         "lostedit_test.go",
         "margin_equivalence_compare_test.go",

@@ -127,6 +127,7 @@ grant execute on function public.issues_issue_resolved() to public;
 grant execute on function public.issues_key_has_project_prefix() to public;
 grant execute on function public.issues_never_appended_truncate() to public;
 grant execute on function public.issues_never_appended_write() to public;
+grant execute on function public.issues_open_notify() to public;
 grant execute on function public.issues_search() to public;
 grant execute on function public.issues_search_items_queue() to public;
 grant execute on function public.issues_search_term_queue() to public;
@@ -225,14 +226,6 @@ grant execute on function public.workflow_review_checks_notify() to public;
 grant execute on function public.workflow_sync_step_link() to public;
 grant execute on function public.workflow_sync_step_node() to public;
 grant execute on function public.workflow_truncate_step_order() to public;
-
-do $dropped$
-begin
-  if to_regprocedure('public.issues_open_notify()') is not null then
-    grant execute on function public.issues_open_notify() to public;
-  end if;
-end
-$dropped$;
 
 do $owners$
 declare

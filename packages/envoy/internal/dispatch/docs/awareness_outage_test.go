@@ -401,10 +401,12 @@ func TestAnOutageIsAnsweredFor25SecondsAfterItsLastMark(t *testing.T) {
 	require(room, []string{"postgres"}, "with its own bus down")
 	host.down = false
 
-	now.Advance(15 * time.Second)
-	hear(`,"o":true`)
+	for range 2 {
+		now.Advance(15 * time.Second)
+		hear(`,"o":true`)
+	}
 	now.Advance(25*time.Second - time.Nanosecond)
-	require(room, both, "just before 25 s after the last mark")
+	require(room, both, "just before 25 s after the last mark, the second renewal")
 	hear("")
 	now.Advance(time.Nanosecond)
 	for _, name := range []string{room, other} {
@@ -506,7 +508,6 @@ func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
 
 			host.setConnected(false)
 			requireQuery(true, "at the next outage")
-			requireNone("after the next outage's query")
 			requireNone("after the next outage's query")
 			now.AwaitArmedAt(t, "the next outage's first renewal", now.Now().Add(15*time.Second))
 			stop()
