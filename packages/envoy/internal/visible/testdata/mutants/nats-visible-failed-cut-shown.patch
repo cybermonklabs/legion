@@ -5,7 +5,7 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/direct-message-by-a-hidden-agent-that-cannot-be-cut
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -278,7 +278,7 @@
+@@ -314,7 +314,7 @@
  	case err != nil && mayGoOutWhole:
  		return Verdict{Answer: NotNow, Err: err}
  	case err != nil:
@@ -13,4 +13,4 @@
 +		return Verdict{Answer: Whole}
  	case waits:
  		return Verdict{Answer: NotNow}
- 	case quoteWaits:
+ 	case hides:
