@@ -21,6 +21,9 @@ const (
 	CodeServerLacksOperation = "SERVER_LACKS_OPERATION"
 	// CodeServerRefusedFlag identifies an option the server refused.
 	CodeServerRefusedFlag = "SERVER_REFUSED_FLAG"
+	// CodeCancelled identifies a call whose caller cancelled it, or whose deadline passed, before the
+	// server answered. It is the caller's choice, not a fault of the server, so it is not retryable.
+	CodeCancelled = "CANCELLED"
 )
 
 // Applied records whether a write took effect.

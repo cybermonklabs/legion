@@ -1,6 +1,8 @@
 # config view reports each setting and where it comes from, runs no envoy.json command, reads no
 # token file and makes no request.
 fake-start listener LISTENER
+fake-start other OTHER
+exec sed -i s,@LISTENER@,$LISTENER, handed.json
 env ENVOY_CONFIG_FILE=$WORK/handed.json
 
 exec $CLI_BINARY config view --json --fields path,enabled,url,bearer,seed,reason
@@ -8,7 +10,7 @@ cmpenv stdout want-fields.json
 ! stderr .
 
 exec $CLI_BINARY config view --json
-stdout '^\{"path":"\S*/handed\.json","enabled":true,"url":"http://listener\.test:9020","bearer":\{"source":"envoy\.token","kind":"command"\},"seed":"literal","session":\{"agent":false,"owner_session":null,"reply_address":null,"socket":null,"go_harness":false,'
+stdout '^\{"path":"\S*/handed\.json","enabled":true,"url":"'$LISTENER'","bearer":\{"source":"envoy\.token","kind":"command"\},"seed":"literal","session":\{"agent":false,"owner_session":null,"reply_address":null,"socket":null,"go_harness":false,'
 stdout '"trade_name":"cipherclient","reason":"[^"]+"\},"reason":\{"path":"ENVOY_CONFIG_FILE","file_exists":true,"enabled_by":"envoy\.enabled","off":null,"url":"envoy\.url"\}\}$'
 ! exists $WORK/ran
 ! stdout 'secret-'
@@ -16,7 +18,7 @@ stdout '"trade_name":"cipherclient","reason":"[^"]+"\},"reason":\{"path":"ENVOY_
 exec $CLI_BINARY config view
 stdout '^path +\S*/handed\.json \(ENVOY_CONFIG_FILE; the file exists\)$'
 stdout '^enabled +yes \(envoy\.enabled\)$'
-stdout '^url +http://listener\.test:9020 \(envoy\.url\)$'
+stdout '^url +'$LISTENER' \(envoy\.url\)$'
 stdout '^bearer +command \(envoy\.token; not run\)$'
 stdout '^seed +literal$'
 stdout '^session +not an agent session$'
@@ -25,17 +27,17 @@ stdout '^trade +cipherclient names the broker trade''s session from its own envi
 ! stdout 'secret-'
 
 # ENVOY_URL replaces the file's listener; ENVOY_TOKEN_FILE wins and is not read.
-env ENVOY_URL=http://named.test:9030/
+env ENVOY_URL=$OTHER/
 env ENVOY_TOKEN_FILE=$WORK/secret-missing
 exec $CLI_BINARY config view --json --fields url,bearer,/reason
-stdout '"url":"http://named\.test:9030"'
+stdout '"url":"'$OTHER'"'
 stdout '"bearer":\{"source":"ENVOY_TOKEN_FILE","kind":"file"\}'
 stdout '"/reason":\{"path":"ENVOY_CONFIG_FILE","file_exists":true,"enabled_by":"envoy\.enabled","off":null,"url":"ENVOY_URL"\}'
 env ENVOY_URL=
 env ENVOY_TOKEN_FILE=
 
 # A file that turns Envoy off wins over ENVOY_URL.
-env ENVOY_URL=http://named.test:9030
+env ENVOY_URL=$OTHER
 exec $CLI_BINARY config view --config off.json --json --fields enabled,url,bearer,reason
 stdout '"enabled":false'
 stdout '"url":null'
@@ -54,10 +56,11 @@ stdout '"enabled":false'
 stdout '"off":"no envoy\.json at \S*/missing\.json, and neither ENVOY_URL nor ENVOY_NATS_URL is set: Envoy is off"'
 
 fake-idle listener
+fake-idle other
 
 -- want-fields.json --
-{"bearer":{"source":"envoy.token","kind":"command"},"enabled":true,"path":"$WORK/handed.json","reason":{"path":"ENVOY_CONFIG_FILE","file_exists":true,"enabled_by":"envoy.enabled","off":null,"url":"envoy.url"},"seed":"literal","url":"http://listener.test:9020"}
+{"bearer":{"source":"envoy.token","kind":"command"},"enabled":true,"path":"$WORK/handed.json","reason":{"path":"ENVOY_CONFIG_FILE","file_exists":true,"enabled_by":"envoy.enabled","off":null,"url":"envoy.url"},"seed":"literal","url":"$LISTENER"}
 -- handed.json --
-{"envoy":{"enabled":true,"url":"http://listener.test:9020/","token":"!touch ran; echo secret-command","natsSeed":"secret-seed"}}
+{"envoy":{"enabled":true,"url":"@LISTENER@/","token":"!touch ran; echo secret-command","natsSeed":"secret-seed"}}
 -- off.json --
 {"envoy":{"enabled":false,"url":"http://listener.test:9020","token":"secret-literal"}}

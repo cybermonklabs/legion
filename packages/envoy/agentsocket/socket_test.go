@@ -2,6 +2,7 @@ package agentsocket_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -151,28 +152,20 @@ func TestLocalWriteLostAnswerIsNotReplayed(t *testing.T) {
 	}
 }
 
-func TestALocalWriteLostBeforeItsBytesIsTriedOnceMore(t *testing.T) {
+func TestALocalWriteLostBeforeItsBytesWaitsForTheSocket(t *testing.T) {
 	t.Parallel()
 	for _, route := range agentsockettest.LocalWrites {
-		t.Run(route+"/one lost connection", func(t *testing.T) {
-			t.Parallel()
-			fixture := agentsockettest.NewLostBeforeWriteCase(t, route, 1)
-			err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path}), route)
-			if got, want := paths(fixture.Requests()), []string{"/session", "/session", route}; err != nil || !slices.Equal(got, want) {
-				t.Fatalf("the write = %v with requests %q; want it written once, on the second connection: %q", err, got, want)
-			}
-		})
-		t.Run(route+"/two lost connections", func(t *testing.T) {
-			t.Parallel()
-			fixture := agentsockettest.NewLostBeforeWriteCase(t, route, 2)
-			err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path}), route)
-			if got, want := paths(fixture.Requests()), []string{"/session", "/session"}; !slices.Equal(got, want) {
-				t.Fatalf("the write = %v with requests %q; want two tries and no write: %q", err, got, want)
-			}
-			if e := code(t, err, "not_connected"); e.Applied != "no" || !e.Retryable {
-				t.Fatalf("applied %q, retryable %t; want no, and a second try that can help", e.Applied, e.Retryable)
-			}
-		})
+		for _, drops := range []int{1, 2, 3} {
+			t.Run(fmt.Sprintf("%s/%d lost connections", route, drops), func(t *testing.T) {
+				t.Parallel()
+				fixture := agentsockettest.NewLostBeforeWriteCase(t, route, drops)
+				err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path}), route)
+				want := append(slices.Repeat([]string{"/session"}, drops+1), route)
+				if got := paths(fixture.Requests()); err != nil || !slices.Equal(got, want) {
+					t.Fatalf("the write = %v with requests %q; want it written once, on connection %d: %q", err, got, drops+1, want)
+				}
+			})
+		}
 	}
 }
 

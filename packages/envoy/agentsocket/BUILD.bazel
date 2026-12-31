@@ -17,7 +17,9 @@ go_test(
     size = "small",  # keep
     srcs = [
         "session_reader_test.go",
+        "socket_cancel_test.go",
         "socket_test.go",
+        "socket_wait_test.go",
     ],
     deps = [
         ":agentsocket",

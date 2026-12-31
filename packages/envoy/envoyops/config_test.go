@@ -273,6 +273,7 @@ func TestViewConfigRefusesSettingsItCannotRead(t *testing.T) {
 	}{
 		{"a relative chain variable", map[string]string{"XDG_CONFIG_HOME": "rel"}, nil, "XDG_CONFIG_HOME: is not an absolute path"},
 		{"a file that is not envoy.json", nil, map[string]any{"envoy": map[string]any{"extra": 1}}, "envoy.extra: Unrecognized key"},
+		{"a file that is not JSON", nil, "{", "envoy.json: invalid JSON at line 1, column "},
 		{"an ENVOY_URL that is not http", map[string]string{"ENVOY_URL": "not-a-url"}, nil, "ENVOY_URL: must be an http or https URL"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -447,7 +448,7 @@ func TestCheckConfigListsEveryFailedCheck(t *testing.T) {
 				t.Fatalf("check %+v", check)
 			}
 			for i, want := range row.want {
-				if i >= len(check.Reasons) || !strings.Contains(check.Reasons[i], want) {
+				if i >= len(check.Reasons) || !strings.HasPrefix(check.Reasons[i], want) {
 					t.Errorf("reasons %q, want %q at %d", check.Reasons, want, i)
 				}
 			}

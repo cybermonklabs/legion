@@ -56,8 +56,8 @@ func body(t *testing.T, raw []byte) map[string]any {
 }
 
 func scriptSends(r *envoyopstest.Rig) {
-	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"recipient":"` + sessionB + `","state":"connected"}`})
-	r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Body: `{"recipients":1}`})
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
+	r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Body: `{"event_id":"e-2","recipients":1}`})
 }
 
 func code(err error) string {
@@ -358,7 +358,7 @@ func TestTheGoHarnessWritesOnlyToTheGrantsDestination(t *testing.T) {
 	})
 	t.Run("a lost answer is sent again with the grant's key", func(t *testing.T) {
 		r := envoyopstest.New(t).WithSocket(t, "go-harness", envoyopstest.SocketSession(sessionA, grant))
-		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Body: `{"recipient":"` + sessionB + `","state":"connected"}`})
+		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
 		if _, err := open(t, r).Send(t.Context(), envoyops.SendInput{Session: sessionB, Message: message("hello")}); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
@@ -525,7 +525,7 @@ func TestBroadcastKeysEachRecipientAndSendsToTheRest(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `"},{"session_id":"` + sessionC + `"}]`})
 	r.Listener.Script(http.MethodPost, "/v1/messages/send",
-		listenerclienttest.Answer{Body: `{"recipient":"` + sessionB + `","state":"connected"}`},
+		listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`},
 		listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
 	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
 	result, err := open(t, r).Broadcast(t.Context(), envoyops.BroadcastInput{InvocationID: invocation, Message: message("hello")})
@@ -920,17 +920,7 @@ func TestEachUnknownBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 
 func TestABroadcastUnderAReplyGrantSendsTheGrantsKeyToItsDestination(t *testing.T) {
 	g := agentsockettest.NewGrantCase(t)
-	grant, err := json.Marshal(agentsocket.ReplyGrant{Recipient: g.Recipient, Delivery: g.Delivery, Route: g.Route, Destination: g.Destination})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The case's own session "A" is no session agentsession.Resolve accepts; its grant and key are kept.
-	g.Server.Script(http.MethodGet, "/session",
-		agentsockettest.Answer{Status: http.StatusConflict, Body: `{"code":"turn_over","error":"turn ended"}`},
-		envoyopstest.SocketSession(sessionA, `,"turn_mode":"message","reply_grant":`+string(grant)))
-	r := envoyopstest.New(t)
-	r.Socket = g.Server
-	r.Env["ENVOY_AGENT_SOCKET"], r.Env["ENVOY_AGENT_SOCKET_KIND"] = g.Server.Path, "go-harness"
+	r := envoyopstest.New(t).WithServer(g.Server, "go-harness")
 	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + g.Destination + `"},{"session_id":"` + sessionC + `"}]`})
 	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + g.Destination + `","state":"connected"}`})
 	ops := open(t, r)

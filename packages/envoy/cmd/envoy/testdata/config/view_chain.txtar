@@ -2,6 +2,7 @@
 # and --fields url the listener that file names. No request goes anywhere.
 fake-start listener LISTENER
 fake-start socket SOCKET unix
+exec sed -i s,@LISTENER@,$LISTENER, handed.json omp-profile/envoy.json claude/envoy.json opencode/envoy.json xdg/legion/envoy.json home.json repo/.envoy/envoy.json
 mkdir $HOME/.config/legion
 cp home.json $HOME/.config/legion/envoy.json
 env ENVOY_CONFIG_FILE=$WORK/handed.json
@@ -15,12 +16,12 @@ env XDG_CONFIG_HOME=$WORK/xdg
 exec $CLI_BINARY config view --fields path
 stdout '^\S*/handed\.json$'
 exec $CLI_BINARY config view --fields url
-stdout '^http://handed\.test:9020$'
+stdout '^'$LISTENER'/handed$'
 
 env ENVOY_CONFIG_FILE=
 exec $CLI_BINARY config view --fields path,url
 stdout '^path: \S*/omp-profile/envoy\.json$'
-stdout '^url: http://profile\.test:9020$'
+stdout '^url: '$LISTENER'/profile$'
 
 env OMP_PROFILE=default
 exec $CLI_BINARY config view --fields path
@@ -38,12 +39,12 @@ stdout '^\S*/opencode/envoy\.json$'
 env OPENCODE_CONFIG_DIR=
 exec $CLI_BINARY config view --fields path,url
 stdout '^path: \S*/xdg/legion/envoy\.json$'
-stdout '^url: http://xdg\.test:9020$'
+stdout '^url: '$LISTENER'/xdg$'
 
 env XDG_CONFIG_HOME=
 exec $CLI_BINARY config view --fields path,url
 stdout '^path: \S*/HOME/\.config/legion/envoy\.json$'
-stdout '^url: http://home\.test:9020$'
+stdout '^url: '$LISTENER'/home$'
 
 # Claude Code's directory counts only under CLAUDE_CODE_CHILD_SESSION=1.
 env CLAUDE_CONFIG_DIR=$WORK/claude
@@ -93,7 +94,7 @@ env CLAUDE_CONFIG_DIR=
 env XDG_CONFIG_HOME=
 exec $CLI_BINARY config view --fields path,url
 stdout '^path: \S*/HOME/\.config/legion/envoy\.json$'
-stdout '^url: http://home\.test:9020$'
+stdout '^url: '$LISTENER'/home$'
 cd $WORK
 
 rm $HOME/.config
@@ -101,16 +102,16 @@ fake-idle listener
 fake-idle socket
 
 -- handed.json --
-{"envoy":{"enabled":true,"url":"http://handed.test:9020"}}
+{"envoy":{"enabled":true,"url":"@LISTENER@/handed"}}
 -- omp-profile/envoy.json --
-{"envoy":{"enabled":true,"url":"http://profile.test:9020"}}
+{"envoy":{"enabled":true,"url":"@LISTENER@/profile"}}
 -- claude/envoy.json --
-{"envoy":{"enabled":true,"url":"http://claude.test:9020"}}
+{"envoy":{"enabled":true,"url":"@LISTENER@/claude"}}
 -- opencode/envoy.json --
-{"envoy":{"enabled":true,"url":"http://opencode.test:9020"}}
+{"envoy":{"enabled":true,"url":"@LISTENER@/opencode"}}
 -- xdg/legion/envoy.json --
-{"envoy":{"enabled":true,"url":"http://xdg.test:9020"}}
+{"envoy":{"enabled":true,"url":"@LISTENER@/xdg"}}
 -- home.json --
-{"envoy":{"enabled":true,"url":"http://home.test:9020"}}
+{"envoy":{"enabled":true,"url":"@LISTENER@/home"}}
 -- repo/.envoy/envoy.json --
-{"envoy":{"enabled":true,"url":"http://repo.test","token":"repo"}}
+{"envoy":{"enabled":true,"url":"@LISTENER@/repo","token":"repo"}}

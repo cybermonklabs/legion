@@ -18,9 +18,13 @@ func addTopicFollow(program *clikit.Program, parent *cobra.Command) {
 		Fields:      []string{"added", "already", "refused", "warnings", "registration_error"},
 		Errors:      "Without a socket, it exits 1 (NO_SOCKET) and sends nothing. The local program refused the request or could not answer: no_session, not_connected, turn_over or SESSION_CHANGED. A role's topic or another agent's inbox is invalid, with the socket's reason.",
 		Authority:   "Requires the calling session’s local Envoy socket, which acts for its owning session. Without a socket, nothing goes to the listener.",
-		Examples:    []clikit.Example{{Command: "envoy topic follow notifications.team.example", Class: "fake"}},
-		Arguments:   []clikit.Argument{{Name: "TOPIC", Binding: "topic", Required: true, Selector: "", Description: "TOPIC identifies the item."}},
-		Marks:       clikit.Marks{Writes: true, Idempotent: true},
-		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "The request reached the socket and its answer was lost. The command does not replay it."}},
+		Examples: []clikit.Example{
+			{Command: "envoy topic follow notifications.team.example", Class: "fake"},
+			{Command: "envoy topic follow 'notifications.github.example-org.example-repo.pr.7.>'", Class: "fake"},
+			{Command: "envoy topic follow 'notifications.dispatch.issue.EXAMPLE.EXAMPLE-7.>'", Class: "fake"},
+		},
+		Arguments: []clikit.Argument{{Name: "TOPIC", Binding: "topic", Required: true, Selector: "", Description: "TOPIC identifies the item."}},
+		Marks:     clikit.Marks{Writes: true, Idempotent: true},
+		ExitCodes: []clikit.Exit{{Code: outcomeUnknown, Meaning: "The request reached the socket and its answer was lost. The command does not replay it."}},
 	})
 }

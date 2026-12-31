@@ -1,0 +1,10 @@
+# --version --json prints the default version object: the program's name and version.
+exec $CLI_BINARY --version --json
+cmp stdout version.json
+! stderr .
+
+exec $CLI_BINARY --version
+stdout '^envoy devel$'
+
+-- version.json --
+{"name":"envoy","version":"devel"}

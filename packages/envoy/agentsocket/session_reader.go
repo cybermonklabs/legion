@@ -13,7 +13,8 @@ var (
 
 // ReadSession is an agentsession.SocketSessionReader: one GET /session to the socket at path
 // through a new Client with its default 10 s bound. A failed read returns the Client's *Error
-// unchanged, such as not_connected for a socket that does not answer within the bound.
+// unchanged, such as not_connected for a socket that does not answer within the bound, or
+// CANCELLED when ctx ends first.
 func ReadSession(ctx context.Context, path string) (agentsession.SocketSession, error) {
 	return New(Options{Path: path}).ReadSession(ctx, path)
 }
