@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -90,7 +91,7 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 	}
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/people/{login}/nodes", "rows.0.title_tree")
 }
@@ -130,7 +131,7 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 		}
 	}
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/reference-targets", "targets.0.name_tree")
 }
@@ -179,7 +180,7 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	}
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/proposed", "nodes.0.excerpt.text_tree")
 }
@@ -202,7 +203,7 @@ func TestTheLensCataloguesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	for _, path := range []string{"lens_kinds.0.words_tree", "lens_kinds.0.sources.0.standard_tree", "lens_kinds.0.sources.0.reference_tree"} {
 		apitest.RequireTreeInAnswerSchema(t, document, target, path)
