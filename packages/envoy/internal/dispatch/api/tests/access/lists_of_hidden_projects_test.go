@@ -90,8 +90,7 @@ func plantQuestion(t *testing.T, database *store.Store, person, project, words s
 }
 
 type listReader struct {
-	name string
-	// session is false for a person at the sign-in and for a personal token.
+	name    string
 	session bool
 	get     func(t *testing.T, target string) *httptest.ResponseRecorder
 	send    func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
@@ -154,12 +153,13 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		return []string{"A remark on " + of + ".", "A remark on " + of + "'s document.", of + "'s rule", "An unplaced rule on " + of, "A verdict on " + of, "A finding on " + of,
 			"A chained verdict on " + of, "A risk heading on " + of, "What is " + of + " for?"}
 	}
+	sourcesOf := func(project string) string { return "/api/v2/projects/" + project + "/architecture-sources" }
 	rows := []struct {
 		target       string
 		seen, hidden []string
 	}{
 		{"/api/v1/settings/project-default-assignees", []string{apitest.SightSeen}, []string{apitest.SightHidden}},
-		{"/api/v1/settings/architecture-sources", []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
+		{sourcesOf(apitest.SightSeen), []string{"acme/seen"}, []string{"At work in HIDDEN"}},
 		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
@@ -201,13 +201,24 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 			}
 		}
 	}
+	hiddenSources := []string{"acme/hidden", "At work in HIDDEN"}
+	for _, reader := range members {
+		require("while HIDDEN is private", reader, sourcesOf(apitest.SightHidden), hiddenSources, nil)
+	}
 	for _, reader := range others {
-		of := func(project string) string {
-			response := reader.get(t, "/api/v2/nodes?project="+project+"&person="+apitest.BrokerTestPerson)
-			return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body.String()), project, "THE-KEY")
-		}
-		if hidden, missing := of(apitest.SightHidden), of("NOSUCH"); hidden != missing {
-			t.Errorf("the nodes of HIDDEN as %s: %s, want what a project that doesn't exist answers: %s", reader.name, hidden, missing)
+		for what, target := range map[string]func(project string) string{
+			"nodes": func(project string) string {
+				return "/api/v2/nodes?project=" + project + "&person=" + apitest.BrokerTestPerson
+			},
+			"architecture sources": sourcesOf,
+		} {
+			of := func(project string) string {
+				response := reader.get(t, target(project))
+				return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body.String()), project, "THE-KEY")
+			}
+			if hidden, missing := of(apitest.SightHidden), of("NOSUCH"); hidden != missing {
+				t.Errorf("the %s of HIDDEN as %s: %s, want what a project that doesn't exist answers: %s", what, reader.name, hidden, missing)
+			}
 		}
 	}
 	for _, row := range rows {
@@ -219,6 +230,9 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		}
 	}
 	f.HiddenNoLonger(t)
+	for _, reader := range others {
+		require("while every project is public", reader, sourcesOf(apitest.SightHidden), hiddenSources, nil)
+	}
 	for _, row := range rows {
 		for _, reader := range others {
 			require("while every project is public", reader, row.target, slices.Concat(row.seen, row.hidden), nil)
@@ -332,26 +346,24 @@ func TestASpecSourceHidesItsWriterFromACallerWhoDoesNotSeeThatAgentsProject(t *t
 	})
 	require := func(when, login string, named bool) {
 		t.Helper()
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			sources := version + "/projects/" + apitest.SightSeen + "/spec-sources"
-			for _, send := range []struct {
-				what, method, target string
-				body                 any
-			}{
-				{"the list", http.MethodGet, sources, nil},
-				{"a save that changes nothing", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "main"}},
-				{"a save of another branch", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "release"}},
-				{"a save of the first branch again", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "main"}},
-			} {
-				response := apitest.DispatchRequest(t, rig.Handler, send.method, send.target, send.body, login)
-				answer := response.Body.String()
-				if response.Code != http.StatusOK || !strings.Contains(answer, "acme/seen") {
-					t.Fatalf("%s, %s at %s as %s: %d %s", when, send.what, version, login, response.Code, answer)
-				}
-				for _, text := range []string{apitest.SightHiddenSession, "At work in HIDDEN"} {
-					if strings.Contains(answer, text) != named {
-						t.Errorf("%s, %s at %s as %s names %q: %t, want %t: %s", when, send.what, version, login, text, !named, named, answer)
-					}
+		const sources = "/api/v2/projects/" + apitest.SightSeen + "/spec-sources"
+		for _, send := range []struct {
+			what, method, target string
+			body                 any
+		}{
+			{"the list", http.MethodGet, sources, nil},
+			{"a save that changes nothing", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "main"}},
+			{"a save of another branch", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "release"}},
+			{"a save of the first branch again", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "main"}},
+		} {
+			response := apitest.DispatchRequest(t, rig.Handler, send.method, send.target, send.body, login)
+			answer := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(answer, "acme/seen") {
+				t.Fatalf("%s, %s as %s: %d %s", when, send.what, login, response.Code, answer)
+			}
+			for _, text := range []string{apitest.SightHiddenSession, "At work in HIDDEN"} {
+				if strings.Contains(answer, text) != named {
+					t.Errorf("%s, %s as %s names %q: %t, want %t: %s", when, send.what, login, text, !named, named, answer)
 				}
 			}
 		}
@@ -446,7 +458,7 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		}
 		return judged, all
 	}
-	targets := []string{"/api/v1/settings/project-default-assignees", "/api/v1/settings/architecture-sources",
+	targets := []string{"/api/v1/settings/project-default-assignees",
 		"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider)}
 	private := map[string]int{}
 	for _, target := range targets {

@@ -18,25 +18,6 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
 
-const UNSENT_V1_PROJECT_WRITES = [
-  ["/api/v1/projects", "/api/v1/projects", "project"],
-  [
-    "/api/v1/projects/CORE/architecture-sources/sync",
-    "/api/v1/projects/{key}/architecture-sources/sync",
-    "architecture-sync",
-  ],
-  [
-    "/api/v1/projects/CORE/architecture-source/sync",
-    "/api/v1/projects/{key}/architecture-source/sync",
-    "architecture-sync",
-  ],
-  [
-    "/api/v1/projects/CORE/architecture-sources/acme/repo/sync",
-    "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
-    "architecture-sync",
-  ],
-] as const;
-
 const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/artifacts/{id}/asks",
   "POST /api/v1/artifacts/{id}/comments",
@@ -149,12 +130,13 @@ test("the shared conversation write route offers both authoring commands", () =>
   ]);
 });
 
-test.each(UNSENT_V1_PROJECT_WRITES)(
-  "the old project write %s still names its command",
-  (path, pattern, command) => {
-    expect(writeRoute("POST", path)).toEqual({ method: "POST", pattern, commands: [command] });
-  }
-);
+test("the old project write /api/v1/projects still names its command", () => {
+  expect(writeRoute("POST", "/api/v1/projects")).toEqual({
+    method: "POST",
+    pattern: "/api/v1/projects",
+    commands: ["project"],
+  });
+});
 
 test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
@@ -203,13 +185,13 @@ test("config writes are rows in the shared route table", () => {
     ],
     [
       "PUT",
-      "/api/v1/projects/CORE/spec-sources/acme/repo",
-      "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+      "/api/v2/projects/CORE/spec-sources/acme/repo",
+      "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
     ],
     [
       "DELETE",
-      "/api/v1/projects/CORE/spec-sources/acme/repo",
-      "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+      "/api/v2/projects/CORE/spec-sources/acme/repo",
+      "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
     ],
     [
       "PUT",

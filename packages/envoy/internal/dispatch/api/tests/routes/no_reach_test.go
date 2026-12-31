@@ -49,10 +49,6 @@ var traversalWords = []string{
 	"node", "nodes", "relation", "relations", "traverse", "via",
 }
 
-// TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
-// tuple store is a second way to hold what Dispatch already held, so the risk it carries is
-// reach: a new read that answers more than the read it stands beside, or an old read that
-// quietly answers something else. Each sub-test holds one half of that.
 func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
 	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
@@ -343,7 +339,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	if sources := apitest.ListSpecSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source apitest.SpecSourceRead) bool {
 		return source.Repo == owned.specSource
 	}) {
-		t.Errorf("GET /api/v1/projects/TEST/spec-sources lists %v after the probe, without the source %s it sent under OTH", apitest.SpecSourceStrings(sources), owned.specSource)
+		t.Errorf("GET /api/v2/projects/TEST/spec-sources lists %v after the probe, without the source %s it sent under OTH", apitest.SpecSourceStrings(sources), owned.specSource)
 	}
 	if len(probed) < 5 {
 		t.Fatalf("only %d route(s) were probed with another project's identifier, which is too few to prove anything", len(probed))
@@ -492,8 +488,6 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	if len(reportPaths) != 0 {
 		t.Errorf("the traversal walk missed step report routes %v", slices.Sorted(maps.Keys(reportPaths)))
 	}
-	// Some reads need a service or a row that this test's seed does not give. The floor lies just
-	// under the share that answers, so a seed that breaks for many reads fails.
 	if reads := answered + len(unanswered); answered*100 < reads*82 {
 		t.Fatalf("only %d of %d reads answered a row for the traversal probe, too few to prove anything; without a row: %s",
 			answered, reads, strings.Join(unanswered, ", "))

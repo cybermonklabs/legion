@@ -34,16 +34,7 @@ func scanSpecSource(row pgx.Row) (model.SpecSource, error) {
 	return source, nil
 }
 
-func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
-	var input putSpecSourceInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.putSpecSourceFrom(w, r, input, nil)
-}
-
-func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input putSpecSourceInput, unchanged func(stored model.SpecSource, input putSpecSourceInput) bool) {
+func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input putSpecSourceInput) {
 	key := r.PathValue("key")
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
@@ -69,16 +60,14 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	repo := owner + "/" + name
-	if unchanged != nil {
-		stored, err := querySpecSources(r.Context(), pool, `where project_key = $1 and repo = $2`, key, repo)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if len(stored) == 1 && unchanged(stored[0], input) {
-			core.WriteJSON(w, http.StatusOK, stored[0])
-			return
-		}
+	stored, err := querySpecSources(r.Context(), pool, `where project_key = $1 and repo = $2`, key, repo)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if len(stored) == 1 && specSourceSaveChangesNothing(stored[0], input) {
+		core.WriteJSON(w, http.StatusOK, stored[0])
+		return
 	}
 	if _, err := s.CheckSourceAccess(r.Context(), owner, name, input.Branch); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -130,27 +119,6 @@ func querySpecSources(ctx context.Context, q core.Queryer, clause string, args .
 		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
 		return source, err
 	})
-}
-
-func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	pool, err := s.ReadyPool()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	sources, err := querySpecSources(r.Context(), pool, `where project_key = $1 order by repo`, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if len(sources) == 0 {
-		if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	core.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {

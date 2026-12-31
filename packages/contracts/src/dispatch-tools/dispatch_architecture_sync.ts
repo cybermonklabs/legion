@@ -17,7 +17,7 @@ export function dispatch_architecture_sync() {
       repo: z
         .string()
         .describe(
-          "Use dispatch architecture-sync --repo owner/name for one source. Omit it to import all. The version 1 catalogue ignores repo and imports all sources."
+          "Use dispatch architecture-sync --repo owner/name for one source. Omit it to import all."
         )
         .optional(),
     }),

@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	seen, arguments := core.ProjectRowsSeen(r.Context(), "project_key")
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where true`+seen+` order by project_key, id`, arguments...)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	for _, source := range sources {
-		core.SuccessorValue(r, "key", source.Project)
-	}
-	core.WriteJSON(w, http.StatusOK, sources)
-}
-
 func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id`, key)
@@ -43,25 +30,6 @@ func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 		}
 	}
 	core.WriteJSON(w, http.StatusOK, sources)
-}
-
-func (s *Server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	s.Log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if len(sources) == 0 {
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, nil)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, sources[0])
 }
 
 func querySources(ctx context.Context, q core.Queryer, tail string, args ...any) ([]model.ArchitectureSource, error) {
@@ -232,55 +200,6 @@ func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 	}
 	s.Publish(r.Context(), event)
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	owner, name, err := sourcePathRepo(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	repo := owner + "/" + name
-	source, err := s.Deps.Architecture.Sync(r.Context(), key, repo)
-	source = shownSource(r.Context(), source)
-	switch {
-	case err == nil:
-		core.WriteJSON(w, http.StatusOK, source)
-	case errors.Is(err, architecture.ErrNoSource):
-		s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
-	case source.Project == "":
-		s.WriteHandlerError(w, r, err)
-	case architecture.IsAccessFailure(err):
-		s.LogSourceAccess(r.Context(), err)
-		core.WriteError(w, r, apicode.SourceAccess, sourceAccessMessage(architecture.AccessWords(err), repo, source.Branch))
-	default:
-		core.WriteJSON(w, http.StatusOK, source)
-	}
-}
-
-func (s *Server) syncArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	sources, ok := s.syncProjectSources(w, r)
-	if !ok {
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, sources)
-}
-
-func (s *Server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	s.Log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
-	sources, ok := s.syncProjectSources(w, r)
-	if !ok {
-		return
-	}
-	answer := sources[0]
-	for _, source := range sources {
-		if source.LastError != nil {
-			answer = source
-			break
-		}
-	}
-	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {

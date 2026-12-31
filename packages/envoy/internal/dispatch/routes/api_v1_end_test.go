@@ -240,7 +240,7 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	handler, _ := newTestRouter(t)
-	const path = "/api/v1/projects/CORE/spec-sources"
+	const path = "/api/v1/people"
 	sent := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
 	sent.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()

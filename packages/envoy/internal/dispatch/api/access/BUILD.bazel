@@ -26,7 +26,6 @@ go_library(
         "envoy_resolve.go",
         "events.go",
         "events_as_of.go",
-        "going_catalogue.go",
         "going_routes.go",
         "issue_assignee.go",
         "live_agent.go",

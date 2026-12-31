@@ -1,0 +1,22 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves eight old routes for architecture and spec sources:
+  `GET /api/v1/settings/architecture-sources`, `GET /api/v1/projects/{key}/architecture-source`,
+  `POST /api/v1/projects/{key}/architecture-source/sync`,
+  `POST /api/v1/projects/{key}/architecture-sources/sync`,
+  `POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
+  `GET /api/v1/projects/{key}/spec-sources`, and `PUT` and
+  `DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}`. Each answers `410 API_V1_ENDED`.
+  The three spec source routes have the same path under `/api/v2`, where the list is a page.
+  `GET /api/v2/projects/{key}/architecture-sources` lists the architecture sources of one project; no
+  route lists those of every project. `POST /api/v2/projects/{key}/architecture-syncs` imports every
+  source, or the ones its `repos` names. Where GitHub refuses a source, it answers 200 with the reason
+  in that source's `last_error`, and not `409 SOURCE_ACCESS`.
+  `GET /api/v1/going/catalogue` no longer lists `dispatch_architecture_sync`;
+  `GET /api/v2/going-actions` does.
+  In a `dispatch` command from an earlier release, `dispatch spec-source` and the `spec-sources`
+  setting of `dispatch config` still call the old routes and get `410 API_V1_ENDED`, so update the
+  `dispatch` command before the server.
+time: 2026-12-31T11:30:00Z
+custom:
+  Issue: INFRA-10470

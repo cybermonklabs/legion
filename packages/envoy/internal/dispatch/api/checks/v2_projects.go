@@ -103,7 +103,7 @@ func (s *Server) putSpecSourceV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.putSpecSourceFrom(w, r, core.V2Body[putSpecSourceInput](r), specSourceSaveChangesNothing)
+	s.putSpecSourceFrom(w, r, core.V2Body[putSpecSourceInput](r))
 }
 
 func specSourceSaveChangesNothing(stored model.SpecSource, input putSpecSourceInput) bool {

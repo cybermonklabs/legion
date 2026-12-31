@@ -2120,7 +2120,6 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
 		}
 	}
-	// The resumed process still writes, on database sessions of its own that it opened after the take-over.
 	last := migrateRead[int64](t, pair.database, `select max(id) from events`)
 	if err := scene.write(publisher, scene.issues[0], "After the resume."); err != nil {
 		t.Fatalf("write a comment through the resumed process: %v", err)
@@ -7253,7 +7252,7 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	`, project); err != nil {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
-	path := "/api/v1/projects/" + project + "/architecture-sources/acme/arch/sync"
+	path, body := "/api/v2/projects/"+project+"/architecture-syncs", `{"repos":["acme/arch"]}`
 
 	type answer struct {
 		status int
@@ -7262,7 +7261,7 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	}
 	held := make(chan answer, 1)
 	go func() {
-		answered, err := pair.a.trySend(http.MethodPost, path, "", asUser(dispatchTestLogin))
+		answered, err := pair.a.trySend(http.MethodPost, path, body, asUser(dispatchTestLogin))
 		if err != nil {
 			held <- answer{err: err}
 			return
@@ -7275,7 +7274,7 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 		t.Fatalf("A's sync never fetched the files of %s:\n%s", older, pair.a.Output.String())
 	}
 	github.moveHead(newer)
-	pair.b.call(t, http.MethodPost, path, "", http.StatusOK)
+	pair.b.call(t, http.MethodPost, path, body, http.StatusOK)
 	github.releaseHeld()
 
 	var fromA answer
@@ -7287,25 +7286,27 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	if fromA.err != nil || fromA.status != http.StatusOK {
 		t.Fatalf("A's sync: status %d, err %v: %s", fromA.status, fromA.err, fromA.body)
 	}
-	var row struct {
-		LastCommit *string `json:"last_commit"`
-		LastError  *string `json:"last_error"`
+	var synced struct {
+		Items []struct {
+			LastCommit *string `json:"last_commit"`
+			LastError  *string `json:"last_error"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal(fromA.body, &row); err != nil {
+	if err := json.Unmarshal(fromA.body, &synced); err != nil {
 		t.Fatalf("decode A's answer: %v: %s", err, fromA.body)
 	}
-	if row.LastCommit == nil || *row.LastCommit != newer || row.LastError != nil {
+	if len(synced.Items) != 1 || synced.Items[0].LastCommit == nil || *synced.Items[0].LastCommit != newer || synced.Items[0].LastError != nil {
 		t.Errorf("A answered %s, want the row at %s with no error", fromA.body, newer)
 	}
 
 	var lastCommit string
-	var components, synced []string
+	var components, commits []string
 	if err := pair.database.Pool.QueryRow(context.Background(), `
 		select last_commit,
 		       array(select id from components where project_key = $1 order by id),
 		       array(select payload->>'commit' from events where project_key = $1 and type = 'architecture.synced' order by id)
 		from architecture_sources where project_key = $1
-	`, project).Scan(&lastCommit, &components, &synced); err != nil {
+	`, project).Scan(&lastCommit, &components, &commits); err != nil {
 		t.Fatalf("read the source: %v", err)
 	}
 	if lastCommit != newer {
@@ -7314,8 +7315,8 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	if want := []string{"queue", "store"}; !slices.Equal(components, want) {
 		t.Errorf("components = %v, want %s's %v", components, newer, want)
 	}
-	if want := []string{newer}; !slices.Equal(synced, want) {
-		t.Errorf("architecture.synced events name %v, want %v once", synced, want)
+	if want := []string{newer}; !slices.Equal(commits, want) {
+		t.Errorf("architecture.synced events name %v, want %v once", commits, want)
 	}
 }
 

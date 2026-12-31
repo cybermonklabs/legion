@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch spec-source` and the `spec-sources` setting of `dispatch config` call the `/api/v2` routes
+  of Dispatch, and read every page of a project's spec sources. A `dispatch` command from an earlier
+  release gets `410 API_V1_ENDED` for them from a server that no longer serves the old routes, so
+  update the `dispatch` command before the server.
+time: 2026-12-31T11:30:00Z
+custom:
+  Issue: INFRA-10470

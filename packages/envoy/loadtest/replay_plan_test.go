@@ -389,8 +389,7 @@ func TestReplayIssueCreated(t *testing.T) {
 	if a.Kind != rkIssueCreate {
 		t.Fatalf("first action %s", a.Kind)
 	}
-	wantRoutes(t, a, []string{"POST /api/v1/issues [issue-create]"}, []string{"GET /api/v1/projects/{project}/architecture-sources [issue-create]"},
-		[]string{"GET /api/v1/projects/{project}/architecture-source [issue-create]"})
+	wantRoutes(t, a, []string{"POST /api/v1/issues [issue-create]"}, []string{"GET /api/v1/projects/{project}/architecture-sources [issue-create]"})
 	b := a.Stages[0][0].Body
 	if len(b["spec"].(string)) != 777 || b["parent"] != (replayRef{idIssue, "ACME-1"}) || b["force"] != true || b["project"] != "ACME" {
 		t.Fatalf("spec %d bytes, parent %v", len(b["spec"].(string)), b["parent"])

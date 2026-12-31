@@ -186,21 +186,6 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
 
 const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
-  {
-    method: "POST",
-    pattern: "/api/v1/projects/{key}/architecture-sources/sync",
-    commands: ["architecture-sync"],
-  },
-  {
-    method: "POST",
-    pattern: "/api/v1/projects/{key}/architecture-source/sync",
-    commands: ["architecture-sync"],
-  },
-  {
-    method: "POST",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
-    commands: ["architecture-sync"],
-  },
 ];
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [
