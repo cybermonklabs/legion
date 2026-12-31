@@ -78,7 +78,7 @@ func TestCICopyFencesReserveDistinctMarkersAndReuseThem(t *testing.T) {
 		stop:             ctx.Done(),
 	}
 	client.mu.Lock()
-	client.js = publisher
+	client.js = plainCalls{publisher}
 	client.mu.Unlock()
 	publish := func(name string) error {
 		item := ciTestEnvelope
