@@ -207,7 +207,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
 		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
 		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
-		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
@@ -229,6 +228,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/whoami":                              "/api/v1/whoami",
 		"/api/v2/me":                                  "/api/v2/me",
+		"/api/v2/me/agent-tokens":                     "/api/v2/me/agent-tokens?limit=200&offset=0",
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
 		"/api/v2/me/push":                             "/api/v2/me/push",
 		"/api/v2/me/signins":                          "/api/v2/me/signins",
@@ -453,8 +453,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	})
 	broker := apitest.NewFakeBrokerRig(t)
 	cookies, cookie := shotSignIn(t, database, traced)
-	// The server's document service runs on serverClock, a fake only the waits for nothing owed
-	// below move, so each settlement the corpus's writes arm runs in such a wait.
 	serverClock := clocktest.New(time.Now())
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:                  traced,
@@ -464,8 +462,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		Identity:               cookies,
 		DocumentClock:          serverClock,
 	})
-	// noneOwed reads the documents owed a settlement, for the waits that move the document clocks
-	// until no document is owed one, as the visual seed waits before any row draws.
 	noneOwed := func() ([]string, bool) {
 		owed := settlementsOwed(t, database)
 		return owed, len(owed) == 0
@@ -615,8 +611,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.CloseAndWait(t)
 	apitest.AwaitStoredUpdates(t, database, corpus.spec, stored+1)
 	testwait.Returns(t, "the work the room's keystroke and close detached to end", api.ServerDetachedForTest(served).Wait)
-	// settleLastPeer took the settlement timer the keystroke armed on roomClock and settled before
-	// the close returned; this wait checks that no document is still owed a settlement.
 	apitest.AwaitSettledOn(t, "the room's keystroke to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
 	edited := statements.stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {

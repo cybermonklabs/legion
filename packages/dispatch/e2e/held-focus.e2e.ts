@@ -777,13 +777,13 @@ for (const scope of [
       `${scope} scope`,
       /Creating token/,
       "POST",
-      /\/api\/v1\/me\/agent-tokens$/,
+      /\/api\/v2\/me\/agent-tokens$/,
       { busyIn: button(dialog, "Creating token…") }
     );
   });
 }
 
-const mints = /\/api\/v1\/me\/agent-tokens$/;
+const mints = /\/api\/v2\/me\/agent-tokens$/;
 
 async function openNewToken(page: Page): Promise<Locator> {
   await page.goto("/settings");
@@ -866,7 +866,7 @@ test("Edit token Save keeps keyboard focus and says it is busy while saving", as
     "Edit token Save",
     /Saving/,
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 });
 
