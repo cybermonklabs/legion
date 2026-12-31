@@ -153,7 +153,7 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(sendSession)
-					fence.Answered()
+					fence.RunAfterAnswered()
 					fake.Advance(20 * time.Second)
 					return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
 				},

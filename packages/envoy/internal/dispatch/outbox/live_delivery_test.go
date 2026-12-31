@@ -160,7 +160,7 @@ func (s *timedSender) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.take(item.Topic)
 }
 
-func (s *timedSender) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (s *timedSender) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *bus.KeptCopyIdentity) <-chan error {
 	return s.take(subject)
 }
 
