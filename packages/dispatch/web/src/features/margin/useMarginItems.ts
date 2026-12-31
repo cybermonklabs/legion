@@ -20,6 +20,7 @@ import type {
 } from "../../api/types";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
+import { shownEvents } from "../activity/activity-model";
 import { useFilePageReads } from "../artifacts/useFileBytes";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
@@ -161,7 +162,7 @@ export async function fetchPinnedEvents(
   const events = await Promise.all(
     batches.map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
   );
-  return events.flat().sort((left, right) => left.seq - right.seq);
+  return shownEvents(events.flat()).sort((left, right) => left.seq - right.seq);
 }
 
 function withoutAskThreadReplies(comments: Comment[]): Comment[] {

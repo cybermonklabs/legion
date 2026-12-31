@@ -9,7 +9,6 @@ export * from "./envoy-native-fanout";
 export * from "./envoy-native-frames";
 export * from "./envoy-native-heartbeat";
 export * from "./envoy-native-lane-message-id";
-export * from "./envoy-native-marks";
 export * from "./envoy-native-records";
 export * from "./envoy-native-role-calls";
 export * from "./envoy-native-role-chain";
