@@ -473,7 +473,9 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 		return nil, nil, false, err
 	}
 	event.item.Topic = contracts.RoleTopicPrefix + held.role
-	event.item.DedupeKey = held.dedupeKey
+	if event.event.Type != model.ControllerFeedEventType {
+		event.item.DedupeKey = held.dedupeKey
+	}
 	event.item = classifyOutboxRoleCopy(event.item, event.event, held.role)
 	resolution, resolveErr := resolveRole(ctx, deps, held.role)
 	resolved := roleResolution{resolution: resolution, err: resolveErr, at: deps.now()}

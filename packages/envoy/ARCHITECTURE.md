@@ -465,7 +465,8 @@ The three share one module, which pins their dependency versions, and one image;
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
   Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
   A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
-  An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
+  An unread takeover copy that the listener reports expired waits in Dispatch, not in a second expiring keep.
+  It goes to the next holder under the feed's own key, which custody's copy carries too, so that holder's subject stores the feed once.
 
 - Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer that the public `dispatchbody` package exposes to the daemon for acceptance.
   Raw input meets ordinary item and canonical request bounds before the receiver adds escapes and an optional bounded artifact-refusal sentence.
