@@ -8,7 +8,9 @@ import {
   dispatchIssueSubject,
   dispatchProjectSubject,
   dispatchRecordSubject,
+  githubCIRepairSubject,
   githubFilter,
+  keptRoleSubject,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
@@ -35,6 +37,8 @@ const builders: Record<string, (...args: string[]) => string> = {
   dispatchDocumentSubject: (project = "", slug = "", type = "") =>
     dispatchDocumentSubject(project, slug, type),
   dispatchProjectSubject: (project = "", type = "") => dispatchProjectSubject(project, type),
+  keptRoleSubject: (role = "") => keptRoleSubject(role),
+  githubCIRepairSubject: (owner = "", repo = "") => githubCIRepairSubject(owner, repo),
   githubFilter: (pattern = "") => githubFilter(pattern),
   dispatchRecordSubject: (project = "", key = "", type = "") =>
     dispatchRecordSubject(project, key, type),
