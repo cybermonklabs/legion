@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -442,7 +443,7 @@ func TestTheResolveNamesNoSessionUnknownWhileItsRecordsRefill(t *testing.T) {
 	const pastBound = time.Second
 	copyClock := &listenerClock{now: time.Now()}
 	var servedFromTheSecondLook, looked atomic.Bool
-	replaceWatcher(t, rig.known, "watcher", "known session store", unwrappedKV, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0), kvwatch.WithNow(func() time.Time {
+	replaceWatcher(t, rig.known, "watcher", "known session store", unwrappedKV, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe(), kvwatch.WithNow(func() time.Time {
 		now := copyClock.Now()
 		if servedFromTheSecondLook.Load() && looked.Swap(true) {
 			return now.Add(-pastBound)
