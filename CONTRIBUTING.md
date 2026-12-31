@@ -146,7 +146,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
-  It accepts a CHECK on a column the migration adds when the CHECK reads only that column and the migration's text shows it true or unknown for the column's default, the literal cast to the column's type or NULL where there is none, since the previous build's inserts leave the column out.
+  It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
+  For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
+  It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
+  For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
+  Replay refuses other non-B-tree access methods on those tables.
+
+- The static check accepts a CHECK on a column a new migration adds when the CHECK reads only that column and the migration's text shows it true or unknown for the column's default, the literal cast to the column's type or NULL where there is none, since the previous build's inserts leave the column out.
   It decides comparisons, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT` of that column with literals, for `smallint`, `integer` and `bigint` columns with decimal integer literals within `bigint`, and `text` columns with text literals compared for equality alone, and refuses any other CHECK on an added column, `= NULL`, a number PostgreSQL reads as `numeric` and a comparison of two literals among them.
   Each pair it decides has an operator for exactly those types in `pg_catalog`, which PostgreSQL searches first unless the search path names it later, so an operator defined elsewhere is not chosen instead.
   So it refuses, with no finding a record can list, a statement that sets or resets `search_path`, for its session or for sessions that start later: `SET`, `RESET`, `set_config` on `search_path` or on a setting it cannot read, `ALTER ROLE`, `ALTER DATABASE` or `ALTER SYSTEM` `SET`, and a `DO` block or function body that names `search_path`.
@@ -157,11 +163,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses a CHECK on an added column whose type, written without a schema, has the name of a relation or type that the migration creates or renames a relation to, since PostgreSQL searches the session's temporary schema, `pg_temp` or `pg_temp_N`, for types before `pg_catalog`.
   It also refuses a CHECK on an added column that comes after a refused statement other than a CREATE TRIGGER, earlier in the same migration or, unless that statement is a `SET`, in an earlier new migration in version order: once a record accepts that statement, it can change how PostgreSQL reads the CHECK.
   That refusal replaces what the evaluator decides of the CHECK, false or undecided, and its finding is the `ALTER TABLE` statement's, so a record can accept it after an audit of the CHECK; a refusal for what the CHECK reads or for its type stays.
-  It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
-  For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
-  It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
-  For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
-  Replay refuses other non-B-tree access methods on those tables.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
