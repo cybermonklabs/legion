@@ -26,6 +26,8 @@ type Store struct {
 	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
 	architectFailures  atomic.Pointer[architectFailurePublication]
 	releasing          sync.Map
+	// plannedAgents holds, by issue, the slots of the open tasks of its selected plan (ExpectPlanAgents).
+	plannedAgents sync.Map
 }
 
 type architectFailurePublication struct {

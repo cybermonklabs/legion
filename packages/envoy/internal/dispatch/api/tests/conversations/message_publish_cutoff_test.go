@@ -16,7 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -140,13 +140,13 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 	}{
 		{name: "the exit comes before it starts", unanswered: []error{conversations.ErrQueuedPublishNotStartedAtExitForTest}, cutoff: true, noSend: true},
 		{name: "the exit ends its wait", unanswered: []error{conversations.ErrQueuedPublishWaitAtExitForTest}, cutoff: true},
-		{name: "the stream does not acknowledge it", unanswered: []error{bus.ErrUnacknowledged}},
+		{name: "the stream does not acknowledge it", unanswered: []error{envoybustest.ErrUnacknowledged}},
 		{name: "the connection is down, so it is never sent",
-			unanswered: []error{fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.DeadlineExceeded)}},
+			unanswered: []error{fmt.Errorf("bus: %w: %w", envoybustest.ErrReconnecting, context.DeadlineExceeded)}},
 		{name: "the stream has no leader to take it", unanswered: []error{natsgo.ErrNoStreamResponse}},
 		{name: "the stream does not acknowledge it, then has it in process",
-			unanswered: []error{bus.ErrUnacknowledged, bus.ErrDuplicateInProcess}, stored: true},
-		{name: "the limit passes before the next try", unanswered: []error{bus.ErrUnacknowledged}, expires: true},
+			unanswered: []error{envoybustest.ErrUnacknowledged, envoybustest.ErrDuplicateInProcess}, stored: true},
+		{name: "the limit passes before the next try", unanswered: []error{envoybustest.ErrUnacknowledged}, expires: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -233,10 +233,10 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 		sends, publishes int
 		failure          string
 	}{
-		{name: "the stream refuses the publish", target: "ghost", left: time.Minute, answer: bus.ErrStreamFull, publishes: 1,
+		{name: "the stream refuses the publish", target: "ghost", left: time.Minute, answer: envoybustest.ErrStreamFull, publishes: 1,
 			failure: notQueuedForGhost + "stream ENVOY_NOTIFICATIONS is full"},
 		{name: "the stream does not confirm the publish, and the next try would come past the limit", target: "ghost",
-			left: time.Second / 2, answer: bus.ErrUnacknowledged, publishes: 1,
+			left: time.Second / 2, answer: envoybustest.ErrUnacknowledged, publishes: 1,
 			failure: notQueuedForGhost + "the stream did not acknowledge the publish, so it may hold the message"},
 		{name: "the envelope cannot be built", target: "ghost", left: time.Minute, blank: true,
 			failure: notQueuedForGhost + "payload_summary is required"},
@@ -265,11 +265,11 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 			}
 			intent := testserver.IntentOfPost(t, database, message.ID)
 			fake.Set(intent.DayEnd().Add(-row.left))
-			outcome, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, model.Fence{OnAnswered: func() {
+			outcome, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, model.Fence{FenceHooks: model.FenceHooks{OnAnswered: func() {
 				if row.late {
 					fake.Set(intent.DayEnd().Add(time.Minute))
 				}
-			}})
+			}}})
 			if err != nil || !outcome.Settled || outcome.State != model.IntentFailed {
 				t.Fatalf("the relay answered %+v, %v; want the intent settled failed", outcome, err)
 			}
@@ -294,7 +294,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		unanswered error
 	}{
 		{"the exit ends its wait", conversations.ErrQueuedPublishWaitAtExitForTest},
-		{"the stream does not acknowledge it", bus.ErrUnacknowledged},
+		{"the stream does not acknowledge it", envoybustest.ErrUnacknowledged},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -311,7 +311,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 				}),
 			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply before the queued publish ends", "before")
-			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 				"body": "Can you pick up the deploy?", "target": "session:ghost", "delivery": "steer",
 			}, "alice")
 			created := make(chan *httptest.ResponseRecorder, 1)
@@ -324,7 +324,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			envelope := testwait.Receive(t, "the queued publish to reach the publisher", publishing)
 			frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
 			messageID := frame.Event.Payload.ID
-			reply := requireCreatedMessage(t, apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
+			reply := requireCreatedMessage(t, apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
 				"body": "Already on it.",
 			}))

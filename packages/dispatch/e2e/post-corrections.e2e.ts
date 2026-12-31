@@ -299,7 +299,7 @@ test("an open search palette prints none of a comment its author deletes", async
     await expect(box).toBeFocused();
     const paused = page.waitForResponse(
       (response) =>
-        /\/api\/v1\/search(\/results)?\?/.test(response.url()) &&
+        /\/api\/v2\/search-results\?/.test(response.url()) &&
         response.url().includes("zarquonpalette") &&
         !response.url().includes("keywords_only")
     );

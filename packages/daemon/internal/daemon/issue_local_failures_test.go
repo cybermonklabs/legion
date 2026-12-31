@@ -78,16 +78,6 @@ func runCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-func controllerNoticeRows(t *testing.T, pool *store.Pool) int {
-	t.Helper()
-	var rows int
-	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind = $1",
-		string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
-		t.Fatalf("count the controller notice rows: %v", err)
-	}
-	return rows
-}
-
 func failingArchitect(t *testing.T, issue string, failures int) supervise.Claim {
 	t.Helper()
 	at := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)

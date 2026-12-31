@@ -1574,8 +1574,10 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
-			return err
+		if PluginWorkOwed(m.claim) {
+			if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
+				return err
+			}
 		}
 	}
 	if held := m.turnRepoint; held != nil {
@@ -1906,6 +1908,9 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		if err == nil {
 			err = m.endTaskProcessForRecovery(ctx, endNeverReady(never))
 		}
+		if err == nil {
+			m.endCauseFailedStart(endNeverReady(never))
+		}
 		if err != nil {
 			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
@@ -1922,6 +1927,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		}
 		incarnation := m.claim.Locator.Incarnation
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		m.endCauseFailedStart(endNeverReady(never))
 		fails := m.relaunchSpends(o)
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
@@ -2242,6 +2248,7 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	by := ev.(RequestStop).By
+	m.askEnd(askedEnd(ev))
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
@@ -2263,6 +2270,7 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2271,6 +2279,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 		name, _ := requestName(ev)
 		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2278,6 +2287,7 @@ func issueClose(m *Machine, ctx context.Context, event Event) error {
 	if expected := event.(RequestIssueClose).ExpectedGeneration; expected != nil && *expected != m.claim.Generation {
 		return ErrIssueCloseSuperseded
 	}
+	m.askEnd(askedEnd(event))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2301,10 +2311,11 @@ func askedBy(m *Machine, request string, by Asker) error {
 	return fmt.Errorf("%s %s: the request names asker %q, not operator, controller or daemon", request, m.claim.Token, by)
 }
 
-func operatorClose(m *Machine, ctx context.Context, _ Event) error {
+func operatorClose(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2361,6 +2372,7 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 func exit(m *Machine, ctx context.Context, ev Event) error {
 	reason := ev.(RequestExit).Reason
 	m.log.Info("supervise: the agent reported its exit", "reason", reason)
+	m.askEnd(askedEnd(ev))
 	switch m.exitLeaves(ctx) {
 	case exitLeavesNothing:
 		return m.unproductiveExit(ctx, reason)
