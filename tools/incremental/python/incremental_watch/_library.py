@@ -43,6 +43,8 @@ BY_NAME = (
 NOT_STARTED = "it did not start, and nobody knows what that depends on"
 """In the text about a program that did not start for another cause than what is at its path, who may
 run that and what it names to run it. What the stage makes of that counts for no other run."""
+FAILED = "a call for it failed for a cause that can be over the next time, as too many open files"
+"""In the text about a path. What the stage makes of that counts for no other run."""
 LOST = "{} uses of C code or programs found no place in the notes"
 OWN_CALLS = "{} can use files that nobody hears: it calls the kernel itself"
 MODULES = "{} looked for modules, and nobody heard which: one that appears does not run this stage"

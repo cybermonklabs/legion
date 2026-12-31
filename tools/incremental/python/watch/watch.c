@@ -38,6 +38,8 @@
 //                          or take away, where something is there after the call, and a symbolic link that an open for
 //                          writing went through: its w, a or b is for the file that it led to
 //   y z                    as l, where a directory (y) or a regular file (z) was at the path right after the call
+//   e                      a call that failed for a cause that says nothing of what is at the path, such as too many open
+//                          files: the same call can work the next time. Beside it what the call leaves with any error
 //   a                      a file opened only to write at its end (O_WRONLY and O_APPEND, without O_TRUNC or O_EXCL),
 //                          after the call, where it worked: it was written and not read
 //   m                      a directory that was made, after the call, where it was
@@ -870,6 +872,27 @@ static int is_plain_shell(void) {
     return name && (!strcmp(name, "sh") || !strcmp(name, "dash"));
 }
 
+// Whether the error hangs on the words of the call alone, which are the same in each run, or on what is at the path, on the
+// way there or in its file system, which a note of the path covers. Nobody has a terminal here in one run and none in the
+// next (ENXIO of /dev/tty). Each other error is one of this moment: no memory, no descriptor left, a full disk, who uses
+// the file now.
+static int is_of_the_call_or_path(int error) {
+    switch (error) {
+        case EFAULT: case EBADF: case EINVAL: case ENAMETOOLONG: case ENOSYS: case E2BIG:
+        case ENOENT: case ENOTDIR: case EACCES: case EPERM: case EROFS: case ELOOP: case EEXIST: case EISDIR: case ENOTEMPTY:
+        case EXDEV: case ENXIO: case ENODEV: case EOPNOTSUPP: case ENODATA: case ERANGE: case ENOEXEC: case 0:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+// An e for such a one. Python itself tries again after a signal.
+static void note_cause(int error, int dir, const char *path, const void *from) {
+    if (is_of_the_call_or_path(error) || (error == EINTR && in_stage && from_interpreter(from))) return;
+    note_at('e', 0, dir, path, from);
+}
+
 // What a call that failed leaves, whatever the error: s where nothing is at the path, l where something is, also what leads
 // nowhere, has not what was asked for, or needs more room for its answer. 0 where the kernel cannot read the path, and
 // where it may not search a directory on the way, for which closed_above leaves a note.
@@ -881,6 +904,7 @@ static char at_the_path(int dir, const char *path) {
 
 // After such a call: its note.
 static void note_failed(int error, unsigned what, int dir, const char *path, const void *from) {
+    note_cause(error, dir, path, from);
     char kind = closed_above(error, what, dir, path, from) ? 0 : at_the_path(dir, path);
     if (kind) note_at(kind, what, dir, path, from);
 }
@@ -1042,6 +1066,7 @@ static long answered(int worked, int dir, const char *path, const void *from) {
 // o for a directory on the way that may not be searched, and for each other error what is at the path.
 static void failed_at(int error, int lists, unsigned what, int dir, const char *path, const void *from) {
     char kind = 0;
+    note_cause(error, dir, path, from);
     if (error == ENOENT || error == ENOTDIR) {
         kind = at_the_path(dir, path) == 'l' ? 'l' : path ? 's' : 0;
     } else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';
@@ -1102,6 +1127,7 @@ static long linked(long answer, int od, const char *old, int nd, const char *new
 
 // After a call that took the path, unless it failed with EFAULT or EBADF: a note of its kind.
 static long took(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
+    if (answer < 0) note_cause(errno, dir, path, from);
     if (answer >= 0 || (errno != EFAULT && errno != EBADF)) note_at(kind, what, dir, path, from);
     return answer;
 }

@@ -75,6 +75,9 @@ Nothing names these:
   `chmod a-x data` follows. The stage would fail, or do without the file;
 - the extended attributes of a file: `os.getxattr("words.txt", "user.note")`. The record says that
   the file was looked at. A stage whose result depends on an attribute takes it as a parameter;
+- an error of that moment in what is no call for a path: a read of a file that is open on a disk
+  that fails, or memory or a thread that the system refuses. After one in a call for a path, such as
+  too many open files, `unheard` has `FAILED`;
 - the file system that a path is on: `shutil.disk_usage("data").free`;
 - where the host gave `install` no library: a look past `os`, or by a name that was taken from it
   before that, `posix.stat("maybe.txt")`; and what the C code of Python itself asks, as `ctypes`,
@@ -112,7 +115,7 @@ from __future__ import annotations
 from incremental_watch._explain import explain
 from incremental_watch._hooks import quiet
 from incremental_watch._abilities import ABILITIES
-from incremental_watch._library import NO_LIBRARY, NOT_STARTED
+from incremental_watch._library import FAILED, NO_LIBRARY, NOT_STARTED
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
     asked_by_libraries,
@@ -137,6 +140,7 @@ from incremental_watch._stage import (
 
 __all__ = [
     "ABILITIES",
+    "FAILED",
     "NO_LIBRARY",
     "NOT_STARTED",
     "Record",
