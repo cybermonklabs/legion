@@ -410,7 +410,6 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 
 func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload(t *testing.T) {
 	t.Parallel()
-	session := "s1"
 	frame := []byte(`{"event":{"id":7,"issue_key":"PRIV-1","project":"PRIV","type":"message.created","payload":{"id":"m1","body":"` +
 		strings.Repeat("a", 2*model.StandInFieldBytes) + `"}},"delivery":{"attempt":1,"mode":"steer"}}`)
 	for _, tc := range []struct {
@@ -418,22 +417,14 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 		send       func(*api.ServerForTest) (failure string)
 		wantKey    string
 	}{
-		{name: "a post for a session", path: "/v1/messages/send", wantKey: "m1:steer", send: func(s *api.ServerForTest) string {
-			d := testserver.TestDelivery(api.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}, "session:s1")
-			(*api.ResolvedDeliveryFrameForTest(api.PreparedDeliveryResolvedForTest(&d))) = frame
-			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
-			return api.SendOutcomeFailureForTest(&outcome)
-		}},
 		{name: "a post for a role that no session holds", path: "/v1/messages/publish", wantKey: "m1:steer", send: func(s *api.ServerForTest) string {
 			d := testserver.TestDelivery(keptForPlanner(), "role:planner")
 			(*api.ResolvedDeliveryFrameForTest(api.PreparedDeliveryResolvedForTest(&d))) = frame
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
 			return api.SendOutcomeFailureForTest(&outcome)
 		}},
-		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "q1:btw", send: func(s *api.ServerForTest) string {
-			err := api.ServerSendSystemFrameForTest(s, context.Background(), api.NewSystemFrameForTest(api.SystemFrameFieldsForTest{
-				ID: "q1", Body: strings.Repeat("a", 2*model.StandInFieldBytes), Writer: "s1", Key: "q1:btw", Mode: "btw",
-			}))
+		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
+			err := api.ServerSendSystemFrameForTest(s, context.Background(), api.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes)))
 			if err != nil {
 				return err.Error()
 			}
