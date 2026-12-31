@@ -73,6 +73,11 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		return nil, err
 	}
 	grants["WithinProjects(Daemon(), "+list+", "+daemonAccount+")"] = scoped
+	wakes, err := WakeAdvisories(projects)
+	if err != nil {
+		return nil, err
+	}
+	grants["WakeAdvisories("+list+")"] = wakes
 	for _, phase := range OperatorPhases() {
 		grants[operatorBuilder(phase)] = Operator(phase)
 	}
