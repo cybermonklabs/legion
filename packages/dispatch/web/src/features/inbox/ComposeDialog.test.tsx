@@ -913,7 +913,7 @@ test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comm
       expect(send).toHaveBeenCalledTimes(1);
       const [request, bounds] = send.mock.calls[0] ?? [];
       expect(request?.path).toBe(
-        kind === "broadcast" ? "/api/v1/broadcasts" : "/api/v1/issues/CORE-1/comments"
+        kind === "broadcast" ? "/api/v2/broadcasts" : "/api/v1/issues/CORE-1/comments"
       );
       const client = reloadAfterSend(dialog);
       reload = render(

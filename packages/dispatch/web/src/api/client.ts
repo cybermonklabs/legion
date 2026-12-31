@@ -1979,8 +1979,8 @@ export class DispatchApiClient {
     );
   }
 
-  createBroadcast(input: Body<"/api/v1/broadcasts", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/broadcasts", {}, input, bounds);
+  createBroadcast(input: Body<"/api/v2/broadcasts", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/broadcasts", {}, input, bounds);
   }
 
   async listBroadcasts() {

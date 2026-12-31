@@ -120,7 +120,7 @@ Each item below names a case and how it is driven, then what each session's cons
   one copy for `dintents-a`:
   the copy the killed process relayed is not sent a second time
 
-- `broadcast` — the person broadcasts to both sessions (`POST /api/v1/broadcasts`)
+- `broadcast` — the person broadcasts to both sessions (`POST /api/v2/broadcasts`)
 
   one copy each
 

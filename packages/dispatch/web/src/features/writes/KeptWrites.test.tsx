@@ -141,7 +141,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     return down();
   });
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
     return down();
   });
   try {

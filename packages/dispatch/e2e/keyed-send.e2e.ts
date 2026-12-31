@@ -25,7 +25,7 @@ import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const messages = `/api/v1/agents/${plannerSession.session_id}/messages`;
-const broadcasts = "/api/v1/broadcasts";
+const broadcasts = "/api/v2/broadcasts";
 
 async function send(page: Page, body: string): Promise<void> {
   const field = agentRow(page, plannerSession.session_id).getByRole("textbox", { name: "Comment" });

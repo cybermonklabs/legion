@@ -1153,10 +1153,10 @@ export function createAgentMessage(
 }
 
 export function createBroadcast(
-  input: Body<"/api/v1/broadcasts", "post">,
+  input: Body<"/api/v2/broadcasts", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/broadcasts", { body: input }, options);
+  return post("/api/v2/broadcasts", { body: input }, options);
 }
 
 export async function listBroadcasts(options: ApiOptions = {}) {

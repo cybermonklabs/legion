@@ -284,7 +284,7 @@ test("a broadcast whose key has run out says so, with Retry and Discard", async 
   await onFakeClock(async () => {
     const client = signedIn();
     const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
       return Promise.reject(
         new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
       );
@@ -334,7 +334,7 @@ test("unknown outcome: a broadcast a reload took up after its request went out o
   await onFakeClock(async () => {
     const tab = keptTab();
     const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
       return Promise.withResolvers<never>().promise;
     });
     const client = signedIn();
@@ -399,7 +399,7 @@ test("a broadcast whose Retry under a new key a reload stopped says that another
     const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
       const answer = answers.shift();
       if (answer === undefined) return Promise.withResolvers<never>().promise;
-      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
       return Promise.reject(answer);
     });
     const client = signedIn();
