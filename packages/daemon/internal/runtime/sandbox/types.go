@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -194,7 +195,7 @@ type Options struct {
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	PrepushRepositories                      []string
 	Conns                                    runtime.Conns
-	AgentRuns                                AgentRuns
+	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository
 	RepositoryRenames                        ghrepo.Renames

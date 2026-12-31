@@ -7,9 +7,15 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func windowBodyEnvelope(t *testing.T, delivery, kind, event string, body map[string]any) *contracts.Envelope {
@@ -167,34 +173,42 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-// A deletion sent as a marker moves its base at the push time its envelope's fields carry. Where
-// those fields carry the push's force flag, the move is known; without it, the move is one the
-// window cannot judge.
-func TestAPushWithoutItsBodyThatDeletesABranchMarksItsBaseAsMoved(t *testing.T) {
+// A deletion of a branch sent as a marker moves its base at the push time its envelope's fields
+// carry. Where those fields carry the push's force flag, the move is known; without it, the move
+// is one the window cannot judge. A tag's push marks no base.
+func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testing.T) {
 	t.Parallel()
 	const pushedAt = 1788433500
-	for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
-		for _, flag := range []struct {
-			name, want string
-			keep       bool
-		}{
-			{"with its force flag", "release uncertain=false at the push time=true", true},
-			{"without a force flag", "release uncertain=true at the push time=true", false},
-		} {
-			t.Run(format+" "+flag.name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref, before, after, want string
+		keepFlag                       bool
+	}{
+		{"a branch deleted with its force flag", "refs/heads/release", "4", "0", "release uncertain=false at the push time=true", true},
+		{"a branch deleted without a force flag", "refs/heads/release", "4", "0", "release uncertain=true at the push time=true", false},
+		{"a tag deleted", "refs/tags/release", "4", "0", "", true},
+		{"a tag made", "refs/tags/release", "0", "5", "", true},
+	} {
+		for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
+			t.Run(tc.name+", "+format, func(t *testing.T) {
 				t.Parallel()
 				r, _, in := windowRepairTestRig(t)
-				body := windowPushBody(strings.Repeat("4", digits), strings.Repeat("0", digits))
-				body["ref"], body["deleted"], body["head_commit"], body["commits"] = "refs/heads/release", true, nil, []any{}
+				after := strings.Repeat(tc.after, digits)
+				body := windowPushBody(strings.Repeat(tc.before, digits), after)
+				body["ref"], body["created"] = tc.ref, tc.before == "0"
+				head := after
+				if tc.after == "0" {
+					head = ""
+					body["deleted"], body["head_commit"], body["commits"] = true, nil, []any{}
+				}
 				// A decoded body holds its numbers as float64, the type the envelope reads a push time from.
 				body["repository"].(map[string]any)["pushed_at"] = float64(pushedAt)
-				if !flag.keep {
+				if !tc.keepFlag {
 					delete(body, contracts.GithubPushForcedField)
 				}
-				input := contracts.GithubEnvelopeInput{Event: "push", Delivery: "delivery-delete", Body: body, EventID: "event-delete", TraceID: "trace-delete"}
+				input := contracts.GithubEnvelopeInput{Event: "push", Delivery: "delivery-ref", Body: body, EventID: "event-ref", TraceID: "trace-ref"}
 				marker := contracts.GithubBodyMarker(contracts.GithubEnvelope(input), input, 2<<20, "past max_payload")
-				if head := marker.GithubBodyOmitted.HeadSha; head != "" {
-					t.Errorf("the marker of the deletion names head %q, want none", head)
+				if got := marker.GithubBodyOmitted.HeadSha; got != head {
+					t.Errorf("the marker names head %q, want %q", got, head)
 				}
 				if _, err := in.route(t.Context(), nil, &marker); err != nil {
 					t.Fatalf("route the marker: %v", err)
@@ -206,8 +220,8 @@ func TestAPushWithoutItsBodyThatDeletesABranchMarksItsBaseAsMoved(t *testing.T) 
 					from merge_window_base_force_pushes where repo = 'acme/widgets'`, pushedAt).Scan(&moved); err != nil {
 					t.Fatal(err)
 				}
-				if moved != flag.want {
-					t.Errorf("bases marked as moved = %q, want %q", moved, flag.want)
+				if moved != tc.want {
+					t.Errorf("bases marked as moved = %q, want %q", moved, tc.want)
 				}
 			})
 		}
@@ -221,7 +235,8 @@ func TestAMalformedBodyReturnsItsWindowSourceWithoutParking(t *testing.T) {
 	envelope := &contracts.Envelope{EventID: "delivery-bad-labels", Source: "github", SourceEventID: "delivery-bad-labels",
 		Topic: contracts.GithubTopicPrefix + "acme.widgets.pr.7", GithubEvent: "pull_request",
 		GithubBody: `{"action":"labeled","number":7,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":7,"labels":"bug"}}`}
-	handled, err := in.route(ctx, nil, envelope)
+	handled, failures := in.route(ctx, nil, envelope)
+	err := joined(failures)
 	var window *windowDeliveryError
 	if handled || !errors.Is(err, errWindowMalformed) || !errors.As(err, &window) {
 		t.Fatalf("route of a body whose view does not decode = %t, %v; want not handled and its malformed source", handled, err)
@@ -240,14 +255,25 @@ func TestAMalformedBodyReturnsItsWindowSourceWithoutParking(t *testing.T) {
 func TestAnEventPastItsDeliveriesIsParkedOnAContextOfItsOwn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	in := &Intake{pool: pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	ended, cancel := context.WithCancel(withDeliveryID(ctx, "delivery-slow"))
-	cancel()
-	if applied, err := in.parkPastCap(ended, contracts.GithubTopicPrefix+"acme.widgets.pr.7", &windowDeliveryError{
-		source: windowSource{repo: "acme/widgets", number: 7}, err: errWindowNotRecorded,
-	}); err != nil || applied {
-		t.Fatalf("park after the message context ended = applied %t, %v; want parked", applied, err)
+	seedWindowRepository(t, ctx, pool)
+	client := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	gate, message := storetest.NewStatementGate(), clocktest.New(time.Now())
+	in := newIntake(tuning, client, storetest.Traced(t, pool, gate, nil), deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	in.windowRepos, in.clock = []string{deliveryRepo}, message
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return writesWindowFacts.MatchString(data.SQL) }, func(ctx context.Context, _ *pgx.Conn) {
+		message.Advance(tuning.messageTimeout)
+		<-ctx.Done()
+	})
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	if err := client.Publish(*windowBodyEnvelope(t, "delivery-slow", "pr.7", "pull_request",
+		windowPullRequestBody("opened", 7, "head-7", "2026-09-03T12:02:00Z", 3, 40, 2))); err != nil {
+		t.Fatal(err)
 	}
+	awaitAcknowledged(t, client)
 	var owed string
 	if err := pool.QueryRow(ctx, `select coalesce(string_agg(number || ' ' || reason, ', '), '') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
 		t.Fatal(err)
@@ -257,5 +283,12 @@ func TestAnEventPastItsDeliveriesIsParkedOnAContextOfItsOwn(t *testing.T) {
 	}
 	if effects := appliedEffects(t, ctx, pool, "delivery-slow"); effects["merge_window"] != 1 {
 		t.Errorf("the parked event's delivery claimed %v, want the window's effect once", effects)
+	}
+	var position uint64
+	if err := pool.QueryRow(ctx, `select stream_seq from merge_window_event_positions where repo = 'acme/widgets'`).Scan(&position); err != nil {
+		t.Fatal(err)
+	}
+	if last := streamLastSeq(t, client); position != last {
+		t.Errorf("the window stands at the stream's message %d after the park, want the parked event's %d", position, last)
 	}
 }
