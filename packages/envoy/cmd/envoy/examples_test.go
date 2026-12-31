@@ -109,6 +109,7 @@ type exampleRun struct {
 func runExample(t *testing.T, args []string) exampleRun {
 	t.Helper()
 	r := exampleRig(t)
+	slack := slackExampleFixture(t, r)
 	work, home := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(work, "envoy.json"), []byte(`{"envoy":{"url":"`+r.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -120,7 +121,7 @@ func runExample(t *testing.T, args []string) exampleRun {
 	for name, value := range r.Env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	cmd.Stdin = strings.NewReader("hello")
+	cmd.Stdin = strings.NewReader(slack.stdin(args))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -141,6 +142,7 @@ func runExample(t *testing.T, args []string) exampleRun {
 	for _, session := range r.Broker.Sessions() {
 		run.reached = append(run.reached, "broker trade for "+session)
 	}
+	run.reached = append(run.reached, slack.reached(t)...)
 	return run
 }
 

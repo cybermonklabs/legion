@@ -24,6 +24,7 @@ func addSlackMessageSend(program *clikit.Program, parent *cobra.Command) {
 		Authority:   "Uses the broker secret named by SLACK_POST_SECRET_NAME with permission to post to the channel.",
 		Examples:    []clikit.Example{{Command: "envoy slack message send --channel C01234567 --message-file -", Class: "fake"}},
 		Marks:       clikit.Marks{Writes: true, Idempotent: false},
+		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "The message may have been posted: Slack or the poster gave no answer that says it was not. Posting it again may post it twice."}},
 		Flags:       messageFlagDetails(),
 	})
 }

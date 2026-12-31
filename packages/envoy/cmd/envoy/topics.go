@@ -43,6 +43,17 @@ Broker credential, traded when no bearer is set:
   AGENT_SECRETS_PROJECTS            Projects the traded credential names.
   AGENT_SECRETS_SESSION             Session the trade names when no session is detected.
 
+Slack, for slack message send, slack-poster serve and mcp serve's slack_post:
+  SLACK_POST_SECRET_NAME            Broker secret that holds the Slack bot token.
+  SLACK_POST_API_URL                Slack Web API base; unset, https://slack.com/api.
+  SLACK_POST_BOT_TOKEN              Bot token that agent-secrets gives slack-poster serve.
+  PATH                              Directories where slack message send finds agent-secrets.
+  DISPATCH_URL                      Dispatch's API address; with another DISPATCH_PUBLIC_URL, a link to its host is refused.
+  DISPATCH_PUBLIC_URL               Dispatch's public address; see DISPATCH_URL.
+  HTTPS_PROXY, https_proxy          Proxy of slack-poster serve's https calls; the lower-case name first.
+  HTTP_PROXY, http_proxy            Proxy of slack-poster serve's http calls; the lower-case name first.
+  NO_PROXY, no_proxy                Hosts slack-poster serve calls without a proxy; the lower-case name first.
+
 ENVOY_CREDENTIAL_COMMAND and ENVOY_MAX_TIME, settings of the shell script, are not read.`
 
 const outputHelp = `Output

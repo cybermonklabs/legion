@@ -147,3 +147,15 @@ func TestCatalogueDigestAndInventory(t *testing.T) {
 func TestEnvoyScripts(t *testing.T) {
 	clitest.Scripts(t, cmdtest.Build(t, "envoy"), testscript.Params{Dir: filepath.Join("testdata", "frame")})
 }
+
+func TestEnvoyContractScripts(t *testing.T) {
+	for _, tags := range [][]string{nil, {"testhooks"}} {
+		t.Run("tags="+strings.Join(tags, ","), func(t *testing.T) {
+			clitest.Scripts(t, cmdtest.Build(t, "envoy", tags...), testscript.Params{
+				Dir:   filepath.Join("testdata", "script"),
+				Cmds:  map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand},
+				Setup: fakeBrokerSetup,
+			})
+		})
+	}
+}

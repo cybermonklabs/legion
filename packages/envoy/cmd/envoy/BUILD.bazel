@@ -166,6 +166,8 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/clikit:go_files",
     "//packages/envoy/envoyops:go_files",
     "//packages/envoy/envoyops/envoyopstest/seam:go_files",
+    "//packages/envoy/envoytools:go_files",
+    "//packages/envoy/slackpost:go_files",
 ]
 
 # keep
@@ -179,10 +181,12 @@ go_test(
         "compat_test.go",
         "config_test.go",
         "conformance_test.go",
+        "examples_slack_test.go",
         "examples_test.go",
         "exits_test.go",
         "frame_test.go",
         "helpreads_test.go",
+        "leaves_test.go",
         "mcp_serve_test.go",
         "messaging_test.go",
         "messaging_wait_test.go",
@@ -218,6 +222,7 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/listenerclient/listenerclienttest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/slackpost",
         "//packages/envoy/slackpost/slackposttest",
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
