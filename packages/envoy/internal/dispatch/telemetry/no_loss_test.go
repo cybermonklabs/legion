@@ -93,8 +93,11 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	options.Replicas = 2
 	options.KeepSchema = fixture == keptLiveMigration
 	options.Migrations = len(migrations)
+	begin := time.Now()
 	store := telemetrytest.Start(t, options)
+	started := time.Now()
 	applied := store.MigrateSchema(t)
+	migrated := time.Now()
 	switch {
 	case len(applied) == len(migrations):
 		t.Logf("this case applied all %d migrations to the two live replicas", len(applied))
@@ -114,6 +117,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	if servers := store.Servers(); len(servers) != 2 {
 		t.Fatalf("the store runs the servers %v, want two replicas", servers)
 	}
+	t.Logf("two-replica setup: store %s, schema %s, checks and reader %s", started.Sub(begin), migrated.Sub(started), time.Since(migrated))
 	return store
 }
 
@@ -351,17 +355,23 @@ func (s sample) describe(n int) string {
 
 func (b noLossBatch) within(t *testing.T, store *telemetrytest.Store, server string, n int, deadline time.Time) sample {
 	t.Helper()
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	read, cancel := b.readUntil(t, store, server, n, deadline)
 	defer cancel()
+	return testwait.Until(t, fmt.Sprintf("%s: %s to hold seq 1 to %d whole by %s", b.name, server, n, deadline.Format(time.RFC3339)), read)
+}
+
+func (b noLossBatch) readUntil(t *testing.T, store *telemetrytest.Store, server string, n int, deadline time.Time) (func() (sample, bool), context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
 	var good holding
-	return testwait.Until(t, fmt.Sprintf("%s: %s to hold seq 1 to %d whole by %s", b.name, server, n, deadline.Format(time.RFC3339)), func() (sample, bool) {
+	return func() (sample, bool) {
 		held, err := b.read(ctx, t, store, server)
 		if err == nil {
 			good = held
 		}
 		s := sample{held: good, at: time.Now(), err: err}
 		return s, s.inTime(n, deadline) || !s.at.Before(deadline)
-	})
+	}, cancel
 }
 
 func (p phase) await(t *testing.T, store *telemetrytest.Store, b noLossBatch, server string, n int, began time.Time) (time.Duration, holding) {
@@ -641,7 +651,7 @@ func TestNoLoss(t *testing.T) {
 	batch := newBatch("k-no-loss one replica down", oneDownBatch)
 	down = insertingServer(t, store, servers)
 	up = other(servers, down)
-	store.StopServer(t, down)
+	store.StopServerAfterDraining(t, down)
 	began := time.Now()
 	deadline := began.Add(oneDownBound)
 	batch.publishAll(t, store)
@@ -662,7 +672,7 @@ func TestNoLoss(t *testing.T) {
 		t.Fatalf("k-no-loss: before both servers stop, the durable holds %d messages unread and %d unacknowledged; the phase before settled", before.pending, before.ackPending)
 	}
 	for _, server := range servers {
-		store.StopServer(t, server)
+		store.StopServerAfterDraining(t, server)
 	}
 	batch.publishAll(t, store)
 	testwait.Span(t, bothDownSpan, "k-no-loss holds both servers down for 5 minutes: nothing the store does marks an outage's end")
@@ -686,8 +696,16 @@ func TestNoLossControls(t *testing.T) {
 	store := twoReplicaStore(t, liveMigration)
 	servers := store.Servers()
 	down, up := servers[1], servers[0]
+	late := newBatch("control last message after the bound", oneDownBatch)
+	lateBegan := time.Now()
+	lateDeadline := lateBegan.Add(oneDownBound)
+	late.publishRange(t, store, 1, late.n-1)
+	prefix := phase{name: "control: the late batch's prefix", deadline: lateDeadline}
+	prefix.await(t, store, late, up, late.n-1, lateBegan)
+	store.SettleBy(t, lateDeadline)
+
 	store.StopReader(t)
-	store.StopServer(t, down)
+	store.StopServerAfterDraining(t, down)
 
 	newPhase(t, "control: the reader at the stopped replica alone", controlBudget)
 	alone := newBatch("control reader at the stopped replica alone", oneDownBatch)
@@ -697,7 +715,23 @@ func TestNoLossControls(t *testing.T) {
 	began := time.Now()
 	deadline := began.Add(oneDownBound)
 	alone.publishAll(t, store)
-	s := alone.within(t, store, up, alone.n, deadline)
+	// The two clocks can run together once the shipped reader has stored the late batch's prefix.
+	readAlone, cancelAlone := alone.readUntil(t, store, up, alone.n, deadline)
+	defer cancelAlone()
+	readLate, cancelLate := late.readUntil(t, store, up, late.n, lateDeadline)
+	defer cancelLate()
+	var s, bounded sample
+	var aloneDone, lateDone bool
+	testwait.Until(t, "both one-replica controls' reads to finish", func() (bool, bool) {
+		if !lateDone {
+			bounded, lateDone = readLate()
+		}
+		if !aloneDone {
+			s, aloneDone = readAlone()
+		}
+		done := aloneDone && lateDone
+		return done, done
+	})
 	after := readDurable(t, store)
 	stored, err := alone.read(t.Context(), t, store, up)
 	if err != nil {
@@ -763,22 +797,20 @@ func TestNoLossControls(t *testing.T) {
 	store.SettleBy(t, drain.deadline)
 
 	lateControl := newPhase(t, "control: the last message after the 60-second bound", controlBudget)
-	late := newBatch("control last message after the bound", oneDownBatch)
-	began = time.Now()
-	deadline = began.Add(oneDownBound)
-	late.publishRange(t, store, 1, late.n-1)
-	bounded := late.within(t, store, up, late.n, deadline)
+	if bounded.at.Before(lateDeadline) {
+		t.Errorf("control: the check of the late batch returned before the bound at %s: %s", lateDeadline.Format(time.RFC3339Nano), bounded.describe(late.n))
+	}
 	lastAt := time.Now()
 	late.publish(t, store, late.n)
-	_, held := lateControl.await(t, store, late, up, late.n, began)
+	_, held := lateControl.await(t, store, late, up, late.n, lateBegan)
 	whole := sample{held: held, at: time.Now()}
 	switch {
-	case !lastAt.After(deadline):
-		t.Fatalf("control: the check of the late batch returned at %s, before its bound at %s, without the last message", lastAt.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano))
-	case bounded.inTime(late.n, deadline) || whole.inTime(late.n, deadline):
+	case !lastAt.After(lateDeadline):
+		t.Fatalf("control: the last message was published at %s, before its bound at %s", lastAt.Format(time.RFC3339Nano), lateDeadline.Format(time.RFC3339Nano))
+	case bounded.inTime(late.n, lateDeadline) || whole.inTime(late.n, lateDeadline):
 		t.Errorf("control: with the last of %d messages published after the %s bound, the check passed: by the bound %s; after it %s", late.n, oneDownBound, bounded.describe(late.n), whole.describe(late.n))
 	default:
-		t.Logf("control: with the last of %d messages published %s after the %s bound, the check fails: its reads ended at the bound (%s), and a whole read made after it (%s) counts for nothing", late.n, lastAt.Sub(deadline).Round(time.Millisecond), oneDownBound, bounded.describe(late.n), whole.describe(late.n))
+		t.Logf("control: with the last of %d messages published %s after the %s bound, the check fails: its reads ended at the bound (%s), and a whole read made after it (%s) counts for nothing", late.n, lastAt.Sub(lateDeadline).Round(time.Millisecond), oneDownBound, bounded.describe(late.n), whole.describe(late.n))
 	}
 
 	drop := newPhase(t, "control: drop fallback with both servers stopped", controlBudget)
@@ -794,7 +826,7 @@ func TestNoLossControls(t *testing.T) {
 	store.SettleBy(t, drop.deadline)
 	before = readDurable(t, store)
 	for _, server := range servers {
-		store.StopServer(t, server)
+		store.StopServerAfterDraining(t, server)
 	}
 	dropped.publishAll(t, store)
 	store.SettleBy(t, drop.deadline)
@@ -984,12 +1016,7 @@ func TestTwoReplicaRig(t *testing.T) {
 	for _, way := range []struct {
 		name     string
 		takeDown func(t testing.TB, name string)
-	}{{"stopped", func(t testing.TB, name string) {
-		resume := store.PauseFetches(t, other(servers, name))
-		store.DropConnections(t, name)
-		store.StopServer(t, name)
-		resume()
-	}}, {"killed", store.KillServer}} {
+	}{{"stopped", store.StopServerAfterDraining}, {"killed", store.KillServer}} {
 		for _, down := range servers {
 			p := newPhase(t, "rig: "+down+" "+way.name, rigBudget)
 			up := other(servers, down)

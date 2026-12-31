@@ -471,6 +471,20 @@ func flushLogs(t testing.TB, admin *telemetry.Client) {
 
 func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
 
+func (s *Store) StopServerAfterDraining(t testing.TB, name string) {
+	t.Helper()
+	began := time.Now()
+	for _, peer := range s.servers {
+		if peer.Name != name && !s.down[peer.Name] {
+			resume := s.PauseFetches(t, peer.Name)
+			defer resume()
+		}
+	}
+	s.DropConnections(t, name)
+	s.StopServer(t, name)
+	t.Logf("%s: drained connections and stopped in %s", name, time.Since(began).Round(time.Millisecond))
+}
+
 // DropConnections readies a graceful stop of the store's server name that should not wait out idle
 // connections; StopServer drops none. A graceful stop waits for every open connection, up to
 // shutdown_wait_unfinished, and an idle HTTP keep-alive one ends only at keep_alive_timeout, 30
