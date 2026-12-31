@@ -141,6 +141,8 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue 
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
 		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
 			and payload->>'role' = $2 and payload->'conflict' is null
+			and not ($6 <> '' and coalesce(payload->'checkFailure'->>'check', '') = ''
+				and starts_with(payload->>'body', 'The CI job for check '))
 			and (lower(payload->'checkFailure'->>'repository') = lower($4)
 				and payload->'checkFailure'->>'pull' = $5
 				and payload->'checkFailure'->>'head' <> $6) is not true)`,

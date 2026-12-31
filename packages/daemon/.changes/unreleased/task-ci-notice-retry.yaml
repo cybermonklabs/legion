@@ -1,5 +1,6 @@
 kind: Fixed
 body: >-
-  Task CI failure notices reach the selected worker across a restart and expire when the pull request advances.
+  Task CI failure notices follow the current session of the selected attempt across restarts.
+  Notices for obsolete pull request heads or ended attempts settle without a send, and a still-failing head can be reported if it returns.
   Repairs inherit their source pull request until they name their own, and a failed holder lookup leaves other checks free to report.
 time: 2026-12-31T17:13:44Z

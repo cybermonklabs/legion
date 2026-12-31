@@ -19,10 +19,13 @@ type RoleMessage struct {
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 
 type TaskCheckFailure struct {
-	Repository string `json:"repository"`
-	Pull       int    `json:"pull"`
-	Head       string `json:"head"`
-	Session    string `json:"session,omitempty"`
+	Repository    string `json:"repository"`
+	Pull          int    `json:"pull"`
+	Head          string `json:"head"`
+	Check         string `json:"check,omitempty"`
+	Task          string `json:"task,omitempty"`
+	Attempt       string `json:"attempt,omitempty"`
+	LegacySession string `json:"session,omitempty"`
 }
 
 type ConflictDelivery struct {

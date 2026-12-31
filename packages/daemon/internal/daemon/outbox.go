@@ -250,6 +250,11 @@ func (r *outbox) sendKey(ctx context.Context, row record.OutboxRow) (string, err
 	if err != nil {
 		return "", err
 	}
+	if message, ok := payload.(record.RoleMessage); ok && message.CheckFailure != nil && message.CheckFailure.Attempt != "" {
+		check := message.CheckFailure
+		identity := strings.Join([]string{"task-ci-failure", row.Issue, strings.ToLower(check.Repository), check.Head, check.Check}, "\x00")
+		return "task-ci:" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(), nil
+	}
 	legacyCopy := false
 	if notice, ok := payload.(record.Notice); ok && notice.ResendOf != 0 && row.Refusals == 0 {
 		legacyCopy, err = store.ReadOnly(ctx, r.pool, "read a notice copy's legacy key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -535,12 +540,23 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := record.SettleRetiredControllerNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		finish := r.records.FinishOutbox
+		if finished != nil && finished.discard != nil {
+			finish = r.records.FinishLeasedOutbox
+		}
+		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
 		if finished != nil {
-			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
-				return err
+			if finished.successor.Kind != "" {
+				if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
+					return err
+				}
+			}
+			if finished.discard != nil {
+				if err := finished.discard(ctx, tx); err != nil {
+					return err
+				}
 			}
 			if finished.told != nil {
 				if err := finished.told(ctx, tx); err != nil {
@@ -1341,9 +1357,13 @@ const closedOutcome = "closed"
 type finishedWith struct {
 	successor record.OutboxRow
 	told      func(context.Context, pgx.Tx) error
+	discard   func(context.Context, pgx.Tx) error
 }
 
 func (f *finishedWith) Error() string {
+	if f.discard != nil {
+		return "the task CI notice ended without a send"
+	}
 	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
 }
 
@@ -2495,6 +2515,23 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
 	}
+	check := payload.CheckFailure
+	if check == nil || check.Check == "" {
+		if legacy, ok := workflow.ReadTaskCheckFailureMessage(row.Issue, payload.Body); ok {
+			return discardTaskCheckFailure(row, payload.Role, legacy)
+		}
+		if payload.WaitForHolder || check != nil {
+			return nil
+		}
+	}
+	var session string
+	if check != nil {
+		var err error
+		session, err = r.taskCheckFailureSession(ctx, row, payload.Role, *check)
+		if err != nil {
+			return err
+		}
+	}
 	var stopped int64
 	var recipientRole claim.Role
 	if r.supervisor != nil {
@@ -2528,14 +2565,6 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			}
 		}
 	}
-	var session string
-	if check := payload.CheckFailure; check != nil {
-		current, err := r.taskCheckFailureCurrent(ctx, row.Issue, *check)
-		if err != nil || !current {
-			return err
-		}
-		session = check.Session
-	}
 	taken, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body,
 		false, []claim.Role{recipientRole}, 0, session)
 	if _, over := unreadEnd(taken, err); over {
@@ -2553,7 +2582,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	var denied notify.ErrPublishDenied
 	switch {
 	case errors.Is(err, notify.ErrNoHolder):
-		if payload.WaitForHolder {
+		if check != nil {
 			open, readErr := r.issueInWorkflow(ctx, row.Issue)
 			if readErr != nil {
 				return readErr
@@ -2561,6 +2590,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			if open {
 				return wait.Routine(wait.Errorf("%s's role message for %s waits for its holder: %w", row.Issue, payload.Role, err))
 			}
+			return discardTaskCheckFailure(row, payload.Role, *check)
 		}
 		r.log.Info("outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "error", err)
@@ -2568,10 +2598,16 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	case errors.As(err, &refused):
 		r.log.Info("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder)
+		if check != nil {
+			return discardTaskCheckFailure(row, payload.Role, *check)
+		}
 		return nil
 	case errors.As(err, &denied):
 		r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message)
+		if check != nil {
+			return discardTaskCheckFailure(row, payload.Role, *check)
+		}
 		return nil
 	}
 	if err != nil {
@@ -2580,23 +2616,52 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
-func (r *outbox) taskCheckFailureCurrent(ctx context.Context, issue string, check record.TaskCheckFailure) (bool, error) {
+func (r *outbox) taskCheckFailureSession(ctx context.Context, row record.OutboxRow, role string, check record.TaskCheckFailure) (string, error) {
 	client, ok := r.dispatch.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	})
 	if !ok {
-		return false, errors.New("cannot read Dispatch's current pull request for a task CI notice")
+		return "", errors.New("cannot read Dispatch's current pull request for a task CI notice")
 	}
-	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	snapshot, err := client.WorkflowSnapshot(ctx, row.Issue)
 	if dispatch.Missing(err) {
-		return false, nil
+		return "", discardTaskCheckFailure(row, role, check)
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return snapshot.Open && slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
+	current := snapshot.Open && slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
 		return pull.State == "open" && pull.Number == check.Pull && strings.EqualFold(pull.Repository, check.Repository) && pull.Head == check.Head
-	}), nil
+	})
+	if !current {
+		return "", discardTaskCheckFailure(row, role, check)
+	}
+	if check.Attempt == "" {
+		return "", nil
+	}
+	attempt, found := taskAttemptOf(snapshot, check.Attempt)
+	if !found || attempt.TaskKey != check.Task || !attempt.Current || attempt.Report != nil {
+		return "", discardTaskCheckFailure(row, role, check)
+	}
+	if !slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Key == check.Task && slot.Attempt == check.Attempt && !slot.Cancelled && slot.ClosedAt == nil
+	}) {
+		return "", discardTaskCheckFailure(row, role, check)
+	}
+	launch, found, err := store.LatestTaskLaunch(ctx, r.pool, row.Issue, check.Task, check.Attempt)
+	if err != nil {
+		return "", err
+	}
+	if !found || launch.EndedAt != nil || launch.ExecutionEndedAt != nil || launch.Session == "" {
+		return "", wait.Routine(wait.Errorf("the CI notice for %s waits for a session of task attempt %s", row.Issue, check.Attempt))
+	}
+	return launch.Session, nil
+}
+
+func discardTaskCheckFailure(row record.OutboxRow, role string, check record.TaskCheckFailure) *finishedWith {
+	return &finishedWith{discard: func(ctx context.Context, tx pgx.Tx) error {
+		return workflow.ForgetTaskCheckFailure(ctx, tx, row.Issue, check.Repository, check.Head, check.Check, claim.Token(role))
+	}}
 }
 
 func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view supervise.ClaimView) (int64, error) {

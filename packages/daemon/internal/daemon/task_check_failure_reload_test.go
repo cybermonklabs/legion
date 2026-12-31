@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -690,6 +693,7 @@ func TestACIFailureOnlyReachesTheSelectedTaskSession(t *testing.T) {
 	})
 	r.publish(event)
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 	requireCIFailureReceipts(t, checker, replacement, reloadFailureHead, "")
 }
 
@@ -772,9 +776,319 @@ func TestAnOldHeadNoticeDoesNotReachOrDelayItsReturningChecker(t *testing.T) {
 			})
 			r.publish(old)
 			publishCIFailureReceipt(r, issue, reloadFailureOtherHead)
+			if backingOff {
+				testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the new notice to pass the old row in backoff", func() bool {
+					return checker.framesOf(ciFailureSummary(reloadFailureOtherHead)) == 1
+				})
+				r.restart(func() {
+					_, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now()
+						where issue = $1 and kind = 'role_message' and strpos(payload->>'body', $2) > 0`,
+						issue, reloadFailureHead)
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 			requireCIFailureReceipts(t, checker, other, reloadFailureOtherHead, reloadFailureHead)
 		})
 	}
+}
+
+func TestACIFailureFollowsTheSameAttemptsSuccessorLaunch(t *testing.T) {
+	t.Parallel()
+	r, issue, sessions := newCIFailureReceiptRig(t)
+	old := checkFailureSession(t, sessions, "ci-old-"+r.project, issue, "tester")
+	next := sessions.startController("ci-next-"+r.project, true)
+	role := ciFailureClaim(t, r, issue, claim.RoleTester)
+	attempt := "00000000-0000-4000-8000-000000000002"
+	launch := recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, old.session)
+	setHead := serveCIFailureReceiptSnapshot(r, issue, ciFailureReceiptSnapshot(t, r, issue, "tester"))
+	held := &outboxHold{}
+	held.hold(issue, record.OutboxKindRoleMessage)
+	r.boot(func(o *overrides) { o.holdOutbox = held.holds })
+	setHead(reloadFailureHead)
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
+	r.restart(func() {
+		if err := r.st.EndUnstartedTaskLaunch(t.Context(), launch); err != nil {
+			t.Fatal(err)
+		}
+		successor := launch.TaskLaunch
+		successor.Launch++
+		saved, err := r.st.ReserveTaskLaunch(t.Context(), successor, launch.TeamRun, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.st.RecordTaskSession(t.Context(), saved, next.session); err != nil {
+			t.Fatal(err)
+		}
+		releaseCIFailureClaim(t, sessions, old)
+		registerCheckFailureSession(t, sessions.listener, next, string(role))
+	})
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	requireCIFailureReceipts(t, next, old, reloadFailureHead, "")
+}
+
+func TestACIFailureSettlesWhenItsAttemptCloses(t *testing.T) {
+	t.Parallel()
+	r, issue, sessions := newCIFailureReceiptRig(t)
+	checker := checkFailureSession(t, sessions, "ci-closed-"+r.project, issue, "tester")
+	role := ciFailureClaim(t, r, issue, claim.RoleTester)
+	attempt := "00000000-0000-4000-8000-000000000002"
+	recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
+	var closed atomic.Bool
+	setHead := serveCIFailureReceiptSnapshot(r, issue, ciFailureReceiptSnapshot(t, r, issue, "tester"), func(snapshot *dispatch.WorkflowSnapshot) {
+		if closed.Load() {
+			snapshot.Tasks = slices.Clone(snapshot.Tasks)
+			for i := range snapshot.Tasks {
+				if snapshot.Tasks[i].Attempt == attempt {
+					snapshot.Tasks[i].ClosedAt = new(time.Time)
+				}
+			}
+		}
+	})
+	held := &outboxHold{}
+	held.hold(issue, record.OutboxKindRoleMessage)
+	r.boot(func(o *overrides) { o.holdOutbox = held.holds })
+	setHead(reloadFailureHead)
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
+	r.restart(func() { closed.Store(true) })
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	if testwait.Holds(liveSettle, testwait.Poll, func() bool { return checker.framesOf(ciFailureSummary(reloadFailureHead)) != 0 }) {
+		t.Fatalf("closed attempt received %d notices, want 0", checker.framesOf(ciFailureSummary(reloadFailureHead)))
+	}
+	t.Log("closed attempt received 0 notices after the row settled")
+}
+
+func TestACIFailureDiscardRequiresTheCurrentLease(t *testing.T) {
+	t.Parallel()
+	ctx, pool, records := t.Context(), isolatedOutboxPool(t), record.NewStore()
+	const issue = "LEGION-7"
+	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
+		Project: "LEGION", Tree: issue, Title: issue, Phase: phase.Testing, Generation: 1, Status: "in_progress"})
+	worker := mustClaimToken(t, issue, claim.RoleTester)
+	w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
+	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead}
+	queue := func() bool {
+		var queued bool
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			queued, err = w.queueTaskCheckFailure(ctx, tx, issue, pull, reloadFailureCheck, claim.RoleTester, store.SavedTaskLaunch{Claim: worker})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return queued
+	}
+	if !queue() {
+		t.Fatal("the first notice did not queue")
+	}
+	var id int64
+	if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'role_message'`, issue).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	claimAt := func(at time.Time) record.OutboxRow {
+		var row record.OutboxRow
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var found bool
+			var err error
+			row, found, err = records.ClaimRow(ctx, tx, id, at, time.Minute)
+			if err == nil && !found {
+				return fmt.Errorf("outbox row %d was not leased", id)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	now := time.Now()
+	stale, current := claimAt(now), claimAt(now.Add(2*time.Minute))
+	if stale.LeaseToken == current.LeaseToken {
+		t.Fatal("the expired lease was not replaced")
+	}
+	check := record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head, Check: reloadFailureCheck}
+	r := &outbox{pool: pool, records: records, log: quietLogger(), now: time.Now}
+	if err := r.finish(ctx, stale, discardTaskCheckFailure(stale, string(worker), check)); !errors.Is(err, record.ErrOutboxLeaseLost) {
+		t.Errorf("discard under the expired lease = %v, want a lost lease", err)
+	}
+	if queue() {
+		t.Fatal("discard under the expired lease released the current row's reservation")
+	}
+	if err := r.finish(ctx, current, discardTaskCheckFailure(current, string(worker), check)); err != nil {
+		t.Fatal(err)
+	}
+	if !queue() {
+		t.Fatal("discard under the current lease kept the reservation")
+	}
+}
+
+func TestAnUnsentCIFailureIsToldIfItsHeadReturns(t *testing.T) {
+	t.Parallel()
+	r, issue, sessions := newCIFailureReceiptRig(t)
+	checker := checkFailureSession(t, sessions, "ci-return-"+r.project, issue, "tester")
+	other := checkFailureSession(t, sessions, "ci-other-"+r.project, issue, "implementer")
+	setHead := serveCIFailureReceiptSnapshot(r, issue, ciFailureReceiptSnapshot(t, r, issue, ""))
+	held := &outboxHold{}
+	held.hold(issue, record.OutboxKindRoleMessage)
+	r.boot(func(o *overrides) { o.holdOutbox = held.holds })
+	setHead(reloadFailureHead)
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
+	r.restart(func() { setHead(reloadFailureOtherHead) })
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	if got := checker.framesOf(ciFailureSummary(reloadFailureHead)); got != 0 {
+		t.Fatalf("the stale row settled after sending %d copies", got)
+	}
+	setHead(reloadFailureHead)
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	requireCIFailureReceipts(t, checker, other, reloadFailureHead, "")
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+}
+
+func TestALegacyCIFailureRowSettlesBeforeRoutingAgain(t *testing.T) {
+	t.Parallel()
+	for _, fresh := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fresh=%t", fresh), func(t *testing.T) {
+			r, issue, sessions := newCIFailureReceiptRig(t)
+			checker := checkFailureSession(t, sessions, "ci-legacy-"+r.project, issue, "tester")
+			other := sessions.startController("ci-legacy-other-"+r.project, true)
+			role := ciFailureClaim(t, r, issue, claim.RoleTester)
+			attempt := "00000000-0000-4000-8000-000000000002"
+			recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
+			setHead := serveCIFailureReceiptSnapshot(r, issue, ciFailureReceiptSnapshot(t, r, issue, "tester"))
+			held := &outboxHold{}
+			held.hold(issue, record.OutboxKindRoleMessage)
+			r.boot(func(o *overrides) { o.holdOutbox = held.holds })
+			setHead(reloadFailureHead)
+			publishCIFailureReceipt(r, issue, reloadFailureHead)
+			waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
+			var legacyID int64
+			if err := r.st.Pool().QueryRow(t.Context(), `update outbox set payload = payload - 'checkFailure'
+				where issue = $1 and kind = 'role_message' and strpos(payload->>'body', $2) > 0 returning id`,
+				issue, reloadFailureHead).Scan(&legacyID); err != nil {
+				t.Fatal(err)
+			}
+			r.restart(func() {
+				if !fresh {
+					setHead(reloadFailureOtherHead)
+				}
+				releaseCIFailureClaim(t, sessions, checker)
+				registerCheckFailureSession(t, sessions.listener, other, string(role))
+			})
+			testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the legacy row to settle", func() bool {
+				var exists bool
+				if err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from outbox where id = $1)`, legacyID).Scan(&exists); err != nil {
+					t.Fatal(err)
+				}
+				return !exists
+			})
+			expected := reloadFailureHead
+			if !fresh {
+				expected = reloadFailureOtherHead
+			}
+			releaseCIFailureClaim(t, sessions, other)
+			registerCheckFailureSession(t, sessions.listener, checker, string(role))
+			publishCIFailureReceipt(r, issue, expected)
+			if fresh {
+				requireCIFailureReceipts(t, checker, other, expected, "")
+			} else {
+				requireCIFailureReceipts(t, checker, other, expected, reloadFailureHead)
+			}
+		})
+	}
+}
+
+func TestACIFailureReplaysAnAcceptedSendWhoseReplyWasLost(t *testing.T) {
+	t.Parallel()
+	r, issue, sessions := newCIFailureReceiptRig(t)
+	checker := checkFailureSession(t, sessions, "ci-lost-reply-"+r.project, issue, "tester")
+	other := checkFailureSession(t, sessions, "ci-other-"+r.project, issue, "implementer")
+	role := ciFailureClaim(t, r, issue, claim.RoleTester)
+	attempt := "00000000-0000-4000-8000-000000000002"
+	recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
+	setHead := serveCIFailureReceiptSnapshot(r, issue, ciFailureReceiptSnapshot(t, r, issue, "tester"))
+	target, err := url.Parse(sessions.listener.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	attempts := make(chan string, 8)
+	firstAccepted, afterRestart := make(chan struct{}), make(chan struct{})
+	var lose sync.Once
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
+			forward.ServeHTTP(w, req)
+			return
+		}
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		req.Body = io.NopCloser(strings.NewReader(string(raw)))
+		var send struct {
+			Message string `json:"message"`
+			Key     string `json:"idempotency_key"`
+		}
+		if json.Unmarshal(raw, &send) != nil || !strings.HasPrefix(send.Message, "The CI job for check") {
+			forward.ServeHTTP(w, req)
+			return
+		}
+		select {
+		case <-firstAccepted:
+			select {
+			case <-afterRestart:
+			case <-req.Context().Done():
+				return
+			}
+		default:
+		}
+		response := httptest.NewRecorder()
+		forward.ServeHTTP(response, req)
+		if response.Code == http.StatusOK {
+			attempts <- send.Key
+			lost := false
+			lose.Do(func() {
+				lost = true
+				close(firstAccepted)
+			})
+			if lost {
+				http.Error(w, "Envoy's reply was lost", http.StatusBadGateway)
+				return
+			}
+		}
+		w.WriteHeader(response.Code)
+		_, _ = w.Write(response.Body.Bytes())
+	}))
+	t.Cleanup(proxy.Close)
+	r.cfg.EnvoyURL = proxy.URL
+	r.boot()
+	setHead(reloadFailureHead)
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	first := testwait.Receive(t, "Envoy to accept the first send", attempts)
+	r.restart(func() { close(afterRestart) })
+	replay := testwait.Receive(t, "Envoy to accept the replay", attempts)
+	if first == "" || replay != first {
+		t.Errorf("first and replay keys = %q and %q, want the same key", first, replay)
+	}
+	t.Log("Envoy accepted both the initial send and the replay")
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	requireCIFailureReceipts(t, checker, other, reloadFailureHead, "")
+}
+
+func waitCIFailureRows(t *testing.T, r *busRig, issue, head string, want int) {
+	t.Helper()
+	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, fmt.Sprintf("%d queued rows for %s", want, head), func() bool {
+		var got int
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'role_message'
+			and starts_with(payload->>'body', 'The CI job for check') and strpos(payload->>'body', $2) > 0`, issue, head).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got == want
+	})
 }
 
 func newCIFailureReceiptRig(t *testing.T) (*busRig, string, *idleWakeRig) {
@@ -813,7 +1127,7 @@ func ciFailureReceiptSnapshot(t *testing.T, r *busRig, issue, running string) di
 	return snapshot
 }
 
-func serveCIFailureReceiptSnapshot(r *busRig, issue string, base dispatch.WorkflowSnapshot) func(string) {
+func serveCIFailureReceiptSnapshot(r *busRig, issue string, base dispatch.WorkflowSnapshot, amend ...func(*dispatch.WorkflowSnapshot)) func(string) {
 	var mu sync.Mutex
 	var head string
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
@@ -825,16 +1139,19 @@ func serveCIFailureReceiptSnapshot(r *busRig, issue string, base dispatch.Workfl
 		r.board.mu.Lock()
 		base.Revision = r.board.lastSeq(issue)
 		r.board.mu.Unlock()
+		snapshot := base
+		for _, change := range amend {
+			change(&snapshot)
+		}
 		if head == "" {
-			snapshot := base
 			snapshot.Checks = nil
 			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
 				r.t.Errorf("write the initial workflow snapshot: %v", err)
 			}
 			return true
 		}
-		base.PullRequests[0].Head, base.Checks[0].Head = head, head
-		if err := json.NewEncoder(w).Encode(base); err != nil {
+		snapshot.PullRequests[0].Head, snapshot.Checks[0].Head = head, head
+		if err := json.NewEncoder(w).Encode(snapshot); err != nil {
 			r.t.Errorf("write the failed workflow snapshot: %v", err)
 		}
 		return true
@@ -846,7 +1163,7 @@ func serveCIFailureReceiptSnapshot(r *busRig, issue string, base dispatch.Workfl
 	}
 }
 
-func recordCIFailureReceiptLaunch(t *testing.T, r *busRig, issue, key, attempt string, token claim.Token, session string) {
+func recordCIFailureReceiptLaunch(t *testing.T, r *busRig, issue, key, attempt string, token claim.Token, session string) store.SavedTaskLaunch {
 	t.Helper()
 	ctx := t.Context()
 	take, err := r.st.ReserveTaskTake(ctx, issue, key, 900)
@@ -863,6 +1180,7 @@ func recordCIFailureReceiptLaunch(t *testing.T, r *busRig, issue, key, attempt s
 	if err := r.st.RecordTaskSession(ctx, launch, session); err != nil {
 		t.Fatal(err)
 	}
+	return launch
 }
 
 func publishCIFailureReceipt(r *busRig, issue, head string) busEvent {
@@ -908,19 +1226,22 @@ func waitCIFailureAttempt(t *testing.T, r *busRig, issue string, requireRefusal 
 
 func requireCIFailureReceipts(t *testing.T, checker, other *idleRigController, head, old string) {
 	t.Helper()
-	message := func(head string) string {
-		return fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.", reloadFailureCheck, liveRepo, reloadFailurePull, head)
-	}
-	current := message(head)
+	current := ciFailureSummary(head)
 	invalid := func() bool {
 		return checker.framesOf(current) > 1 || other.framesOf(current) > 0 ||
-			old != "" && (checker.framesOf(message(old)) > 0 || other.framesOf(message(old)) > 0)
+			old != "" && (checker.framesOf(ciFailureSummary(old)) > 0 || other.framesOf(ciFailureSummary(old)) > 0)
 	}
 	delivered := testwait.Holds(10*time.Second, testwait.Poll, func() bool { return checker.framesOf(current) > 0 })
 	if !delivered || testwait.Holds(liveSettle, testwait.Poll, invalid) {
 		t.Fatalf("current notice receipts checker=%d, other=%d; old notice receipts checker=%d, other=%d; want 1, 0, 0, 0",
-			checker.framesOf(current), other.framesOf(current), checker.framesOf(message(old)), other.framesOf(message(old)))
+			checker.framesOf(current), other.framesOf(current), checker.framesOf(ciFailureSummary(old)), other.framesOf(ciFailureSummary(old)))
 	}
+	t.Logf("current notice receipts checker=%d, other=%d; old notice receipts checker=%d, other=%d",
+		checker.framesOf(current), other.framesOf(current), checker.framesOf(ciFailureSummary(old)), other.framesOf(ciFailureSummary(old)))
+}
+
+func ciFailureSummary(head string) string {
+	return fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.", reloadFailureCheck, liveRepo, reloadFailurePull, head)
 }
 
 func checkFailureSession(t *testing.T, rig *idleWakeRig, session, issue string, role claim.Role) *idleRigController {

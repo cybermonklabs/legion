@@ -427,7 +427,12 @@ func readTaskLaunch(row pgx.Row) (SavedTaskLaunch, error) {
 }
 
 func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt string) (SavedTaskLaunch, bool, error) {
-	launch, err := ReadOnly(ctx, s.pool, "read the latest task launch", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
+	return LatestTaskLaunch(ctx, s.pool, issue, task, attempt)
+}
+
+// LatestTaskLaunch reads the launch an outbox row can address for the named attempt.
+func LatestTaskLaunch(ctx context.Context, pool *Pool, issue, task, attempt string) (SavedTaskLaunch, bool, error) {
+	launch, err := ReadOnly(ctx, pool, "read the latest task launch", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
 		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid
 			order by l.launch desc limit 1`, issue, task, attempt))
 	})

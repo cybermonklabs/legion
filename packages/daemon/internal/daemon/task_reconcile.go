@@ -2564,22 +2564,24 @@ func (w *workflowRuntime) taskCheckFailureLaunch(ctx context.Context, snapshot d
 	if w.bootStore == nil {
 		return store.SavedTaskLaunch{}, nil
 	}
+	var pending store.SavedTaskLaunch
 	for _, slot := range slots {
-		for i := len(snapshot.Attempts) - 1; i >= 0; i-- {
-			attempt := snapshot.Attempts[i]
-			if attempt.TaskKey != slot.Key {
-				continue
-			}
-			launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
-			if err != nil {
-				return store.SavedTaskLaunch{}, err
-			}
-			if found && launch.Claim != "" {
-				return launch, nil
-			}
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !attempt.Current || attempt.TaskKey != slot.Key || attempt.Report != nil || slot.ClosedAt != nil || slot.Cancelled {
+			continue
+		}
+		launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
+		if err != nil {
+			return store.SavedTaskLaunch{}, err
+		}
+		if found && launch.Claim != "" {
+			return launch, nil
+		}
+		if pending.Attempt == "" {
+			pending.Task, pending.Attempt = slot.Key, attempt.ID
 		}
 	}
-	return store.SavedTaskLaunch{}, nil
+	return pending, nil
 }
 
 // taskLiveLaunches names the attempts that are the fix or the source of the open repair of this check's failure on this
@@ -2678,9 +2680,10 @@ func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, 
 	if err != nil || !first {
 		return false, err
 	}
-	row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker), WaitForHolder: true,
-		CheckFailure: &record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head, Session: launched.Session},
-		Body:         workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
+	row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker),
+		CheckFailure: &record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head,
+			Check: check, Task: launched.Task, Attempt: launched.Attempt},
+		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
 	if err != nil {
 		return false, err
 	}
