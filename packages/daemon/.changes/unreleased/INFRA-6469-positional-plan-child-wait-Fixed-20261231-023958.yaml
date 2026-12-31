@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A parent whose task plan names no role now keeps its admission slot while it has an open child.
+  Previously, on Dispatch's workflow route, such a plan made admission wait on every open child as
+  the older wire did, and the parent lost its slot.
+time: 2026-12-31T02:39:58Z
+custom:
+  Issue: INFRA-6469
