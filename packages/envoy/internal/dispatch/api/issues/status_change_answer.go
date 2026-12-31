@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 
@@ -14,11 +15,11 @@ import (
 )
 
 func (s *Server) WriteStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
-	answer.Changed = s.projectStatusChange(r.Context(), &answer.Issue, answer.Changed)
+	answer.Changed = s.projectStatusChange(r.Context(), answer.Issue.Key, &answer.Issue, answer.Changed)
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) projectStatusChange(ctx context.Context, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
+func (s *Server) projectStatusChange(ctx context.Context, named string, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
 	if core.ContextAPIVersion(ctx) == core.ApiV1 {
 		if issue != nil {
 			issue.IssueEligibility = model.IssueEligibility{}
@@ -51,10 +52,14 @@ func (s *Server) projectStatusChange(ctx context.Context, issue *model.Issue, ch
 			lists = append(lists, &entry.Issue.UnmetBlockers)
 		}
 	}
+	below, err := core.BelowHiddenIssues(ctx, s.Deps.Store.Pool, named)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: omit unverified issues from a status change's reply", "route", core.RouteName(ctx), "error", err)
+	}
 	core.ProjectIssueKeys(ctx, s.Deps.Store.Pool, lists, fields...)
 	seen := make([]core.StatusChangeEntry, 0, len(changed))
 	for i, entry := range changed {
-		if keys[i] != nil {
+		if keys[i] != nil && (entry.Key == named || err == nil && !below[entry.Key]) {
 			seen = append(seen, entry)
 		}
 	}
@@ -63,7 +68,7 @@ func (s *Server) projectStatusChange(ctx context.Context, issue *model.Issue, ch
 
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
-	changed = s.projectStatusChange(r.Context(), nil, changed)
+	changed = s.projectStatusChange(r.Context(), r.PathValue("key"), nil, changed)
 	if changed == nil {
 		changed = []core.StatusChangeEntry{}
 	}
