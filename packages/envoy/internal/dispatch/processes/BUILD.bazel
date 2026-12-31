@@ -1,11 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "processes",
     srcs = [
         "legion_fence.go",
         "operating_limits.go",
         "processes.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/processes",
     visibility = ["//packages/envoy:__subpackages__"],
