@@ -184,7 +184,10 @@ Your program lives until the engine ends, so it can keep workers warm between re
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
 
 - A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, through a list that it named, or through the load of the project.
-  It does so once at most.
+  It does so once at most, however it ended.
+  A start whose result may not be used does not count for that, as where somebody withdraws it while the run goes on: a unit has at most 16 of these in a run.
+  A unit that would start once more all the same fails, and the run says that it does not come to rest, with the path and who writes there.
+  Nothing of that unit is kept, and what does not need it ends as usual.
   Where anything else is wrong with its record, the unit stays as it ended, also as failed.
   Standard error then says once `<unit>: its record is not used: …` or what changed, and that the next run starts the unit.
   What a unit wrote itself never starts it again, and neither does a directory in which another unit made something.

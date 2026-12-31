@@ -81,12 +81,12 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
 /// Passes over the units until one stands ([`settle`]).
 fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let (mut before, mut went_up, mut looked_again) = (BTreeMap::new(), false, false);
-    // How each unit ended that failed in an earlier pass of this run.
+    // How each unit failed last that did so in this run.
     let mut failed: BTreeMap<String, End> = BTreeMap::new();
     let ends = loop {
         engine.begin_pass();
         let number = engine.store().withdrawn()?.number;
-        let mut ends = Drive::new(engine, wanted, jobs, &failed).settle().inspect_err(|_| {
+        let mut ends = Drive::new(engine, wanted, jobs, &mut failed).settle().inspect_err(|_| {
             // What ended has a result, whatever went wrong after it.
             let _ = engine.rescue();
         })?;
@@ -143,8 +143,6 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
                 Some(_) => {}
             }
         }
-        let of_failed = ends.iter().filter(|(_, end)| matches!(end, End::Failed(..)));
-        failed.extend(of_failed.map(|(unit, end)| (unit.clone(), end.clone())));
         // A pass that ends early has no end for the units that it did not come to: what an earlier one did with them stays.
         before.extend(ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))));
     };
@@ -417,8 +415,8 @@ struct Settled {
 struct Drive<'a, 'b> {
     engine: &'a mut Engine<'b>,
     wanted: &'a [String],
-    /// How each unit ended that failed in an earlier pass of this run.
-    failed: &'a BTreeMap<String, End>,
+    /// How each unit failed whose last start in this run did so, in this pass or an earlier one.
+    failed: &'a mut BTreeMap<String, End>,
     jobs: usize,
     plan: Plan,
     /// The units of the project, as `plan` got them.
@@ -437,6 +435,9 @@ struct Drive<'a, 'b> {
     /// The units that a round of [`Drive::list_again`] held back because another one wrote where they read after they were
     /// decided. Each is held back so once in a pass.
     held_late: BTreeSet<String>,
+    /// The answer of the plug-in for which such a round held back each of these units last. Where it is the same one again, the
+    /// unit was decided with it, and what it does with it is for the next run.
+    held_for: BTreeMap<String, Why>,
     /// The units that have a record and that no list of the last round of [`Drive::list_again`] names.
     gone: BTreeSet<String>,
     /// The newest list of the project and of each unit that makes others.
@@ -499,7 +500,12 @@ impl Standstill {
 }
 
 impl<'a, 'b> Drive<'a, 'b> {
-    fn new(engine: &'a mut Engine<'b>, wanted: &'a [String], jobs: usize, failed: &'a BTreeMap<String, End>) -> Self {
+    fn new(
+        engine: &'a mut Engine<'b>,
+        wanted: &'a [String],
+        jobs: usize,
+        failed: &'a mut BTreeMap<String, End>,
+    ) -> Self {
         Self {
             engine,
             wanted,
@@ -515,6 +521,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             alone: BTreeSet::new(),
             twice: BTreeSet::new(),
             held_late: BTreeSet::new(),
+            held_for: BTreeMap::new(),
             gone: BTreeSet::new(),
             lists: BTreeMap::new(),
             named: BTreeSet::new(),
@@ -554,8 +561,9 @@ impl<'a, 'b> Drive<'a, 'b> {
             if is_left && !self.open.is_empty() {
                 is_left = self.decide()?;
             }
-            if !self.is_late {
-                self.start()?;
+            if !self.is_late && self.start()? {
+                // What waited for it can be decided.
+                continue;
             }
             if !self.open.is_empty() || self.waits_for_others() {
                 self.wait(is_left && self.engine.can_ask())?;
@@ -631,7 +639,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// ([`Engine::answered_otherwise`]). Only where another one did something after it was decided can that be. Such a unit is
     /// decided again: where the answer rests on what another one made it starts again, and else the run says that the next one
     /// starts it.
-    fn answered_otherwise(&mut self, is_asked: bool) -> Result<BTreeSet<String>> {
+    fn answered_otherwise(&mut self, is_asked: bool) -> Result<BTreeMap<String, Why>> {
         let did = |one: &&Settled| one.end.did_something();
         let mut ends: Vec<usize> = self.settled.values().filter(did).map(|one| one.settled).collect();
         ends.sort_unstable();
@@ -703,7 +711,8 @@ impl<'a, 'b> Drive<'a, 'b> {
                 // made its outputs a second time. Its record says what it saw, so the next run goes on from there.
                 let late = self.plan.reads(&unit.unit).filter(|other| !is_before(one, other));
                 let late: BTreeSet<&str> = late.collect();
-                let is_otherwise = otherwise.contains(&unit.unit);
+                let of_plugin = otherwise.get(&unit.unit);
+                let is_otherwise = of_plugin.is_some_and(|why| self.held_for.get(&unit.unit) != Some(why));
                 let seen =
                     if is_otherwise || late.is_empty() { None } else { self.engine.sees_another(&unit.unit, &late) };
                 // A unit is decided again where something that another one made and that it read is another one now, and
@@ -721,10 +730,13 @@ impl<'a, 'b> Drive<'a, 'b> {
                         format!("{}, which wrote where it reads after it was decided", late.join(", "))
                     };
                     held.insert(unit.unit.clone(), why);
+                    if let Some(why) = of_plugin {
+                        self.held_for.insert(unit.unit.clone(), why.clone());
+                    }
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 }
-                if let Some(why) = seen.filter(|_| one.end.is_good()) {
+                if let Some(why) = seen.or_else(|| of_plugin.cloned()).filter(|_| one.end.is_good()) {
                     self.engine.starts_next_run(&unit.unit, why);
                 }
                 let is_good = one.end.is_good();
@@ -846,6 +858,12 @@ impl<'a, 'b> Drive<'a, 'b> {
             (self.engine.give_all(&asked, |unit| self.plan.needs(unit))?.into_iter(), Vec::with_capacity(asked.len()));
         self.is_late |= self.engine.is_old();
         for (unit, verdict) in taken {
+            if matches!(verdict, Verdict::Run(_))
+                && let Some(end) = self.stays_failed(&unit.unit).cloned()
+            {
+                self.end(&unit, end)?;
+                continue;
+            }
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
             let has_made = before.is_some_and(End::did_something);
             let was_good = before.is_some_and(End::is_good);
@@ -853,10 +871,6 @@ impl<'a, 'b> Drive<'a, 'b> {
                 self.twice.insert(unit.unit.clone());
             }
             let (kept, what) = match verdict {
-                Verdict::Run(_) if self.engine.stays_failed(&unit.unit) && self.failed.contains_key(&unit.unit) => {
-                    self.end(&unit, self.failed[&unit.unit].clone())?;
-                    continue;
-                }
                 Verdict::Run(why) => {
                     self.engine.note_raced(&unit.unit);
                     self.queue.push((unit, why));
@@ -902,6 +916,11 @@ impl<'a, 'b> Drive<'a, 'b> {
         self.decide_again(again.1, Use::PutBack)
     }
 
+    /// How this unit failed in this run, where it does not start again in it ([`Engine::stays_failed`]).
+    fn stays_failed(&self, unit: &str) -> Option<&End> {
+        self.failed.get(unit).filter(|_| self.engine.stays_failed(unit))
+    }
+
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
         self.count += 1;
         self.did += usize::from(matches!(end, End::Restored(_)));
@@ -916,8 +935,18 @@ impl<'a, 'b> Drive<'a, 'b> {
         } else {
             self.plan.settle(&unit.unit, end.is_good())?;
         }
+        // One that stays failed did nothing, so nobody else is decided again for it.
+        let stays = self.stays_failed(&unit.unit).is_some();
+        match end {
+            End::Failed(..) => drop(self.failed.insert(unit.unit.clone(), end.clone())),
+            End::Ran(..) => drop(self.failed.remove(&unit.unit)),
+            _ => {}
+        }
         let one = match (self.settled.remove(&unit.unit), end) {
             (Some(before), End::Kept(_)) if before.end.is_good() => Settled { decided, ..before },
+            (Some(before), End::Failed(..)) if stays && matches!(before.end, End::Failed(..)) => {
+                Settled { decided, ..before }
+            }
             (_, end) => {
                 for maker in self.plan.makers(&unit.unit) {
                     if let Some(maker) = self.settled.get_mut(maker) {
@@ -968,18 +997,36 @@ impl<'a, 'b> Drive<'a, 'b> {
         None
     }
 
-    /// Fills the free places.
-    fn start(&mut self) -> Result<()> {
+    /// Fills the free places. Says whether a unit ended instead, which had started in this run as often as one can.
+    fn start(&mut self) -> Result<bool> {
         while self.open.len() < self.jobs && self.engine.can_ask() {
             let running = self.open.values().flat_map(|open| &open.units).map(|(unit, _)| unit);
             let most = running.filter_map(|unit| unit.beside).min().unwrap_or(usize::MAX);
-            let Some(places) = self.group(|group| self.open.len() < most.min(group).max(1)) else { return Ok(()) };
+            let Some(places) = self.group(|group| self.open.len() < most.min(group).max(1)) else { return Ok(false) };
             let mut place = 0;
             let units = self.queue.extract_if(.., |_| {
                 place += 1;
                 places.contains(&(place - 1))
             });
             let units: Vec<(Listed, Why)> = units.collect();
+            let (units, over): (Vec<_>, Vec<_>) =
+                units.into_iter().partition(|(unit, _)| self.engine.may_start_again(&unit.unit));
+            let is_over = !over.is_empty();
+            for (unit, why) in over {
+                // One that failed by itself is told as that.
+                let end = match self.failed.get(&unit.unit) {
+                    Some(end) => end.clone(),
+                    None => {
+                        let word = self.engine.comes_to_no_rest(&unit.unit, &why);
+                        End::Failed(why, word)
+                    }
+                };
+                self.engine.stays_failed_now(&unit.unit);
+                self.end(&unit, end)?;
+            }
+            if units.is_empty() {
+                return Ok(is_over);
+            }
             let time = units.iter().map(|(unit, _)| unit.time_ms).sum::<Option<u64>>();
             if !std::mem::replace(&mut self.told_first, true) {
                 // What the first unit of a run waited for: the decisions that were taken before it could be given out.
@@ -990,8 +1037,11 @@ impl<'a, 'b> Drive<'a, 'b> {
             self.did += 1;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
             self.open.insert(id, Open { units, until, ended: false });
+            if is_over {
+                return Ok(true);
+            }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Waits until the plug-in says something, and takes all that it said by then. Where there are more units to decide, it
@@ -1070,6 +1120,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 } else if is_late {
                     let took = unit.time_ms.unwrap_or_default();
                     self.end(&unit, End::Failed(why, format!("it took longer than its {took} ms")))?;
+                    self.engine.stays_failed_now(&unit.unit);
                 } else {
                     self.queue.push((unit, why));
                 }

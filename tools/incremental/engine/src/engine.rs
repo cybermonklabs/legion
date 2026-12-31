@@ -178,6 +178,8 @@ pub struct Engine<'a> {
     waits: Cell<usize>,
     /// The record that each unit's run made in this engine, once it is written.
     made_now: HashMap<String, Rc<Record>>,
+    /// Every record that this run made of each unit, by its [`Record::first`].
+    made_in_run: HashMap<String, BTreeSet<String>>,
     /// The newest answer to the units of the project, and to those that each unit makes, each with the units of that answer.
     listed: BTreeMap<Option<String>, (Answer, Rc<[Unit]>)>,
     /// The load of the plug-in, where it names one ([`crate::load`]).
@@ -217,8 +219,13 @@ pub struct Engine<'a> {
     wrote_first: Option<HashMap<String, PathBuf>>,
     /// The units that failed in this run and do not start again in it ([`Engine::ran_already`]).
     stay_failed: BTreeSet<String>,
-    /// The units that had a second start in this run, which none gets a third time ([`Engine::ran_already`]).
-    started_twice: BTreeSet<String>,
+    /// How often each unit was started in this run: the one count, whatever sent the unit back and however it ended. What was
+    /// asked for and did not run is no start ([`STARTS`]).
+    starts: HashMap<String, usize>,
+    /// The results that each unit made in this run and that may not be used.
+    withdrawn: HashMap<String, BTreeSet<String>>,
+    /// The units that stay failed in this run, whatever is decided about them ([`Engine::stays_failed_now`]).
+    stay: BTreeSet<String>,
     /// The units of which this run said that the next one decides them, since something changed after all had been decided once
     /// more ([`Engine::tell_left`]).
     told_old: BTreeSet<String>,
@@ -265,6 +272,15 @@ struct AsOf {
     /// Whether the run wrote there.
     wrote: bool,
 }
+
+/// How often a unit can start in one run: once, and once more where an output of another unit that it read is another one now
+/// ([`Engine::ran_already`]). A run that comes to rest needs no more, as long as what its units make may be used.
+const STARTS: usize = 2;
+
+/// How many more starts a unit can have in one run whose results may not be used: somebody withdraws them meanwhile, or
+/// nothing may be used at all, and then each pass of the run starts all units. The number is a margin and no measured one: two is
+/// the most that was seen in 5,000 random projects. Without it somebody who withdraws without end would let a run go on for ever.
+const WITHDRAWN: usize = 16;
 
 /// A unit about which a decision was made.
 struct Held {
@@ -614,6 +630,7 @@ impl<'a> Engine<'a> {
             clocks: BTreeMap::new(),
             waits: Cell::new(0),
             made_now: HashMap::new(),
+            made_in_run: HashMap::new(),
             listed: BTreeMap::new(),
             load: None,
             lists: Lists::default(),
@@ -632,7 +649,9 @@ impl<'a> Engine<'a> {
             ended_by: HashMap::new(),
             wrote_first: None,
             stay_failed: BTreeSet::new(),
-            started_twice: BTreeSet::new(),
+            starts: HashMap::new(),
+            withdrawn: HashMap::new(),
+            stay: BTreeSet::new(),
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
             most_runs: 0,
@@ -827,7 +846,10 @@ impl<'a> Engine<'a> {
     pub(crate) fn begin_run(&mut self) {
         self.looked_back = 0;
         self.ended_by.clear();
-        self.started_twice.clear();
+        self.starts.clear();
+        self.made_in_run.clear();
+        self.withdrawn.clear();
+        self.stay.clear();
         self.told_old.clear();
         self.later.clear();
         self.struck.clear();
@@ -856,7 +878,7 @@ impl<'a> Engine<'a> {
             _ => false,
         };
         for (unit, later) in self.later.iter().filter(|(_, later)| !(later.starts && is_told)) {
-            if let Some(line) = crate::say::later(later, self.started_twice.contains(unit)) {
+            if let Some(line) = crate::say::later(later, self.had_all_starts(unit)) {
                 crate::aside::tell(&format!("{unit}: {line}"));
             }
         }
@@ -945,6 +967,8 @@ impl<'a> Engine<'a> {
     fn ran_already(&mut self, unit: &str, withdrawn: &Withdrawn) -> Option<Rc<Record>> {
         let (_, record) = self.ran_in_this(unit)?;
         if self.forbidden(&record, withdrawn).is_some() {
+            // Somebody took back what it made, or no result may be used at all, which is no fault of this run.
+            self.withdrawn.entry(unit.to_owned()).or_default().insert(record.first().to_owned());
             return None;
         }
         let facts = &self.store.facts;
@@ -1210,7 +1234,13 @@ impl<'a> Engine<'a> {
 
     /// Whether this unit failed in this run already, and does not start again in it ([`Engine::ran_already`]).
     pub(crate) fn stays_failed(&self, unit: &str) -> bool {
-        self.stay_failed.contains(unit)
+        self.stay_failed.contains(unit) || self.stay.contains(unit)
+    }
+
+    /// Takes that this unit stays failed in this run, whatever is decided about it: it took too long, so nobody knows what it
+    /// read, or it does not come to rest.
+    pub(crate) fn stays_failed_now(&mut self, unit: &str) {
+        self.stay.insert(unit.to_owned());
     }
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
@@ -1688,7 +1718,7 @@ impl<'a> Engine<'a> {
     ///
     /// What the run itself did not know is not asked: the next run runs the unit for that, whatever is said now. Where
     /// `is_asked`, what [`Engine::flush`] just asked for serves, since only the store was written after that.
-    pub fn answered_otherwise(&mut self, units: &[Unit], is_asked: bool) -> Result<BTreeSet<String>> {
+    pub fn answered_otherwise(&mut self, units: &[Unit], is_asked: bool) -> Result<BTreeMap<String, Why>> {
         let facts = &self.store.facts;
         let mut open = Vec::new();
         for unit in units {
@@ -1705,7 +1735,7 @@ impl<'a> Engine<'a> {
             open.extend(notes.map(|note| (unit, asker, stands, *note)));
         }
         if open.is_empty() || self.plugin.is_none() {
-            return Ok(BTreeSet::new());
+            return Ok(BTreeMap::new());
         }
         let notes = open.iter().flat_map(|(.., stands, note)| stands.iter().chain([note]));
         let all: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
@@ -1714,7 +1744,7 @@ impl<'a> Engine<'a> {
             self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
         }
         self.find(None, &all.into_iter().collect::<Vec<_>>())?;
-        let (mut otherwise, mut of_askers) = (BTreeSet::new(), Vec::new());
+        let (mut otherwise, mut of_askers) = (Vec::new(), Vec::new());
         for (unit, asker, stands, note) in open {
             let state = |note| self.state(self.store.facts.notes.get(note));
             match (state(note), asker) {
@@ -1722,7 +1752,7 @@ impl<'a> Engine<'a> {
                 // Its asker sees what it saw.
                 (State::SameForAll, Some(_)) if stands.is_some_and(|note| state(note) == State::Holds) => {}
                 (State::SameForAll | State::Depends, Some(asker)) => of_askers.push((unit, asker, note)),
-                _ => drop(otherwise.insert(unit.unit.clone())),
+                _ => otherwise.push((unit, asker, note)),
             }
         }
         let mut asks: BTreeMap<AskerNo, BTreeSet<QuestionNo>> = BTreeMap::new();
@@ -1736,8 +1766,15 @@ impl<'a> Engine<'a> {
             let note = self.store.facts.notes.get(*note);
             !holds(&note.answer, self.answer(Some(*asker), note.question))
         };
-        otherwise.extend(of_askers.into_iter().filter(is_another).map(|(unit, ..)| unit.unit.clone()));
-        Ok(otherwise)
+        let of_askers = of_askers.into_iter().filter(is_another);
+        otherwise.extend(of_askers.map(|(unit, asker, note)| (unit, Some(asker), note)));
+        let why = |(unit, asker, note): (&Unit, Option<AskerNo>, NoteNo)| {
+            let Note { question, answer, .. } = self.store.facts.notes.get(note);
+            let (question, then, now) = (*question, answer.clone(), self.answer(asker, *question).clone());
+            let why = Why::Changed { question: self.question(question), then, now, then_text: None, now_text: None };
+            (unit.unit.clone(), why)
+        };
+        Ok(otherwise.into_iter().map(why).collect())
     }
 
     /// Why this unit may have seen something else than what is there now at some path where one of these others makes
@@ -1771,7 +1808,9 @@ impl<'a> Engine<'a> {
             let why = "nobody knows what it saw: something that it asked for changed while it ran";
             return Some(Why::Excluded(Excluded::new(NotUsed::Incomplete(Gap::View), why)));
         }
-        let record = self.used(unit).or_else(|| self.of_last(unit).cloned());
+        // What it was kept by after its run has only what others had made by then ([`Engine::ran_already`]).
+        let of_run = self.ran_in_this(unit).map(|(_, record)| record);
+        let record = of_run.or_else(|| self.used(unit)).or_else(|| self.of_last(unit).cloned());
         let Some(record) = record else { return Some(Why::NoRecord) };
         let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut next: Vec<NoteNo> = record.notes.iter().flat_map(|list| list.iter().copied()).collect();
@@ -1827,7 +1866,60 @@ impl<'a> Engine<'a> {
     /// ([`Engine::ran_already`]): it starts once more for that, and not for a file that somebody outside of the run changed
     /// meanwhile, for which the next run starts it.
     pub fn may_start_again(&self, unit: &str) -> bool {
-        !self.started_twice.contains(unit)
+        !self.had_all_starts(unit)
+    }
+
+    /// Whether this unit was started as often in this run as a unit can be ([`STARTS`], [`WITHDRAWN`]).
+    fn had_all_starts(&self, unit: &str) -> bool {
+        let withdrawn = self.withdrawn.get(unit).map_or(0, BTreeSet::len).min(WITHDRAWN);
+        self.starts.get(unit).is_some_and(|starts| *starts >= STARTS + withdrawn)
+    }
+
+    /// Takes back one start of each of these units, which were asked for and did not run.
+    fn did_not_start<'u>(&mut self, units: impl IntoIterator<Item = &'u str>) {
+        for unit in units {
+            self.starts.entry(unit.to_owned()).and_modify(|starts| *starts = starts.saturating_sub(1));
+        }
+    }
+
+    /// What is said of a unit that would start more often than [`STARTS`] in this run, for this reason. Nothing is
+    /// kept that it made in this run, from whichever of its starts: that rests on something that did not come to rest.
+    pub(crate) fn comes_to_no_rest(&mut self, unit: &str, why: &Why) -> String {
+        let question = match why {
+            Why::Changed { question, .. } | Why::Used { question, .. } => Some(question),
+            _ => None,
+        };
+        let path = match question {
+            Some(Question::File(path) | Question::Link(path) | Question::Tree(path) | Question::Dir(path)) => {
+                Some(path)
+            }
+            _ => None,
+        };
+        let at = question.and_then(|question| Ways::new(&self.world).of(question));
+        let places = at.iter().flat_map(|at| at.places());
+        let others = places.flat_map(|(place, _)| self.made.around(place)).filter(|other| *other != unit);
+        let others: BTreeSet<&str> = others.collect();
+        let others = if others.is_empty() {
+            String::new()
+        } else {
+            format!(", where {} writes", others.into_iter().collect::<Vec<_>>().join(", "))
+        };
+        let count = self.starts.get(unit).copied().unwrap_or_default();
+        let what = format!(
+            "it started {count} times in this run and does not come to rest: {}{others}. Nothing of it is kept",
+            crate::say::because(why)
+        );
+        let made = self.made_in_run.get(unit).into_iter().flatten();
+        let made = made.filter_map(|first| self.store.all(unit).iter().find(|record| record.first() == first));
+        let whole: Vec<Rc<Record>> =
+            made.filter(|record| !matches!(record.complete, Complete::No(_))).cloned().collect();
+        for record in whole {
+            let gap = path.map_or(Gap::Said, |path| Gap::RanTwice { path: path.clone() });
+            let (id, of) = (String::new(), Some(record.first().to_owned()));
+            let complete = Complete::No(Missing::new(gap, what.clone()));
+            self.keep_later(Record { id, of, complete, ..Record::clone(&record) });
+        }
+        what
     }
 
     /// Notes that the next run starts this unit, which settles in this run as it is: what it read changed again after it
@@ -2134,7 +2226,7 @@ impl<'a> Engine<'a> {
                 let mut waits = None;
                 match (refused, &candidate.own) {
                     (Some(why), _) => (verdict, record) = (Verdict::Run(why), None),
-                    (None, Some(own)) if self.started_twice.contains(candidate.unit) => {
+                    (None, Some(own)) if self.had_all_starts(candidate.unit) => {
                         let gives = if own.ended == Ended::Done { self.in_place(own) } else { failed() };
                         waits = match std::mem::replace(&mut verdict, gives) {
                             Verdict::Run(why) => Some(why),
@@ -2151,6 +2243,8 @@ impl<'a> Engine<'a> {
                 if is_own && record.as_ref().is_some_and(|record| record.ended != Ended::Done) {
                     self.stay_failed.insert(candidate.unit.to_owned());
                     record = None;
+                } else {
+                    self.stay_failed.remove(candidate.unit);
                 }
                 let again = record.as_ref().filter(|_| !is_own).and_then(|record| {
                     let again = self.again(&candidate, record, &looks, &mut lists, at);
@@ -3931,7 +4025,10 @@ impl<'a> Engine<'a> {
         let id = self.next;
         self.next += 1;
         let names = units.iter().map(|(unit, _)| unit.clone()).collect();
-        units.iter().for_each(|(unit, _)| self.races.starts(unit));
+        for (unit, _) in &units {
+            self.races.starts(unit);
+            *self.starts.entry(unit.clone()).or_default() += 1;
+        }
         let withdrawn = self.store.withdrawn()?;
         let one = |(unit, why): (String, Why)| Do { outputs: self.before(&unit, &withdrawn), unit, why };
         let units = units.into_iter().map(one).collect();
@@ -3987,7 +4084,8 @@ impl<'a> Engine<'a> {
         plugin.restart()?;
         self.moved();
         let ended: Vec<String> = open.iter().filter(|unit| self.ran.contains_key(*unit)).cloned().collect();
-        let open = open.into_iter().filter(|unit| !self.ran.contains_key(unit)).collect();
+        let open: Vec<String> = open.into_iter().filter(|unit| !self.ran.contains_key(unit)).collect();
+        self.did_not_start(open.iter().map(String::as_str));
         self.finish(ended, true)?;
         self.facts.clear();
         self.shared.clear();
@@ -4052,10 +4150,8 @@ impl<'a> Engine<'a> {
         self.later.remove(&unit);
         self.struck.remove(&unit);
         // It can have written anything, also what it does not name as an output.
-        let is_again = self.ended_by.insert(unit.clone(), SystemTime::now()).is_some() && self.wrote_first.is_some();
-        if is_again {
-            self.started_twice.insert(unit.clone());
-        }
+        self.ended_by.insert(unit.clone(), SystemTime::now());
+        let is_again = self.had_all_starts(&unit) && self.wrote_first.is_some();
         if is_again && ran.ended == Ended::Failed {
             let word = ran.word.unwrap_or_default();
             ran.word = Some(format!("{word}; it had run in this run already, and this was its second start"));
@@ -4179,6 +4275,7 @@ impl<'a> Engine<'a> {
         let own = ran.own.take().map_or_else(Own::default, |own| *own);
         let raced = if matches!(ran.ended, Ended::NotRun | Ended::Again) {
             self.races.did_not_run(&unit);
+            self.did_not_start([unit.as_str()]);
             Vec::new()
         } else {
             let ats = self.ats_of(&outputs);
@@ -4978,6 +5075,7 @@ impl<'a> Engine<'a> {
         // A record that is written is newer than all others that this engine has of its unit.
         for unit in &ran {
             if let Some(record) = self.store.records(unit).iter().find(|record| record.of.is_none()) {
+                self.made_in_run.entry(unit.clone()).or_default().insert(record.first().to_owned());
                 self.made_now.insert(unit.clone(), record.clone());
             }
         }

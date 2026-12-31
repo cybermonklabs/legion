@@ -168,6 +168,8 @@ pub struct Closures<'a> {
     pub slowest: Option<String>,
     /// How many questions were asked when the first end of that unit came.
     pub asked_by_slowest: Option<usize>,
+    /// The units that never end.
+    pub endless: Vec<String>,
     events: VecDeque<Event>,
     last: VecDeque<Event>,
 }
@@ -209,6 +211,7 @@ impl<'a> Closures<'a> {
             clock: None,
             takes: 1,
             slowest: None,
+            endless: Vec::new(),
             asked_by_slowest: None,
             events: VecDeque::new(),
             last: VecDeque::new(),
@@ -314,8 +317,12 @@ impl Plugin for Closures<'_> {
         };
         let shares: Vec<Asked> = self.shared.iter().map(got).collect();
         let is_slow = units.iter().any(|one| self.slowest.as_ref() == Some(&one.unit));
+        let is_endless = units.iter().any(|one| self.endless.contains(&one.unit));
         for unit in units {
             let mut ran = (self.run)(&unit.unit);
+            if is_endless {
+                continue;
+            }
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());
             }
@@ -325,6 +332,9 @@ impl Plugin for Closures<'_> {
                 self.ends(&mut ran);
                 self.events.push_back(Event::Ran(ran));
             }
+        }
+        if is_endless {
+            return Ok(());
         }
         let events = if is_slow { &mut self.last } else { &mut self.events };
         if !self.shared.is_empty() {
