@@ -86,7 +86,7 @@ test("every link in the live proofs README lands", () => {
 
 test("every link of the live proofs' documents into scripts/e2e lands", () => {
   const files = markdownFiles(REPO_ROOT, E2E_DOCS);
-  expect(files.length).toBeGreaterThan(0);
+  expect(files.length).toBeGreaterThan(100);
   let read = 0;
   const faults = files.flatMap((file) =>
     linksOf(file).flatMap(({ url, line }) => {
@@ -97,6 +97,6 @@ test("every link of the live proofs' documents into scripts/e2e lands", () => {
       return found === undefined ? [] : [`${file}:${line} ${found}`];
     })
   );
-  expect(read).toBeGreaterThan(0);
+  expect(read).toBeGreaterThan(100);
   expect(faults).toEqual([]);
 });

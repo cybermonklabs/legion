@@ -41,7 +41,7 @@ CHANGELOG_TEST = '//:changelog_fragments_test'
 GAZELLE_TEST = '//:gazelle_test'
 
 GUIDES = {
-    'AGENTS.md', 'CONTRIBUTING.md', 'docs/kubernetes.md', 'scripts/e2e/README.md',
+    'AGENTS.md', 'CONTRIBUTING.md', 'docs/kubernetes.md', 'docs/testing.md', 'scripts/e2e/README.md',
     'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatch/README.md',
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
@@ -51,7 +51,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
-    'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
+    'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
     'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
@@ -122,6 +122,7 @@ def is_broker_input(path):
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
+        'packages/contracts/fixtures/envoy-native/role-service.json',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
         'packages/daemon/internal/fixturegit/jj_rows.yaml',

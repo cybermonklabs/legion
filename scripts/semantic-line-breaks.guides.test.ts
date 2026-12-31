@@ -16,6 +16,7 @@ const GUIDES = [
   "CONTRIBUTING.md",
   "scripts/e2e/README.md",
   "docs/kubernetes.md",
+  "docs/testing.md",
 ];
 const TESTING = "docs/testing";
 const KUBERNETES = "docs/kubernetes";
