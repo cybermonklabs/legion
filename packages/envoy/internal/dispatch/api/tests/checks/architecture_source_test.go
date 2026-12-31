@@ -253,7 +253,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 		t.Fatalf("the shared token's put: status=%d body=%s, want 403 naming settings", shared.Code, shared.Body.String())
 	}
 	unnamed := apitest.AgentRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]any{"branch": "main"}, writer)
-	if unnamed.Code != http.StatusBadRequest || apitest.DecodeBody[map[string]string](t, unnamed)["code"] != "ACTOR_KIND" {
+	if unnamed.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, unnamed).Code != "ACTOR_KIND" {
 		t.Fatalf("agent put without an actor: status=%d body=%s", unnamed.Code, unnamed.Body.String())
 	}
 	for _, repo := range []string{"legion/arch", "acme/infra"} {
@@ -277,7 +277,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 			t.Fatalf("agent GET %s: status=%d body=%s", target, listed.Code, listed.Body.String())
 		}
 	}
-	one := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "agent-token")
+	one := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "agent-token")
 	if one.Code != http.StatusOK {
 		t.Fatalf("agent sync legion/arch: status=%d body=%s", one.Code, one.Body.String())
 	}
@@ -319,14 +319,14 @@ func TestArchitectureSourceAccessFailuresAnswer409(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 
 	notInstalled := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice")
-	body := apitest.DecodeBody[map[string]string](t, notInstalled)
-	if notInstalled.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch main of legion/missing: the GitHub App is not installed" {
+	body := apitest.DecodeBody[apitest.RefusalAnswer](t, notInstalled)
+	if notInstalled.Code != http.StatusConflict || body.Code != "SOURCE_ACCESS" || body.Error != "Dispatch cannot read branch main of legion/missing: the GitHub App is not installed" {
 		t.Fatalf("uninstalled repository: status=%d body=%s", notInstalled.Code, notInstalled.Body.String())
 	}
 
 	noContents := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/noread"), map[string]string{"branch": "main"}, "alice")
-	body = apitest.DecodeBody[map[string]string](t, noContents)
-	if noContents.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "Contents: read") {
+	body = apitest.DecodeBody[apitest.RefusalAnswer](t, noContents)
+	if noContents.Code != http.StatusConflict || body.Code != "SOURCE_ACCESS" || !strings.Contains(body.Error, "Contents: read") {
 		t.Fatalf("contents none: status=%d body=%s", noContents.Code, noContents.Body.String())
 	}
 
@@ -343,8 +343,8 @@ func TestArchitectureSourceWithoutAppKeyAnswers409(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateTestProject(t, handler, "CORE")
 	response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
-	body := apitest.DecodeBody[map[string]string](t, response)
-	if response.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "private key") {
+	body := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+	if response.Code != http.StatusConflict || body.Code != "SOURCE_ACCESS" || !strings.Contains(body.Error, "private key") {
 		t.Fatalf("no app key: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
@@ -376,17 +376,17 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", input.repo), map[string]string{"branch": input.branch}, "alice")
-			if response.Code != http.StatusBadRequest || apitest.DecodeBody[map[string]string](t, response)["code"] != "SOURCE_INPUT" {
+			if response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != "SOURCE_INPUT" {
 				t.Fatalf("%s: status=%d body=%s", name, response.Code, response.Body.String())
 			}
 		})
 	}
 	for _, request := range []struct{ method, target string }{
 		{http.MethodDelete, apitest.SourcePath("CORE", "leg!on/arch")},
-		{http.MethodPost, apitest.SourcePath("CORE", "leg!on/arch") + "/sync"},
+		{http.MethodPost, apitest.SourceSyncPath("CORE", "leg!on/arch")},
 	} {
 		response := apitest.DispatchRequest(t, handler, request.method, request.target, nil, "alice")
-		if response.Code != http.StatusBadRequest || apitest.DecodeBody[map[string]string](t, response)["code"] != "SOURCE_INPUT" {
+		if response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != "SOURCE_INPUT" {
 			t.Fatalf("%s %s: status=%d body=%s", request.method, request.target, response.Code, response.Body.String())
 		}
 	}
@@ -405,7 +405,7 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	}
 
 	missingProject := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("NOPE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
-	if missingProject.Code != http.StatusNotFound {
+	if missingProject.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missingProject).Code != "PROJECT_NOT_FOUND" {
 		t.Fatalf("unknown project: status=%d body=%s", missingProject.Code, missingProject.Body.String())
 	}
 }
@@ -422,7 +422,7 @@ func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
 
 	fake.Installations = map[string]string{}
 	rePut := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")
-	if rePut.Code != http.StatusConflict || apitest.DecodeBody[map[string]string](t, rePut)["code"] != "SOURCE_ACCESS" {
+	if rePut.Code != http.StatusConflict || apitest.DecodeBody[apitest.RefusalAnswer](t, rePut).Code != "SOURCE_ACCESS" {
 		t.Fatalf("re-put after uninstall: status=%d body=%s", rePut.Code, rePut.Body.String())
 	}
 	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "CORE")), []string{
@@ -447,7 +447,7 @@ func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
 	if refused.Code != http.StatusConflict {
 		t.Fatalf("put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
 	}
-	if body := apitest.DecodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
+	if body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); body.Code != "SOURCE_ACCESS" || body.Error != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
 		t.Fatalf("put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
 	}
 	if sources := apitest.ListSources(t, handler, "CORE"); len(sources) != 0 {
@@ -480,7 +480,7 @@ func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
 	if refused.Code != http.StatusConflict {
 		t.Fatalf("re-put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
 	}
-	if body := apitest.DecodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
+	if body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); body.Code != "SOURCE_ACCESS" || body.Error != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
 		t.Fatalf("re-put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
 	}
 	sources := apitest.ListSources(t, handler, "CORE")
@@ -516,7 +516,7 @@ func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 		if refused.Code != http.StatusConflict {
 			t.Fatalf("put on %q: status=%d body=%s, want 409 SOURCE_ACCESS", branch, refused.Code, refused.Body.String())
 		}
-		if body := apitest.DecodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch "+branch+" of legion/arch: the branch does not exist" {
+		if body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); body.Code != "SOURCE_ACCESS" || body.Error != "Dispatch cannot read branch "+branch+" of legion/arch: the branch does not exist" {
 			t.Fatalf("put on %q: body=%s, want SOURCE_ACCESS naming %s on legion/arch", branch, refused.Body.String(), branch)
 		}
 	}
@@ -589,8 +589,8 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	arch := fake.Repos["legion/arch"]
 	arch.Commit = apitest.ShaOne
 
-	if missing := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "agent-token"); missing.Code != http.StatusNotFound ||
-		apitest.DecodeBody[map[string]string](t, missing)["code"] != "SOURCE_NOT_FOUND" {
+	if missing := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "agent-token"); missing.Code != http.StatusNotFound ||
+		apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "SOURCE_NOT_FOUND" {
 		t.Fatalf("sync without a source: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
@@ -599,12 +599,12 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("head reads of the saves = %q, want %q", fake.HeadReads, want)
 	}
 	fake.HeadReads = nil
-	if other := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "other/repo")+"/sync", nil, "alice"); other.Code != http.StatusNotFound ||
-		apitest.DecodeBody[map[string]string](t, other)["code"] != "SOURCE_NOT_FOUND" {
+	if other := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "other/repo"), nil, "alice"); other.Code != http.StatusNotFound ||
+		apitest.DecodeBody[apitest.RefusalAnswer](t, other).Code != "SOURCE_NOT_FOUND" {
 		t.Fatalf("sync of a repository that is not a source: status=%d body=%s", other.Code, other.Body.String())
 	}
 
-	synced := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "agent-token")
+	synced := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "agent-token")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync: status=%d body=%s", synced.Code, synced.Body.String())
 	}
@@ -654,7 +654,7 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 
 	arch.TreeStatus = http.StatusInternalServerError
 	syncUnderAKey := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "sync-while-github-fails")
+		return apitest.KeyedRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice", "sync-while-github-fails")
 	}
 	unread := syncUnderAKey()
 	if unread.Code != http.StatusOK {
@@ -670,8 +670,8 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	}
 
 	arch.BranchMissing = true
-	blocked := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
-	if blocked.Code != http.StatusConflict || apitest.DecodeBody[map[string]string](t, blocked)["code"] != "SOURCE_ACCESS" {
+	blocked := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice")
+	if blocked.Code != http.StatusConflict || apitest.DecodeBody[apitest.RefusalAnswer](t, blocked).Code != "SOURCE_ACCESS" {
 		t.Fatalf("missing branch: status=%d body=%s", blocked.Code, blocked.Body.String())
 	}
 
@@ -694,7 +694,7 @@ func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 		body         any
 		imports      []string
 	}{
-		{"one source", apitest.SourcePath("CORE", "acme/infra") + "/sync", nil, []string{"acme/infra"}},
+		{"one source", apitest.SourceSyncPath("CORE", "acme/infra"), nil, []string{"acme/infra"}},
 		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil, both},
 		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil, both},
 		{"every source at v2", v2, map[string]any{}, both},
@@ -786,7 +786,7 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 	for _, target := range []string{"/api/v1/projects/CORE/architecture-sources/sync", "/api/v1/projects/NOPE/architecture-sources/sync"} {
 		missing := apitest.DispatchRequest(t, handler, http.MethodPost, target, nil, "alice")
-		if missing.Code != http.StatusNotFound || apitest.DecodeBody[map[string]string](t, missing)["code"] != "SOURCE_NOT_FOUND" {
+		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "SOURCE_NOT_FOUND" {
 			t.Fatalf("POST %s without a source: status=%d body=%s", target, missing.Code, missing.Body.String())
 		}
 	}
@@ -916,10 +916,10 @@ func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 		name, operation string
 		response        *httptest.ResponseRecorder
 	}{
-		{"a put", `operation="PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}"`,
+		{"a put", `operation="PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}"`,
 			apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")},
 		{"a sync", `operation="POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"`,
-			apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice")},
+			apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice")},
 	} {
 		if code, _ := testserver.RefusalOf(t, refused.response); refused.response.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
 			t.Errorf("%s on a missing branch answered %d %s, want 409 SOURCE_ACCESS", refused.name, refused.response.Code, refused.response.Body.String())

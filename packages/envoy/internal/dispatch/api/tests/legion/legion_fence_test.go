@@ -2821,7 +2821,7 @@ func TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock(t *testing.T) {
 	apitest.RequireTaken(t, "the daemon's publication of itself as the controller at FENCEA/1", rig.Serve(publication(1, 1)), http.StatusOK)
 
 	reached, release := rig.step.arm(t)
-	setting := rig.sent(daemonWrite(http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", 1, nil))
+	setting := rig.sent(daemonWrite(http.MethodPatch, "/api/v2/projects/"+project, 1, map[string]any{"proven_sessions": true}))
 	testwait.Receive(t, "the admitted setting's transaction to hold the gate", reached)
 	raiseServer, raisePID := rig.oneConnectionServer(t)
 	raise := sentThrough(raiseServer, rig.raiseBy(t, "v1", project, 2))
