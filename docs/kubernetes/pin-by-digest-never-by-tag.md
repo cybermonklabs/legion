@@ -5,7 +5,8 @@ A tag is mutable; the daemon must know exactly what it probed, so a tag referenc
 
 Where the digest is published:
 
-- the `test-<full commit SHA>` tag from a [manual release workflow run](../deployment.md) on that ref;
+- the `test-<full commit SHA>` tag from a [manual release workflow run](../deployment.md) on that ref, unless the publisher's summary names a `rollback_target`:
+  such an image was checked against an older daemon release only, so do not deploy it as a daemon;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 

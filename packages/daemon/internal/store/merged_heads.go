@@ -5,24 +5,21 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
-const mergedHeadsSQL = `with held as materialized (
-		select c.token, c.tree from claims c where c.issue = $2 and c.project = $1)
-	select heads.head from issues i
+const mergedHeadsSQL = `select heads.head from issues i
 	cross join lateral (
-		select i.merge_head
+		select i.merge_head where i.merge_head_confirmed
+			and lower(i.merge_repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo))
 		union all
-		select i.next_change_start_head
-		union all
-		select o.payload->'startAt'->>'mergedHead' from outbox o where o.issue = i.key and o.kind = 'supervise'
-		union all
-		select d.start_at->>'mergedHead' from held h join pending_task_deliveries d on d.claim_token = h.token
-			where h.tree = i.tree
-		union all
-		select p.head_sha from pull_requests p where p.issue = i.key and p.state = 'merged'
+		select p.head_sha from pull_requests p
+			where p.issue = i.key and p.state = 'merged' and p.head_confirmed
+			and lower(p.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo))
 	) heads (head)
-	where i.key = $2 and lower(i.project) = $1 and heads.head ~ '^[0-9a-f]{40}$'
+	where i.key = $2 and lower(i.project) = $1
+		and coalesce(nullif(i.github_repo, ''), i.repo, '') <> '' and heads.head is not null
 	group by heads.head
 	order by heads.head collate "C"`
 
@@ -37,6 +34,15 @@ func (s *Store) MergedHeads(ctx context.Context, project, issue string) ([]strin
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
-		return heads, nil
+		valid := heads[:0]
+		for _, head := range heads {
+			if commitid.Valid(head) && !commitid.Zero(head) {
+				valid = append(valid, head)
+			}
+		}
+		if len(valid) == 0 {
+			return nil, nil
+		}
+		return valid, nil
 	})
 }
