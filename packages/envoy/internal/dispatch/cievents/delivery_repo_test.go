@@ -31,11 +31,12 @@ func TestReplayDedicatedCopyKeepsStoredPosition(t *testing.T) {
 		SourceEventID: "parked-dedicated-copy",
 		Payload:       `{"action":"completed"}`,
 	}, 700, 91)
-	envelope, err := ReplayEnvelope(raw.Subject, raw.Data, raw.StreamEpoch, raw.StreamSeq, raw.PublishedAt)
+	raw.Stream = parkedStream(raw.Subject)
+	parked, err := Decode(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	replay, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+	replay, err := contracts.DecodeCIRepair([]byte(ReplayEnvelope(parked).Payload))
 	if err != nil || replay.ReplayOf == nil || replay.ReplayOf.StreamEpoch != 700 || replay.ReplayOf.StreamSeq != 91 ||
 		replay.Repo != "octo-org/octo-repo" || replay.Delivery != "parked-dedicated-copy" {
 		t.Fatalf("replay is %+v, err=%v; want the original delivery and copy stream position 700/91", replay, err)
