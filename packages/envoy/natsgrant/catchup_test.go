@@ -32,8 +32,6 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
 			"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
-			"$JS.API.STREAM.INFO.KV_envoy_session_marks",
-			"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
 			"$JS.API.STREAM.INFO.KV_envoy_transfers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
 		},
@@ -41,7 +39,7 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 		PublishDeny: []string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier"},
 	}, natsgrant.CatchupStore())
 	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>"},
+		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>", "$SYS.REQ.USER.INFO"},
 		Subscribe: []string{
 			"envoy.catchup.v1.heartbeat.session.*.*",
 			"envoy.catchup.v1.heartbeat.session.*.* envoy-catchup",
@@ -50,6 +48,7 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"envoy.catchup.v1.receipt.session.*.* envoy-catchup",
 			"envoy.catchup.v1.refuse.session.*.* envoy-catchup",
 			"envoy.catchup.v1.read.session.*.* envoy-catchup",
+			"_INBOX_envoy._catchup_answer.>",
 		},
 	}, natsgrant.CatchupAnswer())
 }

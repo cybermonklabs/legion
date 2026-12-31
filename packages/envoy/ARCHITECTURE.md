@@ -2123,7 +2123,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
 
 - Only the hold census's user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
-  Outside `$SYS`, only the grants of the role service's two sign-ins name a `$SYS` subject, and only `$SYS.REQ.USER.INFO`, with which a connection asks when its own login ends (`natsgrant.LoginSubject`).
+  Outside `$SYS`, only the grants of the role service's two sign-ins and of the read service's `catchup-answer` name a `$SYS` subject, and only `$SYS.REQ.USER.INFO`, with which a connection asks when its own login ends (`natsgrant.LoginSubject`).
 
 - Every grant `natsgrant` builds refuses each of the three role-lease keys its publish allow overlaps, but the held operator's own held rows on a key under a hold.
   `natsgrant.HeldAPI` does not take the rule: it keeps the denies of the grant it is given and adds none of the keys', so its held grant refuses a key only where that grant does.
@@ -2133,11 +2133,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
 
 - The read service signs in with one token as `catchup-store`, whose grant writes the sessions' presences, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
-  The two logins do their work only on a hub with one account.
-  With a layout step, `CATCHUP_STORE` imports neither the presence bucket's keys nor the direct get of its key `_read_service`, and `SERVING` exports none of the addresses at which `catchup-answer` answers the sessions.
+  Only the login that answers, `catchup-answer`, still needs a hub with one account.
+  With a layout step, `SERVING` exports none of the addresses at which `catchup-answer` answers the sessions.
   The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
-  `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
-  The verifier judges those rows against the family table but reads only the captures the code declares.
+  `catchup-store` sits alone in `CATCHUP_STORE`, which imports the production storage calls derived from its grant and `$JS.API.INFO`; every call names its target store and response kind.
+  The verifier judges those rows against the family table but reads only the captures the code declares, so a declared capture does not provision one.
+  Only the account that holds the mailbox stream exports its stored copies' live subjects into `CLIENTS`; `SERVING` publishes none there.
   Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
   The transfers and session-records streams sit in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of their storage routes.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
