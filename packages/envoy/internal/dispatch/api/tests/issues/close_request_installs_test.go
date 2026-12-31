@@ -193,3 +193,9 @@ func TestAVerifiedCloseDecidesAgainAfterItsExactBranchMovedAtTheConfirmation(t *
 	}
 	apitest.CloseCheckStatus(t, rig.database, rig.issue, "triage", false)
 }
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAGroupCloseConfirmsEveryIssueAgainAfterAnInstallReplacedTheReadThatStored(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	closeGroupReadsAgain(t, 2, 1, 2)
+}

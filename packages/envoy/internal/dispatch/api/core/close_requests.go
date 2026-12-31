@@ -24,20 +24,21 @@ type closeRequest struct {
 }
 
 type closeAnswers struct {
-	runs       map[ciHeadKey]ciListing
-	merges     map[mergeRow]mergeRefresh
-	pulls      map[[2]string]commitPullsAnswer
-	messages   delivery.CommitMessageReads
-	holds      map[[3]string]delivery.HoldAnswer
-	carried    delivery.BranchCarry
-	defaults   map[string]defaultBranchAnswer
-	branches   map[[3]string]*delivery.BranchComparison
-	exact      map[[3]string]delivery.BranchAnswer
-	confirmed  map[[3]string]bool
-	wholeReads []delivery.CIWholeRead
-	flushed    int
-	fenced     map[string]bool
-	applied    map[mergeRow]bool
+	runs         map[ciHeadKey]ciListing
+	merges       map[mergeRow]mergeRefresh
+	pulls        map[[2]string]commitPullsAnswer
+	messages     delivery.CommitMessageReads
+	holds        map[[3]string]delivery.HoldAnswer
+	carried      delivery.BranchCarry
+	defaults     map[string]defaultBranchAnswer
+	branches     map[[3]string]*delivery.BranchComparison
+	exact        map[[3]string]delivery.BranchAnswer
+	confirmed    map[[3]string]bool
+	wholeReads   []delivery.CIWholeRead
+	flushed      int
+	fenced       map[string]bool
+	applied      map[mergeRow]bool
+	storedShared bool
 }
 
 type ciEventsRead struct {

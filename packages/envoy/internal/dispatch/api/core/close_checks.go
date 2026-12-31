@@ -291,7 +291,6 @@ type CloseAuthority func(ctx context.Context) error
 type CloseCheckRead struct {
 	Inputs       closeCheckInputs `json:"-" dispatch:"private"`
 	edit         *delivery.CloseBasisEdit
-	storedShared bool
 	basisRefused bool
 	Verified     bool                                                `json:"-" dispatch:"private"`
 	Refusal      error                                               `json:"-" dispatch:"private"`
@@ -437,8 +436,8 @@ func (s *Server) readCloseChecksUnderSchema(
 	}
 	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{closeChecks: true, selected: &read.Inputs}, projection)
 	if reader != nil {
-		read.storedShared = reader.Live().storedShared
 		request := reader.Live().requestOf(ctx)
+		request.storedShared = request.storedShared || reader.Live().storedShared
 		if err := read.authorizeWholeReads(ctx, request); err != nil {
 			return nil, err
 		}
@@ -520,7 +519,7 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 		return nil, err
 	}
 	flushed = request.flushWholeReads(ctx, pool)
-	read.storedShared = read.run.live.storedShared
+	request.storedShared = request.storedShared || read.run.live.storedShared
 	return flushed, nil
 }
 
@@ -1046,6 +1045,8 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 		at := counts.Confirmed[key]
 		return at == 0 || at < counts.shared
 	}
+	ctx = WithCloseRequest(ctx)
+	request := closeRequestOf(ctx)
 	for slices.ContainsFunc(keys, due) {
 		for _, key := range keys {
 			if !due(key) {
@@ -1058,9 +1059,9 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 				return CloseChecksChanged(key, counts.last[key])
 			}
 			counts.tried++
-			given := reads[key]
-			err := attempt(ctx, key, given)
-			if read := reads[key]; read != given && read != nil && read.storedShared {
+			request.storedShared = false
+			err := attempt(ctx, key, reads[key])
+			if request.storedShared {
 				counts.shared = counts.tried
 			}
 			switch {
