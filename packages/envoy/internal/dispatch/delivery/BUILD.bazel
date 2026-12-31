@@ -239,6 +239,7 @@ go_test(
         "deploy_fan_out_test.go",
         "deploy_lock_test.go",
         "deploy_payload_test.go",
+        "deploy_receipts_contract_test.go",
         "deployed_owner_lock_test.go",
         "deployed_route_test.go",
         "deployed_test.go",
