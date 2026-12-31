@@ -28,6 +28,8 @@ const (
 	targetsKept          = 3
 	childThreadsRead     = 4
 	hitThreadsRead       = 2
+	subjectHits          = 3
+	subjectWordsMax      = 8
 	namedIssuesRead      = 10
 	subjectsOffered      = 8
 	listPage             = 200
@@ -322,6 +324,11 @@ func (a *answer) gather(ctx context.Context) error {
 		a.facts = append(a.facts, fmt.Sprintf("Of %s, Dispatch read the record alone, with its status, owner and claim, and none of its comments, asks, messages or documents.",
 			strings.Join(targets[targetsKept:], ", ")))
 	}
+	if len(targets) == 1 {
+		if err := a.searchSubject(ctx, targets[0]); err != nil {
+			return err
+		}
+	}
 	if len(targets) > 0 || !a.wantsListing(targets) {
 		if err := a.readHits(ctx, targets); err != nil {
 			return err
@@ -397,6 +404,52 @@ func (a *answer) readFirst(ctx context.Context) error {
 	}
 	a.hits = found.Items
 	return nil
+}
+
+// searchSubject searches Dispatch for the title of the one issue the question is about, where the
+// question's words do not hold it, so that what other issues say of its subject reaches the answer.
+// The hits on other issues come before those of the question's own words.
+func (a *answer) searchSubject(ctx context.Context, key string) error {
+	issue, held := a.issues[key]
+	if !held {
+		return nil
+	}
+	words, asked := subjectWords(issue.Title), contentWords(a.request.Words)
+	if !slices.ContainsFunc(words, func(word string) bool { return !asked[singular(word)] }) {
+		return nil
+	}
+	searched := strings.Join(words, " ")
+	var found list[hit]
+	if _, read, err := a.get(ctx, fmt.Sprintf("Searched Dispatch for “%s”, the subject of %s", searched, key),
+		"/api/v2/search-results?"+query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), &found); err != nil || !read {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, earlier := range a.hits {
+		seen[earlier.Kind+" "+earlier.ID] = true
+	}
+	var first []hit
+	for _, found := range found.Items {
+		if owner := found.issue(); owner != "" && owner != key && !seen[found.Kind+" "+found.ID] && len(first) < subjectHits {
+			first = append(first, found)
+		}
+	}
+	a.hits = append(first, a.hits...)
+	return nil
+}
+
+var pictureMark = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
+
+// subjectWords are the words of an issue's title that name its subject, in their order, without its
+// pictures and web addresses.
+func subjectWords(title string) []string {
+	var words []string
+	for _, word := range titleWord.FindAllString(strings.ToLower(webAddressIn.ReplaceAllString(pictureMark.ReplaceAllString(title, " "), " ")), -1) {
+		if len([]rune(word)) >= 2 && !plainWords[word] && !slices.Contains(words, word) && len(words) < subjectWordsMax {
+			words = append(words, word)
+		}
+	}
+	return words
 }
 
 func (a *answer) readPageDocument(ctx context.Context) error {
