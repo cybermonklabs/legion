@@ -483,7 +483,7 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 				   and ` + readByABatchSQL + ` order by n.seq desc limit 1)
 			) as last_seq offset 0
 		) o
-		join event_delivery_outstanding q on q.owner = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
+		join event_delivery_outstanding q on q.owner || '' = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
 		join event_delivery k on k.id = q.id
 		where c.id = $1::bigint
 		  and k.id < c.id
