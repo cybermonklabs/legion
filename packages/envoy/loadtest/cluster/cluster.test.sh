@@ -2155,7 +2155,10 @@ case $verb in
         # where the runner holds it as the run starts (ended_by file), else at -warmup (bound), and
         # the step's summary.json records it; a run given no such file records none. Given
         # -window-end-file, the run keeps the file's name (window-end-files/<job>), and its exit
-        # status waits for the file (the cat of its .rc below).
+        # status waits for the file (the cat of its .rc below). Given -stand-ins, it reads what each
+        # had served as the runner pod can: at 127.0.0.1 those that the runner holds, and only the merge
+        # window's, a pod of its own, by its Service; FAKE_SERVED_DOWN_AT_START names hosts that do not
+        # answer it.
         if [ "${cmd[5]:-} ${cmd[6]:-}" = "/work/loadgen run" ]; then
           end_file="" warm_min="" warm_max="" prev="" window_end="" stand_ins="" run_out=""
           for a in "${cmd[@]:7}"; do
@@ -2172,8 +2175,19 @@ case $verb in
           if [ -n "$stand_ins" ]; then
             mkdir -p "$FAKE_DIR/runner$run_out"
             tr , '\n' <<<"$stand_ins" | sed 's/^[^=]*=//' | sort -u | while read -r served_url; do
-              served_host=${served_url#*://}
-              stand_in_served_answer "${served_host%%[.:]*}" 2>/dev/null || true
+              case ${served_url#*://} in
+                127.0.0.1:8443) served_host=stub-embed ;;
+                127.0.0.1:8444) served_host=stub-chat ;;
+                127.0.0.1:8445) served_host=stub-identity ;;
+                127.0.0.1:8446) served_host=storage ;;
+                127.0.0.1:8781) served_host=stub-broker ;;
+                127.0.0.1:8782) served_host=stub-legion ;;
+                127.0.0.1:8783) served_host=session-list ;;
+                stub-merge-window.*) served_host=stub-merge-window ;;
+                *) continue ;;
+              esac
+              [[ " ${FAKE_SERVED_DOWN_AT_START:-} " != *" $served_host "* ]] || continue
+              stand_in_served_answer "$served_host" 2>/dev/null || true
             done | jq -cs 'add // {}' >"$FAKE_DIR/runner$run_out/stand-ins-served-start.json"
           fi
           if [ -n "$end_file" ]; then
