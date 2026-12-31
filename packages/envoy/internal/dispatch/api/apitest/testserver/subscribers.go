@@ -14,10 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -66,7 +66,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		state.Interests[body.SessionID] = next
 		state.Calls = append(state.Calls, apitest.UnsubscribeCall{SessionID: body.SessionID, Topics: body.Topics})
 		state.Mu.Unlock()
-		core.WriteJSON(w, http.StatusOK, map[string][]string{"removed": body.Topics})
+		routing.WriteJSON(w, http.StatusOK, map[string][]string{"removed": body.Topics})
 	})
 	mux.HandleFunc("/v1/interests/", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
@@ -94,7 +94,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 				}
 				rows = append(rows, row)
 			}
-			core.WriteJSON(w, http.StatusOK, rows)
+			routing.WriteJSON(w, http.StatusOK, rows)
 			return
 		}
 		if state.RefuseInterest != nil {
@@ -109,7 +109,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		if state.Filters && subject != "" {
 			topics = apitest.ListenerTopicsMatching(topics, subject)
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "topics": topics, "updated_at": 1700000000000})
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "topics": topics, "updated_at": 1700000000000})
 	})
 	mux.HandleFunc("/v1/sessions", func(w http.ResponseWriter, r *http.Request) {
 		state.Mu.Lock()
@@ -119,7 +119,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		}
 		query := r.URL.Query()
 		if !state.Filters || !query.Has("ids") {
-			core.WriteJSON(w, http.StatusOK, state.Sessions)
+			routing.WriteJSON(w, http.StatusOK, state.Sessions)
 			return
 		}
 		named := map[string]bool{}
@@ -132,7 +132,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 				rows = append(rows, session)
 			}
 		}
-		core.WriteJSON(w, http.StatusOK, rows)
+		routing.WriteJSON(w, http.StatusOK, rows)
 	})
 	mux.HandleFunc("/v1/registry/", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
@@ -144,12 +144,12 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		}
 		stopped, known := state.StoppedSessions[sessionID]
 		if !known || !strings.Contains(r.URL.Query().Get("include"), envoy.StateStopped) {
-			core.WriteJSON(w, http.StatusNotFound, listenerwire.NoLiveSessionRefusal{
+			routing.WriteJSON(w, http.StatusNotFound, listenerwire.NoLiveSessionRefusal{
 				Error: "no live session " + sessionID, State: "gone", Handoff: state.HandedOver[sessionID],
 			})
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, stopped)
+		routing.WriteJSON(w, http.StatusOK, stopped)
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		line := r.Method + " " + r.URL.Path

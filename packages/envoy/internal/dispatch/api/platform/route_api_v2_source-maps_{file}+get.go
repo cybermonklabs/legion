@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/source-maps/{file}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightDeploymentForAPI,
+		Method: http.MethodGet, Pattern: "/source-maps/{file}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightDeployment,
 		Read:  core.ReadNoHistory,
 		Description: "The hidden source map of one chunk of a dashboard build, to any signed-in caller: a browser " +
 			"sign-in or a bearer token. {file} is the chunk's file name with .map added, matching " +
@@ -26,14 +27,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"at most 4 maps at once; a read that cannot start within 3 s, and one whose read of the database does " +
 			"not end within 3 s, answer 503 SOURCE_MAPS_BUSY with Retry-After: 1.",
 		Handler:  (&Server{Server: s}).getSourceMap,
-		Resource: "source-maps", Kind: core.KindBytesForAPI, Key: "{file}",
+		Resource: "source-maps", Kind: routing.KindBytes, Key: "{file}",
 		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "a source map is the JSON the web build wrote (Source Map Revision 3), stored and written as it stands",
 			OpaqueContentTypes: []string{"application/json"},
-			Also:               []core.RouteAnswer{{Status: http.StatusNotModified}},
+			Also:               []routing.StatusBody{{Status: http.StatusNotModified}},
 		},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

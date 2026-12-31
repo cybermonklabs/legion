@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+
 	"io"
 	"net/http"
 	apiMoveHttp "net/http"
@@ -28,8 +29,6 @@ const AsOfMemberReadsRowForTest = asOfMemberReadsRow
 
 const AsOfMemberReadsV2RowForTest = asOfMemberReadsV2Row
 
-const AsOfUnsetForTest = asOfUnset
-
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
 	W        io.Writer
@@ -44,12 +43,6 @@ var CallerRuleAlternativeForTest = callerRuleAlternative
 var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
-
-const DocumentOwnerNoneForTest = core.DocumentOwnerNone
-
-const GitHubRequestsMetricForTest = gitHubRequestsMetric
-
-const IncludedPageMaxForTest = core.IncludedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
@@ -93,8 +86,6 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = core.ReadWrites
-
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var ReportMisnamedAbsentForTest = reportMisnamedAbsent
@@ -102,8 +93,6 @@ var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
-
-type RouteIndexPositionForTest = core.RouteIndexPosition
 
 var RouteIndexV2EntriesForTest = routeIndexV2Entries
 
@@ -156,6 +145,8 @@ var ServerJudgeRulesForTest = (*server).judgeRules
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
+
+func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return &v.QuestionMapSeal }
 
 var ServerReadEventsForTest = (*server).ReadEvents
 

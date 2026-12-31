@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -211,7 +212,7 @@ func readCollaboratorsParityBodies(t *testing.T, handler http.Handler, key strin
 	bodies := readGoldenBodies(t, handler, map[string]string{
 		collaboratorsParityV1Route: "/api/v1/issues/" + key + "/collaborators",
 	})
-	target := "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(core.MaxListLimitForTest)
+	target := "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(routing.MaxListLimit)
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", target, response.Code, response.Body.String())
