@@ -2,6 +2,7 @@ import { DEAD_LETTER_FORMS } from "../src/envoy-native-dead-letter";
 import {
   ENVOY_CAPABILITY_PATTERN,
   ENVOY_LEGACY_POSITION_TOKEN,
+  ENVOY_MAILBOX_ID_PATTERN,
   ENVOY_NATIVE_POSITION_KEY_TOKEN,
   ENVOY_POSITION_KEY_TAG,
   ENVOY_POSITION_OUTCOMES,
@@ -9,6 +10,7 @@ import {
   ENVOY_PREDECESSOR_PROGRESS_KEY_TAG,
   ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN,
   ENVOY_PRESENCE_LIMITS,
+  ENVOY_PRESENCE_MAX_BYTES,
   ENVOY_PRESENCE_MISSING_INSTANCE,
   ENVOY_PRESENCE_PROTOCOL,
   ENVOY_TRANSFER_ACTIVATED_MAX_BYTES,
@@ -42,6 +44,9 @@ const PRESENCE_LIMIT_NAMES = {
   tmux_name: "PresenceTmuxNameMaxBytes",
   tmux_layout: "PresenceTmuxLayoutMaxBytes",
   tmux_index: "PresenceTmuxIndexMax",
+  mailboxes: "PresenceMailboxesMax",
+  mail_session: "PresenceMailSessionMaxBytes",
+  mail_identity: "PresenceMailIdentityMaxBytes",
 } as const satisfies Record<keyof typeof ENVOY_PRESENCE_LIMITS, string>;
 
 function limits(names: Record<string, string>, values: Record<string, number>): string {
@@ -170,10 +175,9 @@ const (
 	TransferKeyTag = ${JSON.stringify(ENVOY_TRANSFER_KEY_TAG)}
 )
 
-// capabilityPattern is one capability word a session advertises, and visibleASCII a role-side
-// cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
 	capabilityPattern = ${goRegexp(ENVOY_CAPABILITY_PATTERN)}
+	mailboxIDPattern = ${goRegexp(ENVOY_MAILBOX_ID_PATTERN)}
 	visibleASCII = ${goRegexp(ENVOY_VISIBLE_ASCII_PATTERN)}
 )
 
@@ -181,6 +185,9 @@ var (
 const (
 ${limits(PRESENCE_LIMIT_NAMES, ENVOY_PRESENCE_LIMITS)}
 )
+
+// PresenceMaxBytes is the encoded maximum of a presence. Generated from ENVOY_PRESENCE_MAX_BYTES.
+const PresenceMaxBytes = ${ENVOY_PRESENCE_MAX_BYTES}
 
 // The bounds of a transfer: the most followed subjects a committed state names, the longest
 // role-side cut, and the encoded maximum of a committed, an open and an activated state.

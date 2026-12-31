@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 func checkedStoredFrame(t *testing.T, subject string, data []byte) copyrules.StoredFrame {
@@ -471,8 +472,8 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	rules := newRulesBothWays(t, "ses_pre_upgrade")
 	list := newPrivateProjects(nil, logging.New("test"))
 	list.recordAbsent(errPrivateProjectsUnsynced, list.now())
-	if _, readable := list.current(); !readable || list.present() {
-		t.Fatal("UNKNOWN: the list is not one that was read and is not synced")
+	if state := list.visibilityList().State; state != visible.ListAbsent {
+		t.Fatalf("UNKNOWN: the list has state %d, not that none was ever written", state)
 	}
 	unsynced := &sessionRelays{sessions: rules.sessions, private: list}
 	if verdict := unsynced.expiryVerdict(rules.sessionID, session.ExpiryAccessFacts{}); verdict.action != frameGiveBack {

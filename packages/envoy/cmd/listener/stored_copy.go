@@ -149,7 +149,7 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 }
 
 func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint64) (bus.StoredMessage, error) {
-	agent, session := subject, sessionNamedBy(subject)
+	agent, session := subject, contracts.SubjectSession(subject)
 	onForm := contracts.DispatchFormFor(subject, session)
 	if seq == 0 || !onForm && !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return storedMessageOn(ctx, reader, subject, seq)

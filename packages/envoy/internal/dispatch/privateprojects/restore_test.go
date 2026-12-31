@@ -698,6 +698,22 @@ func TestAProjectTheRestoredDatabaseDoesNotHaveIsMadeAgainPrivate(t *testing.T) 
 	require.Equal(t, "public", r.visibility(t, "LOST"))
 }
 
+func TestAKeyDeletedByHandOfAProjectThatTheRestoredDatabaseLacksIsWrittenAgain(t *testing.T) {
+	r := newPublicRig(t)
+	r.restoredBeforeCreated(t)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete("LOST"))
+	writer := r.restarted(t)
+	writer.pass(t.Context())
+	r.requireKeys(t, "LOST")
+	named := r.value(t, "LOST")
+	writer.pass(t.Context())
+	r.requireMadeAgainOnce(t, firstAdmin)
+	require.Equal(t, named, r.newestRow(t, "LOST"))
+	r.requireFivePassesChangeNothing(t, writer)
+}
+
 func TestTwoProcessesMakeALostProjectAgainOnce(t *testing.T) {
 	r := newPublicRig(t)
 	r.restoredBeforeCreated(t)

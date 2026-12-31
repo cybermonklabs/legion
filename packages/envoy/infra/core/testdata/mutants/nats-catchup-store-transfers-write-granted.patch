@@ -1,0 +1,14 @@
+# nats-catchup-store-transfers-write-granted: the storage grant also publishes the keys of the transfers bucket, so the layout derives a crossing for a write that catch-up does not make.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/catchup_store/imports-driven
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/catchup_store/imports-driven
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -27,6 +27,7 @@
+ 		kvSubjects + native.PresenceBucket + ".>",
+ 		jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
+ 		kvSubjects + topology.SessionRecordsBucket + ".>",
++		kvSubjects + native.TransfersBucket + ".>",
+ 		native.SessionListPrefix + "*",
+ 		native.DeadLetterPrefix + "*.*",
+ 		"notifications.envoy.notice.>",

@@ -1,0 +1,14 @@
+# nats-visible-slack-origin-does-not-tell: a message that was handed on from Slack counts as one of no channel.
+# package: ./internal/visible/
+# must fail: TestJudge/slack-origin-on-own-subject-list-absent
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -181,7 +181,7 @@
+ // OriginFamily returns SlackOrigin for a copy whose origin or whose topic is one of Slack's. The topic
+ // counts because a copy can be stored without its origin (bus.OriginNamesMore).
+ func (c Copy) OriginFamily() OriginFamily {
+-	if contracts.VisibilityEventFamily(c.origin) == contracts.SlackEvents || contracts.VisibilityEventFamily(c.text.Topic) == contracts.SlackEvents {
++	if contracts.VisibilityEventFamily(c.text.Topic) == contracts.SlackEvents {
+ 		return SlackOrigin
+ 	}
+ 	return OtherOrigin
