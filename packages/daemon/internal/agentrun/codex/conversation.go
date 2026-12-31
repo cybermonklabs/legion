@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
@@ -122,8 +123,9 @@ func begins(held, want []part, more bool) bool {
 // the model got say it (answer.tells).
 //
 // Codex writes the end of a command before it says that it ended. So one is missing here only when it had no such
-// end, or when nobody can read the conversation.
-func (c *Codex) heard(agent string) map[string]bool {
+// end, or when nobody can read the conversation. But the answer that has the end can come before that row, so the
+// ends are read first.
+func (c *Codex) heard(agent string, jobs []agentrun.Job) map[string]bool {
 	type line struct {
 		Timestamp time.Time `json:"timestamp"`
 		Payload   struct {
@@ -133,6 +135,7 @@ func (c *Codex) heard(agent string) map[string]bool {
 			Item  struct {
 				ID      string `json:"id"`
 				Process string `json:"process_id"`
+				Output  string `json:"aggregated_output"`
 			} `json:"item"`
 			State struct {
 				Commands struct {
@@ -150,105 +153,147 @@ func (c *Codex) heard(agent string) map[string]bool {
 		} `json:"payload"`
 	}
 	files, err := c.files(agent)
-	list, ends, calls, scripts := make(map[string]string), make(map[string]end), make(map[string]call), make(map[string]call)
-	var answers []answer
-	for i := 0; i < len(files) && err == nil; i++ {
-		_, err = rows.Read(files[i], 0, commands, func(line line) bool {
-			row := line.Payload
-			if row.Full {
-				clear(list)
-			}
-			for process, command := range row.State.Commands.Sessions {
-				if command == nil {
-					delete(list, process)
-				} else if command.Status != "" {
-					list[process] = command.Status
-				}
-			}
-			if row.Item.ID != "" {
-				ends[row.Item.ID] = end{process: row.Item.Process, began: time.UnixMilli(row.Began), ended: time.UnixMilli(row.Ended)}
-			}
-			switch row.Type {
-			case "function_call", "custom_tool_call":
-				made := call{id: row.Call}
-				if row.Type == "custom_tool_call" {
-					made.script = line.Timestamp
-				} else if cell := waits.FindStringSubmatch(row.Arguments); cell != nil {
-					made = scripts[cell[1]]
-				}
-				if strings.Contains(row.Name+row.Script, "write_stdin") {
-					made.asks = append(made.asks, all(process, row.Arguments+row.Script)...)
-				}
-				calls[row.Call] = made
-			case "function_call_output", "custom_tool_call_output":
-				said := string(row.Output)
-				if cell := runsOn.FindStringSubmatch(said); cell != nil {
-					scripts[cell[1]] = calls[row.Call]
-					break
-				}
-				answers = append(answers, answer{calls[row.Call], line.Timestamp, all(process, said), strings.Contains(said, "Process exited with code")})
-			}
-			return true
-		})
+	read := func(marks []string, visit func(line)) {
+		for i := 0; i < len(files) && err == nil; i++ {
+			_, err = rows.Read(files[i], 0, marks, func(line line) bool {
+				visit(line)
+				return true
+			})
+		}
 	}
+	ends, heard := make(map[string]*end), make(map[string]bool)
+	read([]string{`"type":"CommandExecution"`}, func(line line) {
+		if item := line.Payload.Item; item.ID != "" {
+			output := plain(item.Output)
+			ends[jobID(item.ID)] = &end{process: item.Process, began: time.UnixMilli(line.Payload.Began), ended: time.UnixMilli(line.Payload.Ended), output: output, last: last(output)}
+		}
+	})
+	for _, job := range jobs {
+		if ends[job.ID] != nil {
+			heard[job.ID] = false
+		}
+	}
+	list, calls, scripts := make(map[string]string), make(map[string]call), make(map[string]call)
+	read(commands, func(line line) {
+		row := line.Payload
+		if row.Full {
+			clear(list)
+		}
+		for process, command := range row.State.Commands.Sessions {
+			if command == nil {
+				delete(list, process)
+			} else if command.Status != "" {
+				list[process] = command.Status
+			}
+		}
+		made := call{job: jobID(row.Call)}
+		switch row.Type {
+		case "custom_tool_call":
+			made.script, made.asks = line.Timestamp, all(argument, row.Script)
+			for job := range heard {
+				if e := ends[job]; e.by != job && !made.script.After(e.began) {
+					e.by = made.job
+				}
+			}
+			calls[row.Call] = made
+		case "function_call":
+			if e := ends[made.job]; e != nil {
+				e.by = made.job
+			}
+			if cell := waits.FindStringSubmatch(row.Arguments); cell != nil {
+				made = scripts[cell[1]]
+			} else if row.Name == "write_stdin" {
+				made.asks = all(process, row.Arguments)
+			}
+			calls[row.Call] = made
+		case "function_call_output", "custom_tool_call_output":
+			said := string(row.Output)
+			if cell := runsOn.FindStringSubmatch(said); cell != nil {
+				scripts[cell[1]] = calls[row.Call]
+				break
+			}
+			a := answer{calls[row.Call], line.Timestamp, said, plain(said)}
+			for job, told := range heard {
+				heard[job] = told || a.tells(job, ends)
+			}
+		}
+	})
 	if err != nil {
 		return nil
 	}
-	heard := make(map[string]bool)
-	for id, e := range ends {
-		if _, direct := calls[id]; !direct {
-			for _, made := range calls {
-				if made.script.After(e.script) && !made.script.After(e.began) {
-					e.script = made.script
-				}
-			}
+	for job := range heard {
+		if status := list[ends[job].process]; status != "" {
+			heard[job] = status == "Exited"
 		}
-		status := list[e.process]
-		heard[jobID(id)] = status == "Exited" ||
-			status == "" && slices.ContainsFunc(answers, func(a answer) bool { return a.tells(id, e) })
 	}
 	return heard
 }
 
-// end is the end of a command. Script is the time when the script that started it began: the last one before the
-// command. It is zero when the model started the command with a call of its own.
+// end is the end of a command. By is the call that started it: one of its own, or else the last script that began
+// before it. Last is the end of its output.
 type end struct {
-	process              string
-	began, ended, script time.Time
+	process      string
+	began, ended time.Time
+	by           string
+	output, last string
 }
 
 // call is a call of the model. Script is the time when it began, if it is a script. Asks are the processes whose
-// output it collects.
+// output it collects: for a script, each number that it gives to a function, whose name can be the model's own.
 type call struct {
-	id     string
+	job    string
 	script time.Time
 	asks   []string
 }
 
-// answer is the last answer of a call. A script that runs on has it with a later call, which waits for the script.
-// Running are the processes of which it says that they run on.
+// answer is the last answer of a call, as it is in the conversation and plain. A script that runs on has it with a
+// later call, which waits for the script.
 type answer struct {
 	call
-	at      time.Time
-	running []string
-	exited  bool
+	at          time.Time
+	said, plain string
 }
 
 // tells says whether this answer told the model of the end of a command. The answer to the command's own call says
 // that it runs on, that it ended, or that a person's stop took it from the model, which waited for it. The one to a call
 // that collects its output says that it ended, or that the call failed. Both can come some milliseconds before the end.
-// What a script answers are the model's own words. It had the end when it started the command, or collected its output,
-// and answered after the end.
-func (a answer) tells(id string, e end) bool {
-	asked := slices.Contains(a.asks, e.process)
+//
+// What a script answers are the model's own words, and they know of the end only if they come after it. If they name
+// the process, the command runs on for the model, even beside its output. If not, the model had the end from the script
+// that started the command, or that asked for its output after the end. One that asked before the end can answer with
+// what the command said while it ran, so it must show the last line. A script can also have the number from a variable.
+// Then the last line alone says it, but only a long one that no other command printed, because many builds end alike.
+func (a answer) tells(job string, ends map[string]*end) bool {
+	e := ends[job]
+	asks := slices.Contains(a.asks, e.process)
 	switch {
-	case slices.Contains(a.running, e.process):
-		return false
 	case a.script.IsZero():
-		return a.id == id || asked && a.exited
-	default:
-		return !a.at.Before(e.ended) && (asked || a.script.Equal(e.script))
+		return (a.job == job || asks && strings.Contains(a.said, "Process exited with code")) && !slices.Contains(all(process, a.said), e.process)
+	case a.at.Before(e.ended) || strings.Contains(a.said, e.process) && slices.Contains(all(number, a.said), e.process):
+		return false
+	case a.job == e.by || asks && !a.script.Before(e.ended):
+		return true
 	}
+	shown := strings.Contains(a.plain, e.last)
+	if asks || !shown || len(e.last) < 20 {
+		return asks && shown
+	}
+	for other, o := range ends {
+		if other != job && strings.Contains(o.output, e.last) {
+			return false
+		}
+	}
+	return true
+}
+
+// plain takes the backslashes out of a text. JSON adds nothing else to a line, however often one is inside another.
+func plain(text string) string { return strings.ReplaceAll(text, `\`, "") }
+
+// last gives the last line of an output, or its end if it is long, because a script can cut it.
+func last(output string) string {
+	output = strings.TrimSpace(output)
+	output = output[strings.LastIndexFunc(output, unicode.IsControl)+1:]
+	return output[max(0, len(output)-100):]
 }
 
 // all gives the first group of each match.
@@ -345,8 +390,11 @@ func link(name, uri string) string {
 var (
 	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
-	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
+	commands = []string{`"type":"world_state"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
+	argument = regexp.MustCompile(`[(\[,:]\s*(\d+)\b`)
+	// JSON writes the end of the line before a number as \n, whose n is a letter.
+	number = regexp.MustCompile(`(?:\b|\\[nrt])(\d+)\b`)
 	// Only at the start of an answer: a command can print these words too.
 	runsOn = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
 	waits  = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
