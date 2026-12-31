@@ -24,7 +24,7 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	if held.RunsNothing() && row.ID >= held.LastStartRow {
 		return false, nil
 	}
-	custody, err := r.claimHoldsTask(ctx, held)
+	custody, err := machine.ClaimHoldsTask(ctx, held)
 	if err != nil {
 		return false, err
 	}
@@ -32,7 +32,7 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	if custody {
 		fence = row.ID
 	}
-	if supersededStart(fence, held) {
+	if held.StandsPastStart(fence) {
 		return true, r.startSuperseded(ctx, row, issue, payload, work, held)
 	}
 	if held.RunsNothing() {
@@ -43,27 +43,13 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	if err != nil {
 		return false, err
 	}
-	if supersededStart(fence, ended) {
+	if ended.StandsPastStart(fence) {
 		return true, r.startSuperseded(ctx, row, issue, payload, work, ended)
 	}
 	if !ended.RunsNothing() {
 		return false, wait.Errorf("the %s's start on %s waits for its claim %s to end its turn", payload.Role, issue.Key, held.Token)
 	}
 	return false, nil
-}
-
-func supersededStart(fence int64, c supervise.Claim) bool {
-	return fence > 0 && fence < c.LastStartRow
-}
-
-func (r *outbox) claimHoldsTask(ctx context.Context, c supervise.Claim) (bool, error) {
-	if c.Pending != nil && c.Pending.TaskLaunch != nil {
-		return true, nil
-	}
-	if r.supervisor.store == nil {
-		return false, nil
-	}
-	return r.supervisor.store.HasTaskClaim(ctx, c.Token)
 }
 
 func (r *outbox) startSuperseded(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,

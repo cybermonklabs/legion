@@ -19,7 +19,7 @@ func endFenced(c Claim, request RequestEnd) bool {
 	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
 		return true
 	}
-	if request.StartRow > 0 && request.StartRow < c.LastStartRow {
+	if c.StandsPastStart(request.StartRow) {
 		return true
 	}
 	at := request.TurnStart
@@ -256,6 +256,10 @@ func (c Claim) StopHolds() bool {
 	return c.StoppedStartRow != 0 && c.LastStartRow <= max(c.StoppedStartRow, 0)
 }
 
+func (c Claim) StandsPastStart(row int64) bool {
+	return row > 0 && row < c.LastStartRow
+}
+
 func stopMarkOf(row int64) int64 {
 	if row > 0 {
 		return row
@@ -279,10 +283,10 @@ func (m *Machine) stopHeldStart(request string) error {
 var ErrStartSuperseded = fmt.Errorf("%w: the claim holds its task and stands at a start written after this one", ErrStartStopped)
 
 func (m *Machine) supersededStart(ctx context.Context, request string, row int64, start StartWork) error {
-	if row <= 0 || row >= m.claim.LastStartRow || !m.claim.SessionOfAnotherAgent(start.Agent) {
+	if !m.claim.StandsPastStart(row) || !m.claim.SessionOfAnotherAgent(start.Agent) {
 		return nil
 	}
-	held, err := m.claimHoldsTask(ctx)
+	held, err := m.ClaimHoldsTask(ctx, m.claim)
 	if err != nil || !held {
 		return err
 	}
@@ -291,14 +295,14 @@ func (m *Machine) supersededStart(ctx context.Context, request string, row int64
 	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStartSuperseded)
 }
 
-func (m *Machine) claimHoldsTask(ctx context.Context) (bool, error) {
-	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
+func (m *Machine) ClaimHoldsTask(ctx context.Context, c Claim) (bool, error) {
+	if p := c.Pending; p != nil && p.TaskLaunch != nil {
 		return true, nil
 	}
 	if m.deps.TaskClaim == nil {
 		return false, nil
 	}
-	return m.deps.TaskClaim(ctx, m.claim.Token)
+	return m.deps.TaskClaim(ctx, c.Token)
 }
 
 // LiftStop clears a claim's recorded stop.

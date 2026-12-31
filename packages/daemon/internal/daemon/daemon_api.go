@@ -61,9 +61,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var workingCopyArg func(record.Issue, string) string
 	var takeTask api.TaskTaker
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
-	var wakeTaskIssue func(context.Context, string) error
-	var taskRetryIssues func(context.Context, claim.Token) ([]string, error)
-	var endStoppedTaskLaunch func(context.Context, claim.Token, claim.TaskLaunch, claim.TaskLaunchProof, int64, bool, uint64) error
+	var taskRetries api.TaskRetries
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -76,8 +74,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		if workflow.taskIssues == nil {
 			claimRegistered = workflow.prepareReport
 		} else {
-			wakeTaskIssue = workflow.wakeTaskIssue
-			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
+			taskRetries = &workerTaskRetries{work: workflow, store: st}
 		}
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -190,9 +187,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		GateRegistrationRead: p.gateRegistrationRead,
-		WakeTaskIssue:        wakeTaskIssue,
-		TaskRetryIssues:      taskRetryIssues,
-		EndStoppedTaskLaunch: endStoppedTaskLaunch,
+		TaskRetries:          taskRetries,
 		Acceptance:           acceptance,
 		ClaimTasks:           claimTasks,
 		ClaimTaskWorkingCopy: claimTaskWorkingCopy,

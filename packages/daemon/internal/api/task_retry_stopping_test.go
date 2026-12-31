@@ -62,18 +62,13 @@ func TestARetryOfAStoppedTaskWorkerWhileTheDaemonStopsIsRefusedAndChangesNothing
 	}
 	stopping, beginStop := context.WithCancel(context.Background())
 	beginStop()
-	var woken []string
+	retries := &stoppingTaskRetries{}
 	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
 		Trees: h.store, Stopping: stopping, Decisions: NewRouteDecisions(),
-		WakeTaskIssue: func(_ context.Context, issue string) error {
-			woken = append(woken, issue)
-			return nil
-		},
-		TaskRetryIssues:      h.store.TaskRetryIssues,
-		EndStoppedTaskLaunch: h.store.EndStoppedTaskLaunch,
+		TaskRetries: retries,
 	})
 	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
 	after := machineOf(t, worker).Claim()
@@ -88,15 +83,32 @@ func TestARetryOfAStoppedTaskWorkerWhileTheDaemonStopsIsRefusedAndChangesNothing
 		}
 	}
 	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "the daemon is stopping") {
-		t.Fatalf("the retry of %s once the daemon's stop began = %d %s; the launches %v ended, the tasks of %v were read again, and it stands %s "+
+		t.Fatalf("the retry of %s once the daemon's stop began = %d %s; the launches %v ended, the task retry ran for %v, and it stands %s "+
 			"with the stop mark %d at last start row %d; want 503 saying the daemon is stopping", worker.token, recorder.Code, recorder.Body,
-			ended, woken, after.State, after.StoppedStartRow, after.LastStartRow)
+			ended, retries.retried, after.State, after.StoppedStartRow, after.LastStartRow)
 	}
-	if len(ended) != 0 || len(woken) != 0 || after.State != stopped.State || after.StoppedStartRow != stopped.StoppedStartRow ||
+	if len(ended) != 0 || len(retries.retried) != 0 || after.State != stopped.State || after.StoppedStartRow != stopped.StoppedStartRow ||
 		after.LastStartRow != stopped.LastStartRow || after.Pending == nil || after.Pending.ID != stopped.Pending.ID {
-		t.Fatalf("the retry of %s refused once the daemon's stop began changed it: the launches %v ended, the tasks of %v were read again, and it "+
+		t.Fatalf("the retry of %s refused once the daemon's stop began changed it: the launches %v ended, the task retry ran for %v, and it "+
 			"stands %s with the stop mark %d at last start row %d and the delivery %+v; want it as the stop left it: %s with the stop mark %d at "+
-			"last start row %d and the delivery %s", worker.token, ended, woken, after.State, after.StoppedStartRow, after.LastStartRow,
+			"last start row %d and the delivery %s", worker.token, ended, retries.retried, after.State, after.StoppedStartRow, after.LastStartRow,
 			after.Pending, stopped.State, stopped.StoppedStartRow, stopped.LastStartRow, stopped.Pending.ID)
 	}
+}
+
+type stoppingTaskRetries struct {
+	retried []claim.Token
+}
+
+func (f *stoppingTaskRetries) HeldTask(_ context.Context, c supervise.Claim) (HeldTask, error) {
+	if c.Pending == nil || c.Pending.TaskLaunch == nil {
+		return HeldTask{}, nil
+	}
+	launch := *c.Pending.TaskLaunch
+	return HeldTask{Launch: &launch, Issues: []string{launch.Issue}}, nil
+}
+
+func (f *stoppingTaskRetries) Retry(_ context.Context, _ *supervise.Machine, c supervise.Claim, _ HeldTask, _ bool, _ supervise.Asker) error {
+	f.retried = append(f.retried, c.Token)
+	return nil
 }

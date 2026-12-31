@@ -109,9 +109,7 @@ type Options struct {
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
 	GateRegistrationRead func(ctx context.Context, issue string)
-	WakeTaskIssue        func(ctx context.Context, issue string) error
-	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
-	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
+	TaskRetries          TaskRetries
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
@@ -131,6 +129,18 @@ type TreeLifecycles interface {
 type ClaimActivityStore interface {
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 }
+
+type TaskRetries interface {
+	HeldTask(ctx context.Context, c supervise.Claim) (HeldTask, error)
+	Retry(ctx context.Context, m *supervise.Machine, c supervise.Claim, held HeldTask, fresh bool, by supervise.Asker) error
+}
+
+type HeldTask struct {
+	Launch *claim.TaskLaunch
+	Issues []string
+}
+
+func (h HeldTask) Held() bool { return len(h.Issues) != 0 }
 
 type AcceptanceJudge interface {
 	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (*intake.Refusal, error)
@@ -200,9 +210,7 @@ type server struct {
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
 	gateRead                 func(ctx context.Context, issue string)
-	wakeTaskIssue            func(ctx context.Context, issue string) error
-	taskRetryIssues          func(ctx context.Context, token claim.Token) ([]string, error)
-	endStoppedTaskLaunch     func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
+	taskRetries              TaskRetries
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
@@ -306,9 +314,7 @@ func newServer(opts Options) *server {
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
-		wakeTaskIssue:            opts.WakeTaskIssue,
-		taskRetryIssues:          opts.TaskRetryIssues,
-		endStoppedTaskLaunch:     opts.EndStoppedTaskLaunch,
+		taskRetries:              opts.TaskRetries,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
