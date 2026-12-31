@@ -56,7 +56,10 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 		return native.RoleSendAnswer{}, err
 	}
 	reason := answer.Reason
-	if answer.Result == rolelease.SendUnavailable {
+	switch {
+	case reason == native.RoleUnavailableMaybeStored:
+		reason = storesMaybeStored
+	case answer.Result == rolelease.SendUnavailable:
 		reason = cmp.Or(reason, storesUnavailable)
 	}
 	o.record(ctx, caller, request, answer.Result, reason, nil)

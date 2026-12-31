@@ -30,8 +30,11 @@ type SendAnswer struct {
 	EventID string
 }
 
+var errMaybeStored = errors.New("the message can be stored")
+
 // Send stores one message for a role and answers what became of it. It is ErrListenerServes if a
-// listener has to do it, and ErrInvalidSend if nobody can.
+// listener has to do it, and ErrInvalidSend if nobody can. A send that is unavailable for the reason
+// native.RoleUnavailableMaybeStored can have stored its message, and one without that reason has not.
 func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest) (SendAnswer, error) {
 	answer, err := e.send(ctx, by, ask)
 	switch {
@@ -39,7 +42,11 @@ func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 		return SendAnswer{}, err
 	case err != nil:
 		e.later(ctx, "send", ask.Role, err)
-		return SendAnswer{SendAnswer: rolelease.SendAnswer{Result: rolelease.SendUnavailable, RetryAfterMs: native.RoleUnavailableRetryMS}}, nil
+		answer = SendAnswer{SendAnswer: rolelease.SendAnswer{Result: rolelease.SendUnavailable, RetryAfterMs: native.RoleUnavailableRetryMS}}
+		if errors.Is(err, errMaybeStored) {
+			answer.Reason = native.RoleUnavailableMaybeStored
+		}
+		return answer, nil
 	}
 	return answer, nil
 }
@@ -70,43 +77,50 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	if in.Mailbox, err = e.mail.Identity(ctx, rolemailbox.Name(role.Mailbox())); err != nil {
 		return SendAnswer{}, err
 	}
+	handed := false
 	for range writeTries {
-		recorded, revision, err := e.outcome(ctx, m.id)
-		if err != nil {
-			return SendAnswer{}, err
+		answer, landed, err := e.try(ctx, group, role, m, &in)
+		if handed = handed || in.Found; err != nil && handed {
+			err = fmt.Errorf("%w: %w", errMaybeStored, err)
 		}
-		f, _, err := e.read(ctx, group, role)
-		if err != nil {
-			return SendAnswer{}, err
-		}
-		in.Facts, in.Recorded = f, recorded
-		decision, err := e.store(ctx, &in, role, m)
-		if err != nil {
-			return SendAnswer{}, err
-		}
-		answer := SendAnswer{SendAnswer: decision.Answer}
-		if answer.Result == rolelease.SendDelivered || answer.Result == rolelease.SendStored {
-			answer.EventID = m.eventID
-		}
-		if decision.Record == nil {
-			if answer.Result == rolelease.SendEnded && in.Found {
-				err = e.takeBack(ctx, role, m)
-			}
+		if landed || err != nil {
 			return answer, err
 		}
-		landed, err := e.writeOutcome(ctx, m.id, *decision.Record, revision)
-		if err != nil {
-			return SendAnswer{}, err
-		}
-		if !landed {
-			continue
-		}
-		if answer.EventID != "" {
-			e.tellOf(ctx, group, role, m)
-		}
-		return answer, nil
+	}
+	if handed {
+		return SendAnswer{}, fmt.Errorf("%w: %w", errMaybeStored, errContended)
 	}
 	return SendAnswer{}, errContended
+}
+
+func (e *Engine) try(ctx context.Context, group Group, role rolelease.Role, m message, in *rolelease.SendInput) (answer SendAnswer, landed bool, err error) {
+	recorded, revision, err := e.outcome(ctx, m.id)
+	if err != nil {
+		return SendAnswer{}, false, err
+	}
+	f, _, err := e.read(ctx, group, role)
+	if err != nil {
+		return SendAnswer{}, false, err
+	}
+	in.Facts, in.Recorded = f, recorded
+	decision, err := e.store(ctx, in, role, m)
+	if err != nil {
+		return SendAnswer{}, false, err
+	}
+	answer = SendAnswer{SendAnswer: decision.Answer}
+	if answer.Result == rolelease.SendDelivered || answer.Result == rolelease.SendStored {
+		answer.EventID = m.eventID
+	}
+	if decision.Record == nil {
+		if answer.Result == rolelease.SendEnded && in.Found {
+			err = e.takeBack(ctx, role, m)
+		}
+		return answer, true, err
+	}
+	if landed, err = e.writeOutcome(ctx, m.id, *decision.Record, revision); landed && answer.EventID != "" {
+		e.tellOf(ctx, group, role, m)
+	}
+	return answer, landed, err
 }
 
 func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {
@@ -126,6 +140,9 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if there != nil {
 		in.Found, in.There = true, wordsOf(role, there.Body)
 		return rolelease.Send(*in), nil
+	}
+	if err != nil && !errors.Is(err, rolemailbox.ErrFull) {
+		err = fmt.Errorf("%w: %w", errMaybeStored, err)
 	}
 	in.Found = err == nil
 	if in.Found && !m.record.Placed {

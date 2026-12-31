@@ -57,7 +57,7 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 		"refused": {"forbidden_caller", "forbidden_mode", "holder_lapsed", "key_taken", "no_source_session",
 			"sender_mismatch", "session_stopped", "too_large", "topic_not_in_project", "unclaimed"},
 		"unavailable": {"listener_failed", "listener_maybe_stored", "listener_publish_denied", "listener_serves", "listener_unavailable",
-			"no_answer", "no_connection", "no_listener", "sender_rate_limited", "stores_unavailable", "too_many_sends", "unreadable_answer"},
+			"no_answer", "no_connection", "no_listener", "sender_rate_limited", "stores_maybe_stored", "stores_unavailable", "too_many_sends", "unreadable_answer"},
 		"ended": {"expired", "recipient_refused"},
 		"error": {"foreign_reply", "invalid_request", "listener_refused"},
 	} {
