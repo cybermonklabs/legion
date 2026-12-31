@@ -116,9 +116,6 @@ func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, on
 		if err != nil {
 			return nil, err
 		}
-		if states, err = s.LeaveOutUnseenReplies(ctx, states); err != nil {
-			return nil, err
-		}
 		marks := make([]MarkV2, 0, len(states))
 		for _, session := range slices.Sorted(maps.Keys(states)) {
 			marks = append(marks, agentMark(session, states[session]))
