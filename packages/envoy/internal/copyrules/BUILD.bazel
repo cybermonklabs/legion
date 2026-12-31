@@ -7,6 +7,7 @@ go_library(
         "cut.go",
         "doc.go",
         "finished_body.go",
+        "header_block.go",
         "lane_rule.go",
         "source.go",
         "stored_frame.go",
