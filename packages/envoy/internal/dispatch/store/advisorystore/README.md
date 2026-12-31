@@ -38,13 +38,16 @@ So a wait between two connections, through a row lock or a pool, is not in the g
 
 One cycle is known and listed in `KnownCycles`:
 
-- a create takes `owner-lock/project`, then `issue-rank`;
+- a create of release 59.7.2 or earlier takes `owner-lock/project`, then waits for `issue-rank`;
 
 - a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
 
 - an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
 
-One project and one issue of it meet all three writes, so the cycle can deadlock.
+One project and one issue of it meet all three writes, so the cycle can deadlock while such a release serves the database beside a later one.
+A later create takes `owner-lock/project` and then only tries `issue-rank` (`boardrank.TryRankKeys`); if the key is held, it lets go of both and waits for the key alone (`boardrank.WaitKey`).
+A board PATCH that holds `issue-rank` likewise only tries the `owner-lock/project` locks of the projects whose order it publishes, and waits for them alone when one is held.
+So only a create of such a release closes the cycle, and a later create or board PATCH and that create do not wait on each other in a cycle of two.
 The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
 `Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
 

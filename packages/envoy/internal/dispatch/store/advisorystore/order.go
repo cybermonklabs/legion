@@ -287,7 +287,7 @@ type KnownCycle struct {
 var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
+		"a create of release 59.7.2 or earlier (api.createIssueFrom) takes owner-lock/project, then waits for issue-rank; a later create (core.CreateIssueFrom) only tries issue-rank after owner-lock/project",
 		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
 		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
 	},

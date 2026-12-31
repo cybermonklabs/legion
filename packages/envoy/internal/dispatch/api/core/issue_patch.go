@@ -708,7 +708,10 @@ func (s *Server) PrepareIssueWrite(
 	}
 	checkStatusRights := ruleStatus && s.Deps.ParentStatusRule.Holds(project)
 	authorityChain := checkStatusRights || provenSessions || fold != nil
-	if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
+	// A write that holds a board rank key takes the owners of the projects whose order it publishes
+	// only by a try (tryRankOrders).
+	holdsRankKey := restoreRank || (input.Rank != nil && !rankPlan.Equal)
+	if holdsRankKey {
 		if err := boardrank.Lock(ctx, tx, project); err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -837,6 +840,7 @@ func (s *Server) PrepareIssueWrite(
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
 			return IssueWriteResult{}, err
 		}
+		holdsRankKey = true
 	}
 	if step != nil && step.Fence != nil {
 		if err := step.Fence.RefuseForeignEvents(ctx, tx, step.Named); err != nil {
@@ -1139,6 +1143,10 @@ func (s *Server) PrepareIssueWrite(
 		}
 		if joined != nil {
 			joined.RankSeeds = append(joined.RankSeeds, seeds...)
+		} else if holdsRankKey {
+			if rankOrdersBefore, err = s.tryRankOrders(ctx, tx, seeds); err != nil {
+				return IssueWriteResult{}, err
+			}
 		} else if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, seeds, actor); err != nil {
 			return IssueWriteResult{}, err
 		}

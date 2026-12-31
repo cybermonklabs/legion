@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A rollout over a release of 59.7.2 or earlier no longer deadlocks issue creates. Since 59.8.0 a create took its project's board rank lock before the project's owner lock, and a board move waited for the owner locks of the projects whose delivery order it publishes while it held the rank lock; a create of 59.7.2 or earlier takes the owner lock first and then waits for the rank lock, so the two builds waited on each other and PostgreSQL ended one write with `500`. A create now takes the owner lock first and then only tries the rank lock, and a board move only tries those project owner locks while it holds the rank lock; each one that finds a lock held lets go of everything, waits for that lock alone and starts again.
+time: 2026-12-31T01:20:17Z
+custom:
+  Issue: INFRA-9179
