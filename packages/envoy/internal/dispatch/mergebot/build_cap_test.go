@@ -61,7 +61,8 @@ func (r *buildRig) bucketReads() []string {
 // result, here because a member is no longer ready, the tester deletes the run's plan and part
 // Jobs that have not ended, by the own-Jobs rules of DeleteOwnJob, so they free MaxRunningParts'
 // slots for a run that the cap holds. It deletes no Job that ended and refuses a Job of the run's
-// name that another sender made.
+// name that another sender made. The step's read of the ended staging after the end makes no
+// second pass: no manager read, no second refusal.
 func TestBuildEndedStagingDeletesItsUnendedJobs(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
@@ -98,6 +99,13 @@ func TestBuildEndedStagingDeletesItsUnendedJobs(t *testing.T) {
 	}
 	if refusals := r.jr.kinds(BuildRefusal); len(refusals) != 1 || refusals[0].Name != foreign.Name {
 		t.Fatalf("refusals %+v, want one for the other sender's Job %s", refusals, foreign.Name)
+	}
+	b, _ := r.bot()
+	reads, events := r.mgr.managerReads(), len(r.jr.kinds(BuildRefusal))+len(r.jr.kinds(BuildJobDeleted))
+	b.forgetBuild(first.s)
+	if got := r.mgr.managerReads() - reads; got != 0 || len(r.jr.kinds(BuildRefusal))+len(r.jr.kinds(BuildJobDeleted)) != events {
+		t.Fatalf("the step's read of the ended staging made %d manager reads and journaled refusals %+v, deletes %+v; want no second pass",
+			got, r.jr.kinds(BuildRefusal), r.jr.kinds(BuildJobDeleted))
 	}
 	r.on(second)
 	if read := r.read(); len(r.jobsOf(BuildRolePart)) != 1 {
