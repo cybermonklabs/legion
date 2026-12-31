@@ -306,6 +306,9 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"create function g() returns integer language sql begin atomic select 1; end",
 		"alter function g() rename to h",
 		"truncate public.t",
+		"begin",
+		"start transaction",
+		"commit",
 		"grant select (c) on t to reader",
 		"grant usage on schema public to reader",
 		"grant execute on function f() to reader",
@@ -324,6 +327,10 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 	}
 	for _, statement := range []string{
 		"create collation german (locale = 'de_DE')",
+		"savepoint s",
+		"release savepoint s",
+		"rollback to savepoint s",
+		"rollback",
 		"create type ty as (a integer)",
 		"create schema s",
 		"alter default privileges revoke all on tables from reader",
@@ -357,6 +364,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"create function close_t() returns void language plpgsql as $$ begin revoke all on t from reader; end $$",
 		"create or replace function close_t() returns void language sql as 'revoke all on t from reader'",
 		"create or replace procedure close_t() language plpgsql as $$ begin revoke all on t from reader; end $$",
+		"create function close_t() returns void language plpgsql as $$\nbegin\n  revoke all on t from reader;\nend\n$$",
 		"create function close_t() returns void language plpgsql not strict as $$ begin revoke all on t from reader; end $$",
 		"revoke select on t from other",
 		"revoke select on t from current_user",
@@ -395,7 +403,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"do $$ begin execute format('grant connect on database %I to public', current_database()); end $$",
 		"do $$ begin execute format('alter role %I set lock_timeout = 9000', current_user); end $$",
 	} {
-		if err := refusal(statement); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), file+": "+statement) {
+		if err := refusal(statement); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), file+": "+strings.Join(strings.Fields(statement), " ")) {
 			t.Errorf("the cut takes %q, or names it wrongly: %v", statement, err)
 		}
 		if err := refusal(statement, statement); err != nil {
@@ -445,16 +453,42 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 	if err := refuseUnknownKinds(held, math.MaxInt, declared, roles); err != nil {
 		t.Errorf("the cut refuses a file whose statements are declared: %v", err)
 	}
+	for _, needless := range declaredForNothing(held, declared, roles, databaseGuard) {
+		t.Errorf("the cut refuses nothing without the declaration of %s", needless)
+	}
+}
+
+func declaredForNothing(held []pgmigrate.Migration, declared []guard, roles []string, unasked ...string) (needless []string) {
 	for i, g := range declared {
-		if g.file == databaseGuard {
+		if slices.Contains(unasked, g.file) {
 			continue
 		}
 		for j, leading := range g.statements {
 			others := slices.Clone(declared)
 			others[i].statements = slices.Delete(slices.Clone(g.statements), j, j+1)
-			if err := refuseUnknownKinds(held, math.MaxInt, others, roles); err == nil || !strings.Contains(err.Error(), g.file) {
-				t.Errorf("without the declaration of %q, the cut answers %v; want a refusal that names %s", leading, err, g.file)
+			if _, err := decidedRevokes(held, math.MaxInt, others, roles); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), g.file) {
+				needless = append(needless, g.file+": "+leading)
 			}
+		}
+	}
+	return needless
+}
+
+func TestTheCutNeedsTheDeclarationOfARevokeWhoseObjectABlockCanDrop(t *testing.T) {
+	t.Parallel()
+	const revoke = "revoke all on t from reader"
+	take := pgmigrate.Migration{Version: 1, Name: "0001_revoke.up.sql", SQL: revoke + ";"}
+	declared := []guard{{file: take.Name, statements: []string{revoke}}}
+	for _, row := range []struct {
+		name, block string
+		needless    []string
+	}{
+		{"a block renames the table", "do $$ begin alter table t rename to s; alter table s rename to t; end $$;", nil},
+		{"no block does", "select 1;", []string{take.Name + ": " + revoke}},
+	} {
+		held := []pgmigrate.Migration{take, {Version: 2, Name: "0002_block.up.sql", SQL: row.block}}
+		if needless := declaredForNothing(held, declared, []string{"reader"}); !slices.Equal(needless, row.needless) {
+			t.Errorf("%s: the cut refuses nothing without %q; want %q", row.name, needless, row.needless)
 		}
 	}
 }

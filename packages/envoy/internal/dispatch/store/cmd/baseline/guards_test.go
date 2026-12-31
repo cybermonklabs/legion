@@ -694,7 +694,7 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 		prefix, _, _ = strings.Cut(prefix, `"`)
 		written := strings.Split(strings.TrimSpace(string(comments)), "\n")
 		for i, says := range []string{" failed at ", " failed again at ", " found it wrong at ", " passed at "} {
-			if len(written) != 4 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.Contains(written[i], " in <run>: "+cold) && !strings.Contains(written[i], " in <run>: "+prove) {
+			if len(written) != 4 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.HasSuffix(written[i], " in <run>: "+targets) {
 				t.Errorf("%s: the comments are %q; want one for each failed run with its targets, one of a wrong baseline and one of the pass, and the read finds each by %q", row.name, written, prefix)
 				break
 			}

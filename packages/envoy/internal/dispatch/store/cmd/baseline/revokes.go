@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -20,9 +21,29 @@ var (
 	wordsOfBlock     = regexp.MustCompile(`[\w$]+`)
 )
 
+var kindsWithRights = []pg_query.ObjectType{
+	pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW,
+	pg_query.ObjectType_OBJECT_FOREIGN_TABLE, pg_query.ObjectType_OBJECT_SEQUENCE,
+	pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE,
+	pg_query.ObjectType_OBJECT_AGGREGATE,
+}
+
+func decidedRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]string, error) {
+	unknown := refuseUnknownKinds(source, cut, declared, roles)
+	revokes, err := plainRevokes(source, cut, declared, roles)
+	switch {
+	case unknown == nil:
+		return revokes, err
+	case errors.As(err, new(undecided)):
+		return nil, undecided{fmt.Errorf("%w\n%w", unknown, err)}
+	}
+	return nil, unknown
+}
+
 func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]string, error) {
 	var kept []*pg_query.Node
 	files := map[*pg_query.Node]string{}
+	var asked []string
 	for _, m := range source {
 		if m.Baseline != nil || m.Version > cut {
 			continue
@@ -48,6 +69,9 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 					}
 				}
 			case *pg_query.Node_DropStmt:
+				if !slices.Contains(kindsWithRights, s.DropStmt.RemoveType) {
+					continue
+				}
 				for _, revoke := range kept {
 					grant := revoke.GetGrantStmt()
 					grant.Objects = slices.DeleteFunc(grant.Objects, func(object *pg_query.Node) bool {
@@ -65,7 +89,7 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 					for _, object := range revoke.GetGrantStmt().Objects {
 						name, _, _ := objectOf(object)
 						if slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(word, name[strings.LastIndex(name, ".")+1:]) }) {
-							return nil, undecided{fmt.Errorf("%s takes a right on %s, and a block of %s can drop, rename or move it: declare the revoke in guards if the object still has that name after the block, else in dumpedBlocks", files[revoke], name, m.Name)}
+							asked = append(asked, fmt.Sprintf("%s takes a right on %s, and a block of %s can drop, rename or move it", files[revoke], name, m.Name))
 						}
 					}
 				}
@@ -73,6 +97,10 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 				renameIn(kept, s.RenameStmt)
 			}
 		}
+	}
+	if len(asked) > 0 {
+		slices.Sort(asked)
+		return nil, undecided{errors.New(strings.Join(slices.Compact(asked), "; "))}
 	}
 	var statements []string
 	for _, revoke := range kept {
@@ -141,6 +169,9 @@ func dropColumnsIn(revokes []*pg_query.Node, alter *pg_query.AlterTableStmt) {
 }
 
 func renameIn(revokes []*pg_query.Node, rename *pg_query.RenameStmt) {
+	if !slices.Contains(kindsWithRights, rename.RenameType) && rename.Relation == nil {
+		return
+	}
 	renamed := rename.Object
 	if rename.Relation != nil {
 		renamed = &pg_query.Node{Node: &pg_query.Node_RangeVar{RangeVar: rename.Relation}}
