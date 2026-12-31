@@ -71,6 +71,67 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		slices.Sort(visible)
 		return visible
 	}
+
+	type mutant struct{ name, from, to string }
+	arm := func(name, table, gate, from, to string) mutant {
+		start := strings.Index(RosterSessionsSQL, "from public."+table+"\n\t\t\t\twhere ("+gate)
+		if start < 0 {
+			t.Fatalf("%s: no arm of %s under %q", name, table, gate)
+		}
+		line := RosterSessionsSQL[strings.LastIndex(RosterSessionsSQL[:start], "\n")+1:]
+		end := strings.Index(line, "\n")
+		end += 1 + strings.IndexAny(line[end+1:], "\n")
+		whole := line[:end]
+		if !strings.Contains(whole, from) {
+			t.Fatalf("%s: the arm %q does not hold %q", name, whole, from)
+		}
+		return mutant{name, whole, strings.Replace(whole, from, to, 1)}
+	}
+	mutants := []mutant{
+		arm("pairs left out", "session_projects", "select check_projects from", "select check", "select false and check"),
+		arm("agents left out", "agent_sessions", "select open_viewer and check_projects from", "select open", "select false and open"),
+		arm("reached left out", "session_reached_projects", "select open_viewer and check_projects from", "select open", "select false and open"),
+		arm("agents for a limited member", "agent_sessions", "select open_viewer and check_projects from", "open_viewer and ", ""),
+		arm("reached for a limited member", "session_reached_projects", "select open_viewer and check_projects from", "open_viewer and ", ""),
+		{"reached counts as a record", "null::text[], false", "null::text[], true"},
+		{"no listener", "where viewer.has_private and viewer.check_projects and case", "where false and case"},
+		{"listener without a private project", "where viewer.has_private and viewer.check_projects and case", "where viewer.check_projects and case"},
+		{"no owners", "or exists (\n\t\t\t\t\tselect 1 from public.session_owners", "or false and exists (\n\t\t\t\t\tselect 1 from public.session_owners"},
+		{"no fill mark", "exists (select 1 from session_projects_filled)", "true"},
+		{"no length", "octet_length(listed.id) <= 1024", "true"},
+		{"not the own session", "listed.id = viewer.session", "false"},
+		{"hidden pairs pass a limited member", "not viewer.has_private or not known.hidden", "true"},
+		{"hidden pairs stop without a private project", "not viewer.has_private or not known.hidden", "not known.hidden"},
+		{"unseen passes", "not coalesce(known.unseen, false)", "true"},
+		{"the listener's unseen passes", "and listener.id is null", ""},
+		{"a listed session with no project passes", "entry.value <> '[]'::jsonb and entry.value <@ viewer.sees end", "entry.value <@ viewer.sees end"},
+		{"a listed session with an unseen project passes", "entry.value <> '[]'::jsonb and entry.value <@ viewer.sees end", "entry.value <> '[]'::jsonb end"},
+		{"a listed session with an unseen pair passes", "when known.id is null then", "when true then"},
+		{"nothing for an open viewer without a private project", "(viewer.open_viewer and not viewer.has_private)", "false"},
+		{"unseen public projects hide", "visibility = 'private' and key not in", "key not in"},
+		{"the session's own project left out", "?& (used_keys || project_key)", "?& used_keys"},
+		{"the credential's projects left out", "?& (used_keys || project_key)", "?& (null::text[] || project_key)"},
+	}
+	caught := map[string]int{}
+	defer func() {
+		for _, one := range mutants {
+			t.Logf("MUTANT %-60s red for %d comparisons", one.name, caught[one.name])
+			if caught[one.name] == 0 {
+				t.Errorf("SURVIVES %s", one.name)
+			}
+		}
+	}()
+	mutate := func(viewer model.Viewer) {
+		for _, one := range mutants {
+			if strings.Count(RosterSessionsSQL, one.from) != 1 {
+				t.Fatalf("%s: %q is there %d times", one.name, one.from, strings.Count(RosterSessionsSQL, one.from))
+			}
+			changed := strings.Replace(RosterSessionsSQL, one.from, one.to, 1)
+			if !slices.Equal(rowsOf(t, changed, viewer), rowsOf(t, RosterSessionsSQL, viewer)) {
+				caught[one.name]++
+			}
+		}
+	}
 	for _, filled := range []bool{false, true} {
 		if filled {
 			if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
@@ -82,6 +143,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 				for _, sees := range [][]string{nil, {"PUB"}, {"PUB", "PRIV"}} {
 					viewer := model.Viewer{Open: open, AnyPrivate: private, Session: "self", Sees: sees}
 					t.Run(fmt.Sprintf("filled=%t/open=%t/private=%t/sees=%v", filled, open, private, sees), func(t *testing.T) {
+						mutate(viewer)
 						want := rowsOf(t, scalar, viewer)
 						if !slices.Contains(want, "self") {
 							t.Fatal("scalar control did not return the viewer's own session")
