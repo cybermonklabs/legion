@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  `ENVOY_NOTIFICATIONS` stores a private project's own wake subject,
+  `private.*.notifications.legion.wake`, which a Legion daemon with a project-scoped login already
+  reads through `legion-go-<KEY>-private-wake`. No program publishes on it yet. No session can follow
+  it, the listener's publish route refuses it, and the event store does not read it.
+
+  This is stream generation 11. The first shared listener of this release that starts adds the
+  subject to a stream that exists, and a listener of an earlier release then leaves the stream as it
+  is. The session listener's retention durable takes the generation's name, `keep-to-max-age-g11`, so
+  a start deletes the one before.
+
+  Before that listener starts, set each hub that has an auth service to the login level whose list
+  holds `private.*.notifications.legion.wake` (`packages/envoy/natslevel/records`): below it, an
+  earlier auth service can still answer a sign-in without the deny of that subject.
+
+  A session that follows Legion records by two topics that overlap in part, such as
+  `notifications.dispatch.record.*.INFRA-12.>` and `notifications.dispatch.record.INFRA.>`, no longer
+  gets a consumer filter of `private.>`: the filter keeps to private records.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-9626
