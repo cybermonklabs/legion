@@ -91,7 +91,7 @@ func (p *Pool) sendBatchThenSettle(ctx context.Context, batch *pgx.Batch) pgx.Ba
 	}
 	conn, err := p.pool.Acquire(ctx)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	takeItemClaimWriter(conn.Conn())
 	return &itemClaimBatchResults{BatchResults: conn.SendBatch(ctx, batch), ctx: ctx, conn: conn, commit: commit}
