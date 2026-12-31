@@ -108,7 +108,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
-	if err := refuseBlankFileSettings(env); err != nil {
+	if err := refuseBlankFileSettings(env, settings()); err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 2
 	}

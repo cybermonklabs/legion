@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -82,6 +83,47 @@ func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T)
 			cfg.Replicas != 1 || cfg.Storage != natsgo.FileStorage || cfg.Discard != natsgo.DiscardNew || !cfg.DenyDelete || cfg.AllowMsgTTL {
 			t.Fatalf("%s has the wrong routing or retention: %+v", stream.name, cfg)
 		}
+	}
+}
+
+func TestFixturebucketsFinishesThePrivateProjectsListOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		flag     string
+		finished bool
+	}{
+		{"-private-projects", false},
+		{"-private-projects-synced", true},
+	} {
+		t.Run(row.flag, func(t *testing.T) {
+			_, uri := testnats.Start(t)
+			if err := run([]string{"-url", uri, row.flag}, io.Discard, noFixtureEnv); err != nil {
+				t.Fatal(err)
+			}
+			client := bustest.HeldClient(t, uri)
+			kv, err := bus.OpenKeyValue(testnats.Context(t), client.Connection(), client.JS(), bus.PrivateProjectsBucket)
+			if err != nil {
+				t.Fatalf("open the bucket as the listener opens it: %v", err)
+			}
+			held, err := kv.HeldEntries(testnats.Context(t), ">")
+			if err != nil {
+				t.Fatalf("list the bucket as the listener lists it: %v", err)
+			}
+			finished := false
+			for _, entry := range held.Entries {
+				if entry.Key() != bus.PrivateProjectsSyncedKey {
+					t.Errorf("the list names %s, want no private project", entry.Key())
+					continue
+				}
+				finished = true
+				if _, err := time.Parse(time.RFC3339Nano, string(entry.Value())); err != nil {
+					t.Errorf("the completion marker holds no time as Dispatch stores it: %v", err)
+				}
+			}
+			if finished != row.finished {
+				t.Fatalf("the listener reads the list as finished: %t, want %t", finished, row.finished)
+			}
+		})
 	}
 }
 
