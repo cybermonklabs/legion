@@ -173,14 +173,20 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
+// A deletion of a branch sent as a marker moves its base at the push time its envelope's fields
+// carry. Where those fields carry the push's force flag, the move is known; without it, the move
+// is one the window cannot judge. A tag's push marks no base.
 func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testing.T) {
 	t.Parallel()
+	const pushedAt = 1788433500
 	for _, tc := range []struct {
 		name, ref, before, after, want string
+		keepFlag                       bool
 	}{
-		{"a branch deleted", "refs/heads/release", "4", "0", "release uncertain=true"},
-		{"a tag deleted", "refs/tags/release", "4", "0", ""},
-		{"a tag made", "refs/tags/release", "0", "5", ""},
+		{"a branch deleted with its force flag", "refs/heads/release", "4", "0", "release uncertain=false at the push time=true", true},
+		{"a branch deleted without a force flag", "refs/heads/release", "4", "0", "release uncertain=true at the push time=true", false},
+		{"a tag deleted", "refs/tags/release", "4", "0", "", true},
+		{"a tag made", "refs/tags/release", "0", "5", "", true},
 	} {
 		for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
 			t.Run(tc.name+", "+format, func(t *testing.T) {
@@ -194,6 +200,11 @@ func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testin
 					head = ""
 					body["deleted"], body["head_commit"], body["commits"] = true, nil, []any{}
 				}
+				// A decoded body holds its numbers as float64, the type the envelope reads a push time from.
+				body["repository"].(map[string]any)["pushed_at"] = float64(pushedAt)
+				if !tc.keepFlag {
+					delete(body, contracts.GithubPushForcedField)
+				}
 				input := contracts.GithubEnvelopeInput{Event: "push", Delivery: "delivery-ref", Body: body, EventID: "event-ref", TraceID: "trace-ref"}
 				marker := contracts.GithubBodyMarker(contracts.GithubEnvelope(input), input, 2<<20, "past max_payload")
 				if got := marker.GithubBodyOmitted.HeadSha; got != head {
@@ -204,8 +215,9 @@ func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testin
 				}
 				var moved string
 				if err := r.pool.QueryRow(t.Context(), `
-					select coalesce(string_agg(base_ref || ' uncertain=' || uncertain::text, ', ' order by base_ref), '')
-					from merge_window_base_force_pushes where repo = 'acme/widgets'`).Scan(&moved); err != nil {
+					select coalesce(string_agg(base_ref || ' uncertain=' || uncertain::text ||
+						' at the push time=' || (pushed_at = to_timestamp($1::bigint))::text, ', ' order by base_ref), '')
+					from merge_window_base_force_pushes where repo = 'acme/widgets'`, pushedAt).Scan(&moved); err != nil {
 					t.Fatal(err)
 				}
 				if moved != tc.want {
