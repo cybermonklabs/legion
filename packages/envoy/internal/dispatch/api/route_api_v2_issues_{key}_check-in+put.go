@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPut, Pattern: "/issues/{key}/check-in", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Turn on, change, move, pause or resume the issue's check-in, with a person's credential: the named agent " +
-			"session gets the prompt every interval_hours in one comment thread of the issue, and an issue has one check-in " +
+			"session is due the prompt every interval_hours in one comment thread of the issue, and an issue has one check-in " +
 			"that is not removed. thread_id names a comment of the issue, and the check-in takes the thread that holds it. " +
 			"With no check-in, the body names thread_id and session_id and the write turns one on (201): the caller becomes " +
 			"its owner and takes part in the thread, where a post that was unread stays unread, and a check-in with no prompt or interval_hours " +

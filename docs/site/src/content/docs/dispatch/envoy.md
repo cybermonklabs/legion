@@ -479,6 +479,7 @@ notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
 
 Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
+Only `check_in.changed` is not published there: it goes to the sessions it names (below).
 Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
 If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
 
@@ -505,13 +506,13 @@ A session receives the records as it receives an issue's events.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
 An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
 A reader that needs the rest uses `GET /api/v1/events/log?after=<id - 1>&limit=1` and checks that the returned `id` matches the notification.
-The global event logs and the live and resumed WebSocket feeds omit step and plan records whose issues the reader cannot see when Dispatch queries the event.
+The global event logs and the live and resumed WebSocket feeds omit step and plan records, and check-in reminders, whose issues the reader cannot see when Dispatch queries the event.
 Step and plan record rows have a null `issue_key`. Their payload names the issue in `payload.issue`, regardless of whether the plan lists steps or tasks.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
 A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
-Dispatch sends it to no session and no person.
+Dispatch publishes it on no subject, so no session gets it; a reader of the issue's project sees it in the global event logs and the live and resumed WebSocket feeds.
 
-Each build says whether it publishes the records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
+Each build says whether it publishes a Legion run's records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
 A row without the lists is a build that publishes neither event and adds no field.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process with a current heartbeat serves it, so the writes of a roll forward come before the newer build's `announced_at`, and a rollback in the middle of a roll announces nothing; a process whose heartbeat has lapsed can still write after that time.

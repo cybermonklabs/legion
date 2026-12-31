@@ -650,7 +650,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 
 // ReachesNobody reports whether an event of eventType with the stored payload is sent to nobody:
 // a withdrawn message, an agent's report that it ended its own subscription, and a check-in
-// reminder, which the plugin in the named agent's session gives and no copy repeats. Such an event
+// reminder, whose recorder gives it to the agent and no copy repeats. Such an event
 // is stored as published, so the outbox never takes it up, and the write that made it names no
 // recipient.
 func ReachesNobody(eventType string, payload []byte) bool {
