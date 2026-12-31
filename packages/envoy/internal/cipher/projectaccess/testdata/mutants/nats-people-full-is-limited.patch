@@ -3,9 +3,12 @@
 # must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/full
 --- a/packages/envoy/internal/cipher/projectaccess/member.go
 +++ b/packages/envoy/internal/cipher/projectaccess/member.go
-@@ -12,4 +12,4 @@
+@@ -18,7 +18,7 @@
+ func ClassifyMember(kind, address string, workspace []string) (rights.Member, error) {
  	switch kind {
  	case MemberFull:
 -		return rights.MemberFull, nil
 +		return rights.MemberLimited, nil
  	case MemberRestricted:
+ 		return rights.MemberLimited, nil
+ 	case MemberNone:

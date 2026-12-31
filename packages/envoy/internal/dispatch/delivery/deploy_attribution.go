@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type PullRequestDeploy struct {
@@ -34,7 +36,11 @@ const unattributedPullRequestsQuery = `
 			) as turn
 		from delivery_pull_requests pr
 		where pr.merged_at is not null and pr.merge_commit_sha is not null and pr.merge_commit_sha <> ''
-			and not exists (select 1 from pull_request_deploys a where a.repo = lower(pr.repo) and a.number = pr.number)
+			and pr.deploy_id is null
+			and not exists (
+				select 1 from delivery_pull_requests other
+				where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
+			)
 			and exists (
 				select 1 from deploys d
 				where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and d.deployed_at >= pr.merged_at
@@ -54,6 +60,14 @@ const deployCandidatesQuery = `
 	where lower(d.repo) = lower($1) and d.recorded_at >= $2 and d.deployed_at >= $2
 	order by d.deployed_at, d.id`
 
+const deploysOfOtherRowsQuery = `
+	update delivery_pull_requests pr
+	set deploy_id = other.deploy_id, deploy_merge_sha = other.deploy_merge_sha, deploy_attributed_at = other.deploy_attributed_at
+	from delivery_pull_requests other
+	where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
+		and pr.deploy_id is null and pr.merged_at is not null
+	returning pr.repo, pr.number, pr.merged_at`
+
 type unattributedPullRequest struct {
 	repo     string
 	number   int
@@ -68,6 +82,9 @@ type deployCandidate struct {
 }
 
 func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
+	if err := takeDeploysOfOtherRows(ctx, r.pool); err != nil {
+		return fmt.Errorf("give merged pull requests the deploys that their other rows have: %w", err)
+	}
 	pending, err := listUnattributedPullRequests(ctx, r.pool, attributionPassPullRequests)
 	if err != nil {
 		return fmt.Errorf("list the pull requests no deploy is attributed: %w", err)
@@ -160,7 +177,7 @@ func (r *Reconcile) firstHoldingDeploy(
 			if end, ok := mayCall(); !ok {
 				return 0, end, nil
 			}
-			answer, failure = r.branches.commitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
+			answer, failure = r.branches.CommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
 			budget.settle(1, 1)
 		}
 		if answer == HoldUnknown {
@@ -238,20 +255,64 @@ func listDeployCandidates(ctx context.Context, pool *store.Pool, pr unattributed
 	})
 }
 
-func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) error {
-	tx, err := pool.Begin(ctx)
+func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		values (lower($1), $2, $3, $4) on conflict (repo, number) do nothing`, pr.repo, pr.number, pr.merge, deploy)
+	rows, err := tx.Query(ctx, deploysOfOtherRowsQuery)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 1 {
-		if _, err := tx.Exec(ctx, `select delivery_change_log('pull_request', null::text, $1::text, $2::integer::text, $3::timestamptz, $3::timestamptz)`,
-			pr.repo, pr.number, pr.mergedAt); err != nil {
+	taken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (unattributedPullRequest, error) {
+		var pr unattributedPullRequest
+		err := row.Scan(&pr.repo, &pr.number, &pr.mergedAt)
+		return pr, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, pr := range taken {
+		if err := logAttribution(ctx, tx, pr.repo, pr.number, pr.mergedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func logAttribution(ctx context.Context, tx pgx.Tx, repo string, number int, mergedAt time.Time) error {
+	logChange := "select " + advisorystore.DeliveryChangeLogCall(`'pull_request'`, "null::text", "$1::text", "$2::integer::text", "$3::timestamptz", "$3::timestamptz")
+	_, err := tx.Exec(ctx, logChange, repo, number, mergedAt)
+	return err
+}
+
+func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) error {
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select from delivery_pull_requests where lower(repo) = lower($1) and number = $2
+		order by repo collate "C" for no key update`, pr.repo, pr.number); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `update delivery_pull_requests pr
+		set deploy_id = attribution.deploy_id, deploy_merge_sha = attribution.deploy_merge_sha, deploy_attributed_at = attribution.deploy_attributed_at
+		from (
+			select deploy_id, deploy_merge_sha, deploy_attributed_at, true as stored from delivery_pull_requests
+			where lower(repo) = lower($1) and number = $2 and deploy_id is not null
+			union all
+			select $4::bigint, $3::text, now(), false
+			order by stored desc, deploy_attributed_at
+			limit 1
+		) attribution
+		where lower(pr.repo) = lower($1) and pr.number = $2 and pr.deploy_id is null`, pr.repo, pr.number, pr.merge, deploy)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		if err := logAttribution(ctx, tx, pr.repo, pr.number, pr.mergedAt); err != nil {
 			return err
 		}
 	}
@@ -261,8 +322,8 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 func pullRequestShipJoin(alias string) string {
 	return `left join lateral (
 			select d.id as ship_deploy, d.run_id as ship_run, d.deployed_at as ship_at
-			from pull_request_deploys a join deploys d on d.id = a.deploy_id
-			where a.repo = lower(` + alias + `.repo) and a.number = ` + alias + `.number
+			from deploys d
+			where d.id = ` + alias + `.deploy_id
 		) ship on true`
 }
 
@@ -272,12 +333,12 @@ const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
 		where lower(earliest.repo) = (select lower(shipping.repo) from deploys shipping where shipping.id = ship.ship_deploy)
 	) as ship_lead_timed`
 
-func scanShippedPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
+func scanShippedPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
 	var deployID *int64
 	var deploy PullRequestDeploy
 	var deployedAt *time.Time
 	var leadTimed *bool
-	pr, err := scanPullRequest(row, append([]any{&deployID, &deploy.RunID, &deployedAt, &leadTimed}, extra...)...)
+	pr, err := scanPullRequest(row, &deployID, &deploy.RunID, &deployedAt, &leadTimed)
 	if err != nil {
 		return DeliveryPullRequest{}, err
 	}
