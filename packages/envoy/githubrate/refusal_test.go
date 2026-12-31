@@ -26,6 +26,7 @@ const (
 	ruleSecondary  = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
 	rulePrimary    = `{"message":"API rate limit exceeded for installation ID 7.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`
 	rulePermission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}`
+	ruleTooMany    = `{"message":"Resource not accessible by integration","errors":[{"message":"Too Many Requests"}]}`
 	ruleTyped      = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 7."}]}`
 )
 
@@ -67,6 +68,13 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a permission's 403 with Retry-After", http.StatusForbidden, waited, rulePermission, false, false, "", false},
 		{"an admin-rights 403 with no request remaining", http.StatusForbidden, spent, `{"message":"Must have admin rights to Repository."}`, false, false, "", false},
 		{"a permission's 403 that quotes a limit's name", http.StatusForbidden, spent, `{"message":"Resource not accessible by integration for 'secondary rate limit'."}`, false, false, "", false},
+		{"a headerless permission's 403", http.StatusForbidden, http.Header{}, rulePermission, false, false, "", false},
+		{"a headerless permission's 403 whose errors name no limit", http.StatusForbidden, http.Header{}, `{"message":"Resource not accessible by integration","errors":[{"message":"Not Found"}]}`, false, false, "", false},
+		{"a headerless permission's 403 whose errors say Too Many Requests", http.StatusForbidden, http.Header{}, ruleTooMany, false, false, "unclassified", false},
+		{"a permission's 403 whose errors say Too Many Requests, with no request remaining", http.StatusForbidden, spent, ruleTooMany, false, false, "primary", false},
+		{"a permission's 403 whose errors say Too Many Requests, with Retry-After", http.StatusForbidden, waited, ruleTooMany, false, false, "secondary", false},
+		{"an admin-rights 403 whose errors say too many requests in another case", http.StatusForbidden, http.Header{}, `{"message":"Must have admin rights to Repository.","errors":[{"message":"429 too many requests"}]}`, false, false, "unclassified", false},
+		{"a permission's 403 whose own message quotes Too Many Requests", http.StatusForbidden, http.Header{}, `{"message":"Resource not accessible by integration for 'Too Many Requests'."}`, false, false, "", false},
 		{"a 403 of an undocumented message with requests remaining", http.StatusForbidden, left, `{"message":"Repository access blocked"}`, false, false, "unclassified", false},
 		{"a 403 of an undocumented message with no request remaining", http.StatusForbidden, spent, `{"message":"Repository access blocked"}`, false, false, "primary", false},
 		{"a 403 whose body is no JSON", http.StatusForbidden, http.Header{}, "<html>busy</html>", false, false, "unclassified", false},
@@ -84,6 +92,7 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a query's 200 typed RATE_LIMITED cut off", http.StatusOK, http.Header{}, ruleTyped[:40], true, true, "", true},
 		{"a query's 200 that spends the last point", http.StatusOK, spent, `{"data":{"viewer":{"login":"RATE_LIMITED"}}}`, false, true, "", false},
 		{"a query's 200 with another error", http.StatusOK, spent, `{"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a Repository"}]}`, false, true, "", false},
+		{"a query's 200 whose errors say Too Many Requests", http.StatusOK, spent, `{"errors":[{"message":"Too Many Requests"}]}`, false, true, "", false},
 		{"a REST 200 holding the words", http.StatusOK, spent, ruleTyped, false, false, "", false},
 		{"a 404", http.StatusNotFound, spent, rulePrimary, false, false, "", false},
 	} {
