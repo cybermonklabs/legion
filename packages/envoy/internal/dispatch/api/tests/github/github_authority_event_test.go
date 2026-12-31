@@ -10,14 +10,18 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,7 +96,8 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 		testwait.Receive(t, "authority eviction loop stopped", loopDone)
 	})
 	testwait.Receive(t, "authority listener connected", connected)
-	testwait.Receive(t, "initial generation comparison finished", compared)
+	testwait.Receive(t, "the generation comparison at the loop's start", compared)
+	testwait.Receive(t, "the generation comparison that the listener's connection wakes", compared)
 	firstPID := pid
 	return func() {
 			if _, err := rig.database.Pool.Exec(t.Context(), `select pg_terminate_backend($1)`, firstPID); err != nil {
@@ -195,6 +200,66 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 	}
 	for _, served := range rig.servers {
 		awaitSnippetEviction(t, served)
+	}
+}
+
+func TestTheSnippetEvictionLoopReadsAgainASecondAfterEachFailedRead(t *testing.T) {
+	t.Parallel()
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.SeedExec(t, database, "a generation table that no read finds",
+		`alter table github_repository_generations rename to github_repository_generations_away`)
+	fake := clocktest.New(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
+	wake := make(chan struct{}, 1)
+	loop := api.ServerGitHubSnippetEvictionsForTest(served, wake, fake)
+	run := dutytest.RunWoken(t, dutytest.Loop{
+		Name:     "the snippet eviction loop",
+		Build:    func(context.Context) duty.WokenLoop { return loop },
+		Register: func(end func()) { testcleanup.Add(t, end) },
+	})
+	after := func(passes int64) dutytest.Wait {
+		t.Helper()
+		for {
+			if wait := run.Next(t, fmt.Sprintf("the loop's wait after pass %d", passes)); wait.Passes >= passes {
+				return wait
+			}
+		}
+	}
+	if rest := after(1); rest.OK {
+		t.Fatalf("a pass at boot with no copy held waits until %s, want a rest: it has no generation to read", rest.At)
+	}
+	cache := api.ServerGithubSnippetsForTest(served)
+	core.GitHubSnippetFilesMuForTest(cache).Lock()
+	core.GitHubSnippetFilesGenerationsForTest(cache)["acme/ended"] = 9
+	core.GitHubSnippetFilesMuForTest(cache).Unlock()
+
+	wake <- struct{}{}
+	for pass := int64(2); pass <= 4; pass++ {
+		if wait, want := after(pass), fake.Now().Add(time.Second); !wait.OK || !wait.At.Equal(want) {
+			t.Fatalf("failed read %d waits until %s (timer %t), want %s", pass-1, wait.At, wait.OK, want)
+		}
+		fake.Advance(time.Second)
+	}
+	after(5)
+	wake <- struct{}{}
+	if wait, want := after(6), fake.Now().Add(time.Second); !wait.OK || !wait.At.Equal(want) {
+		t.Fatalf("the failed read that a wake starts inside a wait waits until %s (timer %t), want %s", wait.At, wait.OK, want)
+	}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if next := loop.Pass(ended); !next.IsZero() {
+		t.Errorf("a read that the end of the server cuts short asks for another at %s, want none", next)
+	}
+
+	apitest.SeedExec(t, database, "the generation table again",
+		`alter table github_repository_generations_away rename to github_repository_generations`)
+	fake.Advance(time.Second)
+	if rest := after(7); rest.OK {
+		t.Errorf("a read that succeeds waits until %s, want a rest", rest.At)
+	}
+	core.GitHubSnippetFilesMuForTest(cache).Lock()
+	defer core.GitHubSnippetFilesMuForTest(cache).Unlock()
+	if generation, held := core.GitHubSnippetFilesGenerationsForTest(cache)["acme/ended"]; held {
+		t.Errorf("the repository whose generation ended is still held at generation %d", generation)
 	}
 }
 
