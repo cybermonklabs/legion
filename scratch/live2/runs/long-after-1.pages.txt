@@ -1,0 +1,36 @@
+agent 1: 9469 lines, 33 pages, rows of each [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 50]
+   in the lines: 314 user messages, 2911 calls begun, 2911 ended, 428382 characters of replies, newest said
+   control, a message left out: FOUND ['begun calls: not the end of the log (993 of 2911)']
+   control, a result left out: FOUND ['results: not the end of the log (994 of 2911)']
+   control, the first row of a page also on the page before: FOUND ['1 rows are there twice']
+   control, a page left out: FOUND ['user messages: not the end of the log (98 of 314)']
+   control, without the newest row: FOUND ['reply text: not the end of the log (138926 of 428382)']
+   control, two pages in the wrong order: FOUND ['the rows are not in the order of the lines']
+   the first page alone: 200 rows, the same as the log
+   the first page and ten earlier: 2200 rows, the same as the log
+   every page: 6450 rows, the same as the log
+   timed readings whose first and last row are those of the same page: 69 of 69
+agent 2: 8386 lines, 29 pages, rows of each [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 102]
+   in the lines: 266 user messages, 2585 calls begun, 2585 ended, 393357 characters of replies, newest said
+   control, a message left out: FOUND ['begun calls: not the end of the log (994 of 2585)']
+   control, a result left out: FOUND ['results: not the end of the log (994 of 2585)']
+   control, the first row of a page also on the page before: FOUND ['1 rows are there twice']
+   control, a page left out: FOUND ['user messages: not the end of the log (95 of 266)']
+   control, without the newest row: FOUND ['reply text: not the end of the log (150348 of 393357)']
+   control, two pages in the wrong order: FOUND ['the rows are not in the order of the lines']
+   the first page alone: 200 rows, the same as the log
+   the first page and ten earlier: 2200 rows, the same as the log
+   every page: 5702 rows, the same as the log
+   timed readings whose first and last row are those of the same page: 3 of 3
+agent 3: 8945 lines, 31 pages, rows of each [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 72]
+   in the lines: 280 user messages, 2756 calls begun, 2756 ended, 417918 characters of replies, newest said
+   control, a message left out: FOUND ['begun calls: not the end of the log (1006 of 2756)']
+   control, a result left out: FOUND ['results: not the end of the log (1007 of 2756)']
+   control, the first row of a page also on the page before: FOUND ['1 rows are there twice']
+   control, a page left out: FOUND ['user messages: not the end of the log (87 of 280)']
+   control, without the newest row: FOUND ['reply text: not the end of the log (144641 of 417918)']
+   control, two pages in the wrong order: FOUND ['the rows are not in the order of the lines']
+   the first page alone: 200 rows, the same as the log
+   the first page and ten earlier: 2200 rows, the same as the log
+   every page: 6072 rows, the same as the log
+   timed readings whose first and last row are those of the same page: 3 of 3
