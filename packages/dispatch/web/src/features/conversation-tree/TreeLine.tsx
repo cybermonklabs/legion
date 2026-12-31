@@ -16,13 +16,7 @@ import {
   rowDomId,
   SELECTED_FILL,
 } from "./TreeRow";
-import {
-  holdsNoWords,
-  kindsTyped,
-  type Line,
-  type LineKind,
-  saysNeedsFailsWhen,
-} from "./tree-lines";
+import { kindsTyped, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");
@@ -175,9 +169,7 @@ function TreeLineView({
           />
         ) : (
           <span className="min-w-0 whitespace-pre-wrap text-page-ink [overflow-wrap:anywhere]">
-            {line.kind === "check" && line.text.trim() === "" && !holdsNoWords(line)
-              ? `${TREE_WORDS.failsWhen} ${line.negative}`
-              : line.text}
+            {line.text}
           </span>
         )}
         {typed.length === 0 ? null : (

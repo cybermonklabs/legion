@@ -72,7 +72,6 @@ interface Press {
   readonly step?: UndoStep;
   readonly undone?: UndoStep;
   readonly session?: EditSession;
-  readonly landed?: string;
 }
 
 type PressAnswer = { readonly nodes: NodeOperationsAnswer } | { readonly made: unknown };
@@ -155,14 +154,12 @@ function refusalCode(error: unknown): string | undefined {
 
 export function useNodeActs({
   issueKey,
-  login,
   treeNow,
   forget,
   onTextRefused,
   onUndone,
 }: {
   readonly issueKey: string;
-  readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
   readonly onTextRefused?: (session: EditSession, text: string) => void;
@@ -219,7 +216,7 @@ export function useNodeActs({
           press.session.refused = undefined;
         }
       }
-      note(press.rows, press.landed);
+      note(press.rows, undefined);
       const step = press.step;
       if (step !== undefined && press.session?.saved !== true) {
         setUndoSteps((before) => [step, ...before]);
@@ -358,7 +355,6 @@ export function useNodeActs({
         if (row.address === undefined) return;
         send({
           act: "reject",
-          landed: TREE_WORDS.reports.deleted,
           ops: [withRevision({ node: row.address, op: "delete" })],
           rows: [row.id],
           step: { addresses: [row.address], kind: "reject", rows: [row.id] },
@@ -367,7 +363,6 @@ export function useNodeActs({
       }
       send({
         act: "reject",
-        ...(again === undefined ? {} : { landed: TREE_WORDS.reports.deleted }),
         ops: [],
         request: gone,
         rows: [row.id],
@@ -472,7 +467,7 @@ export function useNodeActs({
             };
       hold(rows, true);
       api
-        .send(request, { key: crypto.randomUUID(), login })
+        .send(request, { key: crypto.randomUUID() })
         .then(
           () => note(rows, undefined),
           (error: unknown) => note(rows, refusalWords(error, TREE_WORDS.notes.refused))
@@ -482,7 +477,7 @@ export function useNodeActs({
           void readAgain();
         });
     },
-    [hold, login, note, readAgain]
+    [hold, note, readAgain]
   );
 
   const undo = useCallback(() => {

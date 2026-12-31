@@ -1,7 +1,6 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
 import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
-import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
-import { keptLinesEntry } from "./kept-lines";
+import { nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -10,20 +9,12 @@ export const LINE_KINDS: readonly LineKind[] = ["post", "question", "requirement
 export interface StoredNode {
   readonly kind: "comment" | "ask" | "requirement" | "check";
   readonly id: string;
-  readonly revision?: string;
 }
 
-export interface FrozenWrite {
+export interface FrozenCreate {
   readonly key: string;
   readonly text: string;
-  readonly negative?: string;
   readonly request: WriteRequest;
-}
-
-export type LineWords = Pick<FrozenWrite, "text" | "negative">;
-
-export interface FrozenEdit extends FrozenWrite {
-  readonly over: readonly LineWords[];
 }
 
 export interface Line {
@@ -33,12 +24,9 @@ export interface Line {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
-  readonly create?: FrozenWrite;
+  readonly create?: FrozenCreate;
   readonly stored?: StoredNode;
-  readonly edit?: FrozenEdit;
   readonly savedText?: string;
-  readonly savedNegative?: string;
-  readonly refused?: string;
   readonly failed?: string;
   readonly tried?: boolean;
   readonly respondsTo?: string;
@@ -114,31 +102,6 @@ export function needsFailsWhen(line: Line): boolean {
   return line.kind === "check" && line.stored === undefined && (line.negative ?? "").trim() === "";
 }
 
-export function sameWords(line: LineWords, written: LineWords): boolean {
-  return line.text === written.text && (line.negative ?? "") === (written.negative ?? "");
-}
-
-export function saysMore(line: LineWords, written: LineWords): boolean {
-  const { negative = "", text } = line;
-  const otherNegative = negative.trim() !== (written.negative ?? "").trim();
-  if (text.trim() === "") return otherNegative && negative.trim() !== "";
-  return otherNegative || text.trim() !== written.text.trim();
-}
-
-export function holdsNoWords(line: Line): boolean {
-  if (line.text.trim() !== "" && !onlyAKind(line.text)) return false;
-  return line.kind !== "check" || (line.negative ?? "").trim() === "";
-}
-
-export function rowHolds(row: TreeRow, words: LineWords): boolean {
-  const negative = row.node.attributes.negative_control ?? "";
-  return row.text === words.text.trim() && negative.trim() === (words.negative ?? "").trim();
-}
-
-export function unsaved(line: Line): boolean {
-  return !sameWords(line, { negative: line.savedNegative, text: line.savedText ?? "" });
-}
-
 export function saysNeedsFailsWhen(line: Line): boolean {
   return line.tried === true && needsFailsWhen(line);
 }
@@ -204,18 +167,6 @@ export function placedFirst(
 export function withOpened(lines: readonly Line[], line: Line): readonly Line[] {
   const at = line.after === null ? -1 : lines.findIndex((each) => each.after === line.after);
   return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
-}
-
-export function withoutLine(lines: readonly Line[], key: string): readonly Line[] {
-  const gone = lines.find((each) => each.key === key);
-  if (gone === undefined) return lines;
-  return lines
-    .filter((each) => each.key !== key)
-    .map((each) => {
-      if (each.after === key) return { ...each, after: gone.after, parent: gone.parent };
-      if (each.parent !== key) return each;
-      return { ...each, after: each.after ?? gone.after, parent: gone.parent };
-    });
 }
 
 export function underAddress(
@@ -341,26 +292,6 @@ export function createRequest(
   }
 }
 
-export function editLineRequest(
-  issueKey: string,
-  stored: StoredNode,
-  line: Line
-): WriteRequest | undefined {
-  if (stored.kind === "comment" || stored.kind === "ask") return editRequest(stored, line.text);
-  const node = {
-    node: nodeAddress(stored),
-    ...(stored.revision === undefined ? {} : { revision: stored.revision }),
-  };
-  const negative = line.negative?.trim() ?? "";
-  const text: NodeOperation[] =
-    line.text === line.savedText ? [] : [{ ...node, op: "text", text: line.text.trim() }];
-  const fields: NodeOperation[] =
-    negative === (line.savedNegative?.trim() ?? "")
-      ? []
-      : [{ ...node, fields: { negative_control: negative }, op: "set" }];
-  return nodeOperationsRequest(issueKey, [...text, ...fields]);
-}
-
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
   const id = encodeURIComponent(stored.id);
   if (stored.kind === "comment") {
@@ -384,17 +315,15 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   if (typeof address !== "string") return undefined;
   const found = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u.exec(address);
   if (found === null) return undefined;
-  const revision: unknown = nodes[0]?.revision;
-  return {
-    id: found[2] ?? "",
-    kind: found[1] as "requirement" | "check",
-    ...(typeof revision === "string" ? { revision } : {}),
-  };
+  return { id: found[2] ?? "", kind: found[1] as "requirement" | "check" };
 }
 
-export function linesOfKept(raw: string | null): readonly Line[] {
-  if (raw === null) return [];
+const STORE_PREFIX = "dispatch.tree-lines.v1.";
+
+export function readLines(issueKey: string): readonly Line[] {
   try {
+    const raw = window.localStorage.getItem(`${STORE_PREFIX}${issueKey}`);
+    if (raw === null) return [];
     const held: unknown = JSON.parse(raw);
     return Array.isArray(held) ? (held as Line[]).filter((line) => isLineKey(line.key)) : [];
   } catch {
@@ -402,23 +331,9 @@ export function linesOfKept(raw: string | null): readonly Line[] {
   }
 }
 
-export function readLines(login: string | undefined, issueKey: string): readonly Line[] {
-  if (login === undefined) return [];
+export function keepLines(issueKey: string, lines: readonly Line[]): void {
   try {
-    return linesOfKept(window.localStorage.getItem(keptLinesEntry(login, issueKey)));
-  } catch {
-    return [];
-  }
-}
-
-export function keepLines(
-  login: string | undefined,
-  issueKey: string,
-  lines: readonly Line[]
-): void {
-  if (login === undefined) return;
-  try {
-    const key = keptLinesEntry(login, issueKey);
+    const key = `${STORE_PREFIX}${issueKey}`;
     if (lines.length === 0) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, JSON.stringify(lines));
   } catch {
