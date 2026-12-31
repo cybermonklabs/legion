@@ -782,8 +782,8 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 }
 
 // RefreshSchema writes the document schema numbers current answers - the version this process
-// reads and the highest since among the elements it may create (pmdoc.SchemaVersion,
-// pmdoc.SchemaCreatable) - into this process's row, where they differ from what the row holds.
+// reads and the highest since among the elements it may create, as pmdoc.SchemaVersion and
+// pmdoc.SchemaCreatable count them - into this process's row, where they differ from what it holds.
 // The row is written once at Register, and a reinstall of the store's schema can move either
 // number while the process runs: a type migration the store takes, at or below this build's
 // version, moves the version it installs, and a type the store adds or retires moves what it may

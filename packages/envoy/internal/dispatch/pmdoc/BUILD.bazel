@@ -291,7 +291,6 @@ go_test(
         "headline_tags_test.go",
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
-        "image_links_hooks_test.go",
         "image_links_test.go",
         "indented_code_test.go",
         "insert_test.go",

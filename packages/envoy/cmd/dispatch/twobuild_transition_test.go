@@ -259,8 +259,11 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 }
 
 // A document that holds the link around a picture is read-only for a page of the previous release
-// that does not know the link, since the page would drop it. A page of this build writes there.
-func TestADocumentThatHoldsALinkedPictureIsReadOnlyForAPageThatWouldDropTheLink(t *testing.T) {
+// that does not know the link, since the page would drop it. That is judged when the page connects:
+// a page that has a document open when its first linked picture arrives writes on, and the picture
+// keeps its link beside what the page types, until the page connects again. A page that knows the
+// link writes there, before and after.
+func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItConnects(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
@@ -268,20 +271,29 @@ func TestADocumentThatHoldsALinkedPictureIsReadOnlyForAPageThatWouldDropTheLink(
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "LPG")
 	current.createProject(t, project, "A linked picture and two pages")
-	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")\n"
-	current.createImageLinks(t, true)
-	_, artifactID := createDocument(t, current, project, "A document that holds a linked picture", linked)
-	current.createImageLinks(t, false)
+	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")"
 	for _, side := range builds.documentSides(t) {
-		want := readOnlyScope
-		if side.manifest.readsLinkedImages() {
-			want = writableScope
-		}
-		if held := openDocumentSocket(t, current, artifactID, side.page); held.scope != want {
-			t.Errorf("this build admits a page of the %s (%s) to a document that holds a linked picture as %q, want %q", side.name, side.page, held.scope, want)
-		}
-	}
-	if text := current.documentText(t, artifactID); text != linked {
-		t.Errorf("the document that holds a linked picture reads %q at the end, want %q", text, linked)
+		t.Run("a page of the "+side.name, func(t *testing.T) {
+			want := readOnlyScope
+			if side.manifest.readsLinkedImages() {
+				want = writableScope
+			}
+			_, artifactID := createDocument(t, current, project, "A document that takes a linked picture under a page of the "+side.name, transitionRender)
+			open := openPageEditor(t, current, artifactID, side.page, transitionRender)
+			appendParagraph(t, current, artifactID, linked)
+			awaitAdmissionRecheck(t, current)
+			select {
+			case <-open.Ended:
+				t.Fatalf("this build closed the open page of the %s (%s) with code %d once a linked picture arrived, and whoever types loses the cursor", side.name, side.page, open.CloseCode())
+			default:
+			}
+			const typed = "typed above the picture"
+			replaceText(t, open, transitionSeed, typed)
+			requireEditLands(t, current, artifactID, withParagraph(typed+"\n", linked), "above a linked picture that arrived under the open page")
+
+			if again := openDocumentSocket(t, current, artifactID, side.page); again.scope != want {
+				t.Errorf("this build admits a page of the %s (%s) that connects to a document with a linked picture as %q, want %q", side.name, side.page, again.scope, want)
+			}
+		})
 	}
 }

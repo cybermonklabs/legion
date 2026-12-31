@@ -97,8 +97,10 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 		t.Fatalf("the process that the cases run against reads schema version %d and creates up to %d; they need it to create at least 1, what a page from before the manifest creates, and at most %d, so a page one version older represents everything it creates",
 			v+1, creates, v)
 	}
-	if base := pmdoctest.BeforeLinkedImagesSchemaVersion; v <= base || creates <= base {
-		t.Fatalf("this build reads schema version %d and the next one creates up to %d, not above the %d the release before linked images reads, so the rows about that release prove nothing", v, creates, base)
+	link := pmdoc.Element{Kind: pmdoc.NodeAttributeElement, Block: "image", Name: "link"}
+	if versions, declared := link.Versions(); !declared || versions.Since <= pmdoctest.BeforeLinkedImagesSchemaVersion || versions.CreatableSince > v {
+		t.Fatalf("this build of schema version %d has %s at %+v (declared %t), want it created, and unknown to the %d the release before linked images reads, or the rows about that release prove nothing",
+			v, link, versions, declared, pmdoctest.BeforeLinkedImagesSchemaVersion)
 	}
 	type process struct {
 		version, creatable int
@@ -139,10 +141,10 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 		{name: "a page that sends no schema_creatable one version newer is read-only", query: page(newer, -1)},
 		{name: "a page that sends no schema_creatable beside a live process that reads only the first version is read-only", fleet: []process{firstVersion}, query: page(current, -1)},
 		{name: "a page presenting no number", query: url.Values{"schema_version": {"two"}}},
-		{name: "the shipped page, which reads the image's link, on a fleet that creates it", query: shipped, writable: true},
-		{name: "a page built before linked images on a fleet that creates the image's link", query: page(pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable)},
+		{name: "the shipped page, which knows the image's link, on a fleet that creates it", query: shipped, writable: true},
+		{name: "a page built before linked images on a fleet that creates the image's link, in a document that holds none", query: page(pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable), writable: true},
 		{name: "a page from before the manifest presenting the shipped version", query: page(v, -1)},
-		{name: "the shipped page, which does not create the image's link, beside a live process of the release before linked images", fleet: []process{beforeLinkedImages}, query: shipped, writable: true},
+		{name: "the shipped page, whose number leaves out the image's link that it creates, beside a live process of the release before linked images", fleet: []process{beforeLinkedImages}, query: shipped, writable: true},
 		{name: "the shipped page once the release before linked images has lapsed", fleet: []process{lapsedBeforeLinkedImages}, query: shipped, writable: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -238,8 +240,9 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 }
 
 // An open page of the release before the image's link goes on writing once a process of this build
-// joins, and so does one that connects then: this build creates no element that the page does not
-// know. A page in a document that holds a linked picture is read-only on this build
+// joins, and so does one that connects then: this build creates nothing that the page does not know
+// but the link around a picture, which no creatable version counts. A page in a document that holds
+// a linked picture when it connects is read-only on this build
 // (TestAnEditorBuiltBeforeLinkedImagesWritesOnlyWhereItCanRemoveNoLink).
 //
 //nolint:paralleltest // it installs the process-wide manifest of the release before linked images (newBeforeLinkedImagesServer).
@@ -268,8 +271,45 @@ func TestAdmissionRecheckKeepsAPageBuiltBeforeLinkedImagesOnceThisBuildJoins(t *
 	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
 		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
-	requireRecheckCounts(t, service, "control: after a build that creates the image's link joined", 2, 1)
+	requireRecheckCounts(t, service, "control: after a build joined that creates what the page does not know", 2, 1)
 	requireRevokedClose(t, base, "control: the socket of the page built before linked images")
+}
+
+// A page built before linked images goes on writing where the first linked picture arrives after it
+// connected, and through the next pass of the re-check, and the picture keeps its link beside what
+// the page types. The page's next connection is read-only.
+func TestAPageBuiltBeforeLinkedImagesWritesOnWhereALinkedPictureArrivesUntilItConnectsAgain(t *testing.T) {
+	t.Parallel()
+	const linked = `[![x](i.png "t")](https://u.com "lt")`
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "# First\n")
+	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	olderPage := page(pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoc.SchemaCreatable())
+	older := mustDialPage(t, server.URL, artifactID, olderPage)
+	if !tokenWritable(t, older, artifactID, olderPage.Get("schema_version")) {
+		t.Fatal("a page built before linked images was authenticated read-only in a document that holds none")
+	}
+
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: linked}}, model.Actor{Kind: "user", ID: "alice"}, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("insert a linked picture: %v", err)
+	}
+	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+		t.Fatalf("re-check the sockets' admission: %v", err)
+	}
+	requireRecheckCounts(t, service, "after the pass that followed the picture", 1, 0)
+	if !probeWritable(t, older, artifactID) {
+		t.Error("the open page no longer applies its updates once the document holds a linked picture")
+	}
+	if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, linked) {
+		t.Errorf("after the open page's update the document reads %q (%v), want the picture with its link", text, err)
+	}
+	if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
+		t.Errorf("the page's next connection is admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
+	}
 }
 
 //nolint:paralleltest // it installs the process-wide manifest of the release before linked images.
@@ -419,7 +459,8 @@ func TestAdmissionRecheckClosesASocketThatOnlyTheFleetHeldReadOnly(t *testing.T)
 					t.Fatalf("close the document's issue: %v", err)
 				}
 			}
-			fleetProcess(t, service, pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable, 0)
+			belowThePage := pmdoc.SchemaCreatable() - 1
+			fleetProcess(t, service, belowThePage, belowThePage, 0)
 			query := page(pmdoc.SchemaVersion()+row.above, pmdoc.SchemaCreatable()+row.above)
 			token := query.Get("schema_version")
 			connection := mustDialPage(t, server.URL, artifactID, query)

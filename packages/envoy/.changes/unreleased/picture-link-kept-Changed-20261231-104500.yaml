@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A picture with a link around it, such as a README badge, keeps its link however it comes into a document: pasted, or cut and pasted, in the browser, uploaded, or written by an agent.
+  Only a change that fits into a document without the links around its pictures, and not with them, is still stored without them.
+  A page that was loaded from a release that does not know the link, such as `legion-envoy-v59.3.0`, goes on writing in each document that held no linked picture when it connected, and is read-only in the others until it is loaded again.
+  A page of `legion-envoy-v67.4.1` or `legion-envoy-v70.0.0` takes the link off a picture that is cut and pasted there, until it is loaded again.
+  Do not return from this release to one that does not know the link: it stores each picture's text without the link.
+time: 2026-12-31T10:45:00Z
+custom:
+  Issue: INFRA-7437

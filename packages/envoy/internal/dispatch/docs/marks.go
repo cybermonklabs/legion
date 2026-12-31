@@ -286,7 +286,6 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 
 func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	stagedLinks := 0
 	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
@@ -350,12 +349,10 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		}
 
 		with := pmdoc.LineFeeds(replaceWith)
-		budget := pmdoc.NewWriteBudget()
-		next, err := acceptedSuggestionTree(valid, range_, id, with, budget)
+		next, err := acceptedSuggestionTree(valid, range_, id, with)
 		if err != nil {
 			return err
 		}
-		stagedLinks = budget.DroppedImageLinks()
 		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
@@ -365,7 +362,6 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 	if err != nil {
 		return "", err
 	}
-	s.logStagedImageLinks(artifactID, stagedLinks)
 	return kind, nil
 }
 

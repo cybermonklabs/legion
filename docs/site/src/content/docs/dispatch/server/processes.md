@@ -294,33 +294,31 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
-  - Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build serves manifest version 26 and creates only what version 18 reads, as `legion-envoy-v59.3.0` does.
-    A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
-    Its `role`, `agent` and `model` are readable from version 25.
-    Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build creates none of them, nor `attests`: `legion-envoy-v59.3.0` creates none, and its open pages would be read-only beside a server that does.
-    Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
-
-  - An image's `link` and `linkTitle` are read from version 26 and created from 27, so an open page of `legion-envoy-v59.3.0` goes on writing beside this build and after it, in every document that holds no linked picture.
-    A page of a release that creates more than this build, such as `role` or a linked picture, is read-only once no server of that release is left.
-    It writes again once it is loaded again, or once a server of that release runs again.
-    In a document that holds one, a page of `legion-envoy-v59.3.0` is read-only, because it would drop the link; a page of this build writes there.
-    A write that brings a linked picture into a document that holds none stores the picture without its link, and the server logs the document and the number of links.
-    A write to a document that holds one keeps every link of its text, but for three writes of this release.
-    Where an earlier operation of a request takes out the only linked picture, a later one stores the picture that it inserts without its link.
-    An upload that repairs a document outside the Proof schema stores every picture without its link.
-    The decisions step is refused where it would move a linked picture into a spec that holds none.
-    Not only in this release, a write that fits the size limit of a document only without the links around its pictures drops them all.
-    The next release sets both numbers and those of the five task fields back to 26 in `blocks.json` and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
-    It then takes out what held the link back.
-    In `pmdoc` that is `dropNewImageLinks` with its calls, its count (`WriteBudget.DroppedImageLinks`, `WrittenReadBack.DroppedImageLinks`), and the branches of `isImageLink` in `manifest.go`.
-    In `docs` it is `stagedLinks` and `logStagedImageLinks`.
-    In the editor it is `createsImageLinks`, `withoutImageLinks` and `withoutImageLinkRules`, with what `packages/proof-editor/docs/copied-files.md` says of them.
-    For tests it is `pmdoc.CreateImageLinksForTest` and `createsImageLinks` with their calls, and the `image_links_only` member of the test hook.
-    In the guides it is what [the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) and [a role of its own](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) say of the held fields, and what [documents](/legion/dispatch/documents/) says of a new picture.
-    It also takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
+  - This build serves manifest version 26 and creates the link around a picture, an image's `link` and `linkTitle`, from that version.
+    `schema_creatable`, the number that a page sends and a server registers, counts every other element that the build creates and leaves these two out (`UNCOUNTED_IMAGE_ATTRIBUTES` in `packages/contracts`), so it is 18.
+    That is an exception for these two, because a page that does not know them drops the link and no text: never add an attribute whose loss costs text.
+    So a page that reads a lower version, such as one of `legion-envoy-v59.3.0`, is judged by the document when it connects: it is read-only where the document holds a linked picture, and it writes in every other.
+    Such a page that has a document open when its first linked picture arrives writes on until it connects again, at the latest at the next roll.
+    Until then it takes the link off only where its person changes or moves the picture itself, or moves another block across it.
+    A page of a build that reads the link and does not create it writes in every document, but a linked picture that is cut and pasted in it loses the link, until the page is loaded again.
+    After a return to such a build, the open pages of this build go on writing.
+    Do not return to a build that does not read the link, as `legion-envoy-v59.3.0` does not: it stores each picture's text without the link.
+    A later release that creates another element makes every page that does not read that element read-only in every document, as the number does for each element but these two.
+    A write keeps the link of each picture that it brings, but one that fits the size limit of a document only without the links around its pictures drops them all, and the server logs the document and the number of links.
     A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
     Where a process of 25 replaces the whole text, the link is lost.
     A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.
+
+  - A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
+    Its `role`, `agent` and `model` are readable from version 25.
+    Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
+    Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build creates none of the four, nor `attests`.
+    So a page of a release that creates one of the five is read-only once no server of that release is left.
+    It writes again once it is loaded again, or once a server of that release runs again.
+    The five open later, in one change for all processes of the database, once every consuming daemon reads them and every server and every open page reads schema version 25.
+    That change sets their numbers in `blocks.json` to 26 and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
+    It takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
+    It also takes out what [the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) and [a role of its own](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) say of the held fields.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.

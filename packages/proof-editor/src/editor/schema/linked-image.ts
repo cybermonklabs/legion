@@ -1,6 +1,5 @@
 import {
   type Attrs,
-  DOMParser,
   Fragment,
   type MarkType,
   type NodeType,
@@ -14,7 +13,6 @@ import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { Processor } from "unified";
 import { dispatchHrefAttribute } from "../../dispatch-links";
 import { sanitizeLinkHref } from "./headless-schemas";
-import { withChildren } from "./leaf-marks";
 
 type MdastNode = {
   type: string;
@@ -214,31 +212,6 @@ function pictureLink(picture: Element, nativePath: NativeLinkPath | undefined): 
   return writableAddress(link) && drawnAnchor(link, null) === undefined
     ? { link, linkTitle: picture.getAttribute("data-link-title") || null }
     : {};
-}
-
-const NO_LINK = { link: null, linkTitle: null };
-
-export function withoutImageLinks(node: ProseMirrorNode): ProseMirrorNode {
-  if (node.type.name !== "image") return withChildren(node, (child) => withoutImageLinks(child));
-  return node.attrs.link || node.attrs.linkTitle
-    ? node.type.create({ ...node.attrs, ...NO_LINK }, null, node.marks)
-    : node;
-}
-
-export function withoutImageLinkRules(parser: DOMParser): DOMParser {
-  const rules = parser.rules.map((rule) => {
-    if (rule.tag === undefined || rule.node !== "image") return rule;
-    const { getAttrs } = rule;
-    const unlinked: TagParseRule = {
-      ...rule,
-      getAttrs: (element) => {
-        const attrs = getAttrs?.(element);
-        return attrs === false ? false : { ...rule.attrs, ...attrs, ...NO_LINK };
-      },
-    };
-    return unlinked;
-  });
-  return new DOMParser(parser.schema, rules);
 }
 
 export type NativeLinkPath = (reference: string) => string | undefined;
