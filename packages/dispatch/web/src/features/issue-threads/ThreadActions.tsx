@@ -30,6 +30,13 @@ import {
 import { type CommentAction, useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
 
+const RETRY_NAMES: Record<CommentAction, string> = {
+  accept: "Retry accepting the suggestion",
+  reject: "Retry rejecting the suggestion",
+  reopen: "Retry reopening the thread",
+  resolve: "Retry resolving the thread",
+};
+
 function usePin(issueKey: string, pinId: string | undefined): readonly [boolean, () => void] {
   const queryClient = useQueryClient();
   const dismissed = stateForIssue(useQuery(userStateQuery()).data, issueKey).dismissed;
@@ -156,6 +163,7 @@ export function useThreadActions(
               </span>
               {failure.retryable ? (
                 <Button
+                  aria-label={RETRY_NAMES[failure.kind]}
                   onClick={(event) => {
                     armHeldClick(event);
                     latest.current.retryItem();

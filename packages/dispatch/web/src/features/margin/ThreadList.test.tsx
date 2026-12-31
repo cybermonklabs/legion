@@ -9,6 +9,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ThreadList } from "./ThreadList";
+import type { CommentActionFailure } from "./useCommentActionQueue";
 import type { Thread } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -146,11 +147,16 @@ test("a toggled resolved section contains resolved comment threads", () => {
   }
 });
 
+const REFUSED: CommentActionFailure = {
+  id: "resolved",
+  kind: "reopen",
+  message: "Could not save this action.",
+  retryable: true,
+};
+
 test("a refused action on a thread folded under Resolved stays in sight while Resolved is folded", () => {
   const view = renderList({
-    actionFailures: new Map([
-      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
-    ]),
+    actionFailures: new Map([["resolved", REFUSED]]),
   });
   try {
     expect(screen.getByRole("button", { name: "Resolved (1)" })).toHaveAttribute(
@@ -166,9 +172,7 @@ test("a refused action on a thread folded under Resolved stays in sight while Re
 
 test("a refused thread under an open Resolved is drawn once", () => {
   const view = renderList({
-    actionFailures: new Map([
-      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
-    ]),
+    actionFailures: new Map([["resolved", REFUSED]]),
     showResolved: true,
   });
   try {

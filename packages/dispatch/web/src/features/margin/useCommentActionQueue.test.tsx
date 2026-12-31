@@ -93,7 +93,12 @@ test.each([
 
       press.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "not your thread" }));
       await act(async () => hook.result.current.mutateItem({ id: "thread", kind }));
-      expect(failure()).toEqual({ id: "thread", message: "not your thread", retryable: true });
+      expect(failure()).toEqual({
+        id: "thread",
+        kind,
+        message: "not your thread",
+        retryable: true,
+      });
     } finally {
       hook.unmount();
       client.clear();
@@ -123,7 +128,7 @@ test("an Accept the server answers with its new text lost says so for that comme
     await tick(1_000, 100);
     expect(accept).toHaveBeenCalledTimes(2);
     expect([...hook.result.current.actionFailures.values()]).toEqual([
-      { id: "gone", message: LOST_ACCEPT_WORDS, retryable: false },
+      { id: "gone", kind: "accept", message: LOST_ACCEPT_WORDS, retryable: false },
     ]);
   } finally {
     hook.unmount();
@@ -147,7 +152,7 @@ test("a lost Accept's notice stands while an act queued before its answer runs a
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
   });
-  const lost = { id: "gone", message: LOST_ACCEPT_WORDS, retryable: false };
+  const lost = { id: "gone", kind: "accept", message: LOST_ACCEPT_WORDS, retryable: false };
   const notices = () => [...hook.result.current.actionFailures.values()];
   try {
     await act(async () => hook.result.current.mutateItem({ id: "gone", kind: "accept" }));
@@ -193,7 +198,12 @@ test("two Accepts pressed one after the other that both lose their text each kee
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
   });
-  const lost = (id: string) => ({ id, message: LOST_ACCEPT_WORDS, retryable: false });
+  const lost = (id: string) => ({
+    id,
+    kind: "accept",
+    message: LOST_ACCEPT_WORDS,
+    retryable: false,
+  });
   try {
     await act(async () => {
       hook.result.current.mutateItem({ id: "first", kind: "accept" });

@@ -17,9 +17,11 @@ import type {
   OpenAskOwner,
 } from "../../api/types";
 import { afterComponents } from "../../components/after-components";
+import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import {
@@ -417,18 +419,24 @@ function CommentThreadBody({
     () => (comments.data?.replies ?? []).map(commentTurn),
     [comments.data?.replies]
   );
+  const opened = useRef<HTMLDivElement>(null);
+  const refreshErrorLeft = useFocusHandOff((left) => {
+    const turn = opened.current?.querySelector<HTMLElement>("[data-inbox-thread-turn]");
+    return turn == null || causedByReader(left) ? undefined : ownStopOf(turn);
+  });
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.data === undefined) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   const root = comments.data.comment;
   return (
-    <>
+    <div className="contents" ref={opened}>
       {comments.isError ? (
-        <div className="mt-2">
+        <div className="mt-2" ref={refreshErrorLeft}>
           <QueryError
             message="Could not refresh this thread. Showing what was last loaded."
             onRetry={() => void comments.refetch()}
+            retryName="Retry loading this thread"
             retrying={comments.isFetching}
           />
         </div>
@@ -475,7 +483,7 @@ function CommentThreadBody({
           sending
         )}
       />
-    </>
+    </div>
   );
 }
 
