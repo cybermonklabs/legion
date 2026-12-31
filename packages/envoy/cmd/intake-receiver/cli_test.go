@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,4 +194,83 @@ func TestBuiltReceiverHelpNamesOnlyItsSettings(t *testing.T) {
 	require.Contains(t, out.String(), "ENVOY_INTAKE_QUEUE_OTHER")
 	require.NotContains(t, out.String(), "NATS_")
 	require.Empty(t, errors.String(), "--help writes usage once, to stdout only")
+}
+
+type heldPublishDiagnostic struct {
+	stream  string
+	entered chan<- string
+	release <-chan struct{}
+	mu      sync.Mutex
+	first   sync.Once
+}
+
+func (w *heldPublishDiagnostic) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if bytes.Contains(data, []byte(`"msg":"intake Pub/Sub publish unconfirmed"`)) {
+		w.first.Do(func() { w.entered <- w.stream })
+		<-w.release
+	}
+	return len(data), nil
+}
+
+func TestReceiverPublishDiagnosticDoesNotBlockAnotherDeadline(t *testing.T) {
+	const childEnv = "ENVOY_TEST_HELD_PUBLISH_DIAGNOSTIC"
+	if os.Getenv(childEnv) == "" {
+		self, err := os.Executable()
+		require.NoError(t, err)
+		command := exec.CommandContext(t.Context(), self, "-test.run=^TestReceiverPublishDiagnosticDoesNotBlockAnotherDeadline$")
+		command.Env = append(os.Environ(), childEnv+"=1")
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, string(output))
+		return
+	}
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, op, _ string) error {
+		if op == "Publish" {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})
+	host, ports, err := testport.LoopbackPorts(2)
+	require.NoError(t, err)
+	public := net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	observations := net.JoinHostPort(host, strconv.Itoa(ports[1]))
+	env := append(queueEnvironment(t, fixture),
+		"ENVOY_GITHUB_WEBHOOK_SECRET="+intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET="+intaketest.SlackSecret,
+		"ENVOY_INTAKE_LISTEN="+public, "ENVOY_INTAKE_METRICS_LISTEN="+observations)
+	for _, item := range fixture.Env() {
+		key, value, ok := strings.Cut(item, "=")
+		require.True(t, ok)
+		t.Setenv(key, value)
+	}
+	githubBoundBuild = "300ms"
+	entered, release := make(chan string, 2), make(chan struct{})
+	defer close(release)
+	stdout := &heldPublishDiagnostic{stream: "stdout", entered: entered, release: release}
+	stderr := &heldPublishDiagnostic{stream: "stderr", entered: entered, release: release}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan int, 1)
+	go func() { stopped <- run(ctx, stopWindowOf(ctx), nil, env, stdout, stderr) }()
+	t.Cleanup(func() {
+		cancel()
+		require.Zero(t, testwait.Receive(t, "receiver to stop", stopped))
+	})
+	testwait.Until(t, "receiver to be ready", func() (int, bool) {
+		status, _ := cliHealth(t, "http://"+observations, "/readyz")
+		return status, status == http.StatusOK
+	})
+	webhook := func(id string) webhookAnswer {
+		request := intaketest.GitHubRequest(t, "http://"+public+"/webhook/github", "push", id, []byte(`{}`), nil)
+		answered, _ := startWebhook(&http.Client{Timeout: time.Second}, request)
+		return testwait.Receive(t, "refusal answer", answered)
+	}
+	first := webhook("diagnostic-that-waits")
+	require.NoError(t, first.err)
+	require.Equal(t, http.StatusServiceUnavailable, first.status)
+	stream := testwait.Receive(t, "first publish diagnostic to block", entered)
+	second := webhook("separate-refusal")
+	require.NoError(t, second.err, "the second refusal must finish while the first diagnostic is blocked")
+	require.Equal(t, http.StatusServiceUnavailable, second.status)
+	require.Equal(t, "stdout", stream)
 }

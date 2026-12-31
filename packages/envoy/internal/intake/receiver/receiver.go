@@ -75,17 +75,18 @@ const (
 const UnverifiedHook = "unverified"
 
 type Config struct {
-	GitHubSecret string
-	SlackSecret  string
-	CI, Other    queue.Queue
-	BodyBudget   int64
-	RoomWait     time.Duration
-	GitHubBound  time.Duration
-	SlackBound   time.Duration
-	Clock        clock.Clock
-	Logger       *slog.Logger
-	Metrics      *metrics.Registry
-	Backlog      backlog.Report
+	GitHubSecret  string
+	SlackSecret   string
+	CI, Other     queue.Queue
+	BodyBudget    int64
+	RoomWait      time.Duration
+	GitHubBound   time.Duration
+	SlackBound    time.Duration
+	Clock         clock.Clock
+	Logger        *slog.Logger
+	PublishLogger *slog.Logger
+	Metrics       *metrics.Registry
+	Backlog       backlog.Report
 }
 
 type Receiver struct {
@@ -374,13 +375,16 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 }
 
 func (r *Receiver) logPublishFailures(lane delivery.Lane, failures []queue.WorkPublishFailure) {
+	if r.config.PublishLogger == nil {
+		return
+	}
 	for _, failure := range failures {
 		startID := backlog.StartID(lane, failure.StartedAt)
 		if failure.CountErr != nil {
-			r.config.Logger.Warn("intake Pub/Sub count correction failed", "start_id", startID, "lane", lane, "error", failure.CountErr)
+			r.config.PublishLogger.Warn("intake Pub/Sub count correction failed", "start_id", startID, "lane", lane, "error", failure.CountErr)
 			continue
 		}
-		logger := r.config.Logger
+		logger := r.config.PublishLogger
 		if failure.GRPCStatus != "" {
 			logger = logger.With("grpc_status", failure.GRPCStatus)
 		}
