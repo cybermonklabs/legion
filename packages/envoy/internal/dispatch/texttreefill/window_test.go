@@ -10,17 +10,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func ageEveryText(t *testing.T, database *store.Store, days int) {
 	t.Helper()
+	const aged = "%s = now() - make_interval(days => %d)"
+	for _, table := range []string{"comments", "asks"} {
+		facts.ExecItems(t, database.Pool, fmt.Sprintf("update %s set "+aged, table, "created_at", days))
+	}
 	for table, column := range map[string]string{
-		"comments": "created_at", "messages": "created_at", "broadcasts": "created_at", "asks": "created_at",
+		"messages": "created_at", "broadcasts": "created_at",
 		"artifact_versions": "created_at", "artifact_reviews": "created_at", "check_results": "created_at",
 		"architecture_snapshots": "imported_at", "graph_nodes": "made_at",
 	} {
-		seed(t, database, fmt.Sprintf(`update %s set %s = now() - make_interval(days => %d)`, table, column, days))
+		where := ""
+		if table == "graph_nodes" {
+			where = " where kind not in ('comment', 'ask')"
+		}
+		seed(t, database, fmt.Sprintf("update %s set "+aged+where, table, column, days))
 	}
 }
 

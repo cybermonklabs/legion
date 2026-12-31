@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -472,8 +473,8 @@ func requireProjectionCountersMarkAtCommit(t *testing.T, ctx context.Context, ru
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if tag, err := tx.Exec(ctx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`, parent, run.projectID); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("change the parent's document scope: %d rows, %v", tag.RowsAffected(), err)
+	if tag := facts.ExecItems(t, tx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`, parent, run.projectID); tag.RowsAffected() != 1 {
+		t.Fatalf("change the parent's document scope: %d rows", tag.RowsAffected())
 	}
 	if during := marks(tx); !slices.Equal(during, before) {
 		t.Fatalf("the cache marks changed before commit: got %v, want %v", during, before)
@@ -839,7 +840,7 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
 	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}, backend: store.BackendPID(tx)}
+		traced: &watchedWrite{}, backend: tx.Conn().PgConn().PID()}
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)
 	writeErr := writer.write(ctx, watched)
 	if writeErr == nil {
@@ -1110,7 +1111,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	if err != nil {
 		t.Fatalf("begin the second write: %v", err)
 	}
-	secondBackend := store.BackendPID(second)
+	secondBackend := second.Conn().PgConn().PID()
 	written := make(chan error, 1)
 	go func() {
 		if err := graphstore.Write(ctx, second, node(graphstore.StateLive), nil); err != nil {

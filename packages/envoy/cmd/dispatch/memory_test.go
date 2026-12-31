@@ -92,7 +92,7 @@ func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID
 func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
-	memory, artifactID := storedCopy(t, shape, nil).open(t)
+	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
 	updates, _ := memory.storedLog(t, artifactID)
 	if updates < 2 {
@@ -377,7 +377,7 @@ func TestConcurrentColdReadsStayWithinTheMemoryBound(t *testing.T) {
 	for _, shape := range append(shapes, escapedAdmittedShapes(t)...) {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
-			stored := storedCopy(t, shape, nil)
+			stored := storedCopyForConsumer(t, shape)
 			twoDB, artifactID := stored.open(t)
 			fourDB, _ := stored.open(t)
 			dispatchSlots.reserve(t, 2)
@@ -954,7 +954,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			stored := storedCopy(t, shape, documentIndexSlot)
+			stored := fullMarginStoredCopy(t, shape, documentIndexSlot)
 			noMarginDB, artifactID := stored.open(t)
 			if documentIndexSlot == nil {
 				dispatchSlots.reserve(t, 2)

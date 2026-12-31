@@ -12,10 +12,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/access/access_test.tsv",  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(
-        [
-            "testdata/**",
-            "test_membership/sight_walk/*",
-        ],
+        ["testdata/**"],
         allow_empty = True,
     ) + API_DATA,  # keep
     deadline = 300,  # keep
@@ -31,7 +28,6 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
-        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",
         "//packages/envoy/clock",
@@ -78,14 +74,12 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
-        "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/legion",
-        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
@@ -104,6 +98,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/text",
@@ -121,7 +116,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
-        "//packages/envoy/roleresolution",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",

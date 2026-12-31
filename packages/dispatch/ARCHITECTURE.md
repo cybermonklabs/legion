@@ -91,7 +91,7 @@ Each concern goes through one module (paths under `web/src/`):
 - The frame of `ModalForm`, `ConfirmDialog` and `NameVersionDialog`: `features/shell/AppDialog.tsx`.
   The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
   A dialog that opens before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` until it closes, so no letter typed in it is lost.
-  `components/EarlyList.tsx` does the same for a list.
+  `components/EarlyList.tsx` does the same for a list and for a column's text filter.
 
 - Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `features/shell/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
   It tells the dialogs of its part, which leave the screen with it, keep their typed words and come back with it; a dialog of a part that is only `hidden` stays on the screen.
@@ -193,9 +193,11 @@ Each concern goes through one module (paths under `web/src/`):
 
 - A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
-  Its button is not held meanwhile, unlike a control that cannot act: a press more than 24 px away works at once.
+  Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent and from every click at that spot since then.
   For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
   An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
+  An item takes a repeat of its own send at once, so that a Retry works, also on a row that leaves during its send and comes back refused.
+  When the reader pressed at that spot or with the same keys again after the item left and before it came back, that press can have opened it anew, so a Retry then waits out the second as any other press does.
   Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
   In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
   The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
@@ -264,8 +266,8 @@ It starts the opened page's own scripts, and on a Markdown page the Markdown eng
 It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
 Fetch hints in the page were tried in its place and downloaded each page script twice.
 
-`KEPT_IN_FIRST_SCRIPT` in `web/vite.config.ts` names the files that stay in the first script although only Search, which loads after the first draw, and the pages use them.
-A file that is not in the list goes to the scripts of the pages that share it, and those have limits of their own (`web/route-budgets.json`); if a file in the list is renamed or moved, the build stops and names it.
+`KEPT_IN_FIRST_SCRIPT` in `web/vite.config.ts` names the files that stay in the first script although only scripts that load later use them: Search, and beside it the pages or, for `answer-status.ts`, the answer card.
+A file that is not in the list goes to the scripts that share it, and those of the pages have limits of their own (`web/route-budgets.json`); if a file in the list is renamed or moved, the build stops and names it.
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.

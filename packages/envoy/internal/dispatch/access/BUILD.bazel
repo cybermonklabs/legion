@@ -21,6 +21,7 @@ go_library(
         "privacy.go",
         "reached_projects.go",
         "recipient.go",
+        "session_copies.go",
         "session_tie_testhooks.go",
         "slack_channels_testhooks.go",
         "store.go",

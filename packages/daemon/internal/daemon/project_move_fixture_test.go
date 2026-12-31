@@ -46,7 +46,6 @@ type projectMove struct {
 	push, answer, silent, clean, turn, stopped, old, unstarted, restarting idleRigIssue
 	retries                                                                map[string]chan idleRigCommand
 	retryStarts                                                            map[claim.Token]idleRigStart
-	turnWork                                                               string
 }
 
 type moveWakeClock struct {
@@ -77,7 +76,6 @@ func newProjectMove(t *testing.T) *projectMove {
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
 	var deliveryReady, deliveryHeld atomic.Pointer[claim.Token]
-	turnWork := ""
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
@@ -105,12 +103,6 @@ func newProjectMove(t *testing.T) *projectMove {
 			moveConfiguration(cfg)
 			cfg.PodUpdateGrace = 30 * time.Minute
 		},
-		// The boot launches the seeded tasks, so their briefs read the work only if it is named before the boot.
-		BeforeBoot: func(r *idleWakeRig) {
-			turn := r.issue("turn")
-			turnWork = nameTaskWork(t, r.tasks, turn,
-				"Implement "+turn.key+" across the move: the work its role is in a turn on when a release cuts that turn.")
-		},
 	},
 		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
 		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
@@ -127,7 +119,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), retries: map[string]chan idleRigCommand{},
-		retryStarts: map[claim.Token]idleRigStart{}, turnWork: turnWork}
+		retryStarts: map[claim.Token]idleRigStart{}}
 	rig.launchIssues(slices.DeleteFunc(m.issues(), func(issue idleRigIssue) bool {
 		return issue.heldBack != nil
 	})...)
@@ -574,40 +566,22 @@ func (m *projectMove) openTaskAttempt(t *testing.T, token claim.Token) string {
 	return attempt
 }
 
-func nameTaskWork(t *testing.T, tasks *idleRigTaskWork, issue idleRigIssue, text string) string {
-	t.Helper()
-	tasks.mu.Lock()
-	defer tasks.mu.Unlock()
-	for i, given := range tasks.held[issue.key] {
-		if given.key == string(issue.role) {
-			tasks.held[issue.key][i].definition.Text = text
-			return text
-		}
-	}
-	t.Fatalf("name the work of the %s task of %s, which the rig never gave it", issue.role, issue.key)
-	return ""
-}
-
-func (m *projectMove) turnDeliveryOn(t *testing.T, token claim.Token, attempt string) string {
+func (m *projectMove) inTurnOnTaskAttempt(t *testing.T, token claim.Token, attempt string) bool {
 	t.Helper()
 	generation := m.claimsNow()[token].generation
 	if generation == 0 {
-		return ""
+		return false
 	}
-	delivery := ""
-	err := m.rig.pool.QueryRow(t.Context(), `select d.delivery_id from task_agent_launches l
+	var held bool
+	if err := m.rig.pool.QueryRow(t.Context(), `select exists (select 1 from task_agent_launches l
 		join pending_task_deliveries d on d.claim_token = l.claim_token
 		where l.claim_token = $1 and l.attempt::text = $2 and l.process_generation = $3 and l.ended_at is null
 			and d.confirmed_at is not null and d.task_launch->>'issue' = l.issue
-			and d.task_launch->>'attempt' = l.attempt::text and (d.task_launch->>'launch')::bigint = l.launch`,
-		string(token), attempt, int64(generation)).Scan(&delivery)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ""
-	}
-	if err != nil {
+			and d.task_launch->>'attempt' = l.attempt::text and (d.task_launch->>'launch')::bigint = l.launch)`,
+		string(token), attempt, int64(generation)).Scan(&held); err != nil {
 		t.Fatalf("read the task launch of the attempt %s that %s is in a turn on: %v", attempt, token, err)
 	}
-	return delivery
+	return held
 }
 
 func moveStarting(state string) bool { return state == string(api.ClaimStarting) }

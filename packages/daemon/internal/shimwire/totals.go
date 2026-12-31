@@ -2,7 +2,6 @@ package shimwire
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/sjawhar/envoy/steprecord"
 )
@@ -42,11 +41,10 @@ type ModelTotals struct {
 }
 
 type ModelTotalsResult struct {
-	ID        string        `json:"id"`
-	OK        bool          `json:"ok"`
-	Error     string        `json:"error,omitempty"`
-	Totals    *Totals       `json:"totals,omitempty"`
-	StableFor time.Duration `json:"stableForNanos,omitempty"`
+	ID     string  `json:"id"`
+	OK     bool    `json:"ok"`
+	Error  string  `json:"error,omitempty"`
+	Totals *Totals `json:"totals,omitempty"`
 }
 
 type ModelTotalsFinal struct {

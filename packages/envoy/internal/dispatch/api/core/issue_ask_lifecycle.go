@@ -21,7 +21,7 @@ func (s *Server) SettleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(s.Deps.Store.Pool)); err != nil || !open {
 		return
 	}
-	if err := s.Deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {
+	if err := s.Deps.Docs.SettleIssueDocuments(store.AsideFromRequest(ctx), issueKey); err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }

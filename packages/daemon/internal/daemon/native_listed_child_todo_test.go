@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,16 +286,9 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 
 // lostTodoReadDispatch serves the child's event log, but Dispatch cannot read its stored todo back
 // by id (IssueEvent finds nothing).
-type lostTodoReadDispatch struct {
-	*eventLogDispatch
-	reads atomic.Int32
-}
+type lostTodoReadDispatch struct{ *eventLogDispatch }
 
-func (d *lostTodoReadDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	if key != writeChild || id != 1002 {
-		return d.eventLogDispatch.IssueEvent(ctx, key, id)
-	}
-	d.reads.Add(1)
+func (lostTodoReadDispatch) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
 	return nil, false, nil
 }
 
@@ -308,7 +299,7 @@ func (d *lostTodoReadDispatch) IssueEvent(ctx context.Context, key string, id in
 // back from Dispatch and applies it as a delivery: the child resumes at its own move, once, and
 // last_dispatch_seq moves only forward. The snapshot recovery (recoverTaskChildTodo) does not cover
 // this child: it takes only a reopen with retained check results. Where the stored event cannot be
-// read back, the stop and the hold stay while the worker retries that event.
+// read back, the stop and the hold stay and the issue is read and listed again.
 func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -327,10 +318,8 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 			r := newListedTodoRig(t, person, map[string]any{})
 			gate := make(chan struct{})
 			r.queue.ready = gate
-			var missing *lostTodoReadDispatch
 			if tc.lostRead {
-				missing = &lostTodoReadDispatch{eventLogDispatch: r.w.dispatch.(*eventLogDispatch)}
-				r.w.dispatch = missing
+				r.w.dispatch = lostTodoReadDispatch{r.w.dispatch.(*eventLogDispatch)}
 			}
 			drained := func() {
 				t.Helper()
@@ -346,15 +335,11 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 			}
 			close(gate)
 			if tc.lostRead {
-				for want := int32(1); want <= 2; want++ {
-					testwait.Eventually(t, "the stopped child's exact Todo replay to remain owed", func() bool {
-						events, _ := owedListedReplay(r.queue, writeChild)
-						return missing.reads.Load() == want && slices.Equal(events, []int64{1002})
-					})
-					if want == 1 {
-						r.queue.retry(t.Context())
-					}
-				}
+				testwait.Eventually(t, "the listing owes another read of "+writeChild+" at its todo's sequence 2", func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return r.queue.retryReads[writeChild] == 2
+				})
 				if got := readIssue(t, r.w.pool, writeChild); got.StoppedBy != writeRoot || got.Generation != 1 || got.LastDispatchSeq != 1 {
 					t.Fatalf("%s whose stored todo cannot be read back stands at sequence %d, generation %d, stopped by %q; want it still held, "+
 						"stopped by %s at generation 1 and sequence 1", writeChild, got.LastDispatchSeq, got.Generation, got.StoppedBy, writeRoot)

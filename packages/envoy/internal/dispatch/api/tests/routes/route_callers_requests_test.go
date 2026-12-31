@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -153,7 +154,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		add(name, request)
 		written[name] = nil
 	}
-	for name, step := range callerTourWrites() {
+	for name, step := range callerTourWrites(testserver.TourSteps()) {
 		if _, ok := written[name]; !ok {
 			add(name, callerTourWrite(step, name))
 		}
@@ -172,21 +173,17 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 			})
 		}
 	}
 	if build, ok := requests["POST /api/v2/issues/{key}/parent-approvals"]; ok {
 		requests["POST /api/v2/issues/{key}/parent-approvals"] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			made := build(t, w, m)
-			held := false
 			return func(t *testing.T) callerBuilt {
 				built := made(t)
-				if !held {
-					child := m.pathValue(built.send.target, "{key}")
-					w.holdParentArchitect(t, child, w.session)
-					held = true
-				}
+				child := m.pathValue(built.send.target, "{key}")
+				w.holdParentArchitect(t, child, w.session)
 				return built
 			}
 		}
@@ -209,6 +206,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
+				testcleanup.Add(t, w.sessionPlace(t, apitest.TourRecipient))
 				return func(t *testing.T) callerBuilt {
 					w.tour.Project(t)
 					built := made(t)
@@ -451,7 +449,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 			send.header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		}
 		made := w.privatize(t)
-		project := cmp.Or(callerPathProject(send.target), send.project)
+		project := callerPathProject(send.target)
 		if project == "" && len(made) > 0 {
 			project = made[len(made)-1]
 		}
@@ -588,9 +586,9 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	return ""
 }
 
-func callerTourWrites() map[string]testserver.TourStep {
+func callerTourWrites(tour []testserver.TourStep) map[string]testserver.TourStep {
 	chosen := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range tour {
 		if step.Method == http.MethodGet {
 			continue
 		}
@@ -639,11 +637,10 @@ func callerTourWrites() map[string]testserver.TourStep {
 func callerTourWrite(step testserver.TourStep, mount string) callerRequest {
 	method, pattern, _ := strings.Cut(mount, " ")
 	return func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		var fixture testserver.TourFixture
 		return w.writesBuild(m, func(t *testing.T) callerSend {
 			t.Helper()
-			request := w.tour.WithStepFixtures(&fixture, func() testserver.TourRequest { return step.Setup(t, w.tour) })
-			send := callerSend{method: method, target: callerFilled(t, pattern, request.Path, request.Query), header: request.Header.Clone(), project: fixture.Project}
+			request := step.Setup(t, w.tour)
+			send := callerSend{method: method, target: callerFilled(t, pattern, request.Path, request.Query), header: request.Header.Clone()}
 			if request.Key != "" {
 				if send.header == nil {
 					send.header = http.Header{}

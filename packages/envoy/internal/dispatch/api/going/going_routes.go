@@ -93,12 +93,12 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if scoped && project != "" {
+	if covers.Tied() && project != "" {
 		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -109,12 +109,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		credential := access.Credential{
-			Listed:     []string{covers},
-			Restricted: viewer.Restricted,
-			Unseen:     !core.WritesByItsListAlone(caller.Credential) && !viewer.Reads(covers),
-		}
-		if !found || !access.CredentialCovers(credential, project, private) {
+		if !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private) {
 			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
@@ -242,8 +237,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 
 func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
 	return func(ctx context.Context, q string) (going.Found, error) {
-		ctx = core.WithRequestViewer(ctx, caller)
-		viewer, err := s.RequestViewer(ctx)
+		ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(ctx, caller), s.Deps.Store.Pool)
 		if err != nil {
 			return going.Found{}, err
 		}

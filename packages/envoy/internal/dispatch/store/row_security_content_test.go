@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
@@ -491,6 +493,7 @@ func TestTheEventOfAChildBelongsToTheParentToo(t *testing.T) {
 func TestAnAgentsAnswerInADefinitionIsOfTheAgentsProjectToo(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	for _, project := range []string{"SEEN", "SHUT"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}

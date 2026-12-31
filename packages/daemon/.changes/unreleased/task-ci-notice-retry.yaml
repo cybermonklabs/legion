@@ -1,5 +1,0 @@
-kind: Fixed
-body: >-
-  CI failure notices wait for a returning worker. A repair awaiting launch on another pull request does
-  not take the notice from the checker, and a failed holder lookup leaves other checks free to report.
-time: 2026-12-31T17:13:44Z

@@ -163,7 +163,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 		if !previous.current || previous.failed || w.byAttempt[a.ID].decision != report.TaskFail || a.Report == nil {
 			continue
 		}
-		targets, valid := w.reportFailureTargets(a)
+		targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
 		if !valid {
 			continue
 		}
@@ -257,25 +257,19 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 	return unresolved
 }
 
-// ActiveCIFixTargets returns the running repairs already holding the exact accepted finding. The
-// checks decide a tester's report, but a tester that states a failure still sends its finding to
-// the fix, whatever the checks decide and before they decide.
+// ActiveCIFixTargets returns the running repairs already holding the exact accepted finding.
 func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttempt {
 	a := w.Attempt(attempt)
-	if a == nil || a.Report == nil || a.Report.ID != receipt {
+	if a == nil || a.Report == nil || a.Report.ID != receipt || w.byAttempt[a.ID].decision != report.TaskFail {
 		return nil
 	}
-	stated := PlanTask(a.Definition).Testing() && a.Report.Verdict == "fail"
-	if w.byAttempt[a.ID].decision != report.TaskFail && !stated {
-		return nil
-	}
-	targets, valid := w.reportFailureTargets(a)
+	targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
 	if !valid {
 		return nil
 	}
 	var fixes []*TaskAttempt
 	for _, round := range w.FailureRounds {
-		if !slices.Contains(round.Members, attempt) || !slices.Contains(round.Reports, receipt) && !stated {
+		if !slices.Contains(round.Members, attempt) || !slices.Contains(round.Reports, receipt) {
 			continue
 		}
 		for _, failure := range w.CIFailures {

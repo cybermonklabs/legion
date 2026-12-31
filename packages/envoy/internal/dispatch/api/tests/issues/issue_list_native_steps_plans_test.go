@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -159,15 +158,15 @@ func checkMountedNativeStepPlans(t *testing.T, rig testserver.TaskWorkflowRig, s
 
 func (mounted mountedNativeStepPlans) sessionSettings(t *testing.T) nativeStepPlanSettings {
 	t.Helper()
-	tx, err := mounted.store.Pool.Begin(t.Context())
+	conn, err := mounted.store.Pool.Acquire(t.Context())
 	if err != nil {
-		t.Fatalf("begin on the serving connection: %v", err)
+		t.Fatalf("acquire the serving connection: %v", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if pid := store.BackendPID(tx); pid != mounted.backend {
+	defer conn.Release()
+	if pid := conn.Conn().PgConn().PID(); pid != mounted.backend {
 		t.Fatalf("session settings came from backend %d, want %d", pid, mounted.backend)
 	}
-	settings, err := readNativeStepPlanSettings(t.Context(), storetest.ConnOf(tx))
+	settings, err := readNativeStepPlanSettings(t.Context(), conn.Conn())
 	if err != nil {
 		t.Fatalf("read the serving session settings: %v", err)
 	}
@@ -235,18 +234,18 @@ type nativeStepPreparedRuns struct{ generic, custom int64 }
 
 func (mounted mountedNativeStepPlans) preparedRuns(t *testing.T, phases []nativeStepPhase) map[string]nativeStepPreparedRuns {
 	t.Helper()
-	tx, err := mounted.store.Pool.Begin(t.Context())
+	conn, err := mounted.store.Pool.Acquire(t.Context())
 	if err != nil {
-		t.Fatalf("begin on the serving connection for prepared counters: %v", err)
+		t.Fatalf("acquire the serving connection for prepared counters: %v", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if pid := store.BackendPID(tx); pid != mounted.backend {
-		t.Fatalf("prepared counters came from backend %d, want %d", pid, mounted.backend)
+	defer conn.Release()
+	if pid := conn.Conn().PgConn().PID(); pid != mounted.backend || conn.Conn().PgConn().TxStatus() != 'I' {
+		t.Fatalf("prepared counters need idle backend %d, got backend %d status %c", mounted.backend, pid, conn.Conn().PgConn().TxStatus())
 	}
 	runs := map[string]nativeStepPreparedRuns{}
 	for _, phase := range phases {
 		if phase.name != "history" {
-			generic, custom := plannedRuns(t, tx, apitest.SpeedStatement{Sent: phase.read.sql})
+			generic, custom := plannedRuns(t, conn, apitest.SpeedStatement{Sent: phase.read.sql})
 			runs[phase.name] = nativeStepPreparedRuns{generic, custom}
 		}
 	}

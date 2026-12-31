@@ -197,17 +197,8 @@ func (d droppingConns) Conn(token claim.Token) (runtime.Conn, bool) {
 	if !ok {
 		return nil, false
 	}
-	wrapped := droppingConn{Conn: conn, token: token, seam: d.seam, claims: d.claims}
-	if worker, ok := conn.(workerGeneration); ok {
-		return struct {
-			droppingConn
-			workerGeneration
-		}{wrapped, worker}, true
-	}
-	return wrapped, true
+	return droppingConn{Conn: conn, token: token, seam: d.seam, claims: d.claims}, true
 }
-
-type workerGeneration interface{ Generation() uint64 }
 
 const WithheldPrompt = "A check of this session: reply with the single word ready, call no tool, and end your turn."
 

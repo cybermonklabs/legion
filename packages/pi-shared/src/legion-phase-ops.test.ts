@@ -6,6 +6,7 @@ import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contrac
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
@@ -1019,45 +1020,6 @@ test.each([
     binding_id: binding,
   });
   expect(sent).toEqual([sent[0], sent[0]]);
-});
-
-test("a tester that gives a verdict gets Dispatch's notice in the tool's answer", async () => {
-  const { ops } = runtime({ ...implementer, role: "tester" });
-  const run = "00000000-0000-4000-8000-000000000154";
-  const receipt = {
-    id: "00000000-0000-4000-8000-000000000155",
-    issue: "LEGION-208",
-    run,
-    launch: 3,
-    session: ops.claim.sessionID,
-    summary: "Tests failed.",
-    verdict: "fail",
-    body: IMPLEMENTED,
-    status: "accepted",
-    notice: "Dispatch did not use your verdict; the recorded checks decide.",
-  };
-  const bound = {
-    ...ops,
-    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
-    dispatch: async () =>
-      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), (async () =>
-        Response.json(receipt)) as unknown as typeof fetch),
-  } satisfies PhaseOpRuntime;
-  await expect(
-    executePhaseOp(bound, {
-      op: "handoff_complete",
-      summary: receipt.summary,
-      verdict: "fail",
-      report: IMPLEMENTED,
-      task_report: {
-        run,
-        launch: 3,
-        binding_id: "00000000-0000-4000-8000-000000000156",
-        phase: "testing",
-        report_write_route: "reports",
-      },
-    })
-  ).resolves.toEqual(receipt);
 });
 
 test("a bound report can be repeated unchanged after a lost answer without contacting the daemon", async () => {
@@ -3701,10 +3663,7 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
   const { ops, routes } = runtime({ ...implementer, role: "architect" });
   const puts: unknown[] = [];
-  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), (async (
-    url,
-    init
-  ) => {
+  const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
     puts.push([init?.method, path, JSON.parse(String(init?.body))]);
     return Response.json({
@@ -3718,7 +3677,8 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
         ? { acknowledged_event_id: 20, disposition: "received" }
         : {}),
     });
-  }) as typeof fetch);
+  }) as typeof fetch;
+  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), answer);
   const session = { ...ops, dispatch: async () => dispatch };
   await expect(executePhaseOp({ ...session, claim: implementer }, input)).rejects.toThrow();
   await expect(executePhaseOp(session, { ...input, ask_revision: undefined })).rejects.toThrow();

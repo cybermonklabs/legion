@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -32,7 +31,6 @@ type totals struct {
 	readyID         string
 	pending         map[string]string
 	exited          bool
-	lastChange      time.Time
 }
 
 func (t *totals) called() bool {
@@ -65,7 +63,6 @@ func (t *totals) call(raw json.RawMessage) {
 	name := shimwire.ModelName(m.Provider, m.Model)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.lastChange = time.Now()
 	if !steprecord.AgentTextHolds(name) {
 		t.outsideForm++
 		return
@@ -98,7 +95,6 @@ func (t *totals) bridgeNames(f shimwire.LegionSetModel) {
 	}
 	t.setModelDecided = true
 	t.setModel = setModelName(f.Provider, f.ID)
-	t.lastChange = time.Now()
 }
 
 func (t *totals) ask(readID string) (stateID, refusal string) {
@@ -133,18 +129,13 @@ func (t *totals) answered(response shimwire.Response) *shimwire.ModelTotalsResul
 		}
 		if !t.called() && response.Success && json.Unmarshal(response.Data, &state) == nil && state.Model != nil {
 			t.setModel = setModelName(state.Model.Provider, state.Model.ID)
-			t.lastChange = time.Now()
 		}
 	}
 	if readID, waiting := t.pending[response.ID]; waiting {
 		delete(t.pending, response.ID)
 		t.read++
 		answer := t.snapshot()
-		var stableFor time.Duration
-		if !t.lastChange.IsZero() {
-			stableFor = time.Since(t.lastChange)
-		}
-		return &shimwire.ModelTotalsResult{ID: readID, OK: true, Totals: &answer, StableFor: stableFor}
+		return &shimwire.ModelTotalsResult{ID: readID, OK: true, Totals: &answer}
 	}
 	return nil
 }

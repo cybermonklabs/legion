@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -362,7 +361,7 @@ func (s *searchBeginTrace) methodOpening(t *testing.T, method string, begin func
 		t.Fatalf("begin a transaction with %s: %v", method, err)
 	}
 	opened := len(s.statements())
-	conn := store.ConnForTest(tx)
+	conn := tx.Conn()
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the transaction %s opened: %v", method, err)
 	}

@@ -207,7 +207,12 @@ func suggestionsBehindLock(
 	}
 	callStore := &store.Store{Pool: store.NewPool(opened)}
 	testcleanup.Add(t, callStore.Pool.Close)
-	callPID := apitest.SingleConnectionBackend(t, context.Background(), callStore)
+	conn, err := callStore.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("acquire the call's connection: %v", err)
+	}
+	callPID := conn.Conn().PgConn().PID()
+	conn.Release()
 
 	callDeps := deps
 	callDeps.Store = callStore
@@ -450,7 +455,7 @@ func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 	match := apitest.CreateSuggestionIssue(t, handler, map[string]any{
 		"project": "PDOC", "title": "Pick a transport for the billing service public API",
 	})
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/PDOC/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/PDOC/artifacts", map[string]any{
 		"name": "roadmap.md", "content": "# Roadmap\n\nPlanning notes.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated && uploaded.Code != http.StatusOK {
@@ -461,7 +466,7 @@ func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/asks", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.Artifact.ID+"/asks", map[string]any{
 		"question": "Should the billing service public API use REST or GraphQL?",
 	}, "alice")
 	if response.Code != http.StatusCreated {

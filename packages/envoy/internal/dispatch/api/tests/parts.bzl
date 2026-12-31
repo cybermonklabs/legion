@@ -111,7 +111,6 @@ def _part(
         env = {},
         env_inherit = [],
         files = None,
-        parallel = None,
         pattern = None,
         plain = False,
         services = ["postgres_dispatch"],
@@ -125,7 +124,6 @@ def _part(
         env = dict(_ENV, **env),
         env_inherit = env_inherit,
         files = files,
-        parallel = parallel,
         pattern = pattern,
         plain = plain,
         services = services,
@@ -158,6 +156,11 @@ _PARTS = {
     )
     for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
 } | {
+    "access_cases_test": _part(
+        ["access_cases"],
+        limit = _limit("medium", "long", 900),
+        check = _SKIPS_CHECK,
+    ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
         check = _SKIPS_CHECK,
@@ -279,6 +282,14 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -391,14 +402,6 @@ _PARTS = {
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
     ),
-    "access_cases_test": _part(
-        ["access_cases", "sight_walk"],
-        limit = _limit("medium", "long", 900),
-        check = _SKIPS_CHECK,
-        parallel = 4,
-        plain = True,
-        tags = ["cpu:6", "resources:memory:4000"],
-    ),
     "alone_test": _part(
         ["alone"],
         check = _SKIPS_CHECK,
@@ -478,6 +481,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_test": _part(
+        ["edit_time"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -551,6 +559,7 @@ _PARTS = {
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
         plain = True,
+        tags = _ALONE,
     ),
     "norace_test": _part(
         ["norace"],
@@ -575,8 +584,6 @@ _PARTS = {
             "DISPATCH_RECORD_GOLDENS",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
-            "LEGION_TEST_FAILED_HISTORY_ARTIFACTS",
-            "LEGION_TEST_FAILED_HISTORY_PRODUCER",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
             "V1_ANSWERS_OUT",
@@ -625,6 +632,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
+    "edit_time",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
@@ -661,7 +669,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
+def _declare(name, part, pattern, plain, long, capped, groups):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -677,7 +685,7 @@ def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
         args = [
             "-test.run",
             pattern,
-        ] + (["-test.parallel", str(part.parallel)] if part.parallel else []),
+        ],
         case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
         check = part.check,
         data = data or None,
@@ -688,17 +696,16 @@ def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
-        tools = part.tools + extra_tools,
+        tools = part.tools,
     )
 
-def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
+def test_parts(long_parts = [], capped_parts = []):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
-      part_tools: additional tools by part target name.
     """
     groups = _groups()
     plain = None
@@ -709,19 +716,10 @@ def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(
-            name,
-            part,
-            part.pattern or anchored(tests),
-            plain,
-            name in long_parts,
-            name in capped_parts,
-            groups,
-            part_tools.get(name, []),
-        )
+        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts + part_tools.keys() if name not in declared]
+    unknown = [name for name in long_parts + capped_parts if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))

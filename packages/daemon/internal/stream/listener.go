@@ -45,8 +45,7 @@ type Options struct {
 	Listen       func(network, address string) (net.Listener, error)
 	Modes        paneuser.Modes
 
-	RecordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
-	NegotiateModelTotalsOnConnect bool
+	RecordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 }
 
 type Listener struct {
@@ -69,8 +68,7 @@ type Listener struct {
 	narrowed          bool
 	registrations     uint64
 
-	recordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
-	negotiateModelTotalsOnConnect bool
+	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 
 	wg sync.WaitGroup
 }
@@ -124,8 +122,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait:      launcherWait,
 		started:           time.Now(),
 
-		recordTaskScopeEnd:            opts.RecordTaskScopeEnd,
-		negotiateModelTotalsOnConnect: opts.NegotiateModelTotalsOnConnect,
+		recordTaskScopeEnd: opts.RecordTaskScopeEnd,
 	}
 	if ln != nil {
 		l.wg.Add(1)
@@ -313,15 +310,6 @@ func (l *Listener) serve(nc net.Conn) {
 	if launcher != nil {
 		launcher.ServeLauncher(nc, src, shimwire.NewWriter(nc))
 		return
-	}
-	if l.negotiateModelTotalsOnConnect && conn.modelTotals {
-		l.wg.Go(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), l.timeout)
-			defer cancel()
-			if err := conn.Negotiate(ctx); err != nil {
-				l.log.Debug("worker-stream: initial model totals negotiation did not finish", "claim", conn.claim, "error", err)
-			}
-		})
 	}
 	conn.read(src)
 	conn.finish()

@@ -126,6 +126,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	_, _ = delivery.ResolveSessionTitles(t.Context(), probe, ids)
 	add("resolveSessionTitlesQuery", probe.Sql)
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
+	add("access.RosterSessionsSQL", access.RosterSessionsSQL)
 	add("store.LocalSettingSQL", store.LocalSettingSQL)
 	return names, descriptions
 }
@@ -158,9 +159,9 @@ type ReadWireRig struct {
 	AnchoredRoot   bool
 }
 
-func (r ReadWireRig) Acquire(t *testing.T) *store.JudgedConn {
+func (r ReadWireRig) Acquire(t *testing.T) *pgxpool.Conn {
 	t.Helper()
-	conn, err := r.pool.AcquireJudged(t.Context())
+	conn, err := r.pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatalf("acquire a request connection: %v", err)
 	}

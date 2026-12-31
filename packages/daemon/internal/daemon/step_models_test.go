@@ -19,10 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -82,7 +80,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 			<-ctx.Done()
 			return runtime.LaunchTotals{}, context.Cause(ctx)
 		})
-		t.Cleanup(walk.sup.finals.begin(ended, record.LaunchRead{}))
+		t.Cleanup(walk.sup.finals.begin(ended))
 		returned := walk.reads()
 		testwait.Receive(t, "the planner's read", read)
 		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
@@ -136,13 +134,13 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 			t.Fatal("the fact went on before the final totals that follow its refused read were kept")
 		default:
 		}
-		walk.sup.finals.begin(live, record.LaunchRead{})()
+		walk.sup.finals.begin(live)()
 		testwait.Receive(t, "the fact's read once the final totals were kept", returned)
 		walk.unbounded(t)
 	})
 	t.Run("a read refused after the final totals were kept goes on at once", func(t *testing.T) {
 		walk := newTotalsWalk(t, refused)
-		walk.sup.finals.begin(live, record.LaunchRead{})()
+		walk.sup.finals.begin(live)()
 		testwait.Receive(t, "the fact's read", walk.reads())
 		walk.unbounded(t)
 	})
@@ -156,7 +154,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		waiting := walk.waits()
 		returned := walk.reads()
 		testwait.Receive(t, "the fact's ask for the stream's mark", asked)
-		end := walk.sup.finals.begin(live, record.LaunchRead{})
+		end := walk.sup.finals.begin(live)
 		close(passed)
 		testwait.Receive(t, "the fact's wait for the final totals", waiting)
 		select {
@@ -200,8 +198,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		walk := newTotalsWalk(t, func(context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{Generation: 2}, nil
 		})
-		walk.keepSamples()
-		t.Cleanup(walk.sup.finals.begin(record.LaunchKey{Claim: "tester", Generation: 1}, record.LaunchRead{}))
+		t.Cleanup(walk.sup.finals.begin(record.LaunchKey{Claim: "tester", Generation: 1}))
 		testwait.Receive(t, "the fact's read while another claim's write is under way", walk.reads())
 		walk.unbounded(t)
 	})
@@ -210,7 +207,6 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {
 	t.Parallel()
 	walk := newTotalsWalk(t, nil)
-	walk.keepSamples()
 	counts := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}
 	totals := shimwire.Totals{Read: 1, SetModel: stepRecordsModel, Counts: counts}
 	reads, pending := readTotalsFromReplacement(t, walk, shimwire.ModelTotalsResult{OK: true, Totals: &totals}, nil)
@@ -220,13 +216,6 @@ func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {
 	}
 	if len(pending) != 0 {
 		t.Fatalf("the successful reply still awaited final totals for %v", pending)
-	}
-	var generation uint64
-	var kept record.LaunchRead
-	var samples int
-	err := walk.w.pool.QueryRow(t.Context(), `select generation, newest, count(*) over() from claim_launches where claim = $1`, totalsPlanner).Scan(&generation, &kept, &samples)
-	if err != nil || samples != 1 || generation != 3 || kept.Totals.Read != 1 || !slices.Equal(kept.Totals.Counts, counts) {
-		t.Fatalf("committed samples = %d, first = %+v on launch %d, error %v, want only the replacement's one call", samples, kept, generation, err)
 	}
 	walk.unbounded(t)
 }
@@ -281,7 +270,7 @@ func readTotalsFromReplacement(t *testing.T, walk *totalsWalk, reply shimwire.Mo
 	}
 	sampled := make(chan result, 1)
 	go func() {
-		reads, pending := walk.readFactTotals()
+		reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
 		sampled <- result{reads, pending}
 	}()
 
@@ -344,7 +333,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 	sup.members.Store(totalsPlanner, &member{machine: machine})
 	conns := totalsConns{}
 	if read != nil {
-		conns[totalsPlanner] = totalsConn{Conn: fake.NewConn(), read: read}
+		conns[totalsPlanner] = totalsConn{read: read}
 	}
 	sup.deps.Conns = conns
 	walk := &totalsWalk{t: t, sup: sup, clock: &heldClock{}, logs: &syncBuffer{}, began: make(chan struct{}, 8)}
@@ -362,23 +351,10 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 func (walk *totalsWalk) reads() <-chan struct{} {
 	returned := make(chan struct{})
 	go func() {
-		walk.readFactTotals()
+		walk.w.readTotals(walk.t.Context(), []claim.Token{totalsPlanner})
 		close(returned)
 	}()
 	return returned
-}
-
-func (walk *totalsWalk) keepSamples() {
-	walk.t.Helper()
-	walk.w.pool = store.NewPool(testpg.ClonePool(walk.t, "legion_sample_test"))
-}
-
-func (walk *totalsWalk) readFactTotals() (workflow.FactReads, workflow.FactPendingFinals) {
-	return walk.w.readTotals(walk.t.Context(), []claim.Token{totalsPlanner}, factTotalsObserver{
-		issue: "LEGION-209", boundary: time.Now(),
-		started: func(record.LaunchKey) {},
-		observe: func(record.LaunchKey, *record.LaunchRead) func() { return func() {} },
-	})
 }
 
 func (walk *totalsWalk) waits() <-chan struct{} { return walk.began }

@@ -86,6 +86,7 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",
+	"POST /api/v2/projects/{key}/spec-check-results",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 	"PUT /api/v2/going-runs/{id}/plan-review",
 	"PUT /api/v2/going-runs/{id}/reversal",
@@ -138,7 +139,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			settleWrites(t, tour.Served)
 			var before []byte
 			if err := tour.Database.Pool.QueryRow(t.Context(),
-				`select coalesce(jsonb_object_agg(key, jsonb_build_array(owner, visibility)), '{}') from projects`).Scan(&before); err != nil {
+				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
 			restore := func() {

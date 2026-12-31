@@ -17,6 +17,7 @@ import {
   isHeldByRemoval,
   isPartOf,
   joined,
+  type NamedChanges,
   type PendingChange,
   readyChanges,
   wordsOnceSaved,
@@ -52,6 +53,7 @@ export interface SessionMailOptions {
   readonly savedList?: Pick<SavedList, "at" | "topics">;
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: boolean;
+  readonly handledBefore?: readonly string[] | Promise<readonly string[]>;
   readonly isNew: boolean;
 }
 
@@ -82,7 +84,7 @@ export interface LostList {
   readonly isGone?: true;
 }
 
-export interface Follows extends NewsQueue {
+export interface Follows extends NewsQueue, NamedChanges {
   readonly session: string;
   readonly base?: SessionListBase;
   readonly newestList?: { readonly id: string; readonly call: number };
@@ -91,12 +93,12 @@ export interface Follows extends NewsQueue {
   readonly debtCount: number;
   readonly under: ListRights;
   readonly projects: SessionProjects;
-  readonly changes: ReadonlyMap<string, PendingChange>;
   readonly isNew: boolean;
   readonly version: number;
   readonly calls: number;
   readonly open?: ListCall;
   readonly signInOut?: number;
+  readonly refusedRead?: { readonly debt: number; readonly before: number };
   readonly trying: ReadonlySet<string>;
   readonly saved: SavedNotices;
   readonly refusals: ReadonlyMap<string, SessionTopicRefusal>;
@@ -115,7 +117,7 @@ export interface Follows extends NewsQueue {
   readonly listAsk?: number;
   readonly askCount: number;
   readonly isPastGaps?: true;
-  readonly split: readonly (readonly string[])[];
+  readonly split: readonly { readonly ids: readonly string[]; readonly isApart: boolean }[];
   readonly mostNotices: number;
   readonly endIsOut: boolean;
   readonly wordsOut: ReadonlyMap<string, number>;
@@ -140,6 +142,8 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
         ? {}
         : { pathChangeSaved: options.pathChangeSaved }),
       changes: new Map(),
+      named: new Map(),
+      leftOut: new Map(),
       saved: new Map(),
       refusals: new Map(),
       isNew: options.isNew,
@@ -172,16 +176,16 @@ const isTooLong = ({ topic }: TopicChange): boolean =>
   new TextEncoder().encode(JSON.stringify([topic])).length > LIST_BYTES;
 
 export function change(state: Follows, words: readonly TopicChange[]): Follows {
+  const topics = words.map(({ topic }) => topic);
   const next = {
     ...state,
-    refusals: withoutTopics(
-      state.refusals,
-      words.map(({ topic }) => topic)
-    ),
+    refusals: withoutTopics(state.refusals, topics),
     changes: joined(
       state.changes,
-      words.filter((word) => !isTooLong(word))
+      words.filter((word) => !isTooLong(word)),
+      state.leftOut
     ),
+    leftOut: withoutTopics(state.leftOut, topics),
   };
   const none = words.filter(isTooLong);
   const follows = none.filter(({ kind }) => kind === "follow");
@@ -238,6 +242,17 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
   return owe(next, why === "rights" ? "rights" : "start");
 }
 
+export function signInForRead(state: Follows): Follows {
+  const { start: before } = state.debts;
+  const next = signIn(state, "start");
+  return before === undefined ? next : { ...next, refusedRead: { debt: next.debtCount, before } };
+}
+
+export function paysSignIn({ debts, refusedRead }: Follows, call: ListCall): boolean {
+  if (debts.start === undefined || debts.start === call.debts.start) return true;
+  return debts.start === refusedRead?.debt && call.debts.start === refusedRead.before;
+}
+
 export function owe(state: Follows, debt: keyof ListDebts): Follows {
   const debtCount = state.debtCount + 1;
   return { ...state, debtCount, debts: { ...state.debts, [debt]: debtCount } };
@@ -273,9 +288,11 @@ export const isRecoveryOpen = (state: Follows): boolean => state.listAsk !== und
 export const isListWanted = (state: Follows): boolean =>
   nextList(retryList(state), Infinity) !== undefined;
 
+export const isListWithHost = (state: Follows): boolean =>
+  state.hostQuestion !== undefined || state.news.some(({ holds }) => holds === "list");
+
 export const isListHeldBack = (state: Follows): boolean =>
-  state.hostQuestion !== undefined ||
-  state.news.some(({ holds }) => holds === "list") ||
+  isListWithHost(state) ||
   [...state.changes.values()].some((word) => isHeldByRemoval(state, word)) ||
   [...state.saved.keys()].some((topic) => isRemovalBeingSaved(state, topic));
 
@@ -292,8 +309,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   if (
     state.endIsOut ||
     state.open !== undefined ||
-    state.hostQuestion !== undefined ||
-    state.news.some(({ holds }) => holds === "list") ||
+    isListWithHost(state) ||
     now < passiveListAt(state, now)
   )
     return undefined;
@@ -304,10 +320,11 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   let changes = lost === undefined ? [] : changesOfWhole(state, lost, kept);
   if (!isSignInOwed(state)) {
     changes = readyChanges(state, now);
-    const part = state.split
-      .map((ids) => changes.filter(({ id }) => ids.includes(id)))
-      .find(({ length }) => length > 0);
-    if (part !== undefined) changes = notices.size > 0 ? [] : part;
+    const ready = new Set(changes.map(({ id }) => id));
+    const part = state.split.find(({ ids }) => ids.some((id) => ready.has(id)));
+    if (part !== undefined)
+      changes =
+        part.isApart && notices.size > 0 ? [] : changes.filter(({ id }) => part.ids.includes(id));
     if (changes.length === 0 && notices.size === 0 && state.otherList === undefined)
       return undefined;
   }

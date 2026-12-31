@@ -161,8 +161,6 @@ func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.S
 
 type SessionRecordsForTest = sessionRecords
 
-var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
-
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }

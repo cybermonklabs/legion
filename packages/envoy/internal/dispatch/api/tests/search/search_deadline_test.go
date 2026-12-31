@@ -214,13 +214,14 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 
 func prepareTheTreeReadOnEveryIdleConnection(t *testing.T, database *store.Store) {
 	t.Helper()
-	for range database.Pool.Stat().IdleConns() {
-		tx, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatalf("take an idle connection: %v", err)
+	idle := database.Pool.AcquireAllIdle(t.Context())
+	defer func() {
+		for _, conn := range idle {
+			conn.Release()
 		}
-		defer func() { _ = tx.Rollback(t.Context()) }()
-		if _, err := texttrees.ReadKeysOn(t.Context(), tx, []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
+	}()
+	for _, conn := range idle {
+		if _, err := texttrees.ReadKeysOn(t.Context(), conn, []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
 			t.Fatalf("prepare the read of the display trees: %v", err)
 		}
 	}

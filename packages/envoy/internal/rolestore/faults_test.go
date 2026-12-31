@@ -81,13 +81,14 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 		blocks = append(blocks, filepath.Join(r.cluster.Servers[broken].StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "1.blk"))
 	}
 	r.spoil(t, leasesStream, "ACME.architect", "an error")
-	written := map[string]uint64{}
-	for _, stream := range streams {
-		written[stream] = r.last(t, stream)
-	}
 	stored := func() {
-		for stream, last := range written {
-			r.cluster.AwaitStreamStored(t, "$G", stream, 3, last)
+		js := r.cluster.JetStream(t)
+		for _, stream := range streams {
+			info, err := js.StreamInfo(stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.cluster.AwaitStreamStored(t, "$G", stream, 3, info.State.LastSeq)
 		}
 	}
 	chmod := func(mode os.FileMode) {

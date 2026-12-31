@@ -580,7 +580,7 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 				})
 			} else {
 				failCtx = store.WithBeforeCommit(ctx, func(_ context.Context, tx pgx.Tx) error {
-					pid = store.BackendPID(tx)
+					pid = tx.Conn().PgConn().PID()
 					return failure
 				})
 			}

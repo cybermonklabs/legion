@@ -24,6 +24,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 		historicalSessionRows = 20261229080512
 
 		byNobody, byPerson, inPublic, inPrivate = "listed-used-by-nobody", "listed-used-by-a-person", "listed-used-in-public", "listed-used-in-private"
+		withLostList                            = "listed-used-with-a-lost-list"
 	)
 	ctx := testwait.Context(t)
 	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, liveSessionRows))
@@ -54,7 +55,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 		(0, 'user_state.updated', '{"kind":"session","id":"unlisted-wrote"}', '{}', false),
 		(0, 'user_state.updated', '{"kind":"user","id":"alice@example.com","act":{"session":"listed-acted"}}', '{}', false)`)
 	exec(`insert into session_owners (session_id, login) values ('listed-tied', 'alice@example.com')`)
-	early := []string{"listed-unused", byNobody, byPerson, inPublic, inPrivate, "listed-wrote", "listed-acted", "listed-tied"}
+	early := []string{"listed-unused", byNobody, byPerson, inPublic, inPrivate, withLostList, "listed-wrote", "listed-acted", "listed-tied"}
 	list(early...)
 	if err := database.MigrateThrough(ctx, liveSessionRows); err != nil {
 		t.Fatalf("make the rows of the live sessions: %v", err)
@@ -140,6 +141,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 		{Session: byPerson, Person: "alice@example.com"},
 		{Session: inPublic, Projects: []string{"PUB"}},
 		{Session: inPrivate, Projects: []string{"PRIV", "PUB"}},
+		{Session: withLostList, Person: "alice@example.com", Lost: true},
 	} {
 		if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
 			t.Fatalf("record the use %+v: %v", use, err)

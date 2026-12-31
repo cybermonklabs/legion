@@ -47,6 +47,7 @@ import {
   card,
   dangerText,
   focusVisibleRing,
+  pressClearanceMore,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -689,7 +690,7 @@ export function IssueHeader({
               .map((row) => (
                 <HeaderDetailsRow id={row.id} key={row.id} label={row.label}>
                   <CappedGroup
-                    className="flex min-w-0 flex-col items-start gap-1"
+                    className={`flex min-w-0 flex-col items-start gap-1 ${pressClearanceMore}`}
                     label={row.label.toLowerCase()}
                     name={row.id}
                   >

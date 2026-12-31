@@ -105,7 +105,6 @@ type overrides struct {
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
 	gateRegistrationRead    func(ctx context.Context, issue string)
-	beforeTaskSnapshot      func(context.Context, string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -118,7 +117,6 @@ type overrides struct {
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
 	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
-	modelTotalsJoined       func(claim.Token)
 	totalsClock             supervise.Clock
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
@@ -134,6 +132,7 @@ type plan struct {
 	knownIdentity            func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	repository               func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	launchRepository         func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository        func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
 	recordedRepository       func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace          func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	provisionTask            func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
