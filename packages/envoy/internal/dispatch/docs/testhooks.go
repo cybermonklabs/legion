@@ -338,8 +338,8 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 }
 
 // SettlementApplicationName is the application_name a settlement's transaction shows in
-// pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
-// name comes back when the transaction ends.
+// pg_stat_activity while it runs, before the process's identity (store.SessionName), where the test
+// hooks are on (Deps.TestHooks); the connection's own name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
 
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
@@ -809,6 +809,12 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// SetHistorySizeLimitForTest sets the time after which PostgreSQL ends the read of
+// StoredHistoryBytes. It is set before the first edit, since an edit uses it unlocked.
+func (s *Service) SetHistorySizeLimitForTest(limit time.Duration) {
+	s.historySizeLimit = limit
+}
+
 // OnRowsBehindReadForTest sets the hook that a read of an open document runs before it reads the
 // stored updates that the document lacks (beforeRowsBehindRead). It is set before the service reads
 // anything, since a read uses it unlocked.
@@ -1224,11 +1230,11 @@ func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) 
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
 	if h == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName))
 	return err
 }
 

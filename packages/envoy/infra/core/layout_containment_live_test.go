@@ -711,7 +711,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			}
 			streams := map[string]jetstream.Stream{
 				native.MailboxStream: createIn(t, side(native.MailboxStream), native.MailboxStream, mailboxTestFamily),
-				bus.Stream:           createIn(t, side(bus.Stream), bus.Stream, slices.Concat(bus.StreamCarriedSubjects(), in.CatchupStreamSubjects[bus.Stream])...),
+				bus.Stream:           createIn(t, side(bus.Stream), bus.Stream, slices.Concat(bus.StreamCapturableSubjects(), in.CatchupStreamSubjects[bus.Stream])...),
 			}
 			for _, stream := range append(slices.Clone(storeStreams), kvStream(native.PresenceBucket)) {
 				if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
