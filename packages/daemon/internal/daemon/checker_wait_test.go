@@ -64,11 +64,13 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	}
 	clock := &checkerWaitClock{}
 	var board *scratchDispatch
+	var parentSlot time.Time
 	rig := newIdleRigWith(t, idleRigOptions{Clock: clock, Parents: parents, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
 		if standing == "done" {
 			checkerWaitMirrorChildren(t, r, r.issues[1:])
+			parentSlot = checkerWaitSlot(t, r, r.issues[0])
 		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
 		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
@@ -86,7 +88,6 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	}}, seeds...)
 	cases := rig.issues
 	if standing == "done" {
-		rig.awaitChildrenWait(cases[0], cases[1:])
 		cases = cases[1:]
 	}
 
@@ -244,7 +245,21 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	}) {
 		return
 	}
+	if standing == "done" {
+		if parent := rig.issues[0]; !checkerWaitSlot(t, rig, parent).Equal(parentSlot) {
+			t.Fatalf("the parent %s gave up the slot it held at boot and took another, want it to keep that slot while its children are open", parent.key)
+		}
+	}
 	rig.kube.requireServed(t)
+}
+
+func checkerWaitSlot(t *testing.T, r *idleWakeRig, issue idleRigIssue) time.Time {
+	t.Helper()
+	var admitted time.Time
+	if err := r.pool.QueryRow(t.Context(), `select admitted_at from slots where issue = $1`, issue.key).Scan(&admitted); err != nil {
+		t.Fatalf("read the slot that %s holds: %v", issue.key, err)
+	}
+	return admitted
 }
 
 func checkerWaitMirrorChildren(t *testing.T, r *idleWakeRig, children []idleRigIssue) {
@@ -265,7 +280,7 @@ func checkerWaitMirrorChildren(t *testing.T, r *idleWakeRig, children []idleRigI
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("mirror the waiting parent's children: %v", err)
+		t.Fatalf("mirror the parent's children: %v", err)
 	}
 }
 

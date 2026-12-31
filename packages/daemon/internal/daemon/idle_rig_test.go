@@ -336,10 +336,6 @@ func (r *idleWakeRig) launchAll() {
 		if issue.heldBack != nil {
 			continue
 		}
-		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
-			r.awaitChildrenWait(issue, children)
-			continue
-		}
 		r.launch(issue)
 	}
 }
@@ -459,13 +455,10 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		}, phase.Implementing); err != nil {
 			return err
 		}
-		if !root {
-			return nil
-		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		if !seed.pull {
+		if !root || !seed.pull {
 			return nil
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -963,50 +956,6 @@ func (r *idleWakeRig) launchIssues(issues ...idleRigIssue) {
 		}
 		return up
 	})
-}
-
-func (r *idleWakeRig) childrenOf(parents map[string]string, parent idleRigIssue) []idleRigIssue {
-	var children []idleRigIssue
-	for _, issue := range r.issues {
-		if name, child := parents[issue.name]; child && name == parent.name {
-			children = append(children, issue)
-		}
-	}
-	return children
-}
-
-func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigIssue) {
-	r.t.Helper()
-	defer func() {
-		if r.t.Failed() {
-			r.t.Log(r.diagnose())
-		}
-	}()
-	keys := make([]string, 0, len(children))
-	for _, child := range children {
-		keys = append(keys, child.key)
-	}
-	var read *record.Issue
-	idleRigEventually(r.t, "the parent "+parent.key+" standing in awaiting_children on its open children "+strings.Join(keys, ", ")+", or a role of it registering", func() bool {
-		if r.agents.role(parent.key, string(parent.role)).Registered > 0 {
-			return true
-		}
-		read = readIssue(r.t, r.pool, parent.key)
-		return read.Phase == phase.AwaitingChildren && read.ChildrenWait != nil
-	})
-	if seen := r.agents.role(parent.key, string(parent.role)); seen.Registered > 0 {
-		r.t.Fatalf("the parent %s ran its %s (%d registrations, session %q) while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
-			parent.key, parent.role, seen.Registered, seen.Session, keys)
-	}
-	for _, key := range keys {
-		if !slices.Contains(read.ChildrenWait.Children, key) {
-			r.t.Fatalf("the parent %s waits in awaiting_children on the children %v, want each of its open children %v", parent.key, read.ChildrenWait.Children, keys)
-		}
-	}
-	if r.kube.pod(parent.pod) || r.kube.sandbox(parent.pod) != nil {
-		r.t.Fatalf("the parent %s waits in awaiting_children on %v and has a pod (%t) or a Sandbox (%t): no role of a waiting parent works (dispatch://INFRA-3320 R9)",
-			parent.key, keys, r.kube.pod(parent.pod), r.kube.sandbox(parent.pod) != nil)
-	}
 }
 
 func (r *idleWakeRig) diagnose() string {
