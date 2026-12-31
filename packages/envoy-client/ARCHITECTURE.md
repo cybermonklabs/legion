@@ -170,6 +170,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   An answer of the listener ends a saved unfollow, and a request ends a follow, only where the topic was not followed again since that removal, and the check and the change are one step.
   A change takes its number when it is asked for, not when its turn comes.
   A removal keeps that number through each retry.
+  While a person's removal waits for its save, it overtakes each follow that was asked for before it, and changes nothing else (`waitToRemove`).
+  Once the save stands, only the topics that it ended count as removed, so a topic that it left keeps the time of its follow.
   A removal that nobody asks for at that moment takes no number for a topic that a waiting follow asks for, and leaves it at the listener (`removeUnawaited`).
   Such removals are the end of a role or of a task subagent, what a start takes out of the row, and a request that goes on after a kill.
   So a follow that still waits is not carried out where the topic was unfollowed after it, and its answer says so.
