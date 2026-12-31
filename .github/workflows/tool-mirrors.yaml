@@ -21,7 +21,9 @@ name: Tool Mirrors
 # the job conditions to the events above.
 on:
   push:
-    branches: [main]
+    # PROOF ONLY (branch INFRA-10466/proof-credentialed-publish, never merged): the pre-merge
+    # credentialed run that INFRA-8783's verification asks for.
+    branches: [main, INFRA-10466/proof-credentialed-publish]
     paths: &paths
       - .github/ci-tools.yaml
       - .github/scripts/ci-tools.sh
@@ -78,7 +80,7 @@ jobs:
         run: python3 .github/scripts/publish-tool-mirrors.py --check
 
   publish:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/INFRA-10466/proof-credentialed-publish')
     concurrency:
       group: tool-mirrors-publish
       cancel-in-progress: false
@@ -117,3 +119,43 @@ jobs:
           esac
           git fetch --no-tags --depth=1 origin "$REF"
           exec python3 .github/scripts/publish-tool-mirrors.py --ref FETCH_HEAD
+
+      - name: "Proof: ORAS installs from the package's copy while its release address is dead"
+        env:
+          CI_TOOLS_GITHUB_BASE: http://127.0.0.1:9
+        run: |
+          set -euo pipefail
+          . .github/scripts/ci-tools.sh
+          ci_tools_fetch oras "$RUNNER_TEMP/oras-fallback.tar.gz"
+          tar -tzf "$RUNNER_TEMP/oras-fallback.tar.gz" oras
+
+      - name: "Proof: an owned unique tag pushed with the job's Docker login, then a no-login control"
+        run: |
+          set -euo pipefail
+          test -z "${GITHUB_TOKEN:-}" && echo "GITHUB_TOKEN is not in this step's environment"
+          proof="$RUNNER_TEMP/proof"
+          mkdir -p "$proof/assets"
+          python3 -m http.server --directory "$proof/assets" --bind 127.0.0.1 8765 >/dev/null 2>&1 &
+          printf 'tool mirror publisher proof, run %s attempt %s, login\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$proof/assets/login"
+          printf 'tool mirror publisher proof, run %s attempt %s, no login\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$proof/assets/nologin"
+          row() {
+            printf '  - {name: %s, version: "1", digest: %s, second_source: ghcr-mirror, max_time: 30, mirror_from: "http://127.0.0.1:8765/%s", mirror_member: ""}\n' \
+              "$1" "$(sha256sum < "$proof/assets/$2" | cut -d' ' -f1)" "$2"
+          }
+          { echo "registry: ghcr.io/cybermonklabs/legion/ci"; echo "tools:"; row "publisher-proof-$GITHUB_RUN_ID" login; } > "$proof/login.yaml"
+          { echo "registry: ghcr.io/cybermonklabs/legion/ci"; echo "tools:"; row "publisher-proof-nologin-$GITHUB_RUN_ID" nologin; } > "$proof/nologin.yaml"
+          cat "$proof/login.yaml" "$proof/nologin.yaml"
+          sleep 1
+          python3 .github/scripts/publish-tool-mirrors.py --root "$proof" login.yaml
+          # The pushed bytes, read back by digest with an anonymous token, as the readers read them.
+          digest=$(sha256sum < "$proof/assets/login" | cut -d' ' -f1)
+          token=$(curl -fsS 'https://ghcr.io/token?service=ghcr.io&scope=repository:cybermonklabs/legion/ci:pull' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          curl -fsSL -H "Authorization: Bearer $token" -o "$proof/read-back" "https://ghcr.io/v2/cybermonklabs/legion/ci/blobs/sha256:$digest"
+          echo "$digest  $proof/read-back" | sha256sum -c -
+          # The control: the same publisher with no Docker login is refused by the registry and fails.
+          if DOCKER_CONFIG=$(mktemp -d) python3 .github/scripts/publish-tool-mirrors.py --root "$proof" nologin.yaml 2> "$proof/nologin.err"; then
+            echo "::error::the push without a login succeeded"
+            exit 1
+          fi
+          cat "$proof/nologin.err"
+          grep -Ei 'unauthorized|denied|forbidden|401|403' "$proof/nologin.err"
