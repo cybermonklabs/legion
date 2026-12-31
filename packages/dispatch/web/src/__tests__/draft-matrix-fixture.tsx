@@ -244,12 +244,12 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
   };
 }
 
-const NO_RETRY = {
+const READ_ONCE = {
   defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
 };
 
 export function newQueryClient(): QueryClient {
-  return new QueryClient(NO_RETRY);
+  return new QueryClient(READ_ONCE);
 }
 
 const READER_LOGIN = "alice";
@@ -348,7 +348,7 @@ export async function openMarginThread(user: UserEvent, id: string): Promise<voi
 }
 
 export function marginClient(comments: readonly Comment[]): QueryClient {
-  const queryClient = new DispatchQueryClient(NO_RETRY);
+  const queryClient = new DispatchQueryClient(READ_ONCE);
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
