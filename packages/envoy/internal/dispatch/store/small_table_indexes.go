@@ -8,6 +8,8 @@ import (
 
 type tableIndex struct{ table, name, on, why string }
 
+const stagingIndexFile = "20261225193812_merge_bot_stagings_indexes"
+
 var smallTableIndexFiles = map[string]string{
 	"branch_commits":            "20261227134601_branch_commits_sha",
 	"commit_holds":              "20261227134602_commit_holds_commits",
@@ -18,9 +20,10 @@ var smallTableIndexFiles = map[string]string{
 	"merge_bot_run_causes":      "20261227134610_merge_bot_run_causes_indexes",
 	"merge_bot_staging_cancels": "20261227134613_merge_bot_staging_cancels_run",
 	"merge_bot_staging_pushes":  "20261227134614_merge_bot_staging_pushes_run",
-	"merge_bot_stagings":        "20261225193812_merge_bot_stagings_indexes",
+	"merge_bot_stagings":        stagingIndexFile,
 	"merge_window_merge_groups": "20261227134618_merge_window_merge_groups_pull_request",
 
+	"merge_bot_stagings_commits":     "20261230220007_merge_bot_stagings_commits",
 	"merge_window_merge_groups_base": "20261227143651_merge_window_merge_groups_indexes",
 	"merge_window_merge_groups_open": "20261227143651_merge_window_merge_groups_indexes",
 }
@@ -76,7 +79,7 @@ func SmallTableIndexMigrations() []RowSecurityMigration {
 		if file == nil {
 			file = &RowSecurityMigration{Name: name, Up: smallTableIndexHeader, Down: "set local lock_timeout = '500ms';\n"}
 			files[name] = file
-			if index.table == "merge_bot_stagings" {
+			if name == stagingIndexFile {
 				file.Up = stagingIndexHeader + stagingKeysOfNumbers
 				file.Down = stagingKeysRestored + file.Down + stagingKeysOfHeads
 			}

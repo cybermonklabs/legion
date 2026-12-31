@@ -113,9 +113,9 @@ func retainedHeadsOf(moved string) string {
 }
 
 func stagingsOf(moved string) string {
-	return `(select t.repo, t.id, t.sha from ` + probing("("+moved+") p", "merge_bot_stagings", arrayLists(stagingPullRequests)+" and p.repo = lower(t.repo)") + `
+	return `(select t.repo, t.id, t.sha, t.commits from ` + probing("("+moved+") p", "merge_bot_stagings", arrayLists(stagingPullRequests)+" and p.repo = lower(t.repo)") + `
 		union
-		select t.repo, t.id, t.sha from ` + probing(retainedHeadsOf(moved), "merge_bot_stagings", headTargetOf("t.sha", "").On) + `)`
+		select t.repo, t.id, t.sha, t.commits from ` + probing(retainedHeadsOf(moved), "merge_bot_stagings", headTargetOf("t.sha", "").On) + `)`
 }
 
 // MergeGroupLocksSQL, StagingLocksSQL and RunLocksSQL render the statements that lock the merge groups, then the stagings and
@@ -136,7 +136,7 @@ func StagingLocksSQL(moved string) string {
 }
 
 func RunLocksSQL(moved string) string {
-	joins := joinsOfCommit("delivery_runs")
+	joins := joinsOfCommit("delivery_runs", "t.head_sha")
 	return `with reached as materialized (
 			select t.repo, t.run_id from ` + probing("("+moved+") p", "delivery_runs", "p.number = t.pr_number and p.repo = lower(t.repo)") + `
 			union
@@ -144,7 +144,7 @@ func RunLocksSQL(moved string) string {
 			union
 			select t.repo, t.run_id from ` + probing(mergeGroupsOf(moved)+" p", "delivery_runs", joins[0].On) + `
 			union
-			select t.repo, t.run_id from ` + probing(stagingsOf(moved)+" p", "delivery_runs", joins[1].On) + `
+			select t.repo, t.run_id from ` + probing(stagingsOf(moved)+" p", "delivery_runs", joins[1].Lookup+" and "+joins[1].On) + `
 		)
 		select 1 from public.delivery_runs p
 		where p.repo = any(array(select repo from reached)) and p.run_id = any(array(select run_id from reached))

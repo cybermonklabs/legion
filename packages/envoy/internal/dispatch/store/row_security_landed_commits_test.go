@@ -523,7 +523,7 @@ func askingAgain(t *testing.T, answers string) string {
 	const read = `source_fact_\d+_exists`
 	asked := RowSecurityClasses["ci_workflow_runs"].Targets[slices.IndexFunc(RowSecurityClasses["ci_workflow_runs"].Targets, func(edge RowSecurityParent) bool { return edge.Awaited != "" })].Awaited
 	remembered := regexp.QuoteMeta(asked)
-	for _, join := range joinsOfCommit("ci_workflow_runs") {
+	for _, join := range joinsOfCommit("ci_workflow_runs", "t.head_sha") {
 		again := regexp.QuoteMeta("exists (select from public." + join.Table + " p where " + join.On + ")")
 		if !strings.Contains(remembered, again) {
 			t.Fatalf("the awaited head does not ask for %s", join.Table)

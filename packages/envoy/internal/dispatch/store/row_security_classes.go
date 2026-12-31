@@ -138,6 +138,10 @@ type RowSecurityParent struct {
 // stored pull request: its words are not read, and it keeps the source rule required. The stamp takes the lock of such
 // a number before it looks, so the first item of the pull request reaches the row.
 //
+// Commits is an SQL query over row t of the commits by which rows find it. The stamp of a new row, or of one that
+// names other commits, takes the lock on each commit alone, as a new commit of a pull request does. So it waits for each row that
+// looked for the commit, and passes its keys on to it.
+//
 // SourceRuleFor is the SQL condition over row t under which a row of a table with a home of its own copies a row about a
 // repository. Its home and the source rule then both decide who reads it, and it keeps its last targets and source rule
 // once no row that it copies stands. Every other row of the table holds no source rule.
@@ -260,6 +264,7 @@ type RowSecurityTable struct {
 	SourceRule                      bool
 	SourceRuleWhen, WordsUnreadWhen string
 	PullRequests                    string
+	Commits                         string
 	SourceRuleFor                   string
 	Repository                      string
 	EveryProjectReader              bool
