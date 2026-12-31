@@ -269,21 +269,19 @@ func (a answer) tells(job string, ends map[string]*end) bool {
 	switch {
 	case a.script.IsZero():
 		return (a.job == job || asks && strings.Contains(a.said, "Process exited with code")) && !slices.Contains(all(process, a.said), e.process)
-	case a.at.Before(e.ended) || strings.Contains(a.said, e.process) && slices.Contains(all(number, a.said), e.process):
+	case a.at.Before(e.ended):
 		return false
 	case a.job == e.by || asks && !a.script.Before(e.ended):
-		return true
-	}
-	shown := strings.Contains(a.plain, e.last)
-	if asks || !shown || len(e.last) < 20 {
-		return asks && shown
-	}
-	for other, o := range ends {
-		if other != job && strings.Contains(o.output, e.last) {
-			return false
+	case !asks && len(e.last) < 20 || !strings.Contains(a.plain, e.last):
+		return false
+	case !asks:
+		for other, o := range ends {
+			if other != job && strings.Contains(o.output, e.last) {
+				return false
+			}
 		}
 	}
-	return true
+	return !slices.Contains(all(number, a.said), e.process)
 }
 
 // plain takes the backslashes out of a text. JSON adds nothing else to a line, however often one is inside another.
