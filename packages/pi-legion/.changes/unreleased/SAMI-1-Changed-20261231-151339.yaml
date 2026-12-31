@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The `withdraw_defect` guide says where to find the ID of a reason that Legion recorded, and
+  that an architect can withdraw a reason that records an unmerged task commit when Dispatch
+  or Legion records at least one pull request for that commit and each one was closed without
+  a merge.
+time: 2026-12-31T15:13:39Z
+custom:
+    Issue: SAMI-1
