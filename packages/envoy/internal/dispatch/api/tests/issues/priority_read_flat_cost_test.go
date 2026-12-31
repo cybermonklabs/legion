@@ -253,7 +253,6 @@ func growFlatCost(t *testing.T, database *store.Store, extra int, perRow bool) {
 			{`select public.search_upkeep_emit_issue_text($1::text[]) where (select marking from public.search_upkeep_state where id)`, true},
 			{`set constraints all immediate`, false},
 			{toggle("enable"), false},
-			{`select public.issue_resolved_recompute($1::text[], false)`, true},
 			{`select public.priority_members_recompute($1::text[], null, true)`, true},
 		} {
 			var arguments []any
