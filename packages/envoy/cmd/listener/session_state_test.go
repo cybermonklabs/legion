@@ -555,12 +555,77 @@ func TestRound3SessionListSnapshotSurvivesRegistrationAndDeparture(t *testing.T)
 	}
 	check := func(response *http.Response, want []string) {
 		t.Helper()
-		page := sessionPageOf(t, response, "/v1/sessions")
-		if !slices.Equal(page.ids, want) || page.total != noTotal || page.next != "" {
-			t.Fatalf("rows=%v, total=%d, Link=%q; want %v and neither header", page.ids, page.total, page.next, want)
+		rows := readFilteredQuery[[]listenerwire.SessionInfo](t, response, "/v1/sessions", http.StatusOK)
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.SessionID)
 		}
-		t.Logf("rows=%v, no Envoy-Total or Link", page.ids)
+		if !slices.Equal(ids, want) || response.Header.Values("Envoy-Total") != nil || response.Header.Values("Link") != nil {
+			t.Fatalf("rows=%v, headers=%v, want %v and neither Envoy-Total nor Link", ids, response.Header, want)
+		}
+		t.Logf("rows=%v, no Envoy-Total or Link", ids)
 	}
 	check(before.response, []string{"ses_leaving", "ses_staying"})
 	check(getSessions(t, server, "/v1/sessions"), []string{"ses_new", "ses_staying"})
+}
+
+func TestRound3SessionListQueryBoundaryAtHTTP(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	register(t, d, "ses_a", session.SessionEntry{MachineID: "box", Title: "work;limit=1"})
+	register(t, d, "ses_b", session.SessionEntry{MachineID: "box", Title: "other"})
+	server := httptest.NewServer(v1Routes(t, d))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, query string
+		wantStatus  int
+		wantKey     string
+		wantTotal   string
+	}{
+		{"at_10000", strings.Repeat("ignored=1&", 9999) + "limit=1", 200, "", "2"},
+		{"over_10000_with_limit", "limit=1&" + strings.Repeat("ignored=1&", 9999) + "ignored=1", 400, "", ""},
+		{"over_10000_with_only_unknown_keys", strings.Repeat("ignored=1&", 10000) + "ignored=1", 400, "", ""},
+		{"strict_key_after_raw_semicolon", "dir=x;limit=1", 400, "limit", ""},
+		{"encoded_semicolon_in_legacy_value", "title=work%3Blimit%3D1&limit=1", 200, "", "1"},
+		{"legacy_malformed_value", "dir=%ZZ&limit=1", 200, "", "2"},
+		{"negative_limit_from_values", (listenerwire.SessionsQuery{Limit: -1}).Values().Encode(), 400, "limit", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions?"+tc.query, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != tc.wantStatus {
+				t.Fatalf("status=%d, body=%s, want status=%d", response.StatusCode, body, tc.wantStatus)
+			}
+			if response.Header.Values("Link") != nil || response.Header.Get("Envoy-Total") != tc.wantTotal {
+				t.Fatalf("headers=%v, want total=%q and no Link", response.Header, tc.wantTotal)
+			}
+			if tc.wantStatus == 400 {
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(body, &refusal); err != nil || refusal.Error == "" {
+					t.Fatalf("refusal=%s (%v), want a JSON error", body, err)
+				}
+				if tc.wantKey != "" && !slices.Equal(refusal.Expected, []string{tc.wantKey}) {
+					t.Fatalf("refusal=%s, want expected=%q", body, tc.wantKey)
+				}
+				t.Logf("status=%d, error=%q, expected=%q", response.StatusCode, refusal.Error, refusal.Expected)
+				return
+			}
+			var rows []listenerwire.SessionInfo
+			if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 || rows[0].SessionID != "ses_a" {
+				t.Fatalf("rows=%s (%v), want ses_a only", body, err)
+			}
+			t.Logf("status=%d, session=%s, total=%q", response.StatusCode, rows[0].SessionID, tc.wantTotal)
+		})
+	}
 }
