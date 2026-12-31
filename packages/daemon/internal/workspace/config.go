@@ -190,6 +190,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if r.podGitConfig {
+		env = inGitsOwnWords(command.Argv, env)
+	}
 	deadline := time.Now().Add(command.Timeout)
 	result, err := r.runOnce(ctx, command, env)
 	if err != nil || !r.podGitConfig || ctx.Err() != nil {
@@ -658,42 +661,96 @@ func rewritesTo(out string, hosts []string) []string {
 
 type unreachedEndpoint struct{ host, port string }
 
-var unreachedReport = regexp.MustCompile(`'[^']*' ?: (?:Failed to connect to (\S+) port (\d+) after \d+ ms: |Could not resolve host: (\S+))`)
+var (
+	accessReport    = regexp.MustCompile(`^fatal: unable to access '[^']*': (.*)`)
+	unreachedReport = regexp.MustCompile(`^(?:Failed to connect to (\S+) port (\d+) after \d+ ms: |Could not resolve host: (\S+))`)
+)
 
-func unreachedEndpoints(stderr string) []unreachedEndpoint {
-	var unreached []unreachedEndpoint
-	for _, line := range strings.Split(stderr, "\n") {
-		if strings.Contains(line, "remote error:") {
-			break
-		}
-		for _, part := range strings.Split(line, "\r") {
-			if strings.HasPrefix(part, "remote:") {
-				break
-			}
-			for _, match := range unreachedReport.FindAllStringSubmatch(part, -1) {
-				if endpoint := (unreachedEndpoint{host: match[1] + match[3], port: match[2]}); !slices.Contains(unreached, endpoint) {
-					unreached = append(unreached, endpoint)
+func gitsAccessReport(stderr string) (curl string, ok bool) {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		for part := range strings.SplitSeq(line, "\r") {
+			if strings.HasPrefix(part, "fatal: ") {
+				report := accessReport.FindStringSubmatch(part)
+				if report == nil {
+					return "", false
 				}
+				return report[1], true
 			}
 		}
 	}
-	return unreached
+	return "", false
 }
 
-func namesUnreached(args []string, unreached []unreachedEndpoint) bool {
-	for _, arg := range args {
-		to, err := url.Parse(arg)
-		if strings.HasPrefix(arg, "-") || !strings.Contains(arg, "://") || err != nil || to.Hostname() == "" {
-			continue
-		}
-		port := cmp.Or(to.Port(), map[string]string{"https": "443", "http": "80"}[to.Scheme])
-		if slices.ContainsFunc(unreached, func(endpoint unreachedEndpoint) bool {
-			return strings.EqualFold(endpoint.host, to.Hostname()) && (endpoint.port == "" || endpoint.port == port)
-		}) {
-			return true
+func unreachedEndpointIn(stderr string) (unreachedEndpoint, bool) {
+	curl, ok := gitsAccessReport(stderr)
+	match := unreachedReport.FindStringSubmatch(curl)
+	if !ok || match == nil {
+		return unreachedEndpoint{}, false
+	}
+	return unreachedEndpoint{host: match[1] + match[3], port: match[2]}, true
+}
+
+var transferValueOptions = map[string][]string{
+	"git fetch": {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--negotiation-tip", "--upload-pack", "-o", "--server-option",
+		"--refmap", "--recurse-submodules-default", "--submodule-prefix", "-j", "--jobs", "--filter"},
+	"git ls-remote": {"--upload-pack", "--exec", "--sort", "-o", "--server-option"},
+	"git clone": {"-o", "--origin", "-b", "--branch", "--revision", "-u", "--upload-pack", "--reference", "--reference-if-able", "--separate-git-dir",
+		"--depth", "--shallow-since", "--shallow-exclude", "-c", "--config", "--filter", "--template", "--server-option", "-j", "--jobs",
+		"--bundle-uri", "--ref-format"},
+	"jj git clone": {"--remote", "--depth", "--fetch-tags", "-b", "--branch", "-R", "--repository", "--at-operation", "--at-op", "--color",
+		"--config", "--config-toml", "--config-file"},
+}
+
+func sourceOperand(transfer string, args []string) string {
+	takesValue, ok := transferValueOptions[transfer]
+	for at := 0; ok && at < len(args); at++ {
+		arg := args[at]
+		switch {
+		case arg == "--":
+			if at+1 < len(args) {
+				return args[at+1]
+			}
+			return ""
+		case strings.HasPrefix(arg, "--"):
+			if strings.Contains(arg, "=") {
+				continue
+			}
+			if slices.Contains(takesValue, arg) {
+				at++
+				continue
+			}
+			if slices.ContainsFunc(takesValue, func(option string) bool { return strings.HasPrefix(option, arg) }) {
+				return ""
+			}
+		case strings.HasPrefix(arg, "-") && len(arg) > 1:
+			for short := 1; short < len(arg); short++ {
+				if slices.Contains(takesValue, "-"+arg[short:short+1]) {
+					if short == len(arg)-1 {
+						at++
+					}
+					break
+				}
+			}
+		default:
+			return arg
 		}
 	}
-	return false
+	return ""
+}
+
+func namesUnreached(source string, unreached unreachedEndpoint) bool {
+	to, err := url.Parse(source)
+	if err != nil || to.Scheme != "https" && to.Scheme != "http" || !strings.EqualFold(to.Hostname(), unreached.host) {
+		return false
+	}
+	return unreached.port == "" || unreached.port == cmp.Or(to.Port(), map[string]string{"https": "443", "http": "80"}[to.Scheme])
+}
+
+func inGitsOwnWords(argv, env []string) []string {
+	if _, _, ok := gitTransfer(argv); ok {
+		return merge(env, []string{"LC_ALL=C"})
+	}
+	return env
 }
 
 func pastUnreachedRoute(argv []string, result Result, env []string, ask func(args ...string) (string, error)) (line string, direct []string, ok bool) {
@@ -701,20 +758,15 @@ func pastUnreachedRoute(argv []string, result Result, env []string, ask func(arg
 	if !isTransfer || result.TimedOut || result.ExitCode == 0 {
 		return "", nil, false
 	}
-	unreached := unreachedEndpoints(result.Stderr)
-	if len(unreached) == 0 || namesUnreached(args, unreached) {
+	unreached, found := unreachedEndpointIn(result.Stderr)
+	if !found || namesUnreached(sourceOperand(transfer, args), unreached) {
 		return "", nil, false
-	}
-	var hosts []string
-	for _, endpoint := range unreached {
-		if !slices.Contains(hosts, endpoint.host) {
-			hosts = append(hosts, endpoint.host)
-		}
 	}
 	rewrites, err := ask(rewriteProbe...)
 	if err != nil {
 		return "", nil, false
 	}
+	hosts := []string{unreached.host}
 	direct, routes, err := withoutIncludes(env, rewritesTo(rewrites, hosts))
 	if err != nil || len(routes) == 0 {
 		return "", nil, false
@@ -726,13 +778,15 @@ func pastRouteLine(transfer string, hosts []string) string {
 	return transfer + " could not reach " + strings.Join(hosts, ", ") + "; running it again at once without the include that routes to it"
 }
 
-// RunPastUnreachedRoutes is runIn(env), except that a git transfer that could not reach a host
-// that an include of env sends a URL to runs once more at once, through runIn, in env without that
-// include, as a pod runner runs it. git is the git that names the include, and log takes the line
-// written before the second run.
+// RunPastUnreachedRoutes is runIn(env), except that a git transfer runs with LC_ALL=C, so that git
+// reports a failure in its own words, and a transfer that could not reach a host that an include of
+// env sends a URL to runs once more at once, through runIn, in env without that include, as a pod
+// runner runs it. git is the git that names the include, and log takes the line written before the
+// second run.
 func RunPastUnreachedRoutes(log func(string), git string, env []string, runIn func(env []string) func(args ...string) (string, error)) func(args ...string) (string, error) {
-	run := runIn(env)
 	return func(args ...string) (string, error) {
+		env := inGitsOwnWords(args, env)
+		run := runIn(env)
 		out, err := run(args...)
 		if err == nil {
 			return out, nil

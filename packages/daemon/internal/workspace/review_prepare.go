@@ -490,9 +490,9 @@ var certificateRefusals = []string{"SSL certificate problem", "certificate verif
 	"server cert verify failed", "certificate subject name", "common name from peer certificate", "SSL peer certificate"}
 
 func reviewTransportFailure(result Result) bool {
-	cause := causeLine.FindStringSubmatch(result.Stderr)
+	curl, ok := gitsAccessReport(result.Stderr)
 	return transientCloneFailure(result) || statusFailure.MatchString(result.Stderr) ||
-		containsAny(result.Stderr, gitHubRefusals) || cause != nil && containsAny(cause[1], certificateRefusals)
+		containsAny(result.Stderr, gitHubRefusals) || ok && containsAny(curl, certificateRefusals)
 }
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }

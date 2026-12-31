@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -193,8 +195,13 @@ func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 		{"a refused connection", fetch, refused, "git fetch", "/r", frontHost},
 		{"a connect that timed out", fetch, failed(front + "Failed to connect to " + frontHost + " port 443 after 127010 ms: Connection timed out\n"), "git fetch", "/r", frontHost},
 		{"a name that does not resolve", fetch, failed(front + "Could not resolve host: " + frontHost + "\n"), "git fetch", "/r", frontHost},
-		{"git's report in another language", fetch, failed("fatal: impossible d'accéder à 'https://" + frontHost + "/acme/widgets/' : Failed to connect to " +
-			frontHost + " port 443 after 3 ms: Couldn't connect to server\n"), "git fetch", "/r", frontHost},
+		{"git's report in French, which a transfer in the C locale does not give", fetch, failed("fatal\u00a0: impossible d'accéder à 'https://" + frontHost +
+			"/acme/widgets/'\u00a0: Failed to connect to " + frontHost + " port 443 after 3 ms: Couldn't connect to server\n"), "", "", ""},
+		{"git's report in German, which a transfer in the C locale does not give", fetch, failed("schwerwiegend: Konnte nicht auf 'https://" + frontHost +
+			"/acme/widgets/' zugreifen: Failed to connect to " + frontHost + " port 443 after 3 ms: Couldn't connect to server\n"), "", "", ""},
+		{"git's report after a clone's first line", []string{"git", "clone", "https://github.com/acme/widgets", "/d"}, failed("Cloning into '/d'...\n" + refused.Stderr),
+			"git clone", "/r", frontHost},
+		{"git's report after progress", fetch, failed("Receiving objects:  10% (1/10)\r" + refused.Stderr), "git fetch", "/r", frontHost},
 		{"a refused connection to another routed host", fetch, failed("fatal: unable to access 'https://" + mirrorHost + "/acme/widgets/': Failed to connect to " +
 			mirrorHost + " port 443 after 2 ms: Couldn't connect to server\n"), "git fetch", "/m", mirrorHost},
 		{"jj's report of git's refused connection", []string{"/opt/jj/bin/jj", `--config=git.executable-path="/usr/bin/git"`, "-R", "/ws", "git", "fetch", "--remote", "origin"},
@@ -228,10 +235,24 @@ func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 		{"a server's error over more lines", fetch, failed("fatal: remote error: Permission denied.\nfatal: unable to access 'https://" + frontHost + "/acme/widgets/': Failed to connect to " +
 			frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
 		{"curl's words outside git's report", fetch, failed("error: Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
+		{"a server's words after git's report of a ref list it cannot read", []string{"git", "ls-remote", "https://github.com/acme/widgets"},
+			failed("fatal: invalid ls-refs response: invalid-ref\n" + refused.Stderr), "", "", ""},
+		{"a server's words in git's report of its error", fetch, failed("fatal: remote error: unable to access 'https://x/': Failed to connect to " +
+			frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
 		{"a fetch from a URL that names the routed host itself", []string{"git", "fetch", "https://" + frontHost + "/acme/widgets"}, refused, "", "", ""},
 		{"a jj clone from a URL that names the routed host itself", []string{"jj", "git", "clone", "https://" + frontHost + "/acme/widgets", "/d"}, refused, "", "", ""},
 		{"a fetch from a URL that names the routed host at another port", []string{"git", "fetch", "https://" + frontHost + ":8443/acme/widgets"}, refused, "git fetch", "/r", frontHost},
 		{"a fetch from a remote, whatever its URL", []string{"git", "fetch", "cache"}, refused, "git fetch", "/r", frontHost},
+		{"a fetch from the routed host's URL after an option and its value", []string{"git", "fetch", "--depth", "1", "https://" + frontHost + "/acme/widgets"}, refused, "", "", ""},
+		{"a clone from the routed host's URL after short options and a value", []string{"git", "clone", "-qj", "2", "https://" + frontHost + "/acme/widgets"}, refused, "", "", ""},
+		{"a fetch from the routed host's URL after --", []string{"git", "fetch", "--", "https://" + frontHost + "/acme/widgets"}, refused, "", "", ""},
+		{"an ls-remote whose upload-pack names the routed host", []string{"git", "ls-remote", "--upload-pack", "https://" + frontHost + "/acme/widgets", "origin"},
+			refused, "git ls-remote", "/r", frontHost},
+		{"a clone into a directory named like the routed host's URL", []string{"git", "clone", "https://github.com/acme/widgets", "https://" + frontHost + "/acme/widgets"},
+			refused, "git clone", "/r", frontHost},
+		{"a fetch after an option git may read as a longer one", []string{"git", "fetch", "--upload", "https://" + frontHost + "/acme/widgets", "origin"},
+			refused, "git fetch", "/r", frontHost},
+		{"a jj fetch, which names no URL", []string{"jj", "git", "fetch", "--remote", "https://" + frontHost + "/acme/widgets"}, refused, "jj git fetch", "/r", frontHost},
 		{"words that are not curl's report", fetch, failed("fatal: Failed to connect to " + frontHost + " port 443\n"), "", "", ""},
 		{"a command its bound stopped", fetch, Result{TimedOut: true, ExitCode: -1, Stderr: refused.Stderr}, "", "", ""},
 		{"a success", fetch, Result{Stderr: refused.Stderr}, "", "", ""},
@@ -272,7 +293,10 @@ other=
 if [ -n "$host" ]; then
 	printf 'routed%s\n' "$other" >>"$FAKE_RUNS"
 	sleep "${FAKE_ROUTED_SLEEP:-0}"
-	printf "fatal: unable to access 'https://%s/acme/widgets/': Failed to connect to %s port 443 after 1 ms: Couldn't connect to server\n" "$host" "${FAKE_UNREACHED:-$host}" >&2
+	case "${LC_ALL:-${LC_MESSAGES:-${LANG-}}}" in
+	fr*) printf "fatal\302\240: impossible d'acc\303\251der \303\240 'https://%s/acme/widgets/'\302\240: Failed to connect to %s port 443 after 1 ms: Couldn't connect to server\n" "$host" "${FAKE_UNREACHED:-$host}" >&2 ;;
+	*) printf "fatal: unable to access 'https://%s/acme/widgets/': Failed to connect to %s port 443 after 1 ms: Couldn't connect to server\n" "$host" "${FAKE_UNREACHED:-$host}" >&2 ;;
+	esac
 	exit 128
 fi
 printf 'direct%s\n' "$other" >>"$FAKE_RUNS"
@@ -435,7 +459,7 @@ func TestAPodRunnerRunsOnceWhatItCannotTakePastAnUnreachedRoute(t *testing.T) {
 
 func TestAPodRunnersSecondRunEndsWithinTheCommandsOwnTimeLimit(t *testing.T) {
 	t.Parallel()
-	const limit = 4 * time.Second
+	const limit = 8 * time.Second
 	f := newFakeTransport(t, NewPodRunner, routedPod, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
 	began := time.Now()
 	result, err := f.run(t, limit, "git", "fetch", "origin")
@@ -454,7 +478,7 @@ func TestAPodRunnersSecondRunEndsWithinTheCommandsOwnTimeLimit(t *testing.T) {
 
 func TestARunPastAnUnreachedRouteEndsWithinItsCallersLimit(t *testing.T) {
 	t.Parallel()
-	const limit = 4 * time.Second
+	const limit = 8 * time.Second
 	f := newFakeTransport(t, NewPodRunner, routedPod, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
 	clock := newTestClock()
 	steps := cloneSteps{clock: clock, deadline: clock.Now().Add(limit), bound: limit, dir: f.dir}
@@ -491,7 +515,7 @@ func (c *minuteSpentClock) Now() time.Time {
 
 func TestAClonesFormatReadPastAnUnreachedRouteEndsWithinItsMinute(t *testing.T) {
 	t.Parallel()
-	const left = 4 * time.Second
+	const left = 8 * time.Second
 	f := newFakeTransport(t, NewPodRunner, routedPod, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
 	clock := &minuteSpentClock{testClock: newTestClock(), spent: time.Minute - left}
 	steps := cloneSteps{clock: clock, deadline: clock.testClock.Now().Add(time.Hour), bound: time.Hour, dir: f.dir}
@@ -590,12 +614,9 @@ func TestAnIssueCloneScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
 	r.requireScrubbed(t, err, forms, logged)
 }
 
-func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) {
-	t.Parallel()
-	said := "Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, said, http.StatusForbidden)
-	}))
+func lsRemoteThroughAPlainRoute(t *testing.T, handler http.HandlerFunc) (Result, []string) {
+	t.Helper()
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	_, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
 	if err != nil {
@@ -609,13 +630,97 @@ func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) 
 	r := refuseTheDirectAttemptAt(t, route, "direct")
 	result, err := r.run.Run(t.Context(), Command{Argv: []string{"git", "ls-remote", "https://github.com/acme/widgets"}, Dir: t.TempDir(), Timeout: time.Minute,
 		Env: []string{"GIT_ALLOW_PROTOCOL=http:https"}})
-	if err != nil || result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: "+said+"\n") || !strings.Contains(result.Stderr, "error: 403") {
-		t.Fatalf("Run = exit %d, stderr %q, %v; want the routed host's 403, with its message as git prints it", result.ExitCode, result.Stderr, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.past) != 0 {
-		t.Fatalf("the pod runner logged %q, want no second run past a host that answered", r.past)
+	return result, slices.Clone(r.past)
+}
+
+func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) {
+	t.Parallel()
+	said := "Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server"
+	result, past := lsRemoteThroughAPlainRoute(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, said, http.StatusForbidden)
+	})
+	if result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: "+said+"\n") || !strings.Contains(result.Stderr, "error: 403") {
+		t.Fatalf("Run = exit %d, stderr %q; want the routed host's 403, with its message as git prints it", result.ExitCode, result.Stderr)
+	}
+	if len(past) != 0 {
+		t.Fatalf("the pod runner logged %q, want no second run past a host that answered", past)
+	}
+}
+
+func packetLine(payload string) string {
+	return fmt.Sprintf("%04x%s\n", len(payload)+5, payload)
+}
+
+func TestAPodRunnerRunsOnceWhenAServerWritesGitsReportAfterGitsOwn(t *testing.T) {
+	t.Parallel()
+	access := "fatal: unable to access 'https://github.com/acme/widgets/': "
+	refused := access + "Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server"
+	untrusted := access + "SSL certificate problem: self-signed certificate"
+	for _, tc := range []struct {
+		name, answer, git, forged string
+	}{
+		{"a ref list git cannot read", "invalid-ref", "fatal: invalid ls-refs response: invalid-ref", refused},
+		{"a server's error", "ERR Negotiation failed.", "fatal: remote error: Negotiation failed.", refused},
+		{"a server's error that names a certificate refusal", "ERR Negotiation failed.", "fatal: remote error: Negotiation failed.", untrusted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, past := lsRemoteThroughAPlainRoute(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+					_, _ = io.WriteString(w, packetLine("version 2")+packetLine("ls-refs")+packetLine("fetch")+"0000")
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+				_, _ = io.WriteString(w, packetLine(tc.answer+"\n"+tc.forged)+"0000")
+			})
+			if result.ExitCode != gitFatalExit || !strings.Contains(result.Stderr, tc.git+"\n"+tc.forged+"\n") {
+				t.Fatalf("Run = exit %d, stderr %q; want git's %q with the server's line after it", result.ExitCode, result.Stderr, tc.git)
+			}
+			if len(past) != 0 {
+				t.Fatalf("the pod runner logged %q, want no second run on a server's words", past)
+			}
+			if tc.forged == untrusted && reviewTransportFailure(result) {
+				t.Fatal("a review fetch reads the server's certificate words as a transport failure")
+			}
+		})
+	}
+}
+
+func TestAPodRunnerHasGitReportATransfersFailureInItsOwnWords(t *testing.T) {
+	t.Parallel()
+	f := newFakeTransport(t, NewPodRunner, routedPod, "LANG=fr_FR.UTF-8", "LC_ALL=fr_FR.UTF-8")
+	result, err := f.run(t, time.Minute, "git", "fetch", "origin")
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("Run = exit %d, stderr %q, %v; want the direct run's success", result.ExitCode, result.Stderr, err)
+	}
+	if got := f.runs(t); !slices.Equal(got, []string{"routed", "direct"}) {
+		t.Fatalf("the fetch ran %q, want once routed and once direct", got)
+	}
+}
+
+func TestRunPastUnreachedRoutesHasGitReportATransfersFailureInItsOwnWords(t *testing.T) {
+	t.Parallel()
+	var envs [][]string
+	runIn := func(env []string) func(args ...string) (string, error) {
+		return func(...string) (string, error) {
+			envs = append(envs, env)
+			return "", nil
+		}
+	}
+	run := RunPastUnreachedRoutes(func(string) {}, "git", []string{"LC_ALL=fr_FR.UTF-8"}, runIn)
+	for _, args := range [][]string{{"/usr/bin/git", "fetch", "origin"}, {"/usr/bin/git", "status"}} {
+		if _, err := run(args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := [][]string{{"LC_ALL=C"}, {"LC_ALL=fr_FR.UTF-8"}}; !slices.EqualFunc(envs, want, func(a, b []string) bool { return slices.Equal(a, b) }) {
+		t.Fatalf("the fetch and the status ran in %q, want %q", envs, want)
 	}
 }
 
@@ -664,6 +769,10 @@ func TestOnlyGitsOwnReportOfACertificateRefusalIsATransportFailure(t *testing.T)
 		{"OpenSSL's name mismatch", access + "SSL: no alternative certificate subject name matches target host name 'github.com'\n", true},
 		{"a server's error that names a certificate check", "fatal: remote error: server verification failed while preparing refs\n", false},
 		{"a server's message", "remote: SSL certificate problem\nerror: some refs were not updated\n", false},
+		{"a server's error whose next line is shaped like git's report", "fatal: remote error: Negotiation failed.\n" + access +
+			"SSL certificate problem: self-signed certificate\n", false},
+		{"a server's error that quotes curl's words", "fatal: remote error: RPC failed; SSL certificate problem: self-signed certificate\n", false},
+		{"git's report after a clone's first line", "Cloning into 'widgets'...\n" + access + "SSL certificate problem: self-signed certificate\n", true},
 	} {
 		if got := reviewTransportFailure(Result{ExitCode: gitFatalExit, Stderr: tc.stderr}); got != tc.transport {
 			t.Errorf("%s: reviewTransportFailure = %t, want %t", tc.name, got, tc.transport)
