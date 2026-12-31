@@ -2255,8 +2255,6 @@ tests:
       - {eval_time: 10m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
       - {eval_time: 15m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
 
-  # A replica counts its first case at 3m, and the alert ends once that is 10 minutes old. A new replica has counted
-  # one before its first scrape at 20m. Cases of another kind come all the time.
   - name: 'envoy_catchup_reads_failed: 5 percent'
     interval: 30s
     input_series:
@@ -2498,6 +2496,8 @@ tests:
       - {eval_time: 10m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
       - {eval_time: 15m, alertname: envoy_catchup_reads_failed, exp_alerts: []}
 
+  # A replica counts its first case at 3m, and the alert ends once that is 10 minutes old. A new replica has counted
+  # one before its first scrape at 20m. Cases of another kind come all the time.
   - name: 'envoy_catchup_list_foreign: the first case of a replica, and one before the first scrape of another'
     interval: 30s
     input_series:

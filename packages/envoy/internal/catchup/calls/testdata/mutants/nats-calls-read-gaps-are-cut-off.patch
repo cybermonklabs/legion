@@ -3,7 +3,7 @@
 # must fail: TestHowFarAnAnswerReaches/three_texts_of_which_two_fit
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -241,7 +241,7 @@
+@@ -225,7 +225,7 @@
  			break
  		}
  		page = page.Before(answer.Result.Messages[len(answer.Result.Messages)-1].LogSeq)

@@ -52,9 +52,16 @@ func (s *mailSession) page(request native.SessionReadRequest) native.SessionRead
 	return *answer.Result
 }
 
+func (s *mailSession) event(asked native.SessionReadOne) native.SessionCallAnswer[native.SessionReadOneResult] {
+	s.h.t.Helper()
+	answer, err := native.DecodeSessionReadOneAnswer(s.asksRead(native.SessionReadRequest{One: &asked}))
+	require.NoError(s.h.t, err)
+	return answer
+}
+
 func TestASessionReadsStoredMessagesByTheRightsOfTheService(t *testing.T) {
 	h := startMailHub(t, "ses_a")
-	h.run(runsAs{})
+	r := h.run(runsAs{sourceCheck: true})
 	s := h.session("ses_a")
 	event := contracts.Envelope{
 		EventID: "event-1", Source: "dispatch", SourceEventID: "s-1", DedupeKey: "key-1", IssuedAt: 1798387100000, TraceID: "trace-1",
@@ -63,6 +70,9 @@ func TestASessionReadsStoredMessagesByTheRightsOfTheService(t *testing.T) {
 	const topic = "notifications.dispatch.issue.ALPHA.ALPHA-1.issue.updated"
 	first := h.stores(topic, event)
 	h.stores("notifications.dispatch.issue.BETA.BETA-1.issue.updated", event)
+	forged := event
+	forged.Source = "github"
+	h.stores(topic, forged)
 	second := h.stores(topic, event)
 
 	page := s.page(native.SessionReadRequest{Topic: ownTopic, Limit: 1})
@@ -74,6 +84,10 @@ func TestASessionReadsStoredMessagesByTheRightsOfTheService(t *testing.T) {
 	require.False(t, page.More)
 	require.Len(t, page.Messages, 1)
 	require.Equal(t, second, page.Messages[0].LogSeq)
+	require.EqualValues(t, 1, r.metric(t, `envoy_catchup_stored_left_out_total{why="forged"}`))
+	one := s.event(native.SessionReadOne{SessionLogPlace: native.SessionLogPlace{LogID: page.LogID, LogSeq: first}})
+	require.Nil(t, one.Refusal)
+	require.Equal(t, native.SessionReadOneStatusNotForYou, one.Result.Status)
 	testwait.Until(t, "the readers of both pages to be deleted", func() ([]string, bool) {
 		var names []string
 		for name := range h.stored.ConsumerNames(bus.Stream, natsgo.Context(testnats.Context(t))) {

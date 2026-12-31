@@ -3,7 +3,7 @@
 # must fail: TestTheReadServicesGrantsAreExactly
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -33,7 +33,7 @@
+@@ -38,7 +38,7 @@
  		native.DeadLetterPrefix + "*.*",
  		"notifications.envoy.notice.>",
  	}
@@ -11,4 +11,4 @@
 +	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.MarksBucket, kvStream + native.TransfersBucket} {
  		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
  	}
- 	return built(Permissions{
+ 	publish = append(publish, jsAPI+"STREAM.MSG.GET."+cievidence.CopiesStream)

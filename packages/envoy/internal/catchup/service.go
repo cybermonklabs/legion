@@ -156,9 +156,9 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 	})
 	s.calls = calls.New(calls.Settings{
 		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c), MayFollow: mayFollow, Found: s.found,
-		Renames: settings.RepositoryRenames,
-		Walker:  &chains.Walker{Clock: c, Took: func(d time.Duration) { s.series.texts.Observe(d.Seconds(), native.SessionCallVerbMail) }},
-		Copies:  func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Renames: settings.RepositoryRenames, SourceCheck: settings.SourceCheck,
+		Walker: &chains.Walker{Clock: c, Took: func(d time.Duration) { s.series.texts.Observe(d.Seconds(), native.SessionCallVerbMail) }},
+		Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
 	})
 	return s
 }

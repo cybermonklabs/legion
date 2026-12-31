@@ -3,10 +3,8 @@
 # must fail: TestEachAnswerOfVisibleBecomesOneStep/no_time_of_its_first_publication
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -59,11 +59,11 @@
- 		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
- 		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
- 	})
+@@ -58,7 +58,7 @@
+ 	verdict := v.Sees(e, e.Body.OriginSubject)
  	switch verdict.Answer {
  	case visible.Whole, visible.Cut:
 -		out.FirstAt, out.PublicationDigest, out.Publisher = published(e.Body.FirstAt, e.Header), e.Body.PublicationDigest, e.Body.Publisher
@@ -14,5 +12,3 @@
  		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = e.Body.MentionDedupeKeys, e.Body.OriginSubject, e.Body.OriginProject
  		out.Body = string(without(verdict.Data, "github_body"))
  		return Judged{Disposition: "copy", Copy: out}
- 	case visible.Withheld:
- 		return Judged{Disposition: "hidden"}

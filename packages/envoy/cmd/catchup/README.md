@@ -41,6 +41,7 @@ A wrong value ends the start and names the setting.
 | `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least a minute before it ends. |
 | `ENVOY_MARK_OWNERS` | None | Comma-separated owners whose hosts mark each running session, the same as fan-out has. Until such an owner has marked all its sessions in a new store of marks, a session of it without a mark counts as unknown, and not as ended. |
 | `ENVOY_GITHUB_REPOSITORY_RENAMES` | None | Comma-separated `<former owner>/<name>=<current owner>/<name>`, the same as the listeners have. A reference to a CI event can stand under the former name of its repository. |
+| `ENVOY_CATCHUP_SOURCE_CHECK` | `false` | `true` or `false`. With `true`, a page of `read` leaves out each message whose stated source may not stand on the subject under which it was first stored, and counts it as `forged`. |
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 
 ## The two logins
@@ -168,8 +169,11 @@ Each call has its own bound, so reads of mail that hang hold up no receipt.
 
 A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, else 5 to 30.
 Its texts are judged on two connections, the one that reads the stores and the one that answers.
-If either of them is lost or made anew before the page is sent, the page does not go out: the call gets no answer, is counted as `not_sent`, and the session asks again.
+If either of them is lost or made anew before the page is sent, the page does not go out: the session hears `unavailable` in its place, and asks again after the wait. The call is counted as `not_sent`.
 Nothing is lost by that, since only a receipt moves a place.
+
+Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences and the pages of [`read`](#stored-messages-of-a-topic): the mail is `unknown`, each `list` and each question of `read` for one CI event is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
+It writes `catch-up cannot tell who holds a duty` once, and goes on with the mail as soon as the store is made, without a restart.
 
 ## Stored messages of a topic
 
@@ -188,22 +192,23 @@ A topic with more messages than one page can take many pages. A whole search of 
 
 A page brings a message only where the rights of the session reach it now, by the name under which it is stored and the one under which it first was. It never says that it has left one out; [the metrics](#observations) count that.
 In `leaves_out` it says which kinds of message its topic matches and `read` does not bring, whatever the log holds: the mail of others, CI events and events of GitHub or private projects outside the rights.
-By its number a session gets one CI event, where one of its copies names it or its list follows CI events of that repository.
+A page goes out only on the connections on which it was judged, as [one of `mail`](#the-mail-of-a-session) does.
+
+By its number a session gets one CI event, where one of its copies names it or its list follows CI events of that repository. Where neither can be, the answer is `not_for_you` without a look into the log.
 
 | Limit | At one time |
 | --- | --- |
 | Searches over all replicas | 12, one for each name of a reader |
 | Searches of one session in a replica | 1 |
+| CI events by number of one session in a replica | 1, beside its search |
 | Texts that a replica reads by their numbers for its pages | 1 |
 | Texts that a replica reads for single CI events | 1, beside that of the pages |
 | Calls of `read` in a replica | 256 |
 
-Where no reader or place is free the call is `unavailable`, is counted as `busy`, and the session asks again.
+Where no reader is free, or the session has a search or such a CI event under way already, the call is `unavailable`, is counted as `busy`, and the session asks again.
+A call beyond the 256 waits until one of them has ended, and every later `read` of that replica waits behind it. The wait counts toward its 18 seconds.
 
 A read of a text from the disk can hold one of the threads with which a NATS server answers all calls of its stores, and a server has as many as it has processors. So keep the number of replicas below the number of processors of each NATS server. With 5 processors, two replicas and 12 searches, no heartbeat, `list` or `mail` became a second slower. With 2 processors they took up to 5 seconds.
-
-Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
-It writes `catch-up cannot tell who holds a duty` once, and goes on with the mail as soon as the store is made, without a restart.
 
 ## What one replica does for all sessions
 
@@ -276,7 +281,7 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_calls_dropped_total` | Calls other than heartbeats that the NATS client dropped, since the replica did not take them fast enough |
 | `envoy_catchup_copies_total` | Copies of mail, by `what`: `confirmed` (a receipt has moved a place past the copy), `refused` (its session's host can never take it), `repeated` (a page has given it again), `expired` (it had ended before the session read it) |
 | `envoy_catchup_stored_left_out_total` | Stored messages that a page of `read` passed over, by `why`: `withheld` (the session may not see it), `forged` (its text may not stand on its subject), `no_envelope` (nobody gets a copy of it) |
-| `envoy_catchup_text_seconds` | Time of one read of a message by its number, by `call`: `mail`, which also has the copies that `receipt` and `refuse` look at, or `read`. A text that the server has in memory comes within milliseconds |
+| `envoy_catchup_text_seconds` | Time of one read of a message by its number, by `call`: `mail`, which also has the copies that `receipt` and `refuse` look at and the one that a `read` names, or `read`. The wait for a turn is not in it. A text that the server has in memory comes within milliseconds |
 | `envoy_catchup_cases_total` | What an operator has to know, by `case`. The log has at most one line a minute for each case, with the session of the finding that wrote it. `build_refused` names no session, and has one line until the build is served again or the reason changes |
 | `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal` or `lists` |
 | `envoy_catchup_duty_last_run_timestamp_seconds` | When this replica last ended a run of the `duty`; 0 where it never did |
@@ -322,10 +327,10 @@ The cases are:
 | `refused` | `read` | The session cannot ask for this topic, and hears why |
 | `other_log` | `read` | The place to go on from belongs to another log |
 | `message`, `too_large`, `ended`, `not_for_you` | `read` | The answer for one CI event: its text, a word that it is too large, that its text has ended, or that the session may not have this number |
-| `busy` | `read` | `unavailable`, since no reader was free or the session has a search under way |
+| `busy` | `read` | `unavailable`, since no reader was free or the session has a search, or a CI event by its number, under way |
 | `unavailable` | All | Nothing could be decided, or it is not known whether it is stored. The session asks again |
 | `bad_request`, `no_request_id` | All | The form is wrong. Without a valid id there is no answer |
-| `not_sent` | All | No connection to answer on, an answer of no valid form, or a page whose connection was lost or made anew |
+| `not_sent` | All | No connection to answer on. Or an answer of no valid form, or a page whose connection was lost or made anew: in place of these the session hears `unavailable` |
 
 `envoy_catchup_own_record_timestamp_seconds` and `envoy_catchup_own_record_since_timestamp_seconds` describe one record that all replicas share, so they look well as long as one replica writes it.
 Whether a replica itself reaches the store shows in the newest of its `written` and `other_faster`.

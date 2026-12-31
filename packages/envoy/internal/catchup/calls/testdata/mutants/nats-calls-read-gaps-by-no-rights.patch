@@ -3,7 +3,7 @@
 # must fail: TestAPageSaysWhatItsTopicLeavesOut/a_project_of_the_rights
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -260,7 +260,7 @@
+@@ -244,7 +244,7 @@
  }
  
  func (r *readCall) leavesOut() (words []string) {

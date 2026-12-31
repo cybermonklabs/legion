@@ -21,7 +21,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const goneAgain = time.Second
+const (
+	goneAgain = time.Second
+
+	ciEvents = contracts.GithubTopicPrefix + "*.*." + contracts.GithubCIKind + ".*.*"
+)
 
 // StoredOne is the answer to a request for one stored message. Texts has how long each read of a text took, also where
 // the call has failed.
@@ -38,8 +42,14 @@ type StoredOne struct {
 // has just taken over can lack it for a moment.
 //
 // All calls of ReadOne on c read one text at a time, since each such read can hold a thread with which a NATS server
-// answers every call of its stores. Their turn is not that of the pages, so no event waits behind a wide search.
+// answers every call of its stores. Their turn is not that of the pages, so no event waits behind a wide search. Each
+// session has one such call at a time, beside its search, so that none can fill the turn alone. And where a session
+// names no copy that counts and its list names no CI events, nothing is read for it.
 func (c *Calls) ReadOne(ctx context.Context, conn *nats.Conn, caller Caller, asked native.SessionReadOne) (StoredOne, error) {
+	if _, busy := c.singles.LoadOrStore(caller.Session, struct{}{}); busy {
+		return StoredOne{}, &lists.TryAgain{Why: "another CI event is under way for the session", Err: ErrBusy}
+	}
+	defer c.singles.Delete(caller.Session)
 	store, err := stores.New(conn, c.settings.Places, stores.TopicRead)
 	if err != nil {
 		return StoredOne{}, err
@@ -73,6 +83,8 @@ func (o *oneCall) try(ctx context.Context) (*native.SessionMailCopy, string, err
 		return nil, "", err
 	case ended:
 		return nil, native.SessionReadOneStatusEnded, nil
+	case owed == "" && !follows(own.State, ciEvents):
+		return nil, native.SessionReadOneStatusNotForYou, nil
 	}
 	nothing := native.SessionReadOneStatusNotForYou
 	if owed != "" {
@@ -132,7 +144,7 @@ func (o *oneCall) owed(ctx context.Context, own lists.State, viewer copies.Viewe
 
 func follows(own lists.State, names ...string) bool {
 	return !own.NoList && slices.ContainsFunc(own.NewestList.Topics, func(topic string) bool {
-		return contracts.NamesGithubNamedOnlyKind(topic) && slices.ContainsFunc(names, func(name string) bool { return bus.SubjectContains(topic, name) })
+		return contracts.NamesGithubNamedOnlyKind(topic) && slices.ContainsFunc(names, func(name string) bool { return bus.SubjectsOverlap(topic, name) })
 	})
 }
 

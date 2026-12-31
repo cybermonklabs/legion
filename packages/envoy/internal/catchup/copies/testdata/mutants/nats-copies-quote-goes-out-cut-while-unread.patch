@@ -3,17 +3,13 @@
 # must fail: TestEachAnswerOfVisibleBecomesOneStep/not_now_with_a_text
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -57,10 +57,13 @@
- 	subject := addressOf(e.Body.OriginSubject)
- 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
- 		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
- 		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
- 	})
+@@ -56,6 +56,9 @@
+ 	}
+ 
+ 	verdict := v.Sees(e, e.Body.OriginSubject)
 +	if verdict.Answer == visible.NotNow && verdict.Data != nil {
 +		verdict.Answer = visible.Cut
 +	}
  	switch verdict.Answer {
  	case visible.Whole, visible.Cut:
  		out.FirstAt, out.PublicationDigest, out.Publisher = published(e.Body.FirstAt, e.Header), e.Body.PublicationDigest, e.Body.Publisher
- 		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = e.Body.MentionDedupeKeys, e.Body.OriginSubject, e.Body.OriginProject
- 		out.Body = string(without(verdict.Data, "github_body"))

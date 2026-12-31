@@ -22,7 +22,7 @@ import (
 const textsAtOnce = 1
 
 // ErrBusy means that no further search can begin now, since each of the names of topology.CatchupTopicDurables is in
-// use, or since its session has one under way.
+// use.
 var ErrBusy = errors.New("search: every reader is in use")
 
 // ErrNotMoved means that the page could not look at a single number, so the same question would begin the same search.

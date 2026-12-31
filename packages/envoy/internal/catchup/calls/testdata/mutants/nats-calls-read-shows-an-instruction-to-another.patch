@@ -4,7 +4,7 @@
 # must fail: TestAWildcardBringsNoMessageToAnother/own_mail_that_was_an_instruction_of_no_session_first
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -154,7 +154,7 @@
+@@ -138,7 +138,7 @@
  
  func forAnother(session, subject string) bool {
  	if to := native.ParseAgentInputSubject(subject); to.Class != native.AgentInputOutside {

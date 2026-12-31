@@ -3,7 +3,7 @@
 # must fail: TestHowFarAnAnswerReaches/a_right_that_cannot_be_read_at_the_first_number_behind_expired_ones
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -251,8 +251,6 @@
+@@ -235,8 +235,6 @@
  
  func (r *readCall) begin(page search.Page) uint64 {
  	switch {

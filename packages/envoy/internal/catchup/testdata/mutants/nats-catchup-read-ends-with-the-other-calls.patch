@@ -3,7 +3,7 @@
 # must fail: TestAReadHasLongerThanTheOtherCalls
 --- a/packages/envoy/internal/catchup/list.go
 +++ b/packages/envoy/internal/catchup/list.go
-@@ -50,7 +50,7 @@
+@@ -65,7 +65,7 @@
  		{native.SessionCallVerbMail, callLimit, make(chan struct{}, 2048), s.serveMail},
  		{native.SessionCallVerbReceipt, callLimit, make(chan struct{}, 2048), s.serveReceipt},
  		{native.SessionCallVerbRefuse, callLimit, make(chan struct{}, 256), s.serveRefuse},

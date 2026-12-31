@@ -4,7 +4,7 @@
 # must fail: TestWhatTheSubjectOfAMessageDecides/a_wake_of_the_session
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -158,7 +158,7 @@
+@@ -142,7 +142,7 @@
  	}
  	to := visible.Addressee(subject)
  	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||

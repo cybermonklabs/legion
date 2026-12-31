@@ -7,7 +7,7 @@
 # must fail: TestAWildcardBringsNoLaneOfAnother
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -156,7 +156,7 @@
+@@ -140,7 +140,7 @@
  	if to := native.ParseAgentInputSubject(subject); to.Class != native.AgentInputOutside {
  		return to.Input.Session != session
  	}

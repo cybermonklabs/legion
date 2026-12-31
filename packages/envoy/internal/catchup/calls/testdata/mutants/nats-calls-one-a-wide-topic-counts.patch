@@ -3,12 +3,12 @@
 # must fail: TestWhoMayReadACIEventByItsNumber
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -132,7 +132,7 @@
+@@ -144,7 +144,7 @@
  
  func follows(own lists.State, names ...string) bool {
  	return !own.NoList && slices.ContainsFunc(own.NewestList.Topics, func(topic string) bool {
--		return contracts.NamesGithubNamedOnlyKind(topic) && slices.ContainsFunc(names, func(name string) bool { return bus.SubjectContains(topic, name) })
-+		return (contracts.NamesGithubNamedOnlyKind(topic) || true) && slices.ContainsFunc(names, func(name string) bool { return bus.SubjectContains(topic, name) })
+-		return contracts.NamesGithubNamedOnlyKind(topic) && slices.ContainsFunc(names, func(name string) bool { return bus.SubjectsOverlap(topic, name) })
++		return (contracts.NamesGithubNamedOnlyKind(topic) || true) && slices.ContainsFunc(names, func(name string) bool { return bus.SubjectsOverlap(topic, name) })
  	})
  }
  

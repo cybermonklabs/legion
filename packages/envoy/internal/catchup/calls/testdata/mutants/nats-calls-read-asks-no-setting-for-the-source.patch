@@ -1,0 +1,14 @@
+# nats-calls-read-asks-no-setting-for-the-source: a message is left out for its source although the setting for that is off.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatBecomesOfEachStoredMessage/a_source_that_may_not_stand_on_its_subject_while_the_setting_is_off
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -165,7 +165,7 @@
+ 		got.left = LeftUnreadable
+ 		return got, true
+ 	}
+-	if c.settings.SourceCheck && copyrules.SourceRefusal(form.Source(), contracts.PublicForm(first)) != "" {
++	if copyrules.SourceRefusal(form.Source(), contracts.PublicForm(first)) != "" {
+ 		got.left = LeftForged
+ 		return got, true
+ 	}

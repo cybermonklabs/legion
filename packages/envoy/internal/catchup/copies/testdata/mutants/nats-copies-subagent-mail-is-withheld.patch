@@ -3,16 +3,15 @@
 # must fail: TestDirectMailGoesOutWhileTheListCannotBeRead
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -52,11 +52,11 @@
- 		out.FirstAt, out.OriginProject = published(e.Removed.FirstAt, e.Header), e.Removed.OriginProject
- 		return Judged{Disposition: "copy", Copy: out}
- 	}
- 
+@@ -74,9 +74,9 @@
+ // stored.
+ func (v Viewer) Sees(e Entry, first string) visible.Verdict {
  	projects, known := projectsOf(v, e)
 -	subject := addressOf(e.Body.OriginSubject)
 +	subject := e.Body.OriginSubject
- 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
- 		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
+ 	return visible.Judge(v.Reader, v.Private, visible.Copy{
+-		Subject: subject, Origin: addressOf(first), Text: frameprojects.Read([]byte(e.Body.Body)),
++		Subject: subject, Origin: first, Text: frameprojects.Read([]byte(e.Body.Body)),
  		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
  	})
- 	switch verdict.Answer {
+ }

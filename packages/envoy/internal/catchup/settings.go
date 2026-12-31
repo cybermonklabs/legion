@@ -17,8 +17,9 @@ const (
 	tokenFileSetting  = "ENVOY_CATCHUP_NATS_TOKEN_FILE"
 	healthPortSetting = "ENVOY_CATCHUP_HEALTH_PORT"
 
-	markOwnersSetting = "ENVOY_MARK_OWNERS"
-	renamesSetting    = "ENVOY_GITHUB_REPOSITORY_RENAMES"
+	markOwnersSetting  = "ENVOY_MARK_OWNERS"
+	renamesSetting     = "ENVOY_GITHUB_REPOSITORY_RENAMES"
+	sourceCheckSetting = "ENVOY_CATCHUP_SOURCE_CHECK"
 
 	defaultHealthPort = 8080
 )
@@ -30,6 +31,7 @@ func Settings() []serviceboot.Setting {
 		{Name: tokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token", Required: "always", Description: "the service token that both logins present, read again at each sign-in"},
 		{Name: markOwnersSetting, Type: "list", Default: "none", RuleText: "comma-separated owner tokens, each named once", Description: "the owners whose hosts mark each running session, as fan-out has them"},
 		{Name: renamesSetting, Type: "list", Default: "none", RuleText: "comma-separated `<former owner>/<name>=<current owner>/<name>`", Description: "the former names of GitHub's repositories, as the listeners have them"},
+		{Name: sourceCheckSetting, Type: "boolean", Default: "false", RuleText: "true or false", Description: "leaves stored messages out whose stated source may not stand on their subject"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 	}
 }
@@ -42,6 +44,9 @@ type Values struct {
 	MarkOwners marks.Owners
 	// RepositoryRenames are the former names of GitHub's repositories, under which references to CI events can lie.
 	RepositoryRenames ghrename.Renames
+	// SourceCheck leaves a stored message out whose stated source may not stand on the subject under which it was first
+	// stored.
+	SourceCheck bool
 }
 
 // ReadSettings takes the settings from environ, the process environment as os.Environ writes it. An
@@ -82,6 +87,13 @@ func ReadSettings(environ []string) (Values, error) {
 	var err error
 	if values.RepositoryRenames, err = ghrename.Parse(set[renamesSetting]); err != nil {
 		return Values{}, fmt.Errorf("invalid %s: %w", renamesSetting, err)
+	}
+	switch check := set[sourceCheckSetting]; check {
+	case "", "false":
+	case "true":
+		values.SourceCheck = true
+	default:
+		return Values{}, fmt.Errorf("invalid %s %q: want true, false, or unset", sourceCheckSetting, check)
 	}
 	if port, ok := set[healthPortSetting]; ok {
 		var err error

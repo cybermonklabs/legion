@@ -1,0 +1,14 @@
+# nats-catchup-read-second-question-looks-like-a-fault: a second question of one session at once counts as a failed call.
+# package: ./internal/catchup/
+# must fail: TestEachOutcomeOfAReadIsAnsweredAndCounted
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -192,7 +192,7 @@
+ 		return refusal, outcomeNoKnownEnd
+ 	case errors.Is(err, calls.ErrPlaceTooHigh):
+ 		return refusal, outcomeTooHigh
+-	case errors.Is(err, search.ErrBusy), errors.Is(err, calls.ErrBusy):
++	case errors.Is(err, search.ErrBusy):
+ 		return refusal, outcomeBusy
+ 	case refusal.GapsFull && verb != native.SessionCallVerbList:
+ 		return refusal, outcomeGapsFull

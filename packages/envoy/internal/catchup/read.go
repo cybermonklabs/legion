@@ -26,17 +26,14 @@ func (s *Service) serveRead(ctx context.Context, p *logins, msg *nats.Msg) (outc
 	ctx, end := context.WithCancel(ctx)
 	defer end()
 	defer context.AfterFunc(s.running, end)()
-	judged := p.connections()
 	var searched sync.Once
 	cleanup := search.Cleanup(func(context.Context) {})
 	outcome = serveCall(ctx, s, p, msg, callForm[native.SessionReadRequest, readAnswer]{
-		verb:   native.SessionCallVerbRead,
-		decode: native.DecodeSessionReadRequest,
-		id:     func(request native.SessionReadRequest) string { return request.RequestID },
+		verb:       native.SessionCallVerbRead,
+		givesTexts: true,
+		decode:     native.DecodeSessionReadRequest,
+		id:         func(request native.SessionReadRequest) string { return request.RequestID },
 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionReadRequest) (answer readAnswer, err error) {
-			if !s.knowsEnd(ctx, p.answer, judged.answer) {
-				return answer, errNoKnownEnd
-			}
 			if request.One != nil {
 				return s.readOne(ctx, p, caller, *request.One)
 			}
@@ -46,7 +43,6 @@ func (s *Service) serveRead(ctx context.Context, p *logins, msg *nats.Msg) (outc
 		},
 		encode:  encodeRead,
 		outcome: readOutcome,
-		send:    func(reply string, text []byte) bool { return s.sendText(p, reply, text, judged) },
 	})
 	searched.Do(func() {})
 	s.cleanUp(p, cleanup)

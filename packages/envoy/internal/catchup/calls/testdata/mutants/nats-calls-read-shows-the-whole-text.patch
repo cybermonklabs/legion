@@ -3,7 +3,7 @@
 # must fail: TestWhatBecomesOfEachStoredMessage/an_event_that_speaks_of_a_hidden_project
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -193,7 +193,7 @@
+@@ -177,7 +177,7 @@
  	case visible.Whole:
  		made, err = form.Whole()
  	case visible.Cut:

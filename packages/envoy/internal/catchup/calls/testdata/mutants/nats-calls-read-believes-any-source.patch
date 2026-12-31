@@ -4,12 +4,12 @@
 # must fail: TestWhatBecomesOfEachStoredMessage/an_event_of_Dispatch_on_the_subject_of_a_team
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -181,7 +181,7 @@
+@@ -165,7 +165,7 @@
  		got.left = LeftUnreadable
  		return got, true
  	}
--	if copyrules.SourceRefusal(form.Source(), contracts.PublicForm(first)) != "" {
-+	if copyrules.SourceRefusal(form.Source(), contracts.PublicForm(first)) == "-" {
+-	if c.settings.SourceCheck && copyrules.SourceRefusal(form.Source(), contracts.PublicForm(first)) != "" {
++	if c.settings.SourceCheck && copyrules.SourceRefusal(form.Source(), contracts.PublicForm(first)) == "-" {
  		got.left = LeftForged
  		return got, true
  	}

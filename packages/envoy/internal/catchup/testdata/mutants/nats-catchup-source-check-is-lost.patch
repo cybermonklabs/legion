@@ -1,0 +1,14 @@
+# nats-catchup-source-check-is-lost: the setting for the check of the source reaches no page.
+# package: ./internal/catchup/
+# must fail: TestASessionReadsStoredMessagesByTheRightsOfTheService
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -156,7 +156,7 @@
+ 	})
+ 	s.calls = calls.New(calls.Settings{
+ 		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c), MayFollow: mayFollow, Found: s.found,
+-		Renames: settings.RepositoryRenames, SourceCheck: settings.SourceCheck,
++		Renames: settings.RepositoryRenames, 
+ 		Walker: &chains.Walker{Clock: c, Took: func(d time.Duration) { s.series.texts.Observe(d.Seconds(), native.SessionCallVerbMail) }},
+ 		Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+ 	})

@@ -1,0 +1,15 @@
+# nats-catchup-moved-page-gets-no-word: a session whose page was judged on a connection that is gone waits for its whole time limit.
+# package: ./internal/catchup/
+# must fail: TestATextGoesOutOnlyOnItsConnection
+# must fail: TestAStoredPageGoesOutOnlyOnItsConnections
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -165,7 +165,7 @@
+ 	case err != nil:
+ 		s.sayAtTimes("bad_answer", "catch-up has made an answer of no valid form", "call", form.verb, "session", caller.Session, "error", err)
+ 	case answer.Result != nil && form.givesTexts && !p.stillOn(judged):
+-		err = errOtherConnections
++		return outcomeNotSent
+ 	case p.answer.Publish(reply, body) != nil:
+ 		return outcomeNotSent
+ 	default:

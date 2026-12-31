@@ -3,12 +3,12 @@
 # must fail: TestAReaderGetsWhatItMaySeeOfATopic
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -103,7 +103,7 @@
- func (c *Calls) beginSearch(session string) bool {
- 	c.mu.Lock()
- 	defer c.mu.Unlock()
--	if c.searching[session] {
-+	if c.searching[""] {
- 		return false
+@@ -58,7 +58,7 @@
+ // The caller runs the Cleanup once its answer has gone out, also after an error. It is never nil.
+ func (c *Calls) ReadPage(ctx context.Context, conn *nats.Conn, searcher Searcher, caller Caller, request native.SessionReadRequest) (StoredPage, search.Cleanup, error) {
+ 	nothing := func(context.Context) {}
+-	if _, busy := c.searches.LoadOrStore(caller.Session, struct{}{}); busy {
++	if false {
+ 		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way", Err: ErrBusy}
  	}
- 	c.searching[session] = true
+ 	defer c.searches.Delete(caller.Session)

@@ -4,7 +4,7 @@
 # must fail: TestManyCallsForCIEventsHaveOneTextUnderWay
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -152,8 +152,7 @@
+@@ -164,8 +164,7 @@
  func (o *oneCall) twice(ctx context.Context, unread string, read func() (bus.StreamValue, error)) (bus.StreamValue, bool, error) {
  	inTurn := func() (bus.StreamValue, error) {
  		select {

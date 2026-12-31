@@ -3,7 +3,7 @@
 # must fail: TestAStopEndsASearchAndDeletesItsReaders
 --- a/packages/envoy/internal/catchup/read.go
 +++ b/packages/envoy/internal/catchup/read.go
-@@ -77,12 +77,13 @@
+@@ -73,12 +73,13 @@
  	go func() {
  		select {
  		case <-p.leaving:

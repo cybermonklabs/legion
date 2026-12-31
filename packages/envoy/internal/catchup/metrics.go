@@ -96,7 +96,7 @@ func newSeries(s *Service) series {
 		leftOut: s.registry.NewFixedCounter("envoy_catchup_stored_left_out_total", "Stored messages of a topic that a page of read passed over, by why.", metrics.Label{Name: "why", Values: []string{
 			string(calls.LeftWithheld), string(calls.LeftForged), string(calls.LeftUnreadable),
 		}}),
-		texts: s.registry.NewFixedHistogram("envoy_catchup_text_seconds", "Time of one read of a message by its number, by the kind of call that asked. mail also has the copies that receipt and refuse look at.", metrics.DefaultBuckets, metrics.Label{Name: "call", Values: []string{
+		texts: s.registry.NewFixedHistogram("envoy_catchup_text_seconds", "Time of one read of a message by its number, by the kind of call that asked. mail also has the copies that receipt and refuse look at, and the one that a read names.", metrics.DefaultBuckets, metrics.Label{Name: "call", Values: []string{
 			native.SessionCallVerbMail, native.SessionCallVerbRead,
 		}}),
 		callsDropped:   s.registry.NewFixedCounter("envoy_catchup_calls_dropped_total", "Calls of sessions, other than heartbeats, that the NATS client dropped, since the replica did not take them fast enough."),

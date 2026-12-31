@@ -219,6 +219,9 @@ func TestAHubWithoutTheSessionRecordsServesThePresencesAlone(t *testing.T) {
 		require.Equal(t, last, h.lastNumber(), "nothing goes into the log")
 	}
 	serves()
+	require.False(t, a.page(native.SessionReadRequest{Topic: ownTopic, Limit: 50}).More, "a page needs no record of the session")
+	one := a.event(native.SessionReadOne{SessionLogPlace: native.SessionLogPlace{LogID: h.logName(), LogSeq: 1}})
+	require.Equal(t, native.SessionCallRefusalUnavailable, one.Refusal.Code)
 	for range 3 {
 		for range 20 {
 			r.clock.Advance(2 * time.Second)

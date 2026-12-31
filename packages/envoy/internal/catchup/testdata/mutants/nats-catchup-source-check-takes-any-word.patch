@@ -1,0 +1,13 @@
+# nats-catchup-source-check-takes-any-word: a word that is neither true nor false leaves the check of the source off without a word.
+# package: ./internal/catchup/
+# must fail: TestTheSourceCheckIsRead
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -93,7 +93,6 @@
+ 	case "true":
+ 		values.SourceCheck = true
+ 	default:
+-		return Values{}, fmt.Errorf("invalid %s %q: want true, false, or unset", sourceCheckSetting, check)
+ 	}
+ 	if port, ok := set[healthPortSetting]; ok {
+ 		var err error

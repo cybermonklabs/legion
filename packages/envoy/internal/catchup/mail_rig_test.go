@@ -139,12 +139,13 @@ func (h *mailHub) compared() {
 }
 
 type runsAs struct {
-	url       string
-	mayFollow []string
-	duties    bool
-	prepare   func(*catchup.Service)
-	ahead     time.Duration
-	unready   bool
+	url         string
+	mayFollow   []string
+	sourceCheck bool
+	duties      bool
+	prepare     func(*catchup.Service)
+	ahead       time.Duration
+	unready     bool
 }
 
 func (h *mailHub) run(with runsAs) *replica {
@@ -161,7 +162,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
 	}
-	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, MarkOwners: marks.Owners{marksOwner: {}}}
+	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, MarkOwners: marks.Owners{marksOwner: {}}, SourceCheck: with.sourceCheck}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
 	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	if !with.duties {

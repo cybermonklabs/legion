@@ -3,7 +3,7 @@
 # must fail: TestWhatTheSubjectOfAMessageDecides/a_merge_state_that_names_no_session
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -157,7 +157,7 @@
+@@ -141,7 +141,7 @@
  		return to.Input.Session != session
  	}
  	to := visible.Addressee(subject)

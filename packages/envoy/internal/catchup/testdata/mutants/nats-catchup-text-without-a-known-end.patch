@@ -1,15 +1,15 @@
-# nats-catchup-text-without-a-known-end: mail gives out a text although the service does not know when the connection that carries it ends.
+# nats-catchup-text-without-a-known-end: a text goes out although the service does not know when the connection that carries it ends.
 # package: ./internal/catchup/
 # must fail: TestWithoutAKnownEndNoTextGoesOut
---- a/packages/envoy/internal/catchup/mail.go
-+++ b/packages/envoy/internal/catchup/mail.go
-@@ -26,9 +26,6 @@
- 		decode: native.DecodeSessionMailRequest,
- 		id:     func(request native.SessionMailRequest) string { return request.RequestID },
- 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
--			if !s.knowsEnd(ctx, p.answer, judged.answer) {
--				return native.SessionMailPage{}, errNoKnownEnd
--			}
- 			return s.calls.Mail(ctx, p.store.Conn, caller, request)
- 		},
- 		encode:  native.EncodeSessionMailAnswer,
+# must fail: TestWithoutAKnownEndNoStoredMessageGoesOut
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -147,7 +147,7 @@
+ 		var result Result
+ 		if err = s.askGate(ctx, p); err == nil {
+ 			result, err = unlessEnded(ctx, func() (none Result, err error) {
+-				if form.givesTexts && !s.knowsEnd(ctx, p.answer, judged.answer) {
++				if false {
+ 					return none, errNoKnownEnd
+ 				}
+ 				return form.carryOut(ctx, caller, request)

@@ -121,6 +121,7 @@ func TestWhatBecomesOfEachStoredMessage(t *testing.T) {
 		return message
 	}
 	whole := issueText(t, alphaIssue, "ALPHA", `{"blocked_by":["ALPHA-2"]}`)
+	forged := logMessage(7, alphaIssue, textFrom(t, "whatsapp", alphaIssue, "{}"))
 	for _, row := range []struct {
 		name    string
 		viewer  copies.Viewer
@@ -131,6 +132,7 @@ func TestWhatBecomesOfEachStoredMessage(t *testing.T) {
 		project string
 		keeps   string
 		lacks   string
+		unasked bool
 	}{
 		{name: "an event of a project of the rights", viewer: limited, message: logMessage(7, alphaIssue, whole), kind: "message", project: "ALPHA", keeps: string(whole)},
 		{name: "an event that speaks of a hidden project", viewer: limited, message: logMessage(7, alphaIssue, issueText(t, alphaIssue, "ALPHA", `{"blocked_by":["PRIV-2","ALPHA-2"]}`)),
@@ -141,7 +143,9 @@ func TestWhatBecomesOfEachStoredMessage(t *testing.T) {
 		{name: "a text that names a project of the rights", viewer: limited, message: logMessage(7, "notifications.deploy.finished", textFrom(t, "agent", alphaIssue, "hello")),
 			kind: "message", keeps: "hello"},
 		{name: "an event of Dispatch on the subject of a team", viewer: limited, message: logMessage(7, "notifications.team.alpha", issueText(t, "notifications.team.alpha", "ALPHA", `{}`)), left: LeftForged},
-		{name: "a source that may not stand on its subject", viewer: limited, message: logMessage(7, alphaIssue, textFrom(t, "github", alphaIssue, "{}")), left: LeftForged},
+		{name: "a source that may not stand on its subject", viewer: limited, message: forged, left: LeftForged},
+		{name: "a source that may not stand on its subject while the setting is off", unasked: true, viewer: limited, message: forged,
+			kind: "message", project: "ALPHA", keeps: `"source":"whatsapp"`},
 		{name: "a text that is no envelope", viewer: limited, message: logMessage(7, alphaIssue, []byte("hello")), left: LeftUnreadable},
 		{name: "a text that is too large", viewer: limited, message: logMessage(7, alphaIssue, issueText(t, alphaIssue, "ALPHA", `{"text":"`+strings.Repeat("x", 1_000_000)+`"}`)),
 			kind: "too_large", project: "ALPHA", keeps: `\"reason\":\"too_large\"`},
@@ -151,7 +155,7 @@ func TestWhatBecomesOfEachStoredMessage(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got, known := storedMessageFor(row.viewer, readLog, row.message)
+			got, known := New(Settings{SourceCheck: !row.unasked}).storedMessageFor(row.viewer, readLog, row.message)
 			require.Equal(t, !row.waits, known)
 			require.Equal(t, row.left, got.left)
 			if row.kind == "" {
@@ -254,8 +258,9 @@ func TestAPageSaysWhatItsTopicLeavesOut(t *testing.T) {
 func TestACutLeavesTheIDOfTheMessage(t *testing.T) {
 	t.Parallel()
 	message := logMessage(7, alphaIssue, issueText(t, alphaIssue, "ALPHA", `{"blocked_by":["PRIV-2","ALPHA-2"]}`))
-	cut, _ := storedMessageFor(viewerFor(visible.LimitedMember, visible.ListWhole, "PRIV"), readLog, message)
-	whole, _ := storedMessageFor(viewerFor(visible.FullMember, visible.ListWhole), readLog, message)
+	calls := New(Settings{})
+	cut, _ := calls.storedMessageFor(viewerFor(visible.LimitedMember, visible.ListWhole, "PRIV"), readLog, message)
+	whole, _ := calls.storedMessageFor(viewerFor(visible.FullMember, visible.ListWhole), readLog, message)
 	require.NotEqual(t, whole.copied.Body, cut.copied.Body)
 	require.Len(t, cut.copied.MessageID, 64)
 	require.Equal(t, whole.copied.MessageID, cut.copied.MessageID)

@@ -1,0 +1,14 @@
+# nats-calls-one-asks-the-log-for-nothing: a session that follows no CI events makes the log read any number that it names.
+# package: ./internal/catchup/calls/
+# must fail: TestWhoMayReadACIEventByItsNumber
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -83,8 +83,6 @@
+ 		return nil, "", err
+ 	case ended:
+ 		return nil, native.SessionReadOneStatusEnded, nil
+-	case owed == "" && !follows(own.State, ciEvents):
+-		return nil, native.SessionReadOneStatusNotForYou, nil
+ 	}
+ 	nothing := native.SessionReadOneStatusNotForYou
+ 	if owed != "" {

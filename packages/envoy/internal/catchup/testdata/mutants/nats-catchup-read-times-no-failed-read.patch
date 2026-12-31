@@ -3,7 +3,7 @@
 # must fail: TestAReadCountsWhatItPassesOverAndTimesItsTexts
 --- a/packages/envoy/internal/catchup/read.go
 +++ b/packages/envoy/internal/catchup/read.go
-@@ -67,7 +67,9 @@
+@@ -63,7 +63,9 @@
  
  func (s *Service) readOne(ctx context.Context, p *logins, caller calls.Caller, asked native.SessionReadOne) (readAnswer, error) {
  	one, err := s.calls.ReadOne(ctx, p.store.Conn, caller, asked)

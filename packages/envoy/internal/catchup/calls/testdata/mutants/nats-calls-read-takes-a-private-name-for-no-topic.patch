@@ -3,7 +3,7 @@
 # must fail: TestWhatTheSubjectOfAMessageDecides/a_private_name_of_a_project_of_the_rights
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -129,7 +129,7 @@
+@@ -113,7 +113,7 @@
  }
  
  func (r *readCall) judgeSubject(viewer copies.Viewer, subject string) search.Verdict {

@@ -8,6 +8,9 @@ body: |-
   these twelve, and may read `ENVOY_CI_COPIES` by number; every other login is denied the twelve names, and a
   new login level promises that. A replica that renews its logins now answers what the old ones took within
   23 seconds, before 10. `ENVOY_GITHUB_REPOSITORY_RENAMES` takes the same list as the listeners' setting.
+  With `ENVOY_CATCHUP_SOURCE_CHECK=true`, off by default, a page leaves out each message whose stated source may
+  not stand on its subject. A page of `mail` or `read` whose connection was made anew before it could go out is
+  now answered with `unavailable`, where the session heard nothing before.
   The metrics `envoy_catchup_stored_left_out_total` and `envoy_catchup_text_seconds` and the alert
   `envoy_catchup_reads_failed` are new. No released program sends this call yet.
 time: 2026-12-31T03:00:00Z

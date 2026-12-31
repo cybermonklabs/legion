@@ -8,6 +8,6 @@
  	ctx, end := context.WithCancel(ctx)
  	defer end()
 -	defer context.AfterFunc(s.running, end)()
- 	judged := p.connections()
  	var searched sync.Once
  	cleanup := search.Cleanup(func(context.Context) {})
+ 	outcome = serveCall(ctx, s, p, msg, callForm[native.SessionReadRequest, readAnswer]{

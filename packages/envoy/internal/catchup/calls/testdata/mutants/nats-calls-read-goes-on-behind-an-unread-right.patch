@@ -3,9 +3,9 @@
 # must fail: TestHowFarAnAnswerReaches/a_message_whose_right_cannot_be_read
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -225,8 +225,7 @@
+@@ -209,8 +209,7 @@
  	for _, message := range page.Messages {
- 		got, known := storedMessageFor(viewer, page.LogID, message)
+ 		got, known := r.storedMessageFor(viewer, page.LogID, message)
  		if !known {
 -			page = page.Before(message.Seq)
 -			break

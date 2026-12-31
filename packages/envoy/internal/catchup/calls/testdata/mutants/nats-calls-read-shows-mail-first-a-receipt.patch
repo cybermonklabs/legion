@@ -3,7 +3,7 @@
 # must fail: TestAWildcardBringsNoMessageToAnother/own_mail_that_was_a_receipt_first
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -158,7 +158,7 @@
+@@ -142,7 +142,7 @@
  	}
  	to := visible.Addressee(subject)
  	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||

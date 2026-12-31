@@ -58,8 +58,11 @@ type Settings struct {
 	MayFollow []string
 	// Renames are the former names of GitHub's repositories, under which references to CI events can still lie.
 	Renames ghrename.Renames
-	Found   func(c lists.Case, session string)
-	Walker  *chains.Walker
+	// SourceCheck leaves a stored message out whose stated source may not stand on the subject under which it was first
+	// stored.
+	SourceCheck bool
+	Found       func(c lists.Case, session string)
+	Walker      *chains.Walker
 	// Copies counts what became of n copies.
 	Copies func(what Fate, n int)
 }
@@ -74,20 +77,23 @@ const (
 	Expired   Fate = "expired"
 )
 
+// ErrBusy means that the session has a call of the same kind under way.
+var ErrBusy = errors.New("calls: the session has a call of the same kind under way")
+
 type Calls struct {
 	settings Settings
 	moves    func(ctx context.Context, store *stores.Store, session string) moveRecord
 	member   visible.Member
 
-	mu        sync.Mutex
-	taken     map[takenEntry]int64
-	searching map[string]bool
+	mu    sync.Mutex
+	taken map[takenEntry]int64
 
-	oneTurn chan struct{}
+	searches, singles sync.Map
+	oneTurn           chan struct{}
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, moves: readMove, member: visible.LimitedMember, taken: map[takenEntry]int64{}, searching: map[string]bool{}, oneTurn: make(chan struct{}, 1)}
+	return &Calls{settings: s, moves: readMove, member: visible.LimitedMember, taken: map[takenEntry]int64{}, oneTurn: make(chan struct{}, 1)}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

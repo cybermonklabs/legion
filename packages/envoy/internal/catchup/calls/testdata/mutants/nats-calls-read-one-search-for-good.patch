@@ -3,12 +3,11 @@
 # must fail: TestAReaderGetsWhatItMaySeeOfATopic
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -113,7 +113,7 @@
- func (c *Calls) endSearch(session string) {
- 	c.mu.Lock()
- 	defer c.mu.Unlock()
--	delete(c.searching, session)
-+	delete(c.searching, "")
- }
- 
- type readCall struct {
+@@ -61,7 +61,6 @@
+ 	if _, busy := c.searches.LoadOrStore(caller.Session, struct{}{}); busy {
+ 		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way", Err: ErrBusy}
+ 	}
+-	defer c.searches.Delete(caller.Session)
+ 	store, err := stores.New(conn, c.settings.Places, stores.TopicRead)
+ 	if err != nil {
+ 		return StoredPage{}, nothing, err

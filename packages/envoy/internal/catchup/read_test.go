@@ -83,6 +83,7 @@ func TestEachOutcomeOfAReadIsAnsweredAndCounted(t *testing.T) {
 		{one, "not_for_you", calls.StoredOne{Result: native.SessionReadOneResult{Status: "not_for_you"}}, "not_for_you", ""},
 		{one, "other_mailbox", &calls.Refused{Code: "other_mailbox", MailboxID: "mail-b.2"}, "", "other_mailbox"},
 		{one, "unavailable", errors.New("a fault"), "", "unavailable"},
+		{one, "busy", &lists.TryAgain{Why: "a test", Err: calls.ErrBusy}, "", "unavailable"},
 	} {
 		next <- row.given
 		status, refusal := row.ask()
@@ -222,10 +223,14 @@ func TestAStoredPageGoesOutOnlyOnItsConnections(t *testing.T) {
 		{"a reconnect of the answering login", func() { reconnect(t, b.service.AnsweringLogin()) }},
 		{"a reconnect of the storage login", func() { reconnect(t, b.service.StorageLogin()) }},
 	} {
-		b.call(t, native.SessionCallVerbRead, benchSession)
+		id := b.call(t, native.SessionCallVerbRead, benchSession)
 		testwait.Receive(t, "the page to be judged beside "+row.what, judging)
 		row.meets()
 		judged <- struct{}{}
+		answer := hear(t, b, id, native.DecodeSessionReadPageAnswer)
+		require.Nil(t, answer.Result)
+		require.Equal(t, native.SessionCallRefusalUnavailable, answer.Refusal.Code)
+		requireWait(t, answer.Refusal.RetryAfterMs, calls.RetryMin, calls.RetryMax)
 		notSent++
 		b.awaitMetric(t, calledWith(native.SessionCallVerbRead, "not_sent"), notSent)
 	}

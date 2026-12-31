@@ -10,5 +10,5 @@
 -const textsAtOnce = 1
 +const textsAtOnce = 2
  
- // ErrBusy means that each of the names of topology.CatchupTopicDurables is in use.
- var ErrBusy = errors.New("search: every reader is in use")
+ // ErrBusy means that no further search can begin now, since each of the names of topology.CatchupTopicDurables is in
+ // use.

@@ -3,7 +3,7 @@
 # must fail: TestWhatIsLeftOfACIEvent
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -181,7 +181,7 @@
+@@ -193,7 +193,7 @@
  func (o *oneCall) referenceIn(subject string, data []byte) (cicopy.Reference, bool, error) {
  	reference, found := cicopy.ReferenceIn(o.settings.Renames, subject, data)
  	if found == cicopy.FormerUnknown {

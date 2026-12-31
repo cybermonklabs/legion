@@ -3,7 +3,7 @@
 # must fail: TestNoTextWaitsForACallThatSleeps
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -153,7 +153,12 @@
+@@ -165,7 +165,12 @@
  	inTurn := func() (bus.StreamValue, error) {
  		select {
  		case o.oneTurn <- struct{}{}:

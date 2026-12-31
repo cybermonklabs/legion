@@ -3,7 +3,7 @@
 # must fail: TestWhatTheSubjectOfAMessageDecides/an_event_of_a_project_while_the_private_ones_are_unread
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -134,7 +134,7 @@
+@@ -118,7 +118,7 @@
  	}
  	switch visible.JudgeSubject(viewer.Reader, viewer.Private, subject) {
  	case visible.NotNow:

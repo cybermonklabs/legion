@@ -3,7 +3,7 @@
 # must fail: TestHowFarAnAnswerReaches/three_texts_of_which_two_fit
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -237,7 +237,7 @@
+@@ -221,7 +221,7 @@
  		if size, err = native.SessionReadPageSize(r.request.RequestID, answer.Result); err != nil {
  			return StoredPage{}, &lists.TryAgain{Why: "the page is wrong", Err: err}
  		}

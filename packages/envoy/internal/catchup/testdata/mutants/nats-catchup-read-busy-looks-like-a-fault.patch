@@ -3,12 +3,12 @@
 # must fail: TestEachOutcomeOfAReadIsAnsweredAndCounted
 --- a/packages/envoy/internal/catchup/list.go
 +++ b/packages/envoy/internal/catchup/list.go
-@@ -174,8 +174,6 @@
+@@ -192,7 +192,7 @@
  		return refusal, outcomeNoKnownEnd
  	case errors.Is(err, calls.ErrPlaceTooHigh):
  		return refusal, outcomeTooHigh
--	case errors.Is(err, search.ErrBusy):
--		return refusal, outcomeBusy
+-	case errors.Is(err, search.ErrBusy), errors.Is(err, calls.ErrBusy):
++	case errors.Is(err, calls.ErrBusy):
+ 		return refusal, outcomeBusy
  	case refusal.GapsFull && verb != native.SessionCallVerbList:
  		return refusal, outcomeGapsFull
- 	}

@@ -3,16 +3,12 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -55,11 +55,11 @@
- 
- 	projects, known := projectsOf(v, e)
+@@ -77,7 +77,7 @@
  	subject := addressOf(e.Body.OriginSubject)
- 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
- 		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
+ 	return visible.Judge(v.Reader, v.Private, visible.Copy{
+ 		Subject: subject, Origin: addressOf(first), Text: frameprojects.Read([]byte(e.Body.Body)),
 -		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
 +		Projects: projects, ProjectsKnown: known,
  	})
- 	switch verdict.Answer {
- 	case visible.Whole, visible.Cut:
- 		out.FirstAt, out.PublicationDigest, out.Publisher = published(e.Body.FirstAt, e.Header), e.Body.PublicationDigest, e.Body.Publisher
- 		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = e.Body.MentionDedupeKeys, e.Body.OriginSubject, e.Body.OriginProject
+ }
+ 

@@ -162,7 +162,7 @@ A session asks by the call `read` for messages that the log holds: those of a to
 While the alert fires, sessions cannot look back; their mail goes on.
 Look at `envoy_catchup_calls_total{call="read"}` by `outcome`; what [the mail's alert](#envoy_catchup_mail_failed) says of the outcomes holds here too.
 `unavailable` is also a search that did not get past its first number within 15 seconds: look at `envoy_catchup_text_seconds{call="read"}` and at how busy the leader of `ENVOY_NOTIFICATIONS` is.
-`busy` does not count: each of the twelve readers of the log was in use, or the session had a search under way.
+`busy` does not count: each of the twelve readers of the log was in use, or the session had a search, or a CI event by its number, under way.
 
 ### envoy_catchup_list_foreign
 

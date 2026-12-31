@@ -58,10 +58,10 @@ type StoredPage struct {
 // The caller runs the Cleanup once its answer has gone out, also after an error. It is never nil.
 func (c *Calls) ReadPage(ctx context.Context, conn *nats.Conn, searcher Searcher, caller Caller, request native.SessionReadRequest) (StoredPage, search.Cleanup, error) {
 	nothing := func(context.Context) {}
-	if !c.beginSearch(caller.Session) {
-		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way", Err: search.ErrBusy}
+	if _, busy := c.searches.LoadOrStore(caller.Session, struct{}{}); busy {
+		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way", Err: ErrBusy}
 	}
-	defer c.endSearch(caller.Session)
+	defer c.searches.Delete(caller.Session)
 	store, err := stores.New(conn, c.settings.Places, stores.TopicRead)
 	if err != nil {
 		return StoredPage{}, nothing, err
@@ -98,22 +98,6 @@ func (c *Calls) ReadPage(ctx context.Context, conn *nats.Conn, searcher Searcher
 	answer, err := r.answer(c.viewer(ctx, conn, store, caller), page)
 	answer.Texts = page.Texts
 	return answer, cleanup, err
-}
-
-func (c *Calls) beginSearch(session string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.searching[session] {
-		return false
-	}
-	c.searching[session] = true
-	return true
-}
-
-func (c *Calls) endSearch(session string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.searching, session)
 }
 
 type readCall struct {
@@ -167,7 +151,7 @@ type storedMessage struct {
 	left   LeftOut
 }
 
-func storedMessageFor(viewer copies.Viewer, logID string, message search.Message) (got storedMessage, known bool) {
+func (c *Calls) storedMessageFor(viewer copies.Viewer, logID string, message search.Message) (got storedMessage, known bool) {
 	got.seq = message.Seq
 	first := bus.KeepOf(message.Subject, message.Header).Origin
 	if forAnother(viewer.Reader.Session, contracts.PublicForm(first)) {
@@ -181,7 +165,7 @@ func storedMessageFor(viewer copies.Viewer, logID string, message search.Message
 		got.left = LeftUnreadable
 		return got, true
 	}
-	if copyrules.SourceRefusal(form.Source(), contracts.PublicForm(first)) != "" {
+	if c.settings.SourceCheck && copyrules.SourceRefusal(form.Source(), contracts.PublicForm(first)) != "" {
 		got.left = LeftForged
 		return got, true
 	}
@@ -223,7 +207,7 @@ func shown(seq uint64, id string, made copyform.Copy) native.SessionMailCopy {
 func (r *readCall) answer(viewer copies.Viewer, page search.Page) (StoredPage, error) {
 	messages := make([]storedMessage, 0, len(page.Messages))
 	for _, message := range page.Messages {
-		got, known := storedMessageFor(viewer, page.LogID, message)
+		got, known := r.storedMessageFor(viewer, page.LogID, message)
 		if !known {
 			page = page.Before(message.Seq)
 			break

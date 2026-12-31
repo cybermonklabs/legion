@@ -4,7 +4,7 @@
 # must fail: TestAWildcardBringsNoLaneOfAnother
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -142,7 +142,7 @@
+@@ -126,7 +126,7 @@
  }
  
  func (r *readCall) reaches(subject string) bool {

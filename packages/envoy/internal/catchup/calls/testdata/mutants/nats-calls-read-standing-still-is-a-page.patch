@@ -4,7 +4,7 @@
 # must fail: TestHowFarAnAnswerReaches/a_right_that_cannot_be_read_at_the_first_number_behind_expired_ones
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -243,7 +243,7 @@
+@@ -227,7 +227,7 @@
  		page = page.Before(answer.Result.Messages[len(answer.Result.Messages)-1].LogSeq)
  		answer = storedPage(page, messages, leaves)
  	}

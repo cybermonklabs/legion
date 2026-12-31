@@ -4,7 +4,7 @@
 # must fail: TestAPageSaysWhatItsTopicLeavesOut/a_topic_that_reaches_no_event_of_CI
 --- a/packages/envoy/internal/catchup/calls/read.go
 +++ b/packages/envoy/internal/catchup/calls/read.go
-@@ -231,6 +231,9 @@
+@@ -215,6 +215,9 @@
  		messages = append(messages, got)
  	}
  	leaves := r.leavesOut()

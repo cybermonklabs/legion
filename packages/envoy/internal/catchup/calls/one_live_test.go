@@ -4,6 +4,7 @@ package calls
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -127,8 +128,15 @@ func TestWhoMayReadACIEventByItsNumber(t *testing.T) {
 	require.Equal(t, "github", event.Source)
 	require.Equal(t, message, s.says("message", follower, byList(asked)))
 
-	s.says("not_for_you", owed, byList(asked))
-	s.says("not_for_you", wide, byList(asked))
+	const elsewhere = "ses_e"
+	s.follows(elsewhere, "notifications.github.acme.gadgets.ci.>")
+	s.says("not_for_you", elsewhere, byList(asked))
+	for _, session := range []string{owed, wide} {
+		got, err := s.calls.ReadOne(s.context(), s.conn, callerOf(t, session, fullScope), byList(asked))
+		require.NoError(t, err)
+		require.Equal(t, "not_for_you", got.Result.Status)
+		require.Empty(t, got.Texts, "a text was read for %s, whose list names no CI events", session)
+	}
 	s.says("not_for_you", stranger, asked)
 	wrongCopy := asked
 	wrongCopy.Session = stranger
@@ -220,33 +228,83 @@ func TestWhatIsLeftOfACIEvent(t *testing.T) {
 	s.says("ended", owed, former)
 }
 
+func (s ciRig) refers(reference contracts.Envelope) native.SessionReadOne {
+	s.t.Helper()
+	text, err := json.Marshal(reference)
+	require.NoError(s.t, err)
+	return native.SessionReadOne{SessionLogPlace: native.SessionLogPlace{LogID: logIdentity, LogSeq: s.put(reference.Topic, text)}}
+}
+
+func (s ciRig) holdsTheNextText() (p *replica, sent func() int, release func()) {
+	s.t.Helper()
+	relay := testnats.StartUnansweredRelayOn(s.t, s.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+ciStore)
+	p = s.equips(s.startReplica(relay.URL()))
+	forFullMembers(p.calls)
+	released := make(chan struct{})
+	relay.HoldNext(released)
+	return p, relay.Sent, sync.OnceFunc(func() { close(released) })
+}
+
 func TestManyCallsForCIEventsHaveOneTextUnderWay(t *testing.T) {
 	s := startCIRig(t)
-	const follower, many = "ses_b", 8
-	s.follows(follower, "notifications.github.acme.widgets.ci.>")
+	const many = 8
+	callers := make([]Caller, many)
+	for i := range callers {
+		session := fmt.Sprintf("ses_%d", i)
+		s.follows(session, "notifications.github.acme.widgets.ci.>")
+		callers[i] = callerOf(t, session, fullScope)
+	}
 	_, _, reference := s.stores("delivery-1", "one")
-	text, err := json.Marshal(reference)
-	require.NoError(t, err)
-	asked := native.SessionReadOne{SessionLogPlace: native.SessionLogPlace{LogID: logIdentity, LogSeq: s.put(reference.Topic, text)}}
-	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+ciStore)
-	p := s.equips(s.startReplica(relay.URL()))
-	forFullMembers(p.calls)
-	ctx, caller, release := s.context(), callerOf(t, follower, fullScope), make(chan struct{})
-	relay.HoldNext(release)
+	asked := s.refers(reference)
+	p, sent, release := s.holdsTheNextText()
+	defer release()
+	ctx := s.context()
 
 	var calls sync.WaitGroup
-	for range many {
+	for _, caller := range callers {
 		calls.Go(func() {
 			got, err := p.calls.ReadOne(ctx, p.conn, caller, asked)
 			assert.NoError(t, err)
 			assert.Equal(t, "message", got.Result.Status)
 		})
 	}
-	testwait.Until(t, "the first text of an event", func() (int, bool) { return relay.Sent(), relay.Sent() != 0 })
+	testwait.Until(t, "the first text of an event", func() (int, bool) { return sent(), sent() != 0 })
 	testwait.Pause(time.Second)
-	underWay := relay.Sent()
-	close(release)
+	underWay := sent()
+	release()
 	calls.Wait()
 	require.Equal(t, 1, underWay, "a second text was asked for before the first had its answer")
-	require.Equal(t, many, relay.Sent())
+	require.Equal(t, many, sent())
+}
+
+func TestASessionHasOneCIEventUnderWayBesideItsSearch(t *testing.T) {
+	s := startCIRig(t)
+	const follower = "ses_b"
+	s.follows(follower, "notifications.github.acme.widgets.ci.>")
+	onTopic := s.put(alphaIssue, issueText(t, alphaIssue, "ALPHA", `{}`))
+	_, _, reference := s.stores("delivery-1", "one")
+	asked := s.refers(reference)
+	p, sent, release := s.holdsTheNextText()
+	defer release()
+	ctx, caller := s.context(), callerOf(t, follower, fullScope)
+
+	var first sync.WaitGroup
+	first.Go(func() {
+		got, err := p.calls.ReadOne(ctx, p.conn, caller, asked)
+		assert.NoError(t, err)
+		assert.Equal(t, "message", got.Result.Status)
+	})
+	testwait.Until(t, "the text of the event", func() (int, bool) { return sent(), sent() != 0 })
+	_, err := s.one(p, follower, asked)
+	require.ErrorIs(t, err, ErrBusy)
+	page, cleanup, err := p.calls.ReadPage(ctx, p.conn, newSearcher(), caller, native.SessionReadRequest{RequestID: readNonce, Topic: readTopic, Limit: 50})
+	cleanup(testnats.Context(t))
+	require.NoError(t, err)
+	require.Equal(t, []uint64{onTopic}, numbersIn(page))
+	require.Equal(t, 1, sent())
+	release()
+	first.Wait()
+	got, err := s.one(p, follower, asked)
+	require.NoError(t, err)
+	require.Equal(t, "message", got.Status)
 }

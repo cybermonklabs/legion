@@ -185,6 +185,7 @@ func TestATextGoesOutOnlyOnItsConnection(t *testing.T) {
 		} else {
 			row.meets()
 			judged <- struct{}{}
+			requireNoText(t, hear(t, b, id, native.DecodeSessionMailAnswer))
 			notSent++
 		}
 		b.awaitMetric(t, calledWith(native.SessionCallVerbMail, "page"), pages)
