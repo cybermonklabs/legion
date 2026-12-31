@@ -88,7 +88,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - Three duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
   `duty.renewal` writes each list again every 6 hours while its session is present or marked as suspended, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
-  It writes a handover, the entry by which one session reads another's mail, once a day while the reading session is there.
+  It writes a handover, the entry by which one session reads another's mail, once a day while the reading session is there, or gone with a last entry that still stands.
+  The names of the sessions that one replaced, `replaced.<session>`, are written once a day while its own last entry stands, also where that entry is an end.
   `duty.lists` compares every list with the log after the log or the records have a new identity.
   `duty.looks` goes once a minute through the open requests for the mail of replaced sessions, `look.<session>`, and hands the mail over once the replaced session is gone.
 

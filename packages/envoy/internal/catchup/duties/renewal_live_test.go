@@ -135,11 +135,11 @@ func (k *renews) rests() {
 func TestARenewalLooksAtTheNames(t *testing.T) {
 	t.Parallel()
 	hub := startHub(t)
-	keeper := &renews{does: map[string]lists.Did{"ses_00": lists.Renewed, "ses_list": lists.Renewed, "ses_handover": lists.HandedOver, "ses_plain": lists.Renewed}}
-	for n, session := range []string{"ses_00", "ses_list", "ses_handover", "ses_plain", "ses_rests", "ses_fails"} {
+	keeper := &renews{does: map[string]lists.Did{"ses_00": lists.Renewed, "ses_list": lists.Renewed, "ses_handover": lists.HandedOver, "ses_plain": lists.Renewed, "ses_names": lists.NamesKept}}
+	for n, session := range []string{"ses_00", "ses_list", "ses_handover", "ses_plain", "ses_names", "ses_rests", "ses_fails"} {
 		hub.copyList(t, session, uint64(n+1), nil)
 	}
-	for _, session := range []string{"ses_00", "ses_list", "ses_rests", "ses_fails"} {
+	for _, session := range []string{"ses_00", "ses_list", "ses_names", "ses_rests", "ses_fails"} {
 		hub.put(t, recordsPrefix+"replaced."+session, []byte(`{}`))
 	}
 	only := hub.replica(t, "a")
@@ -150,8 +150,8 @@ func TestARenewalLooksAtTheNames(t *testing.T) {
 		_ = renewal(only.clock, withNames{keeper, names.goesThrough}, here)(ctx, hub.store, held)
 	})
 	only.passed(t)
-	once := map[string]int{"ses_00": 1, "ses_list": 1, "ses_handover": 1}
-	require.Equal(t, once, names.gone(), "the names of each renewed list that has some, and each renewed handover")
+	once := map[string]int{"ses_00": 1, "ses_list": 1, "ses_names": 1, "ses_handover": 1}
+	require.Equal(t, once, names.gone(), "the names of each renewed list that has some, those that were written alone, and each renewed handover")
 	failed := only.logs.Lines("level=WARN")
 	require.Equal(t, 1, strings.Count(failed, "\n"), failed)
 	require.Contains(t, failed, "failed=2")

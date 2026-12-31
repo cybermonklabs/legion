@@ -2693,14 +2693,14 @@ tests:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: A handover was not renewed for more than two days although the session that it leads to is there, so the mail of the replaced session is close to being lost.
+              summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
       - eval_time: 12m
         alertname: envoy_catchup_handover_old
         exp_alerts:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: A handover was not renewed for more than two days although the session that it leads to is there, so the mail of the replaced session is close to being lost.
+              summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
       - {eval_time: 12m30s, alertname: envoy_catchup_handover_old, exp_alerts: []}
       - {eval_time: 19m30s, alertname: envoy_catchup_handover_old, exp_alerts: []}
       - eval_time: 20m
@@ -2709,14 +2709,14 @@ tests:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: A handover was not renewed for more than two days although the session that it leads to is there, so the mail of the replaced session is close to being lost.
+              summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
       - eval_time: 29m30s
         alertname: envoy_catchup_handover_old
         exp_alerts:
           - exp_labels: {}
             exp_annotations:
               owner: catchup
-              summary: A handover was not renewed for more than two days although the session that it leads to is there, so the mail of the replaced session is close to being lost.
+              summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
       - {eval_time: 30m, alertname: envoy_catchup_handover_old, exp_alerts: []}
 
   - name: 'envoy_catchup_value_too_large: the first case of a replica, and one before the first scrape of another'

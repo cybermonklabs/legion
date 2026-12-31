@@ -354,3 +354,15 @@ func TestAHandoverThatBothStoresLost(t *testing.T) {
 		require.Contains(t, s.record(session).Unfinished, name)
 	}
 }
+
+func TestAnEndedSessionLooksAtNoName(t *testing.T) {
+	s := startHandovers(t)
+	const session, replaced = "ses_n", "ses_s"
+	s.starts(session)
+	s.startsAndLeaves(replaced)
+	s.keepsNames(session, nil, replaced)
+	s.put(recordsBucket+"list."+replaced, []byte("{}"))
+	require.Error(t, s.calls.NamesStand(s.context(), s.store, session), "a list whose names are read")
+	s.ask(session, native.SessionListStatusEnded, native.SessionListRequest{End: s.lastEntry(session).ListID})
+	s.isRenewed(session)
+}

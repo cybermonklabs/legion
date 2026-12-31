@@ -1,0 +1,18 @@
+# nats-lists-names-wait-for-a-newer-entry: the names of the replaced sessions are written again only once they are older than the session's last entry.
+# package: ./internal/catchup/lists/
+# must fail: TestTheReplacedNamesLiveAsLongAsTheList
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -135,7 +135,11 @@
+ 	if err != nil {
+ 		return false, k.failed(session, "the names of the replaced sessions were not read", err)
+ 	}
+-	if !stands(at) || !mailrules.IsDayOld(k.settings.Clock.Now().UnixMilli(), at.Value.StoredAt.UnixMilli()) {
++	entry, _, err := store.ReadListCopy(ctx, session)
++	if err != nil {
++		return false, err
++	}
++	if !stands(at) || !at.Value.StoredAt.Before(entry.Value.StoredAt) || !mailrules.IsDayOld(k.settings.Clock.Now().UnixMilli(), at.Value.StoredAt.UnixMilli()) {
+ 		return false, nil
+ 	}
+ 	_, err = k.put(ctx, &call{store: store}, session, at, at.Value.Data)

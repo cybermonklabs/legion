@@ -131,7 +131,8 @@ func (c *Calls) judgeLost(ctx context.Context, store *stores.Store, at lists.Sta
 
 // NamesStand asks for the mail of each session that session has replaced and whose way leads nowhere, unless a move led
 // that one back. It is for the renewal of the list of session, which goes through all names and not only the unfinished
-// ones. Where a handover of session was renewed, it ends that one if the session that it leads to had left it out.
+// ones, and of these names. Where a handover of session was renewed, it ends that one if the session that it leads to had
+// left it out. An ended session asks for nothing.
 func (c *Calls) NamesStand(ctx context.Context, store *stores.Store, session string) error {
 	own, err := c.settings.Keeper.Finished(ctx, store, session, nil)
 	if err != nil {
@@ -139,6 +140,9 @@ func (c *Calls) NamesStand(ctx context.Context, store *stores.Store, session str
 	}
 	if own.Newest != nil && own.Newest.Kind == kindHandover {
 		return c.endsOwn(ctx, store, own.State)
+	}
+	if own.Newest == nil || own.Newest.Kind != kindList {
+		return nil
 	}
 	kept, err := c.namesOf(ctx, store, session)
 	if err != nil {

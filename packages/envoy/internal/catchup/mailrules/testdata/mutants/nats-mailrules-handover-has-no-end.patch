@@ -1,0 +1,14 @@
+# nats-mailrules-handover-has-no-end: a handover is renewed for a reader that is gone and has no entry any more, so it never ends.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverIsRenewedOnceADay
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -30,7 +30,7 @@
+ // long as that entry stands, a reader that comes back gets its mail and hears of no gap, so the handover has to stand
+ // too. After that it ends by its age.
+ func RenewHandover(f HandoverRenewalFacts) HandoverRenewal {
+-	if !f.Leads || f.Reader == "gone" && !f.ReaderStands {
++	if !f.Leads {
+ 		return HandoverRenewal{}
+ 	}
+ 	write := IsDayOld(f.Now, f.LastWritten)

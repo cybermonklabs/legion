@@ -1,4 +1,4 @@
-# nats-duties-names-are-looked-at-in-every-pass: each pass looks at the names of every session that has some, whether its list was renewed or not.
+# nats-duties-names-are-looked-at-in-every-pass: each pass looks at the names of every session that has some, whether anything was written again or not.
 # package: ./internal/catchup/duties/
 # must fail: TestARenewalLooksAtTheNames
 --- a/packages/envoy/internal/catchup/duties/renewal.go
@@ -7,7 +7,7 @@
  
  func (k withNames) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Did, error) {
  	did, err := k.renewer.Renew(ctx, store, session, seen, replaced)
--	if err == nil && (did == lists.HandedOver || replaced && did == lists.Renewed) {
+-	if err == nil && (did == lists.HandedOver || replaced && did != "") {
 +	if err == nil && (did == lists.HandedOver || replaced) {
  		err = k.names(ctx, store, session)
  	}

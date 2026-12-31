@@ -245,8 +245,8 @@ That session hears `unavailable` until somebody writes the record.
 ### envoy_catchup_handover_old
 
 The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
-It is the replaced session, and its handover was last written more than 48 hours ago although the session that it leads to is there.
-The service counts it right before it writes the handover once more. If that write fails, it tries again 5 minutes later and counts it again, so a session that the log names more than once is about to lose its handover.
+It is the replaced session, and its handover was last written more than 48 hours ago although it has to stand: the session that it leads to is there, or its last entry still stands and it can come back for the mail.
+The service counts it right before it writes the handover once more.
 Look at why the renewals before did not come: at `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}`, which moves every 5 minutes, and at the lines `catch-up could not renew some lists`.
 A handover ends 72 hours after its last write, and after that nobody reads the mail of the replaced session.
 

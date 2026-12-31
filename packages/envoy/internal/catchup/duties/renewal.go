@@ -34,8 +34,8 @@ type renewer interface {
 // goes in the order of the log, so that the server loads each block of the log once. It asks once for all sessions that
 // have replaced others, since most have not.
 //
-// After each renewal of a list that keeps such names, and of each handover, names looks at whether they still lead where
-// they have to. What it cannot do waits for the next renewal.
+// After each renewal of a list that keeps such names, of these names alone, and of each handover, names looks at whether
+// they still lead where they have to. What it cannot do waits for the next renewal.
 func Renewal(c clock.Clock, k *lists.Keeper, seen lists.Seen, names func(ctx context.Context, store *stores.Store, session string) error) Work {
 	return renewal(c, withNames{k, names}, seen)
 }
@@ -47,7 +47,7 @@ type withNames struct {
 
 func (k withNames) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Did, error) {
 	did, err := k.renewer.Renew(ctx, store, session, seen, replaced)
-	if err == nil && (did == lists.HandedOver || replaced && did == lists.Renewed) {
+	if err == nil && (did == lists.HandedOver || replaced && did != "") {
 		err = k.names(ctx, store, session)
 	}
 	return did, err

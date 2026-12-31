@@ -7,8 +7,8 @@
  
  func (k withNames) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Did, error) {
  	did, err := k.renewer.Renew(ctx, store, session, seen, replaced)
--	if err == nil && (did == lists.HandedOver || replaced && did == lists.Renewed) {
-+	if err == nil && replaced && did == lists.Renewed {
+-	if err == nil && (did == lists.HandedOver || replaced && did != "") {
++	if err == nil && replaced && did != "" && did != lists.HandedOver {
  		err = k.names(ctx, store, session)
  	}
  	return did, err

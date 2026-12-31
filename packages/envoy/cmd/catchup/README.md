@@ -293,7 +293,7 @@ The cases are:
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
 | `left_out_stays` | A session has replaced more than 1,000 others, and the handover of one beyond the newest 1,000 could not be ended. The mail of that one still comes to it |
-| `handover_old` | The handover of a session was last written more than 48 hours ago, although the session that it leads to is there. It ends after 72 |
+| `handover_old` | The handover of a session was last written more than 48 hours ago, although the session that it leads to is there, or has a last entry that still stands. It ends after 72 |
 | `value_too_large` | A record, or the names of the sessions that one replaced, would no longer fit into one value. It is not written |
 | `copy_beside_chain` | A copy of a session's mail stands beside the chain in which each copy names the one before it. The session is told of a loss |
 | `copy_damaged` | No server has given a readable copy, or one could not be asked for 10 minutes. The session is told of a loss |

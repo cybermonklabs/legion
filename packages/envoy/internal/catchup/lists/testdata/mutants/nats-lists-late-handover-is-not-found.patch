@@ -1,0 +1,14 @@
+# nats-lists-late-handover-is-not-found: a handover that has to stand and was not renewed for two days raises no alarm.
+# package: ./internal/catchup/lists/
+# must fail: TestALateHandoverIsFoundWhereItHasToStand
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -124,7 +124,7 @@
+ 		facts.ReaderStands = way[len(way)-1].Number != 0
+ 	}
+ 	renewal := mailrules.RenewHandover(facts)
+-	if renewal.Old {
++	if renewal.Old && !renewal.Write {
+ 		k.settings.Found(HandoverOld, session)
+ 	}
+ 	return renewal, nil

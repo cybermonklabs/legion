@@ -1,0 +1,14 @@
+# nats-lists-handover-outlives-its-readers-entry: a handover is written again although no entry of its reader stands.
+# package: ./internal/catchup/lists/
+# must fail: TestAHandoverIsWrittenWhileTheLastEntryOfItsReaderStands
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -121,7 +121,7 @@
+ 	if facts.Leads {
+ 		here, err := seen(ctx, end.End)
+ 		facts.Reader = mailrules.Whereabouts(mailrules.PresenceFacts{Live: here.Present, Unread: err != nil})
+-		facts.ReaderStands = way[len(way)-1].Number != 0
++		facts.ReaderStands = len(way) != 0
+ 	}
+ 	renewal := mailrules.RenewHandover(facts)
+ 	if renewal.Old {

@@ -40,6 +40,7 @@ const (
 	TakenOver  Did = "taken_over"
 	Compared   Did = "compared"
 	HandedOver Did = "handed_over"
+	NamesKept  Did = "names_kept"
 )
 
 type Settings struct {

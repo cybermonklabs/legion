@@ -44,6 +44,7 @@ type rig struct {
 	clock   *clocktest.Fake
 	log     nats.StreamConfig
 	losses  map[string]native.FanoutLoss
+	strides testnats.Strides
 	service
 }
 
@@ -138,6 +139,19 @@ func (r *rig) replica(url string) service {
 		Done:   func(d Did) { h.mu.Lock(); h.did = append(h.did, d); h.mu.Unlock() },
 		Wanted: func(string) { h.mu.Lock(); h.wanted++; h.mu.Unlock() },
 	})}
+}
+
+func (r *rig) livesByItsClock() {
+	r.t.Helper()
+	relay := testnats.StartUnansweredRelayOn(r.t, r.cluster.URLs()[0], "unused")
+	relay.ShiftAllTimes(r.strides.At)
+	r.service = r.replica(relay.URL())
+}
+
+func (r *rig) passes(d time.Duration) {
+	r.clock.Advance(d)
+	now := testwait.Now()
+	r.strides.Take(now, r.clock.Now().Sub(now))
 }
 
 func (r *rig) losing(subject string, pass int) service {

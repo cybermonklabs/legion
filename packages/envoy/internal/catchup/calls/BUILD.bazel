@@ -67,6 +67,7 @@ HANDOVER_TESTS = [
     "TestAFormerReaderGetsTheMailBack",
     "TestAHandoverComesAfterAllThatKeepsIt",
     "TestAHandoverThatBothStoresLost",
+    "TestAHandoverThatBothStoresLostIsFoundWithinADay",
     "TestAHeartbeatOverAHandoverTakesNoNameOut",
     "TestAHeartbeatThatReadBeforeTheHandover",
     "TestALeftOutSessionEndsWithItsOwnRenewal",
@@ -86,12 +87,14 @@ HANDOVER_TESTS = [
     "TestASignInBringsEveryNameBack",
     "TestASignInThatStopsBeforeItsList",
     "TestAStoredNameIsNoProof",
+    "TestAnEndedSessionLooksAtNoName",
     "TestAnEntryThatCameMeanwhileIsJudgedAnew",
     "TestAnOpenedValueCountsTheNamesThatCameMeanwhile",
     "TestAnUnreadSessionCountsAsLive",
     "TestEachAnswerCountsTheNamesBehindATakenSession",
     "TestEachNameGetsItsWord",
     "TestTheAgentHearsHowManyWereLeftOut",
+    "TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands",
 ]
 
 # keep
@@ -123,6 +126,7 @@ go_test(
         "counted_live_test.go",
         "end_live_test.go",
         "give_again_live_test.go",
+        "handover_end_live_test.go",
         "handover_rig_test.go",
         "leaving_live_test.go",
         "list_live_test.go",

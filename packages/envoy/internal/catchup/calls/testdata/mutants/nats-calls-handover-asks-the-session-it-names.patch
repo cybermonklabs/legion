@@ -1,0 +1,17 @@
+# nats-calls-handover-asks-the-session-it-names: a handover goes by the list of the session that it names, and not by that of the one at the end of the way.
+# package: ./internal/catchup/calls/
+# must fail: TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -119,9 +119,9 @@
+ 	}
+ 	facts.Leads = end.End != ""
+ 	if facts.Leads {
+-		here, err := seen(ctx, end.End)
++		here, err := seen(ctx, list.Handover.To)
+ 		facts.Reader = mailrules.Whereabouts(mailrules.PresenceFacts{Live: here.Present, Unread: err != nil})
+-		facts.ReaderStands = way[len(way)-1].Number != 0
++		facts.ReaderStands = way[1].Number != 0 && way[1].To == ""
+ 	}
+ 	renewal := mailrules.RenewHandover(facts)
+ 	if renewal.Old {

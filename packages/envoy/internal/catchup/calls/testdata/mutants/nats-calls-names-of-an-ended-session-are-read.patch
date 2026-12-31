@@ -1,0 +1,14 @@
+# nats-calls-names-of-an-ended-session-are-read: a look goes through all names of an ended session, although it can ask for nothing.
+# package: ./internal/catchup/calls/
+# must fail: TestAnEndedSessionLooksAtNoName
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -141,7 +141,7 @@
+ 	if own.Newest != nil && own.Newest.Kind == kindHandover {
+ 		return c.endsOwn(ctx, store, own.State)
+ 	}
+-	if own.Newest == nil || own.Newest.Kind != kindList {
++	if own.Newest == nil {
+ 		return nil
+ 	}
+ 	kept, err := c.namesOf(ctx, store, session)

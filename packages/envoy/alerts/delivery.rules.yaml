@@ -230,7 +230,7 @@ rules:
 
   - name: envoy_catchup_handover_old
     owner: catchup
-    summary: A handover was not renewed for more than two days although the session that it leads to is there, so the mail of the replaced session is close to being lost.
+    summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
     expr: 'sum(last_over_time(envoy_catchup_cases_total{case="handover_old"}[10m]) unless envoy_catchup_cases_total{case="handover_old"} offset 10m or increase(envoy_catchup_cases_total{case="handover_old"}[10m])) > ${cases}'
     for: 0s
     params:

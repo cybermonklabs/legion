@@ -1,0 +1,16 @@
+# nats-lists-names-written-alone-are-not-said: a renewal does not say that it wrote the names alone.
+# package: ./internal/catchup/lists/
+# must fail: TestTheReplacedNamesLiveAsLongAsTheList
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -81,9 +81,7 @@
+ 		return did, nil
+ 	}
+ 	kept, err := k.keepReplaced(ctx, store, session)
+-	if kept && did == "" {
+-		did = NamesKept
+-	}
++	_ = kept
+ 	return did, err
+ }
+ 

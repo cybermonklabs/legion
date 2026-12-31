@@ -127,7 +127,7 @@ groups:
         for: 0s
         annotations:
           owner: catchup
-          summary: A handover was not renewed for more than two days although the session that it leads to is there, so the mail of the replaced session is close to being lost.
+          summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
       - alert: envoy_catchup_value_too_large
         expr: sum(last_over_time(envoy_catchup_cases_total{case="value_too_large"}[10m]) unless envoy_catchup_cases_total{case="value_too_large"} offset 10m or increase(envoy_catchup_cases_total{case="value_too_large"}[10m])) > 0
         for: 0s
