@@ -51,22 +51,21 @@ checksum-database state below it (pkg/sumdb); GOMODCACHE is set to the scratch a
 user's output base holds a colon, GOPATH's list separator, so does the scratch path: go then drops
 the GOPATH it took from HOME, but keeps that state below the part of the path before the colon,
 outside the scratch. module_cache.bzl sets GOPATH below its own scratch, and go fails at once on
-a set GOPATH that a colon splits, so no build works with such an output base.
+a set GOPATH that a colon splits, so that action fails with such an output base.
 
 The go commands read proxy.golang.org and sum.golang.org, and go does not try a read again when the
 network breaks it off. module-proxy.sh runs each such command through fetch, which runs it again
 when its error output shows a network break and no failed verification: at most three tries in
 all, GO_MODULE_PROXY_RETRY_WAIT seconds apart (5 by default). Each try is a new go process over the
 same GOMODCACHE, so it reads what the try before did not finish, and go verifies each zip and go.mod
-against the same sums. Only the last try's output is kept. A break is matched at the end of go's
-line where its words also end a parse error: "unexpected EOF" ends a broken read, but a go.mod with
-an open quote reads "unexpected EOF in string". A checksum mismatch is never tried again. For each
-module version go refused with one, fetch names the sums line, as <file>:<line> below the tree, that
-pins it with the hash go refused: go prints that hash on the line after "verifying
-<module>@<version>: checksum mismatch" and "downloaded:", as "<sums file>: h1:...". Another sums
-line may pin the same version with the hash go downloaded, and is not named. In released mode fetch
-tries once: dispatch_release_source's release-source.sh runs the whole downloader up to three
-times, each try from the commit's own files and with a time limit of its own.
+against the same sums. Each try's error output is passed on, and only the last try's standard
+output. A break is matched at the end of go's line where its words also end a parse error:
+"unexpected EOF" ends a broken read, but a go.mod with an open quote reads "unexpected EOF in
+string". fetch never tries a checksum mismatch again. For each module version go refused with one,
+fetch names the sums line, as <file>:<line> below the tree, that pins it with the hash go refused:
+go prints that hash on the line after "verifying <module>@<version>: checksum mismatch" and
+"downloaded:", as "<sums file>: h1:...". Another sums line may pin the same version with the hash
+go downloaded, and is not named.
 
 graph: no proxy, but what Go's module commands make of the workspace files, for
 //bazel/go:check_go_work_sum to compare with the committed ones. The action runs `go mod download

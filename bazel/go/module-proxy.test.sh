@@ -89,12 +89,15 @@ run() {
   local name=$1 mode=$2 want=$3 text=$4 unused=${6:-} fails=${7:-} runs_wanted=${8:-} absent=${9:-}
   local at="module-proxy.test.sh:${BASH_LINENO[-2]}" status=0 out case_dir runs
   case_dir=$(mktemp -d "$work/case.XXXXXX")
-  mkdir -p "$case_dir/tree/mod" "$case_dir/tree/other"
+  mkdir -p "$case_dir/tree/mod"
   printf 'go 1.24\n\nuse ./mod\n' > "$case_dir/tree/go.work"
   : > "$case_dir/tree/go.work.sum"
   printf 'module example.com/use\n\ngo 1.24\n\nrequire example.com/m v1.0.0\n' > "$case_dir/tree/mod/go.mod"
   printf 'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\n' > "$case_dir/tree/mod/go.sum"
-  printf 'example.com/m v1.0.0 h1:xyz=\nexample.com/m v1.0.0/go.mod h1:uvw=\n' > "$case_dir/tree/other/go.sum"
+  if [ -n "$fails" ]; then
+    mkdir -p "$case_dir/tree/other"
+    printf 'example.com/m v1.0.0 h1:xyz=\nexample.com/m v1.0.0/go.mod h1:uvw=\n' > "$case_dir/tree/other/go.sum"
+  fi
   if [ -n "$unused" ]; then
     mkdir -p "$case_dir/tree/$unused"
     printf 'module example.com/unused\n\ngo 1.99\n' > "$case_dir/tree/$unused/go.mod"
@@ -144,13 +147,13 @@ run_fetch "fetch: a read the network breaks off is tried again, and the pinned z
 run_fetch "fetch: a read that ends in a plain EOF is tried again" \
   '1:go: example.com/m@v1.0.0: Get "https://proxy.golang.org/example.com/m/@v/v1.0.0.zip": EOF' 0 \
   "go mod download broke off on the network on try 1 of 3; trying again" 3
-run_fetch "fetch: a name lookup that fails for now is tried again" \
-  '1:go: example.com/m@v1.0.0: Get "https://proxy.golang.org/example.com/m/@v/v1.0.0.zip": dial tcp: lookup proxy.golang.org: Temporary failure in name resolution' 0 \
+run_fetch "fetch: a dial the network cannot reach is tried again" \
+  '1:go: example.com/m@v1.0.0: Get "https://proxy.golang.org/example.com/m/@v/v1.0.0.zip": dial tcp 142.250.0.141:443: connect: network is unreachable' 0 \
   "go mod download broke off on the network on try 1 of 3; trying again" 3
 run_fetch "fetch: a read that breaks off on every try fails after the third" "9:$break_text" 1 \
   "go mod download failed on try 3 of 3" 3
-run_fetch "fetch: released mode tries once, since dispatch_release_source tries the whole download again" \
-  "1:$break_text" 1 "INTERNAL_ERROR" 1 "trying again" released
+run_fetch "fetch: in released mode a read the network breaks off is tried again too" "1:$break_text" 0 \
+  "go mod download broke off on the network on try 1 of 3; trying again" 3 "" released
 run_fetch "fetch: a checksum mismatch beside a network break is not tried again, and names only the pin go refused" \
   "9:$break_text"'\nverifying example.com/m@v1.0.0: checksum mismatch\n\tdownloaded: h1:xyz=\n\tgo.sum:     h1:abc=\n\nSECURITY ERROR' 1 \
   "mod/go.sum:1: go refused this pin of example.com/m v1.0.0: its download does not match" 1 "other/go.sum:1"
