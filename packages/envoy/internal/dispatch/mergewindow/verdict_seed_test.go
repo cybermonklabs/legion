@@ -130,7 +130,7 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 	for _, n := range s.bulk {
 		shift := time.Duration(n-s.reference) * time.Microsecond
 		readTimes = append(readTimes, readAt.Add(shift).Format(time.RFC3339Nano))
-		setVerdictApproval(s.h, n, fmt.Sprintf("%040x", n), s.approvedAt.Add(shift))
+		s.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
 	}
 	s.h.Exec(verdictSeedInputs+`insert into pull_request_window_check_first_reads
 		(repo, number, head_sha, records, updated_at, required_check_started_at)
