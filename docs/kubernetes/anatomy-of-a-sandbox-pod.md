@@ -117,7 +117,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      - Role-init exits 0 when it has seen that, and 1 (`launcher.RoleLeftExit`) when it could not look or could not end what it found.
 
      - After any exit the launcher looks for itself, by the user namespaces of the role and of each command it ran for the role, until two looks in a row find nothing (`endSpaces`).
-       Where that look fails too and role-init did not exit 0, the launcher reports the generation's exit and keeps the generation as its running child.
+       Where that look fails too, and the role-init of the role or of one of those commands did not exit 0, the launcher reports the generation's exit and keeps the generation as its running child.
        It then answers a stop with an error that says it cannot yet tell, and starts no other generation of the role.
        It looks again every second until it has seen that nothing is left (`endScopeUntilSeen`, `internal/launcher/launcher.go`).
 
@@ -682,6 +682,7 @@ The roles of an issue share one scratch, the state homes under its `state` direc
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
+A program that the launcher starts itself has no shim, so there the role makes the same six directories, and the links to the image's `gh` extensions, by a command (`podsafety.VolumeCommand`), before any other command of the role runs.
 A review role's role-init, the reviewer's or that of each role of type `review` that the issue's plan defines, makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a review role that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
 The volume's directories carry the set-group-ID bit, which the kubelet sets with the pod's `fsGroup`, and Linux gives that bit to every directory made under one:
 so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.

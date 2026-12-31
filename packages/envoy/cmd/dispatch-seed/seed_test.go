@@ -1,16 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -329,5 +333,206 @@ func assertFilledDatabaseRefusal(t *testing.T, err error, counted string) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not name %q: %v", want, err)
 		}
+	}
+}
+
+const oldSchemaScale = 0.001
+
+func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.OpenBeforeVersionForm(t)
+	requireBeforeTheVersionForm(t, database, "before the seed")
+	var stdout, stderr bytes.Buffer
+	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(oldSchemaScale), "--no-migrate"},
+		&stdout, &stderr); status != 0 {
+		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
+	}
+	requireBeforeTheVersionForm(t, database, "after the seed")
+	requireNoLaterObject(t, database)
+	assertNoOwedWork(t, database, staleExcerptCounts)
+	storeAQuestionAgain(t, database)
+
+	report := stdout.String()
+	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
+		t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
+	}
+	_, counted, found := strings.Cut(report, "\nrow counts\n")
+	counted, _, ended := strings.Cut(counted, "\ndistributions\n")
+	if !found || !ended || !strings.Contains(report, "\ndatabase size ") {
+		t.Fatalf("the report holds no whole row counts section and no closing database size line:\n%s", report)
+	}
+	reported := map[string]string{}
+	for _, line := range reportCountLine.FindAllStringSubmatch(counted, -1) {
+		reported[line[1]] = line[2]
+	}
+	held, err := rowCountsOf(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range reportTables {
+		if want := fmt.Sprint(held[table]); reported[table] != want {
+			t.Errorf("the report counts %q rows of %s, which holds %s", reported[table], table, want)
+		}
+	}
+	if held["artifact_versions"] == 0 || held["document_blocks"] == 0 || held["search_items"] == 0 {
+		t.Errorf("the seed wrote %d document versions, %d document blocks and %d search table rows, want each above 0",
+			held["artifact_versions"], held["document_blocks"], held["search_items"])
+	}
+}
+
+var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
+
+func storeAQuestionAgain(t *testing.T, database *store.Store) {
+	t.Helper()
+	var line storedQuestion
+	if err := database.Pool.QueryRow(t.Context(), `select id::text, question || ' Written before the cap.' from asks a
+		where question !~ '[#@]|[A-Z]-[0-9]|://' and exists (select from events e where e.type = 'ask.opened' and e.payload->>'id' = a.id::text)
+		  and not exists (select from events e where e.type = 'ask.edited' and e.payload->>'id' = a.id::text)
+		order by id limit 1`).Scan(&line.ID, &line.Question); err != nil {
+		t.Fatalf("find an ask of the seed whose question can be stored again: %v", err)
+	}
+	encoded, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := StoreQuestions(t.Context(), databaseURLOf(t, database), bytes.NewReader(encoded)); err != nil || stored != 1 {
+		t.Fatalf("store the question of ask %s = %d, %v", line.ID, stored, err)
+	}
+	var question string
+	if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, line.ID).Scan(&question); err != nil || question != line.Question {
+		t.Errorf("ask %s holds %q (%v), want the stored question %q", line.ID, question, err, line.Question)
+	}
+}
+
+func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	var recorded, tables, functions, replaced int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from schema_migrations where version = any($1)),
+		       (select count(*) from information_schema.tables
+		         where table_schema = 'public' and table_name in ('artifact_version_forms', 'server_process_version_forms')),
+		       (select count(*) from pg_proc where proname in ('artifact_version_text', 'artifact_version_search')),
+		       (select count(*) from pg_proc
+		         where proname in ('artifact_version_text_sha256', 'artifact_versions_search', 'artifact_versions_issues_search')
+		           and (prosrc like '%text_form%' or prosrc like '%artifact_version_forms%' or prosrc like '%old.search%'))`,
+		storetest.VersionFormMigrations).Scan(&recorded, &tables, &functions, &replaced); err != nil {
+		t.Fatalf("%s: read the schema: %v", when, err)
+	}
+	if recorded != 0 || tables != 0 || functions != 0 || replaced != 0 {
+		t.Fatalf("%s: schema_migrations records %d of the version form's migrations %v, and the database holds %d of the version form's tables, %d of its functions and %d trigger function(s) as its migrations replace them; want none",
+			when, recorded, storetest.VersionFormMigrations, tables, functions, replaced)
+	}
+}
+
+const readsAtOnce = 8
+
+func rowCountsOf(database *store.Store) (map[string]int, error) {
+	ctx := context.Background()
+	rows, err := database.Pool.Query(ctx, `
+		select table_name from information_schema.tables
+		where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	counted := make([]int, len(tables))
+	counting, ctx := errgroup.WithContext(ctx)
+	counting.SetLimit(readsAtOnce)
+	for index, table := range tables {
+		counting.Go(func() error {
+			query := `select count(*) from ` + pgx.Identifier{table}.Sanitize()
+			if err := database.Pool.QueryRow(ctx, query).Scan(&counted[index]); err != nil {
+				return fmt.Errorf("count %s: %w", table, err)
+			}
+			return nil
+		})
+	}
+	if err := counting.Wait(); err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int, len(tables))
+	for index, table := range tables {
+		counts[table] = counted[index]
+	}
+	return counts, nil
+}
+
+const documentSearchOwed = `
+	select count(*) from (select artifact_id, max(number) as number from artifact_versions
+	                       where markdown is not null group by 1) latest
+	  left join document_search held using (artifact_id)
+	 where held.number is distinct from latest.number`
+
+func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
+	t.Helper()
+	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
+	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
+		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
+		t.Fatalf("count the owed work: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchRows); err != nil {
+		t.Fatalf("count the document_search work owed: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
+		t.Fatalf("count the stale excerpts: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
+		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	for _, count := range []struct {
+		label string
+		value int
+	}{
+		{"documents owed a block index", blocks},
+		{"bodies owed a grammar pass", grammar},
+		{"items owed a block index", items},
+		{"mentions owed an excerpt", excerpts},
+		{"documents whose document_search row is missing or behind their latest version", documentSearchRows},
+		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
+		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
+		{"items owed a search table row", search},
+	} {
+		if count.value != 0 {
+			t.Errorf("%s: %d, want 0", count.label, count.value)
+		}
+	}
+}
+
+func requireNoLaterObject(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, object := range laterObjects {
+		if held, err := object.held(t.Context(), database); err != nil || held {
+			t.Errorf("the schema lacked the %s %s before the seed, and holds it afterwards: %t, %v", object.kind, object.name, held, err)
+		}
+	}
+}
+
+func TestTheFunctionThatTheSeedMakesIsClosedToPublic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop function public.embedding_windows_dequeue(text, text, text[])`); err != nil {
+		t.Fatal(err)
+	}
+	if err := withLaterObjects(ctx, database, func() error {
+		var open bool
+		if err := database.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, 'public.embedding_windows_dequeue(text, text, text[])', 'EXECUTE')`).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			t.Error("while the seed runs, PUBLIC may execute the function that deletes from embedding_queue as the owner")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var left bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`).Scan(&left); err != nil || left {
+		t.Errorf("the function that the seed made stands after it: %t, %v", left, err)
 	}
 }

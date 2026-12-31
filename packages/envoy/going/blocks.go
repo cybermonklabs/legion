@@ -23,8 +23,6 @@ const (
 	BlockNone        = "none"
 )
 
-var BlockKinds = []string{BlockChart, BlockProgress, BlockTable, BlockIssueList, BlockAgentStatus, BlockMetric, BlockTimeline}
-
 var blockLexicon = []struct {
 	kind  string
 	words *regexp.Regexp

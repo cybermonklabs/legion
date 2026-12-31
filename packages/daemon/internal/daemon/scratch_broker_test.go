@@ -328,8 +328,8 @@ func (b *scratchBroker) answersWhoami(next http.Handler) http.Handler {
 func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Request) bool {
 	answer, minted := b.presented(r)
 	switch {
-	case minted && r.Method == http.MethodGet && r.URL.Path == "/api/v1/whoami":
-		caller := map[string]any{"kind": "agent", "owner": answer.Person, "session": answer.Session, "service": nil, "scopes": []string{}, "project": nil}
+	case minted && r.Method == http.MethodGet && r.URL.Path == "/api/v2/me":
+		caller := map[string]any{"kind": "agent", "person": answer.Person, "session": answer.Session, "service": nil, "scopes": []string{}, "project": nil}
 		if len(answer.Projects) == 1 {
 			caller["project"] = answer.Projects[0]
 		}
