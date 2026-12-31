@@ -27,6 +27,7 @@ const keptHandOverWait = 2 * time.Second
 type vouchedSend struct {
 	envelope contracts.Envelope
 	attempt  int
+	origin   string
 }
 
 type passedKindKey struct{}
@@ -127,7 +128,11 @@ func readPassedSend(pass native.RolePassRequest, envelope contracts.Envelope, la
 		}
 		return request, nil, nil
 	}
-	vouched := &vouchedSend{envelope: envelope, attempt: attempt}
+	origin, err := native.RoleSendSubject(pass.Caller.Kind, pass.Caller.Identity, "")
+	if err != nil {
+		return refuse("the hand-over's caller has no subject of its own to send on: %w", err)
+	}
+	vouched := &vouchedSend{envelope: envelope, attempt: attempt, origin: origin}
 	switch {
 	case isOutboxEvent(envelope):
 		request.Handoff = new(false)
@@ -193,8 +198,15 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 	return request, err
 }
 
+func (s *roleSend) origin() string {
+	if s.vouched != nil {
+		return s.vouched.origin
+	}
+	return s.item.Topic
+}
+
 func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
-	retention := bus.ForwardKeep(s.item.Topic, s.retention)
+	retention := bus.ForwardKeep(s.origin(), s.retention)
 	if s.vouched == nil {
 		retention.Keyed = true
 		return keepForNextHolder(*s.d.delivery, s.role, s.item, retention)
