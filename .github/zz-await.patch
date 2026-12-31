@@ -1,0 +1,45 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_file_automation_test.go	2026-12-31 01:59:25.147557108 +0000
++++ b/packages/envoy/infra/gcp/clusteredhub_file_automation_test.go	2026-12-31 01:59:25.628556670 +0000
+@@ -273,10 +273,26 @@
+ 	}
+ 	spec, props := maps.Clone(spec), maps.Clone(args.Props)
+ 	spec["updateStrategy"] = pulumi.Map{"type": pulumi.String("RollingUpdate"), "rollingUpdate": pulumi.Map{"partition": pulumi.Int(h.partition)}}
++	if scratchGate {
++		scratchNeverReady(spec)
++	}
+ 	props["spec"] = spec
+ 	return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+ }
+ 
++var (
++	scratchAwait   bool
++	scratchGate    bool
++	scratchTimeout string
++)
++
++func scratchNeverReady(spec pulumi.Map) {
++	template := maps.Clone(spec["template"].(pulumi.Map))
++	pod := maps.Clone(template["spec"].(pulumi.Map))
++	pod["readinessGates"] = pulumi.Array{pulumi.Map{"conditionType": pulumi.String("scratch.example/never")}}
++	template["spec"], spec["template"] = pod, template
++}
++
+ func withoutAwait(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
+ 	metadata, ok := args.Props["metadata"].(pulumi.Map)
+ 	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" && args.Type != "kubernetes:core/v1:Service" && args.Type != "kubernetes:policy/v1:PodDisruptionBudget" {
+@@ -287,7 +303,14 @@
+ 	if given, ok := metadata["annotations"].(pulumi.Map); ok {
+ 		annotations = maps.Clone(given)
+ 	}
+-	annotations["pulumi.com/skipAwait"] = pulumi.String("true")
++	if args.Type == "kubernetes:apps/v1:StatefulSet" && scratchAwait {
++		if scratchTimeout == "" {
++			return nil
++		}
++		annotations["pulumi.com/timeoutSeconds"] = pulumi.String(scratchTimeout)
++	} else {
++		annotations["pulumi.com/skipAwait"] = pulumi.String("true")
++	}
+ 	metadata["annotations"], props["metadata"] = annotations, metadata
+ 	return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+ }

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s parent=%s args=%s cluster=%s\n' "$(date -u +%FT%TZ)" "$(tr '\0' ' ' </proc/$PPID/cmdline | cut -c1-90)" "$#" "$(python3 -c 'import json,os; print(json.loads(os.environ["KUBERNETES_EXEC_INFO"])["spec"]["cluster"]["server"])')" >> "$ZZ_PLUGIN_LOG"
+exec python3 -I - "$HUB_KIND_KUBECONFIG" <<'P'
+import base64, json, re, sys
+text = open(sys.argv[1]).read()
+held = lambda key: base64.b64decode(re.search(key + r": *(\S+)", text).group(1)).decode()
+print(json.dumps({"apiVersion": "client.authentication.k8s.io/v1beta1", "kind": "ExecCredential",
+                  "status": {"clientCertificateData": held("client-certificate-data"), "clientKeyData": held("client-key-data")}}))
+P

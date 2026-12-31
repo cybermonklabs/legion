@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -198,7 +198,7 @@
+ 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
+ 	}
+ 	if s.fileConfigMap != "" {
+-		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
++		file, err := newClusteredHubFile(ctx, comp, args.Kubeconfig, s)
+ 		if err != nil {
+ 			return err
+ 		}
