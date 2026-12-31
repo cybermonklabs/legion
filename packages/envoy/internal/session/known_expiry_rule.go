@@ -740,7 +740,7 @@ func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone Exp
 	e.Notice(gone)
 	if slices.Contains(e.Notices, gone) && !e.reported(gone) {
 		e.Told = false
-		if e.missesConfirmations() {
+		if e.missesConfirmations() || e.waitsReplaced() {
 			e.Reports = append(e.Reports, ExpiryReport{Key: gone, Notices: []ExpiryKey{gone}})
 			return
 		}
@@ -792,8 +792,11 @@ func (e *KnownExpiry) frontTells(notice ExpiryKey, losses []ExpiryKey) bool {
 }
 
 func (e *KnownExpiry) missesConfirmations() bool {
-	return e.ConfirmedPosition(e.StreamID) == 0 &&
-		(e.confirmedUnder(DamagedRecordStream) > 0 || slices.ContainsFunc(e.Notices, func(notice ExpiryKey) bool { return notice.StreamID == DamagedRecordStream }))
+	return e.ConfirmedPosition(e.StreamID) == 0 && (e.confirmedUnder(DamagedRecordStream) > 0 || e.waitsReplaced())
+}
+
+func (e *KnownExpiry) waitsReplaced() bool {
+	return slices.ContainsFunc(e.Notices, func(notice ExpiryKey) bool { return notice.StreamID == DamagedRecordStream })
 }
 
 func (e *KnownExpiry) hides(permits func(ExpiryAccessFacts) bool) bool {
