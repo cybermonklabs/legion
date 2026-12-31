@@ -201,7 +201,8 @@ func (r *runner) personStopped() bool {
 }
 
 // before gives the text of the quiet items that goes before the prompt of this turn. A program reads a
-// command, such as /compact, only at the start of a prompt, so none goes before one. The runner holds r.mu.
+// command, such as /compact, only at the start of a prompt, so none goes before one. The journal has it that a note
+// goes before this prompt, or none does. The runner holds r.mu.
 func (r *runner) before(t *turn) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
@@ -214,6 +215,10 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 		}
 	}
 	if len(quiet) == 0 {
+		return nil
+	}
+	if err := r.failure(r.journal.Note()); err != nil {
+		r.log.Error("the journal does not say that a note goes before this prompt, so the next one takes it", "turn", t.id, "error", err)
 		return nil
 	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}

@@ -1,11 +1,15 @@
 package agentrun_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -343,6 +347,47 @@ func TestANoteAfterAMessageInOneRowIsNotOfItsWriter(t *testing.T) {
 		r.dies()
 		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began), message("m-2", "Yes.\n", ana, steered),
 			message("job:One", one, legionacp.ActorLegion, went), message("m-3", "Go on.", "", went))
+	})
+}
+
+// A note that the journal does not know would get the name of a message before it in the row.
+func TestANoteThatTheJournalCannotSaveWaitsForTheNextPrompt(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into each directory, so the save of the note cannot fail here")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		t.Cleanup(func() { _ = os.Chmod(r.settings.Journal, 0o700) })
+		var mu sync.Mutex
+		var refuses, went bool
+		r.watch = func() {
+			mu.Lock()
+			defer mu.Unlock()
+			kept, _ := os.ReadFile(filepath.Join(r.settings.Journal, "state.json"))
+			if !refuses && bytes.Contains(kept, []byte(`"m-2"`)) {
+				refuses = os.Chmod(r.settings.Journal, 0o500) == nil
+			}
+		}
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			mu.Lock()
+			went = went || refuses
+			_ = os.Chmod(r.settings.Journal, 0o700)
+			mu.Unlock()
+			return turn.Reply("Done.")
+		}
+		r.stoppedTurn()
+		pass(time.Second)
+		for i, text := range []string{"Go on.", "Once more."} {
+			r.turn("m-"+strconv.Itoa(i+2), text).next()
+			pass(time.Minute)
+		}
+		want := []string{"Do it.", "Go on.", "The stop ended your background subagent One" + stopped + "\nOnce more."}
+		if got := r.prompts(); !slices.Equal(got, want) || !went {
+			t.Fatalf("the prompts are %q, want %q, and the disk refused a write: %t", got, want, went)
+		}
+		wantHeld(t, r)
 	})
 }
 
