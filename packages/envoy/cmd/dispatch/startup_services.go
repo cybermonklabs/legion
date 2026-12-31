@@ -113,9 +113,7 @@ func (startup *startupState) configureRuntime() {
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
 	var embedder embed.Embedder
-	if boot.EmbedderOff {
-		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
-	} else {
+	if !boot.skipsEmbedder() {
 		client, err := newEmbedder(ctx, boot.Embedder)
 		if err != nil {
 			slog.Error("dispatch: build the embedder", "error", err)
@@ -176,6 +174,7 @@ func (startup *startupState) configureRuntime() {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
+	built.AwaitPrivateListed = startup.awaitPrivateListed
 	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
 		slog.Error("dispatch: build the test models", "error", err)
 		startup.exitBoot()
@@ -270,6 +269,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts
 	built.PrivacyStores = boot.PrivacyStores
+	built.PrivateSwitch = boot.PrivateSwitch
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
@@ -316,7 +316,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.GoingRunEvents = going.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
-	built.ListenerRosterUncached = boot.ListenerRosterUncached
 	built.DevSignIn = boot.DevSignIn
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage

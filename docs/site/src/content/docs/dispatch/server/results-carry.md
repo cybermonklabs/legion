@@ -7,6 +7,10 @@ Dispatch does not compare the commits or carry a pass automatically.
 When the server runs with `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on`, this holds after a merge of `main` too: an applicable `before_merge` check that CI does not run has no result at the merge commit until someone runs it again or records a carry.
 In a Legion issue, the merger decides when it made the merge; otherwise the tester decides, the reviewer when the issue has no tester, or the architect when the plan names neither.
 Until then, the merge gate lists the check as failing, and the merge bot does not let the pull request through, also where the check names no branch.
+While the check waits, the gate still records the carry of the producer's result to the merge commit, so the merger can launch and record its decision.
+If a person merges the pull request before that decision, the carry counts for the producer's own work only.
+The work of a joined delivery's inputs counts only when a read of the merge commit finds each input's passed commit in it, and a squash merge holds none of those commits.
+If the setting is switched back to `off`, a carry that the gate recorded while a check waited no longer lets the merger launch.
 While the setting is `off`, its default, the merge gate of a Legion issue still counts the pass at the commit before a merge of `main` for the merge commit when the delivery's evidence carries across that merge.
 It stores no result at the merge commit.
 
