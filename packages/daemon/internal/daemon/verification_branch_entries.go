@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 )
 
 func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
@@ -103,7 +104,7 @@ type verificationTaskBranch struct {
 func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot) []verificationTaskBranch {
 	var branches []verificationTaskBranch
 	for _, task := range snapshot.Plan.Tasks {
-		if !verificationBranchProducer(task) || task.PullRequest != 0 || task.Workspace != nil && *task.Workspace != "issue" {
+		if !verificationBranchProducer(task) || task.PullRequest != 0 {
 			continue
 		}
 		index := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
@@ -120,6 +121,7 @@ func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot) []verificationT
 		if repository == "" && snapshot.Repository != nil {
 			repository = *snapshot.Repository
 		}
+		branch := taskbranch.Of(snapshot.Issue, task.ID, snapshot.Plan.Generation)
 		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found {
 			if attempt.TaskKey != slot.Key || attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
 				continue
@@ -127,14 +129,17 @@ func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot) []verificationT
 			if len(attempt.Launches) != 0 {
 				placement := attempt.Launches[len(attempt.Launches)-1].Placement
 				if placement != nil {
-					if placement.Workspace != "issue" || placement.PlaceKey != snapshot.Issue || placement.PullRequest != 0 {
+					if placement.PullRequest != 0 {
 						continue
+					}
+					if key, imported := claim.BranchIssue(placement.PlaceKey); imported && key == snapshot.Issue {
+						branch = placement.PlaceKey
 					}
 					repository = cmp.Or(placement.Repository, repository)
 				}
 			}
 		}
-		branches = append(branches, verificationTaskBranch{id: task.ID, repository: repository, branch: claim.IssueBranch(snapshot.Issue)})
+		branches = append(branches, verificationTaskBranch{id: task.ID, repository: repository, branch: branch})
 	}
 	return branches
 }

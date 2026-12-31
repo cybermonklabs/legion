@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -426,7 +427,7 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 			Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec}},
 		artifacts: []dispatch.Artifact{{ID: artifact, Role: dispatch.ArtifactRoleVerification}},
 		blocks: []dispatch.DocumentBlock{{ID: "check-main", Type: record.CheckBlockType,
-			Attributes: map[string]string{"branches": claim.IssueBranch(key)}}},
+			Attributes: map[string]string{"branches": taskbranch.Of(key, "source", 0)}}},
 	}
 	board := &countedIssueEventBoard{event: hint, Client: dispatchBoard}
 	pool := isolatedOutboxPool(t)
