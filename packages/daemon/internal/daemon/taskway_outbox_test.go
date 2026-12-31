@@ -90,8 +90,8 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 					if held.LastStartRow != before.LastStartRow || held.Generation != before.Generation {
 						t.Fatalf("news-only row changed its start: before=%+v after=%+v", before, held)
 					}
-					if words != nil || !strings.Contains(logs.String(), "outbox news-only start finds nothing owed") {
-						t.Fatalf("a news-only row of a tree that owes no news queued %+v: %s", words, logs.String())
+					if queued, _, held := rowUnder(t, st.Pool(), row.ID); !held || queued.Kind != record.OutboxKindAgentMessage {
+						t.Fatalf("a news-only row of a tree that owes no news left %s, want the message that looks once more", queued.Kind)
 					}
 				} else {
 					if held.LastStartRow != row.ID {
