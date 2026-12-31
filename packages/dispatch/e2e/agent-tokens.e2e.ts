@@ -25,7 +25,7 @@ import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 async function createAskWithToken(issue: string, token: string): Promise<Response> {
-  return fetch(new URL(`/api/v1/issues/${issue}/asks`, baseUrl), {
+  return fetch(new URL(`/api/v2/issues/${issue}/asks`, baseUrl), {
     body: JSON.stringify({
       actor: { id: "architect-session", kind: "session", origin: { session_title: "Architect" } },
       question: "Which release gate should we use?",
@@ -2112,7 +2112,6 @@ test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its 
     const date = new Date();
     const displayTime = date.setHours(12, 0, 0, 0);
     date.setDate(date.getDate() + 6);
-    // Keep fewer than six 24-hour periods left, even when the clocks go back.
     date.setHours(10, 0, 0, 0);
     return { displayTime, expiry: date.toISOString() };
   });

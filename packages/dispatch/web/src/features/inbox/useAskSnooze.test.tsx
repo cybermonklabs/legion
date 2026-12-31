@@ -22,6 +22,7 @@ import {
   answerAskUnsnoozes,
   answerRoute,
 } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, askSnoozeRequest, type MyInboxRead, NetworkError } from "../../api/client";
 import { inboxKey, inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
@@ -1058,6 +1059,33 @@ function renderSnoozeOver(client: QueryClient) {
     ),
   });
 }
+
+test.each([
+  ["a snooze", UNTIL, "the snooze"],
+  ["an un-snooze", null, "the un-snooze"],
+] as const)(
+  "%s that the reader stops says which of the two Dispatch has not confirmed",
+  async (_name, until, what) => {
+    const down = () =>
+      Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }));
+    answerAskSnoozes().mockImplementation(down);
+    answerAskUnsnoozes().mockImplementation(down);
+    const client = signedInClient();
+    const hook = renderSnoozeOver(client);
+    try {
+      await onFakeClock(async () => {
+        act(() => hook.result.current.submit(until));
+        await stopTheLateWrite(client);
+      });
+      expect(hook.result.current.error).toBe(
+        `Dispatch has not confirmed ${what}: it may have been saved. ${sameKeyRetryNote("saved")}`
+      );
+    } finally {
+      hook.unmount();
+      writesOf(client).clear();
+    }
+  }
+);
 
 test("a kept un-snooze a reload made again on its own is an un-snooze while it is out", async () => {
   const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));

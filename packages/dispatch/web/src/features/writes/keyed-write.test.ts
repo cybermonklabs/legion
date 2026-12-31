@@ -493,6 +493,37 @@ test("a stopped PUT or DELETE promises one change only where it went under its k
   });
 });
 
+test("an answer's PUT promises, as a new post does, that Dispatch keeps it once under its key", async () => {
+  const request: SentRequest = { method: "PUT", path: "/api/v2/asks/ask-1/state" };
+  const noteOf = (stopped: Error) =>
+    stoppedWriteNote("your answer", "saved", { method: "PUT", stopped });
+  const spent = await writeUnderKey(
+    () => Promise.reject(new Error("a spent key sends nothing")),
+    keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS),
+    { carried: request }
+  ).catch((error: unknown) => error as Error);
+  if (!(spent instanceof SendExpiredError)) throw new Error("the key did not run out");
+  const stopped = await stoppedAfterALostAnswer(request);
+  const unconfirmed = "Dispatch has not confirmed your answer: it may have been saved.";
+  const keptOnce =
+    "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only " +
+    "once. After 24 hours, a Retry is a new write, and it can be";
+  const ranOut = "The first try is 24 hours old or more, so a Retry is a new write. It can be";
+  expect({
+    "its own words": stopped.message,
+    "its own words, its key ran out": spent.message,
+    "its key also went elsewhere": noteOf(await stoppedAfterALostAnswer(request, "elsewhere")),
+    "its key ran out": noteOf(spent),
+    stopped: noteOf(stopped),
+  }).toEqual({
+    "its own words": new SendStoppedError().message,
+    "its own words, its key ran out": new SendExpiredError().message,
+    "its key also went elsewhere": `${unconfirmed} With a Retry, it can be saved twice.`,
+    "its key ran out": `${unconfirmed} ${ranOut} saved a second time if the first try was.`,
+    stopped: `${unconfirmed} ${keptOnce} saved twice.`,
+  });
+});
+
 test("each kind of stopped write's sentence, and each Retry's promise, reads as written here", () => {
   const stopped = new SendStoppedError();
   expect({

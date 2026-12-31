@@ -14,7 +14,7 @@ import {
   useState,
 } from "react";
 
-import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
+import { api, deleteCommentRequest, retractAskRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
@@ -763,16 +763,11 @@ function ReadersTree({
         return;
       }
       const key = encodeURIComponent(issueKey);
-      const own = encodeURIComponent(node.id);
       const place = standingPlace(row);
       const gone: WriteRequest =
         node.kind === "comment"
           ? deleteCommentRequest(node.id)
-          : {
-              body: { kind: "retracted", reason: TREE_WORDS.takenBack },
-              method: "POST",
-              path: `/api/v1/asks/${own}/resolve`,
-            };
+          : retractAskRequest(node.id, TREE_WORDS.takenBack);
       const read: Promise<Record<string, unknown> | undefined> =
         place === undefined
           ? Promise.resolve(undefined)

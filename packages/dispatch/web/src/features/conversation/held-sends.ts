@@ -42,6 +42,7 @@ import {
   SendStoppedError,
 } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
+import type { KeptWrite } from "../writes/write-storage";
 import {
   defineWriteKind,
   ofKind,
@@ -441,7 +442,19 @@ function savesHeldEdit({ request }: ComposerSend): boolean {
   return request.edit?.ifMatch !== undefined;
 }
 
+const EARLIER_ASKS = /^\/api\/v1(\/(?:artifacts|issues)\/[^/]+\/asks)$/u;
+
+function adoptEarlierAsk(kept: KeptWrite): KeptWrite | undefined {
+  const { request } = kept;
+  if (kept.kind !== composerSend.name || request?.method !== "POST") return undefined;
+  const [, path] = EARLIER_ASKS.exec(request.path) ?? [];
+  return path === undefined
+    ? undefined
+    : { ...kept, request: { ...request, path: `/api/v2${path}` } };
+}
+
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
+  adopts: adoptEarlierAsk,
   checksOnTakeUp: ({ request }) => request.edit?.olderBuild === true,
   destination: ({ request }) =>
     isSessionSend(request) ? `session:${request.owner.sessionId}` : undefined,

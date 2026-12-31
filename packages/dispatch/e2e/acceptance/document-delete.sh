@@ -1136,7 +1136,7 @@ marks_leave_out() {
 }
 
 anchor_ask() {
-  send POST "/api/v1/issues/$1/asks" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
+  send POST "/api/v2/issues/$1/asks" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
     '{question: "Which store keeps the records?", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   want_status 201 "$row" "ask anchored to $2"
   anchored_ask="$(jq -er '.id' "$work/body")" || fail "$row" "ask anchored to $2" "no id: $(body)"

@@ -59,6 +59,23 @@ test("expert-path reads a structured stderr line through the file scanner projec
   });
 });
 
+test("expert-path reads an answer as a write of its question, and no other write of a question's state", () => {
+  const ask = "0b8f7f6e-6f5d-4c3b-9a29-1807f6e5d4c3";
+  const state = {
+    ...request,
+    method: "PUT",
+    path: `/api/v2/asks/${ask}/state`,
+    route: "/api/v2/asks/{id}/state",
+  };
+  const requestId = "5d0c1f7e-3a52-4d0e-8f43-2b1a09c8d7e6";
+  expect(projectRequest({ ...state, request_id: requestId })).toMatchObject({
+    askId: ask,
+    kind: "write",
+    requestId,
+  });
+  expect(projectRequest(state)).toBeUndefined();
+});
+
 test("expert-path rejects the previous-token warning in either encoding", () => {
   const warning = "dispatch: request authenticated with a previous shared agent token";
   expect(projectRequest({ ...request, message: warning })).toBeUndefined();

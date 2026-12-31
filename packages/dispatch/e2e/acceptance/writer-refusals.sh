@@ -2145,15 +2145,16 @@ kept_post() {
 kept_ask_answer() {
   local row="ask-answer" ask
   make_issue
-  send POST "/api/v1/issues/${plain_issue}/asks" "$(jq -cn --arg q "Which way does ${plain_issue} go?" \
+  send POST "/api/v2/issues/${plain_issue}/asks" "$(jq -cn --arg q "Which way does ${plain_issue} go?" \
     --argjson a "$(actor_json)" '{question: $q, options: [{label: "Left"}, {label: "Right"}], actor: $a}')"
   fixture_want_status 201 "open an ask on ${plain_issue}"
   ask="$(jq -er '.id' "$work/body")" || fixture_fail "read the ask's id" "$(body)"
-  send POST "/api/v1/asks/${ask}/answer" "$(jq -cn --argjson a "$(actor_json)" \
-    '{selected: ["Left"], expected_edited_at: null, actor: $a}')"
+  send PUT "/api/v2/asks/${ask}/state" "$(jq -cn --argjson a "$(actor_json)" \
+    '{state: "answered", selected: ["Left"], expected_edited_at: null, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
   kept_holds "$row" "/api/v1/asks/${ask}" '.ask.state == "open"' || return 0
-  person_send POST "/api/v1/asks/${ask}/answer" '{"selected":["Left"],"expected_edited_at":null}'
+  person_send PUT "/api/v2/asks/${ask}/state" \
+    '{"state":"answered","selected":["Left"],"expected_edited_at":null}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/asks/${ask}" \
     '.ask.state == "answered" and .ask.answer.user == $l and .ask.answer.selected == ["Left"]' \

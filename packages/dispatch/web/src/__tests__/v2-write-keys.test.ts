@@ -154,12 +154,12 @@ type Send = (api: DispatchApiClient, bounds: WriteBounds) => Promise<unknown>;
 
 const DELETES: Readonly<Record<DeleteRoute, Send>> = {
   "/api/v1/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
-  "/api/v1/asks/{id}/followers/{session_id}": (api, bounds) =>
-    api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "/api/v1/issues/{key}/claim": (api, bounds) => api.releaseIssueClaim("CORE-1", bounds),
   "/api/v1/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
   "/api/v2/artifacts/{id}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
+  "/api/v2/asks/{id}/followers/{session_id}": (api, bounds) =>
+    api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "/api/v2/comments/{id}": (api, bounds) => api.send(deleteCommentRequest("comment-1"), bounds),
   "/api/v2/credential-grants/{id}": (api, bounds) => api.revokeCredentialGrant("grant-1", bounds),
   "/api/v2/issues/{key}/subscribers/{session_id}": (api, bounds) =>
@@ -182,6 +182,8 @@ const CHANGES: Readonly<Record<string, Send>> = {
   ...Object.fromEntries(
     Object.entries(DELETES).map(([route, send]) => [`DELETE ${unnamed(route)}`, send])
   ),
+  "PUT /api/v2/asks/{}/state": (api, bounds) =>
+    api.answerAsk("ask-1", { expected_edited_at: null, selected: ["Ship"] }, bounds),
   "PUT /api/v2/comments/{}/body": (api, bounds) =>
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),
   "PUT /api/v2/credential-requests/{}/state": (api, bounds) =>

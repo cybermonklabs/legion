@@ -65,10 +65,10 @@ function reading(node: MarkdownNode): unknown[] {
 }
 
 function recordSends(page: Page, world: BoxWorld, box: Box): string[] {
-  const { endpoint } = sendTarget(world, box);
+  const { endpoint, method } = sendTarget(world, box);
   const sent: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname.endsWith(endpoint)) {
+    if (request.method() === method && new URL(request.url()).pathname.endsWith(endpoint)) {
       sent.push(request.url());
     }
   });

@@ -46,7 +46,7 @@ import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
 import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { mayStandUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 import { declineSubject, useDeclineOut, useHeldDecline } from "./decline-write";
@@ -80,7 +80,7 @@ const PAGE_ACTS = {
 const NOTE_TOO_LONG = `The note is too long. It can hold at most ${DISPATCH_EVENT_BODY_MAX.toLocaleString("en-US")} characters.`;
 
 export function declineRefusal(error: Error): string {
-  return error instanceof SendStoppedError
+  return error instanceof SendStoppedError || mayStandUnderItsKey(error)
     ? stoppedWriteNote(ASK_DECLINE_WORDS.stopped.what, ASK_DECLINE_WORDS.stopped.done, {
         anew: ASK_DECLINE_WORDS.again,
       })
@@ -351,7 +351,7 @@ function DeclineView({
               held?.supersede();
               write.mutate({
                 ask,
-                input: note === "" ? {} : { note },
+                input: note === "" ? {} : { reason: note },
                 questionWords: question.line(),
               });
             })

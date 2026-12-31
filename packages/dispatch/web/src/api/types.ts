@@ -8,7 +8,6 @@ export type {
   AgentStateRow,
   Anchor,
   AnchorInput,
-  AnswerAskInput,
   ApprovalGateLine,
   ApproverGrantResp,
   ApproverGrantsResponse,
@@ -310,7 +309,9 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type { AnswerAskStateInput, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+
+export type AnswerAskInput = Omit<AnswerAskStateInput, "state">;
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
 

@@ -68,13 +68,18 @@ async function newIssue(title: string): Promise<string> {
   return (await createIssue({ project: PROJECT, title })).key;
 }
 
-async function send(path: string, body: object, as: "session" | string): Promise<Response> {
+async function send(
+  path: string,
+  body: object,
+  as: "session" | string,
+  method: "POST" | "PUT" = "POST"
+): Promise<Response> {
   const headers =
     as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },
-    method: "POST",
+    method,
   });
 }
 
@@ -371,7 +376,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       const id = await ask(key, `dispatch://${key}/comment/${post}`, "When do we meet?", OPTIONS);
       const later = await comment(key, `dispatch://${key}`, "A post after the question.");
       await ask(key, `dispatch://${key}/comment/${later}`, "And where do we meet?", OPTIONS);
-      await page.route("**/api/v1/asks/*/answer", (route) =>
+      await page.route("**/api/v2/asks/*/state", (route) =>
         route.fulfill({
           json: { code: "ASK_INPUT", error: "Dispatch refused the answer" },
           status: 400,
@@ -411,7 +416,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
         belowTop + line + 24
       );
 
-      await page.unroute("**/api/v1/asks/*/answer");
+      await page.unroute("**/api/v2/asks/*/state");
       await field.press("Control+Enter");
       const answer = rowOf(page, `ask/${id}/answer`).locator(".dispatch-markdown");
       await expect(answer).toHaveText(words);
@@ -1007,9 +1012,10 @@ test.describe("signed in with a long login", () => {
         const open = await ask(key, under, "Is this one open?", []);
         const closed = await ask(key, under, "Is this one closed?", []);
         const resolved = await send(
-          `/api/v1/asks/${closed}/resolve`,
-          { kind: "resolved", reason: "Answered elsewhere." },
-          "session"
+          `/api/v2/asks/${closed}/state`,
+          { reason: "Answered elsewhere.", state: "resolved" },
+          "session",
+          "PUT"
         );
         expect(resolved.ok, `the session closes its ask: ${await resolved.clone().text()}`).toBe(
           true
@@ -1170,13 +1176,15 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
   expect(asked.status, `the ask: ${await asked.clone().text()}`).toBe(201);
   const id = ((await asked.json()) as { readonly id: string }).id;
   const answered = await send(
-    `/api/v1/asks/${id}/answer`,
+    `/api/v2/asks/${id}/state`,
     {
       expected_edited_at: null,
       selected: [...MANY],
+      state: "answered",
       text: "Waiting on me first, then the reader.",
     },
-    "alice"
+    "alice",
+    "PUT"
   );
   expect(answered.status, `the answer: ${await answered.clone().text()}`).toBe(200);
   for (const width of [800, 390]) {
