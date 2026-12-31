@@ -51,7 +51,7 @@ func (p Passed) Order(other Passed) int {
 		cmp.Compare(p.Request, other.Request))
 }
 
-// Passed answers the places where a rule held, each once.
+// Passed answers the places where a rule held, each once, or once for each request where the rule is ByRequest.
 func (c *Context) Passed() []Passed {
 	noted := make([]Passed, 0, len(c.passed))
 	for _, at := range c.passed {

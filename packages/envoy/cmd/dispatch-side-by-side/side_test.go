@@ -244,7 +244,7 @@ func TestARowASideDoesNotHoldIsAFailureOfTheRun(t *testing.T) {
 func TestARowOfATableWithoutAPrimaryKeyIsReplayedByWhatItHolds(t *testing.T) {
 	t.Parallel()
 	placesServer := func() *stub {
-		s := newStub(t, `create table places (session text not null, project text, first_at timestamptz not null default now());`)
+		s := newStub(t, `create table places (session text not null, project text, day date, first_at timestamptz not null default now());`)
 		s.mux.HandleFunc("POST /places/{session}/{project}", func(w http.ResponseWriter, r *http.Request) {
 			s.answers(w, r, http.StatusCreated, `with placed as (insert into places (session, project) values ($1, $2)) select '{}'::bytea`,
 				r.PathValue("session"), r.PathValue("project"))
@@ -281,9 +281,16 @@ func TestARowOfATableWithoutAPrimaryKeyIsReplayedByWhatItHolds(t *testing.T) {
 			t.Errorf("the %s holds the places %q, want %q", comparison.Side(which), held, want)
 		}
 	}
-	gone := sendTo(t, placesServer(), placesServer(), request("A"), replayed(sidebyside.Change{Op: "DELETE", Old: place(`"B"`, "0")}))
-	if len(gone.Unheld) != 2 {
-		t.Errorf("a row that no side holds is named %d times, want once for each side: %+v", len(gone.Unheld), gone.Unheld)
+	onDay := func(day string) json.RawMessage {
+		return json.RawMessage(`{"session":"s","project":"E","day":"2026-12-` + day + `","first_at":"2026-12-27T10:00:00Z"}`)
+	}
+	gone := sendTo(t, placesServer(), placesServer(), request("A"), replayed(
+		sidebyside.Change{Op: "DELETE", Old: place(`"B"`, "0")},
+		sidebyside.Change{Op: "INSERT", New: onDay("27")},
+		sidebyside.Change{Op: "DELETE", Old: onDay("28")},
+	))
+	if len(gone.Unheld) != 4 {
+		t.Errorf("two rows that no side holds, one of them held but for its day, are named %d times, want each once for each side: %+v", len(gone.Unheld), gone.Unheld)
 	}
 }
 
@@ -682,14 +689,16 @@ func TestAReplayedRowsDeadlineLiesAsFarAheadOfTheRun(t *testing.T) {
 	line := sidebyside.Request{Replay: []sidebyside.Change{row("INSERT")}, Clock: deadlines}
 	moved := run.moveTimes(line)
 	var stored struct {
-		Made string    `json:"created_at"`
-		Ends time.Time `json:"expires_at"`
+		Title string    `json:"title"`
+		Made  string    `json:"created_at"`
+		Ends  time.Time `json:"expires_at"`
+		Never string    `json:"kept_until"`
 	}
 	if err := json.Unmarshal(moved.Replay[0].New, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if left := time.Until(stored.Ends); stored.Made != made || left < 14*time.Minute || left > 15*time.Minute {
-		t.Errorf("the replayed row is %s, want it made at %s and to end in 15 minutes", moved.Replay[0].New, made)
+	if left := time.Until(stored.Ends); stored.Title != titled || stored.Made != made || stored.Never != never || left < 14*time.Minute || left > 15*time.Minute {
+		t.Errorf("the replayed row is %s, want it to end in 15 minutes, and its title %s, its making %s and its keeping %s as they were", moved.Replay[0].New, titled, made, never)
 	}
 	changed := row("UPDATE")
 	changed.Old = changed.New

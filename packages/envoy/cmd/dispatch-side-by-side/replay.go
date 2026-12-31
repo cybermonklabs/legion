@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -46,13 +47,13 @@ func qualified(table string) string { return pgx.Identifier{"public", table}.San
 type tableColumns struct {
 	names     []string
 	sequences map[string]string
-	sideMade  []string
+	moments   []string
 }
 
 func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns, error) {
 	rows, err := tx.Query(ctx, `
-		select attname, coalesce(pg_get_serial_sequence($1, attname), ''), typcategory = 'D' or typname in ('xid', 'xid8')
-		from pg_attribute join pg_type on pg_type.oid = atttypid
+		select attname, coalesce(pg_get_serial_sequence($1, attname), ''), atttypid = 'timestamptz'::regtype
+		from pg_attribute
 		where attrelid = $1::regclass and attnum > 0 and not attisdropped and attgenerated = ''
 		order by attnum`, qualified(table))
 	if err != nil {
@@ -61,8 +62,8 @@ func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns
 	found := tableColumns{sequences: map[string]string{}}
 	for rows.Next() {
 		var name, sequence string
-		var sideMade bool
-		if err := rows.Scan(&name, &sequence, &sideMade); err != nil {
+		var moment bool
+		if err := rows.Scan(&name, &sequence, &moment); err != nil {
 			rows.Close()
 			return tableColumns{}, fmt.Errorf("list the columns of %s: %w", table, err)
 		}
@@ -70,8 +71,8 @@ func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns
 		if sequence != "" {
 			found.sequences[name] = sequence
 		}
-		if sideMade {
-			found.sideMade = append(found.sideMade, name)
+		if moment {
+			found.moments = append(found.moments, name)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -100,7 +101,7 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 		where = append(where, name+"."+column+" = prior."+column)
 	}
 	if len(where) == 0 {
-		where = append(where, rowWithoutKey(name, columns.sideMade))
+		where = append(where, rowWithoutKey(name, sideMade(columns, shape)))
 	}
 	switch row.Op {
 	case "INSERT":
@@ -129,9 +130,17 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 	return false, fmt.Errorf("the operation %q is not one the change log writes", row.Op)
 }
 
-// rowWithoutKey names one row that holds what prior does, for a table with no primary key. A row that a
-// request wrote holds each side's own times and transaction ids, so those only choose between rows that
-// are alike without them.
+func sideMade(columns tableColumns, shape comparison.Table) []string {
+	made := slices.Clone(columns.moments)
+	for column, domain := range shape.Serial {
+		if domain == comparison.TransactionIDs {
+			made = append(made, column)
+		}
+	}
+	slices.Sort(made)
+	return made
+}
+
 func rowWithoutKey(name string, sideMade []string) string {
 	quoted := make([]string, len(sideMade))
 	for index, column := range sideMade {

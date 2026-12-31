@@ -160,37 +160,42 @@ type joined struct {
 	timeForms []comparison.Difference
 }
 
-func numbering(runs []worldRun) []func(at int) int {
+type numbers struct{ first, count, end, world int }
+
+func numbering(runs []worldRun) []numbers {
 	end := 0
 	for _, run := range runs {
 		end += len(run.log.Requests)
 	}
-	numbers, first := make([]func(at int) int, len(runs)), 0
+	of, first := make([]numbers, len(runs)), 0
 	for k, run := range runs {
-		from, count := first, len(run.log.Requests)
-		numbers[k] = func(at int) int {
-			switch {
-			case at < 0:
-				return at
-			case at >= count:
-				return end
-			}
-			return from + at
-		}
-		first += count
+		of[k] = numbers{first: first, count: len(run.log.Requests), end: end, world: k}
+		first += of[k].count
 	}
-	return numbers
+	return of
+}
+
+func (n numbers) ofReport(at int) int { return min(n.ofWorld(at), n.end) }
+
+func (n numbers) ofWorld(at int) int {
+	switch {
+	case at < 0:
+		return at
+	case at >= n.count:
+		return n.end + n.world
+	}
+	return n.first + at
 }
 
 func joinRuns(runs []worldRun) joined {
 	whole := joined{log: newRunLog(append(slices.Clone(notCoveredByDesign), unsetParts(runs)...)), windows: map[string]any{}}
-	tables, numbers := map[string]bool{}, numbering(runs)
+	tables, numbered := map[string]bool{}, numbering(runs)
 	passed := map[comparison.Passed]int{}
 	var forms []comparison.TimeForm
 	for k, run := range runs {
-		number := numbers[k]
+		number := numbered[k].ofReport
 		for _, form := range run.log.TimeForms {
-			form.Request = number(form.Request)
+			form.Request = numbered[k].ofWorld(form.Request)
 			forms = append(forms, form)
 		}
 		for _, at := range run.log.Passed {
@@ -262,7 +267,10 @@ func joinRuns(runs []worldRun) joined {
 	}
 	timeForms, alone := comparison.TimeFormDifferences(forms)
 	whole.timeForms = timeForms
-	whole.log.Differences = append(whole.log.Differences, timeForms...)
+	for _, found := range timeForms {
+		found.Request = min(found.Request, len(whole.log.Requests))
+		whole.log.Differences = append(whole.log.Differences, found)
+	}
 	for _, at := range alone {
 		at.Count = 0
 		passed[at]++
