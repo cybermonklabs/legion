@@ -1,6 +1,7 @@
 package roleservice_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -154,6 +155,56 @@ func TestASendThatWasStoredIsNeverRefused(t *testing.T) {
 	s.release(agent(sessionA), native.RoleReleaseModeRelease)
 	if got := s.send(daemon, "m-1", nil); got.Result != rolelease.SendStored || waiting(t, s) != 1 {
 		t.Errorf("its repeat to the role that is free now = %+v with %d copies, want stored and one", got, waiting(t, s))
+	}
+}
+
+func (s *scene) once(before string, then func(do func() error) error) *roleservice.Engine {
+	var reached bool
+	return s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name != before || reached {
+			return do()
+		}
+		reached = true
+		return then(do)
+	}))
+}
+
+// The first try finds no holder, and its refusal lands between the second one's store and its outcome.
+func TestARefusedTryHidesNoMessageThatAnotherTryStored(t *testing.T) {
+	s := plainScene(t)
+	var second roleservice.SendAnswer
+	s.engine = s.once("Outcomes.Write", func(refusal func() error) error {
+		var landed error
+		s.holds(agent(sessionA))
+		s.engine = s.once("Outcomes.Write", func(outcome func() error) error { landed = refusal(); return outcome() })
+		second = s.send(daemon, "m-1", nil)
+		delete(s.sent, "m-1")
+		return landed
+	})
+	first := s.send(daemon, "m-1", nil)
+	delete(s.sent, "m-1")
+	third := s.send(daemon, "m-1", nil)
+	if first.Result != rolelease.SendRefused || second.Result != rolelease.SendDelivered || third.Result != rolelease.SendDelivered || waiting(t, s) != 1 {
+		t.Errorf("the two tries hear %+v and %+v, and the next one %+v, with %d copies; want one refused, two delivered, and one copy", first, second, third, waiting(t, s))
+	}
+}
+
+func TestARepeatLeavesNoCopyOfAMessageThatEnded(t *testing.T) {
+	s := plainScene(t)
+	a := agent(sessionA)
+	s.holds(a)
+	s.engine = s.once("Mail.Put", func(put func() error) error {
+		s.engine = s.world.Engine()
+		if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendDelivered {
+			t.Errorf("the other try = %+v, want delivered", got)
+		}
+		if s.read(a); s.refuse(a).Result != native.RoleEndResultDone {
+			t.Error("the holder's refusal is not done")
+		}
+		return put()
+	})
+	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendEnded || got.Reason != rolelease.EndRefused || waiting(t, s) != 0 {
+		t.Errorf("the slow try of a message that the holder refused = %+v with %d copies, want ended and none", got, waiting(t, s))
 	}
 }
 
