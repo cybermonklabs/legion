@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -195,6 +196,49 @@ func TestThePassesReadEachCopyOnce(t *testing.T) {
 	}
 	if _, third := pass(); first != copies-1 || second != 1 || third != 0 {
 		t.Errorf("three passes read %d, %d and %d copies, want the %d there, the new one, and none", first, second, third, copies-1)
+	}
+}
+
+func TestAPassOfAFullMailboxReadsNoMessageThatIsNotDue(t *testing.T) {
+	s := newPassScene(t)
+	const old, copies = 10, 20_000
+	var due []string
+	for i := range old {
+		due = append(due, s.stores("reviewer", fmt.Sprint("old", i)))
+	}
+	s.world.Pass(time.Hour)
+	for i := range copies - old {
+		s.stores("reviewer", fmt.Sprint("new", i))
+	}
+	var mu sync.Mutex
+	read := map[string]bool{}
+	engine := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Mail.Read" {
+			mu.Lock()
+			read[call.Key] = true
+			mu.Unlock()
+		}
+		return do()
+	}))
+	pass := func() {
+		clear(read)
+		if err := engine.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+	s.world.Pass(71*time.Hour + 30*time.Minute)
+	s.world.Seen("ses_a", "p")
+	pushes := len(s.world.Pushes())
+	pass()
+	slices.Sort(due)
+	if got := slices.Sorted(maps.Keys(read)); !slices.Equal(got, due) {
+		t.Errorf("the pass read %d messages, want the %d that are due", len(got), old)
+	}
+	told := len(notices(&scene{T: t, world: s.world}))
+	if left, pushed := s.waiting("reviewer"), len(s.world.Pushes())-pushes; left != copies-old || told != old || pushed != 2 {
+		t.Errorf("the pass left %d messages, told %d senders and gave %d pushes; want %d, %d, and one push for the mail and one for the messages that ended", left, told, pushed, copies-old, old)
 	}
 }
 
