@@ -1709,9 +1709,6 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(storeCtx)
-	if err := lockSettlementFence(storeCtx, tx, artifactID); err != nil {
-		return abandon(err)
-	}
 	if err := lockDocumentRoom(storeCtx, tx, artifactID); err != nil {
 		return abandon(fmt.Errorf("lock document room: %w", err))
 	}
@@ -1723,9 +1720,6 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	}
 	if err := ledger.storeRepair(storeCtx, tx, artifactID, cursor, update); err != nil {
 		return abandon(fmt.Errorf("append identity update: %w", err))
-	}
-	if err := oweDocumentWindows(storeCtx, tx, artifactID); err != nil {
-		return abandon(err)
 	}
 	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, renamed, carried); err != nil {
 		return abandon(err)

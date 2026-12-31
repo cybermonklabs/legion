@@ -485,10 +485,8 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if source.windowless || source.replaced {
 		return false, source.tx.Commit(ctx)
 	}
-	if source.lacksLiveID() {
-		if replaced, err := documentReplaced(ctx, source.tx, artifactID, source.read); err != nil || replaced {
-			return false, err
-		}
+	if source.settling && source.lacksLiveID() {
+		return false, nil
 	}
 	markdown, blocks, err := source.windowText()
 	var reason lastingRefusal
@@ -714,13 +712,6 @@ var oweDocumentIndexStatement = `
 		store_owed_at = coalesce(document_block_versions.store_owed_at, excluded.store_owed_at),
 		store_owed_rule = ` + refs.OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
 `
-
-func oweDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, fmt.Sprintf("owe document %s its windows", artifactID), `
-		update document_block_versions set windows_owed_at = now()
-		where artifact_id = $1::uuid and version is not null and windows_owed_at is null
-	`, artifactID)
-}
 
 func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool, error) {
 	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {

@@ -469,15 +469,8 @@ func (st *settlement) overtaken(by error) settleOutcome {
 	return settleOutcome{next: settleOvertaken, generation: st.generation, err: by}
 }
 
-func (st *settlement) storeBlockIDs(ctx context.Context) error {
-	if err := st.ledger.storeRepair(ctx, st.tx, st.room, st.cursor, st.stamp); err != nil {
-		return err
-	}
-	return oweDocumentWindows(ctx, st.tx, st.room)
-}
-
 func (st *settlement) storeStamp(ctx context.Context) (settleStep, settleOutcome) {
-	if err := st.storeBlockIDs(ctx); err != nil {
+	if err := st.ledger.storeRepair(ctx, st.tx, st.room, st.cursor, st.stamp); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("store the block ids alone: %w", err))
 	}
 	if st.roomRefusedUpdate() {
@@ -579,7 +572,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's read: %w", err))
 	}
 	if st.stamp != nil {
-		if err := st.storeBlockIDs(ctx); err != nil {
+		if err := ledger.storeRepair(ctx, tx, room, st.cursor, st.stamp); err != nil {
 			return settleDone, st.abandon(fmt.Errorf("store document identity update: %w", err))
 		}
 	}
