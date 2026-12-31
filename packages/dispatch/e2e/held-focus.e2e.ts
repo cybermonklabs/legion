@@ -1232,7 +1232,7 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
     }
     await route.fallback();
   };
-  await page.route(/\/api\/v2\/me\/inbox\/dismissed(?:\?|$)/, holdRead);
+  await page.route(/\/api\/v1\/me\/replies(?:\?|$)/, holdRead);
   try {
     await page.goto("/?show=dismissed");
     const more = page.locator('[data-inbox-show-more="done"]');

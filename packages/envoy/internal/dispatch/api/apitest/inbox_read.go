@@ -56,12 +56,12 @@ func ThreadMark(t *testing.T, database *store.Store, login, threadID string) (ti
 }
 
 type InboxReadSeed struct {
-	Handler                             http.Handler
-	Database                            *store.Store
-	First, Second, Other, Document      string
-	FirstIssue, SecondIssue, OtherIssue string
-	Agent, AgentReply                   string
-	Cutoff                              time.Time
+	Handler                        http.Handler
+	Database                       *store.Store
+	First, Second, Other, Document string
+	FirstIssue, SecondIssue        string
+	Agent, AgentReply              string
+	Cutoff                         time.Time
 }
 
 func SeedUnreadThread(t *testing.T, handler http.Handler, path, body string) string {

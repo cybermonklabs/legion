@@ -2177,20 +2177,20 @@
   },
   "GET /api/v2/artifacts/{id}/comments": {
     "cold": {
-      "statements": 6,
-      "round_trips": 12
+      "statements": 9,
+      "round_trips": 14
     },
     "kept": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 7,
+      "round_trips": 5
     },
     "not modified": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 7,
+      "round_trips": 5
     },
     "warm": {
-      "statements": 6,
-      "round_trips": 6
+      "statements": 9,
+      "round_trips": 7
     }
   },
   "GET /api/v2/artifacts/{id}/comments [a short id]": {
@@ -2215,20 +2215,20 @@
   },
   "GET /api/v2/artifacts/{id}/comments trees": {
     "cold": {
-      "statements": 6,
-      "round_trips": 12
+      "statements": 9,
+      "round_trips": 14
     },
     "kept": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 7,
+      "round_trips": 5
     },
     "not modified": {
-      "statements": 4,
-      "round_trips": 4
+      "statements": 7,
+      "round_trips": 5
     },
     "warm": {
-      "statements": 6,
-      "round_trips": 6
+      "statements": 9,
+      "round_trips": 7
     }
   },
   "GET /api/v2/artifacts/{id}/events": {

@@ -69,8 +69,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
 	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
 	problems.invalid("DISPATCH_INVOCATIONS", err)
-	boot.InboxMuteEnabled, err = strictOnOffSetting(env, inboxMuteEnabledSetting)
-	problems.invalid(inboxMuteEnabledSetting, err)
 	boot = collectBootIssuesCreateScope(env, boot, problems)
 	boot = collectBootDeploysFeatures(env, boot, problems)
 	boot = collectBootIdentityProofOrigins(env, boot, problems)
