@@ -15728,6 +15728,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestNewChildPlaceSkipsDoneIssues"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestNewChildPlaceSkipsDoneIssues"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestNewChildRanksBelowItsParent"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestNewChildRanksBelowItsParent"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestNoLinkNamesAMissingIssue"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestNoLinkNamesAMissingIssue"]]
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestNoListingShapeReadsMoreThanMainsText"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestNoListingShapeReadsMoreThanMainsText"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestNoProjectReadOrEventCarriesARankOrder"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestNoProjectReadOrEventCarriesARankOrder"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestOnlyAPersonOrTheControllerRemovesTheLegionLabel"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestOnlyAPersonOrTheControllerRemovesTheLegionLabel"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestOnlyTheDaemonChangesAStoredGateVerdict"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestOnlyTheDaemonChangesAStoredGateVerdict"]]
