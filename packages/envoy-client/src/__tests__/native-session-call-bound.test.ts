@@ -309,36 +309,38 @@ describe("a right service is never held back", () => {
   test.each([
     ["20,000 copies that the rights hide", 20_000, 100, () => []],
     ["500 copies that the rights hide, one to a page,", 500, 1, () => []],
-    ["300 copies of one message, one to a page,", 300, 1, (n: number) => [copy(n, { message_id: "one" })]],
-  ])(
-    "a message behind %s is read as fast as the pages come",
-    (_name, before, step, copies) => {
-      const rig = idle();
-      saveAll(rig);
-      beat(rig, known(BigInt(before + 1)));
-      const played = play(
-        rig,
-        right(({ request }) => {
-          if (request.verb !== "mail") throw new Error("no read");
-          const next = Number(request.request.after.get(session) ?? 0n) + step;
-          return {
-            result:
-              next <= before
-                ? page(copies(next), BigInt(next), { more: true })
-                : page([copy(before + 1)]),
-          };
-        })
-      );
-      expect(messages(rig).filter((id) => id !== "one")).toEqual([`m${before + 1}`]);
-      expect(rig.state.mailbox.answered?.seq).toBe(BigInt(before + 1));
-      const count = (verb: string) =>
-        played.calls.filter(({ request }) => request.verb === verb).length;
-      expect(count("mail")).toBe(before / step + 1);
-      expect(count("receipt")).toBeGreaterThan(64);
-      expect(rig.acts.filter(({ kind }) => kind === "tell" || kind === "line")).toEqual([]);
-      expectFree(rig, 0, played);
-    }
-  );
+    [
+      "300 copies of one message, one to a page,",
+      300,
+      1,
+      (n: number) => [copy(n, { message_id: "one" })],
+    ],
+  ])("a message behind %s is read as fast as the pages come", (_name, before, step, copies) => {
+    const rig = idle();
+    saveAll(rig);
+    beat(rig, known(BigInt(before + 1)));
+    const played = play(
+      rig,
+      right(({ request }) => {
+        if (request.verb !== "mail") throw new Error("no read");
+        const next = Number(request.request.after.get(session) ?? 0n) + step;
+        return {
+          result:
+            next <= before
+              ? page(copies(next), BigInt(next), { more: true })
+              : page([copy(before + 1)]),
+        };
+      })
+    );
+    expect(messages(rig).filter((id) => id !== "one")).toEqual([`m${before + 1}`]);
+    expect(rig.state.mailbox.answered?.seq).toBe(BigInt(before + 1));
+    const count = (verb: string) =>
+      played.calls.filter(({ request }) => request.verb === verb).length;
+    expect(count("mail")).toBe(before / step + 1);
+    expect(count("receipt")).toBeGreaterThan(64);
+    expect(rig.acts.filter(({ kind }) => kind === "tell" || kind === "line")).toEqual([]);
+    expectFree(rig, 0, played);
+  });
 
   test("256 messages in a mode that the host does not take are refused at once", () => {
     const rig = idle();
