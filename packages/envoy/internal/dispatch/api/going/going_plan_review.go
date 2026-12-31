@@ -92,11 +92,8 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
-	cut := false
-	for i := range plan.Rows {
-		row := &plan.Rows[i]
-		before, after := row.Before, row.After
-		err := reader.ReleaseRow(r.Context(), row)
+	for _, row := range plan.Rows {
+		err := reader.CheckRowTarget(r.Context(), row)
 		var hidden goingplan.Refusal
 		switch {
 		case errors.As(err, &hidden):
@@ -106,28 +103,51 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
-		cut = cut || !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After)
-	}
-	told, err := reader.TellKeptForAPI(r.Context(), &plan)
-	switch {
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return false
-	case cut || told:
-		answer, err := keptReviewCut(body, plan)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return false
-		}
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write(s.RefreshWriteRecipients(r.Context(), answer)); err != nil {
-			s.Log().Warn("dispatch: write a cut review of a run's plan", "error", err)
-		}
-		return false
 	}
 	return true
+}
+
+// ProjectKeptReview is a kept review of a run's plan as a fresh read of the plan shows it to the request's person now:
+// each row's value before and after without an issue that they no longer see, the titles of the issues that they still
+// see, and the refused words for a reason that names one they don't. Only those members change, each in its stored
+// place. A kept review with a row whose target they no longer see stays as it is, since the route's judge refuses its
+// repeat (authorizeStoredGoingPlan).
+func (s *Server) ProjectKeptReview(r *http.Request, stored []byte) ([]byte, error) {
+	person, err := s.PersonOf(r)
+	if err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
+	if err != nil {
+		return nil, err
+	}
+	var plan goingplan.Plan
+	if err := json.Unmarshal(stored, &plan); err != nil {
+		return nil, fmt.Errorf("decode a kept review: %w", err)
+	}
+	cut := false
+	for i := range plan.Rows {
+		row := &plan.Rows[i]
+		before, after := row.Before, row.After
+		err := reader.ReleaseRow(ctx, row)
+		var hidden goingplan.Refusal
+		switch {
+		case errors.As(err, &hidden):
+			return stored, nil
+		case err != nil:
+			return nil, err
+		}
+		cut = cut || !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After)
+	}
+	told, err := reader.TellKeptForAPI(ctx, &plan)
+	switch {
+	case err != nil:
+		return nil, err
+	case !cut && !told:
+		return stored, nil
+	}
+	return keptReviewCut(stored, plan)
 }
 
 func keptReviewCut(stored []byte, plan goingplan.Plan) ([]byte, error) {
@@ -165,11 +185,7 @@ func keptReviewCut(stored []byte, plan goingplan.Plan) ([]byte, error) {
 			return nil, err
 		}
 	}
-	answer, err := contracts.EncodeInStoredOrder(stored, members)
-	if err != nil {
-		return nil, err
-	}
-	return append(answer, stored[bytes.LastIndexByte(stored, '}')+1:]...), nil
+	return contracts.EncodeInStoredOrder(stored, members)
 }
 
 func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {

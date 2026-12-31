@@ -937,6 +937,9 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
   A kept plan loses each reference to an issue that its caller no longer sees, and a kept approval request on v1 loses `spec_form`, which names the root of the document's tree (`keptAnswerFor`).
+  A kept review of a command run's plan loses what a fresh read of the plan leaves out for its person now (`ProjectKeptReview`).
+  It loses a hidden issue in a row's value before or after and its title, and a reason that names one says "Dispatch refused this change."
+  Each cut answer goes back as an uncut one does (`ReplayStoredAnswer`), so its headers do not tell that it was cut.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   The related-item check's meaning stage is the exception: it takes the keyword matches of the stage before it, and matches again only where the caller's access has changed since.

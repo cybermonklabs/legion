@@ -1324,7 +1324,7 @@ func (s *Server) ActingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *Server) ActingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	person, err := s.personOf(r)
+	person, err := s.PersonOf(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
@@ -1378,7 +1378,9 @@ func RefuseAnotherSession(w http.ResponseWriter, r *http.Request) {
 		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 }
 
-func (s *Server) personOf(r *http.Request) (model.Actor, error) {
+// PersonOf is the person whom the request's admitted caller acts for, with the credential that proved them, as
+// ActingPersonWithCredential answers it, and the refusal that it writes.
+func (s *Server) PersonOf(r *http.Request) (model.Actor, error) {
 	actor, _, ok := AdmittedCallerOf(r)
 	if !ok {
 		return model.Actor{}, ErrNoAdmittedCaller
