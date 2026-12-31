@@ -670,7 +670,7 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 			}
 		}
 		for {
-			var misses closeMisses
+			var misses, fills closeMisses
 			remote := read.remote(ctx)
 			for _, proposed := range view.decided() {
 				var requested *closeRequested
@@ -684,14 +684,15 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 				run.keys.add(decided.wanted)
 				run.keys.add(decided.misses.keys)
 				misses.add(decided.misses)
+				fills.add(decided.misses)
 			}
 			if !misses.any() {
 				return nil
 			}
-			if misses.strict() {
-				misses.predicates = nil
+			if fills.strict() {
+				fills.predicates = nil
 			}
-			filled, restate, retry, err := s.fillCloseMisses(ctx, key, read, misses)
+			filled, restate, retry, err := s.fillCloseMisses(ctx, key, read, fills)
 			if err != nil {
 				return err
 			}
