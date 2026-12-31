@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Six things that only the `/api/v1` document routes had are now on `/api/v2`:
+  Six things that only the `/api/v1` document routes had are now on `/api/v2`. The refusal `PLAN_APPROVED_BY_REVIEW` of an approval request on a plan now names `POST /api/v2/artifacts/{id}/plan-reviews` on both versions.
   - `PUT /api/v2/artifacts/{id}/decisions/{block_id}/state` keeps the decision of the document that it names. `PUT /api/v2/issues/{key}/decisions/{block_id}/state` still keeps the one in the issue's oldest document that holds the block id. The new route admits the callers that `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep` admits, an approve-only token included. That old route's `Link` header now names the new route. Two equal keeps at the same moment, by either `PUT`, now append one `decision.kept` event.
   - The answer of `POST /api/v2/artifacts/{id}/approval-requests` has `spec_form`: what Dispatch read when it checked the form of a covered document. On both versions, a repeat under an `Idempotency-Key` now leaves `spec_form` out for a caller who may not read every project. Before, a repeat on `/api/v1` gave it unfiltered. For the same caller, a repeat of a kept `409 SPEC_FORM` lists no finding and says to send the request again under a new key.
   - `GET /api/v2/artifacts/{id}` of a retired document carries `Dispatch-Document-Retired: ?1`, and each `/api/v2` document row of a retired document has `retired: true`. In an artifact list, `slug=` with a file name no longer finds a retired document. Its exact slug still does.
