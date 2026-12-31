@@ -310,7 +310,7 @@ func stateRosterServer(t *testing.T, rows []map[string]any) *api.ServerForTest {
 		}
 		answer := rows
 		if r.URL.Query().Get("include") != "unresponsive" {
-			answer = nil
+			answer = []map[string]any{}
 			for _, row := range rows {
 				if row["state"] == "live" {
 					answer = append(answer, row)
