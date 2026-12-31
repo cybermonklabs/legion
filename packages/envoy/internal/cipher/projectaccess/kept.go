@@ -157,7 +157,7 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	default:
 		kept = keptLabel(member.Kind)
 	}
-	if kept == keptFull && member.AsOf.IsZero() {
+	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
 		kept = keptUnreadable
 	}
 	if noted(c, c.kept.kindNoted, person, kept) {
