@@ -4,6 +4,7 @@ package docs
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -1339,4 +1340,18 @@ func (p *PgVersioned) HoldFoldsForTest() (release func()) {
 // that the session's own idle bound covers.
 func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
 	s.writerWait, s.writerGrace = wait, grace
+}
+
+// ForgetColdReads clears renderings whose document stamps can recur after a test restore (the
+// forget test hook, api/core.forgetDatabaseReads).
+func (s *Service) ForgetColdReads() {
+	r := s.reads
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = make(map[string]*list.Element)
+	r.order = list.New()
+	r.bytes = 0
 }
