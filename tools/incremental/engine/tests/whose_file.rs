@@ -210,6 +210,10 @@ impl<'s> Says<'s> {
         for (number, one) in scratch.read(&format!("says/{name}")).split(", ").enumerate() {
             let (place, one) = one.split_once('|').unwrap_or(("", one));
             let at = |path: &str| self.places.get(place).map_or(path.to_owned(), |place| format!("{place}/{path}"));
+            if one == "fails" {
+                ran.ended = incremental::message::Ended::Failed;
+                continue;
+            }
             if one == "waits" {
                 // So that the times of what it writes say that it came after it was decided.
                 std::thread::sleep(Duration::from_millis(30));
@@ -1485,6 +1489,127 @@ fn a_directory_that_a_unit_left_that_is_gone_goes() {
         assert_eq!((went, there(&scratch).join(" "), scratch.read(at)), (1, "a own".to_owned(), "mine".to_owned()));
         let line = "out/a, which a result of old left, stays: not all that is in it is as it was then";
         assert_eq!((told(), scratch.read("out/a/deep/y")), (vec![line.to_owned()], "the same".to_owned()), "{at}");
+    }
+}
+
+/// `make` had `out/b` once and has `out/a` now. It ran for that, or was kept since an older result of it was whole again, or it
+/// fails, or the run is not asked for it. None of these takes `out/b` away. From nothing it would not be there, so whoever opens it,
+/// looks for it or lists its directory runs each time, and says which file it is, who left it and what ends that.
+#[test]
+fn nothing_is_kept_that_rests_on_what_a_unit_left_that_was_not_put_back() {
+    // What `make` made before, what it says now and how it ends, and what is asked for.
+    let cases = [
+        ("it ran", &["out/b"][..], "out/a", "make ran, ", &[][..]),
+        ("it ran, and has one output less", &["out/a, out/b"], "out/a", "make ran, ", &[]),
+        ("it ran, and has a directory now", &["out/b"], "out/a/: x", "make ran, ", &[]),
+        ("an older result is whole", &["out/a", "out/b"], "out/a", "make kept, ", &[]),
+        ("it fails", &["out/b", "out/a"], "fails", "make failed, ", &[]),
+        ("the run is not asked for it", &["out/b", "out/a"], "out/a", "", &["read"]),
+        ("the run is not asked for it, and two results are whole", &["out/a", "out/b"], "out/a", "", &["read"]),
+    ];
+    for (case, before, now, end, wanted) in cases {
+        for (read, needed) in
+            [("reads out/b", false), ("reads way/b", false), ("lists out", false), ("reads out/b", true)]
+        {
+            // One that needs it waits for one that fails, and has the run ask for it.
+            if needed && (now == "fails" || !wanted.is_empty()) {
+                continue;
+            }
+            let case = format!("{case}, read {read}, needs it: {needed}");
+            let scratch = Scratch::new();
+            fs::create_dir_all(scratch.path("out")).unwrap();
+            symlink("out", scratch.path("way")).unwrap();
+            scratch.write("far/x", "somebody's");
+            let needs = needed.then_some(("read", "make")).into_iter().collect();
+            let says = Says { needs, ..Says::new(&scratch) };
+            let drive = |make: &str, turn: u32, wanted: &[&str]| {
+                says.drive(
+                    &[("make", make), ("read", &format!("read {turn} {read}")), ("same", "reads 1 reads far/x")],
+                    wanted,
+                )
+            };
+            before.iter().for_each(|make| drop(drive(make, 1, &[])));
+            let of_all = |end: &str, read: &str| {
+                format!("{end}read {read}{}", if wanted.is_empty() { ", same kept" } else { "" })
+            };
+            // It has seen both files, so nothing that it asks is another one.
+            assert_eq!(
+                words(&drive(before[before.len() - 1], 2, &["read"])).split("read ").last(),
+                Some("ran"),
+                "{case}"
+            );
+
+            let ends = drive(now, 2, wanted);
+            assert_eq!(words(&ends), of_all(end, "ran"), "{case}: {ends:?}");
+            let again = drive(now, 2, wanted);
+            let is_same = if end == "make ran, " { "make kept, " } else { end };
+            assert_eq!(words(&again), of_all(is_same, "ran"), "{case}, once more");
+            let why = format!("{:?}", again["read"]);
+            // Where two results are whole and nobody can tell which one is wanted, nothing in the directory is certain.
+            let is_settled = end.starts_with("make ran") || end.starts_with("make kept");
+            let (path, what) = if is_settled || read != "lists out" { ("out/b", "file") } else { ("out", "directory") };
+            let line = format!(
+                "it looked where {path} is, which a result of make left and which may not be there from nothing; it runs each \
+                 time until somebody deletes that {what}"
+            );
+            assert!(why.contains(&line), "{case}: {why}");
+
+            fs::remove_file(scratch.path("out/b")).unwrap();
+            assert_eq!(words(&drive(now, 2, wanted)), of_all(is_same, "ran"), "{case}, deleted");
+            assert_eq!(words(&drive(now, 2, wanted)), of_all(is_same, "kept"), "{case}, deleted, once more");
+            // What is not as `make` had it is somebody's own. A list of the directory has the same names as when `read` ran last.
+            scratch.write("out/b", "by hand");
+            let does = if read == "lists out" { "restored" } else { "ran" };
+            assert_eq!(words(&drive(now, 2, wanted)), of_all(is_same, does), "{case}, by hand");
+            assert_eq!(words(&drive(now, 2, wanted)), of_all(is_same, "kept"), "{case}, by hand, once more");
+        }
+    }
+}
+
+/// `two` gives a whole directory in which a file lies that `one` left, and does not empty it. So the file is in the result of `two`,
+/// which is never kept with it, and it is no more an output of now for that: whoever opens it is not kept either, until it goes.
+#[test]
+fn nothing_is_kept_that_rests_on_what_was_left_in_the_directory_of_another_unit() {
+    for read in ["read 1 reads out/d/z", "read 1 lists out/d", "read 1 reads out/d/x"] {
+        let scratch = Scratch::new();
+        let says = Says { needs: [("two", "one"), ("read", "two")].into(), ..Says::new(&scratch) };
+        let drive = |one: &str, two: &str| words(&says.drive(&[("one", one), ("two", two), ("read", read)], &[]));
+        drive("out/d/z", "far/2");
+        assert_eq!(drive("far/1", "out/d/: x y"), "one ran, read ran, two ran", "{read}");
+        // What `two` wrote itself is its own.
+        let does = if read.ends_with("/x") { "kept" } else { "ran" };
+        for _ in 0..2 {
+            assert_eq!(drive("far/1", "out/d/: x y"), format!("one kept, read {does}, two ran"), "{read}");
+        }
+        fs::remove_file(scratch.path("out/d/z")).unwrap();
+        drive("far/1", "out/d/: x y");
+        assert_eq!(drive("far/1", "out/d/: x y"), "one kept, read kept, two kept", "{read}, deleted");
+    }
+}
+
+/// A file that moved from one unit to another is what that one has now, also in a run that is asked for neither. Where that one has
+/// another result that is whole too, nobody can tell there which of the two is wanted, and the file is in doubt.
+#[test]
+fn what_another_unit_has_now_is_not_left_though_the_run_is_asked_for_neither() {
+    for (wanted, are_both_whole, ends) in [
+        (&[][..], false, "one kept, read kept, two kept"),
+        (&[], true, "one kept, read kept, two kept"),
+        (&["read"], false, "read kept"),
+        (&["read"], true, "read ran"),
+    ] {
+        let scratch = Scratch::new();
+        let says = Says::new(&scratch);
+        let drive = |one: &str, two: &str, wanted: &[&str]| {
+            words(&says.drive(&[("one", one), ("two", two), ("read", "read 1 reads out/b")], wanted))
+        };
+        drive("out/b", "far/2", &[]);
+        drive("far/1", "out/b", &[]);
+        if !are_both_whole {
+            fs::remove_file(scratch.path("far/2")).unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(drive("far/1", "out/b", wanted), ends, "{wanted:?}, both: {are_both_whole}");
+        }
     }
 }
 

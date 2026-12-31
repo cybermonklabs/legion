@@ -25,7 +25,7 @@ use crate::today::{
 use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -3727,12 +3727,15 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Finds, as a pass ends, the files that other results of its units left and of which nobody can tell whose they are. Then all
-    /// outputs are known, and what is one of them by whichever path is no such file. No result is kept that rests on one
-    /// ([`Engine::rests_on_left`]). So all is decided once more ([`Engine::takes_old`]) where one is new that a unit can have read.
+    /// Finds, as a pass ends, the files that other results of its units left. Then all outputs are known, and what is one of them by
+    /// whichever path is no such file. No result is kept that rests on one ([`Engine::rests_on_left`]). So all is decided once more
+    /// ([`Engine::takes_old`]) where one is new that a unit can have read.
     ///
-    /// A file that is certainly nobody's counts too where its unit may be kept only since another file stayed
-    /// ([`Engine::may_have_stayed`]): else the unit was put back, and the file would have gone.
+    /// It does not matter here whether anybody can tell whose such a file is. One that is certainly nobody's goes only where its unit
+    /// is put back: a run takes nothing away, and nor does a unit that is kept.
+    ///
+    /// Of a unit that the run did not settle, as it failed, waits for one that did or was not asked for, its results say what it has
+    /// now ([`Engine::has_now`]).
     ///
     /// A directory counts too in which results had something, if there is nothing in it but what counts here: from nothing it would not
     /// be there either. Nobody can tell one that a unit made from one that somebody made for it, so it stays. Where the unit was put
@@ -3781,13 +3784,11 @@ impl<'a> Engine<'a> {
         let left =
             self.whose_is_left(left, &self.gone_units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
         let stays = left.stays.iter().flat_map(|(unit, all)| all.iter().map(move |(one, _)| (unit, one)));
-        let may_have_stayed = self.may_have_stayed(left.goes.keys());
-        // A directory counts in any case: a unit that runs can take its own files away before that and leave it.
         let nobodys = left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one)));
-        let nobodys = nobodys.filter(|(unit, one)| one.whole.is_some() || may_have_stayed.contains(*unit));
         let stays = stays.chain(nobodys);
         let mut stays: BTreeMap<_, _> = stays.filter_map(|(unit, one)| Some((at(&one.path)?, unit.clone()))).collect();
         self.without_outputs(&mut stays);
+        self.without_outputs_of_others(&mut stays, &real);
         let mut dirs: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
         for (dir, (of, inside)) in maybe.into_iter().rev() {
             let is_left =
@@ -3869,35 +3870,66 @@ impl<'a> Engine<'a> {
         dirs.retain(|dir, _| !taken.iter().any(|one| one.starts_with(dir)));
     }
 
-    /// Those of these settled units that have an output now which nobody could have told to be theirs alone while another result of
-    /// theirs was wanted: it stayed then, though that one was put back.
-    fn may_have_stayed<'u>(&self, units: impl Iterator<Item = &'u String>) -> BTreeSet<String> {
-        let mut left = Left::new(&self.world, &self.store);
-        left.links_go = true;
-        for (unit, one) in units.filter_map(|unit| Some((unit, self.settled.get(unit)?))) {
-            for kept in one.outputs.values() {
-                if let Kept::Path(path, content) = kept {
-                    self.add_as_left(&mut left, unit, path, content, &HashSet::new());
-                }
-            }
-        }
-        if left.is_empty() {
-            return BTreeSet::new();
-        }
-        for other in self.store.units() {
-            let waiting = self.store.waiting(other);
-            self.outputs_of(other).chain(&waiting).for_each(|had| left.has(other, had.values(), false));
-        }
-        left.found(false).stays.into_keys().collect()
-    }
-
-    /// Gives what other results left of each settled unit and of each that the project does not have any more
+    /// Gives what other results left of each unit in the store and of each that the project does not have any more
     /// ([`Engine::each_other`]).
     fn each_left(&self, mut each: impl FnMut(&str, &Below, &str, &HashSet<(&str, &str)>)) {
         let none = BTreeMap::new();
         let settled = self.settled.iter().map(|(unit, one)| (unit, &one.outputs));
         for (unit, outputs) in settled.chain(self.gone_units.iter().map(|unit| (unit, &none))) {
             self.each_other(unit, outputs, |path, content, now| each(unit, path, content, now));
+        }
+        for unit in self.others() {
+            let outputs = self.has_now(unit);
+            self.each_other(unit, &outputs, |path, content, now| each(unit, path, content, now));
+        }
+    }
+
+    /// The units with a result of which this run does not know what they have now: it did not come to them, or could not settle them.
+    fn others(&self) -> impl Iterator<Item = &String> {
+        self.store.units().filter(|unit| !self.settled.contains_key(*unit) && !self.gone_units.contains(*unit))
+    }
+
+    /// What a unit has now to which the run did not come: the outputs of its result that is whole in its place. Where that is so of
+    /// more than one, nobody can tell which one is wanted, and it is what all of them have. The others count as left then.
+    fn has_now(&self, unit: &str) -> Cow<'_, BTreeMap<String, Kept>> {
+        let good = || {
+            let done = self.store.records(unit).iter().filter(|record| record.ended == Ended::Done);
+            done.map(|record| &record.outputs)
+        };
+        let has = |all: &BTreeMap<String, Kept>, one: &Kept| match one {
+            Kept::Path(path, _) => all.values().any(|other| is_at(other, path)),
+            Kept::Text(_) => true,
+        };
+        let has_all = |all: &BTreeMap<String, Kept>, of: &BTreeMap<String, Kept>| of.values().all(|one| has(all, one));
+        let Some(newest) = good().next() else { return Cow::default() };
+        // Nearly all results of a unit have the same paths, and then it does not matter which one it is.
+        if good().all(|had| has_all(had, newest) && has_all(newest, had)) {
+            return Cow::Borrowed(newest);
+        }
+        let is_there = |kept: &Kept| match kept {
+            Kept::Path(path, content) => matches!(self.world.has(path, content), Ok(true)),
+            Kept::Text(_) => true,
+        };
+        let mut whole = good().filter(|had| had.values().all(is_there));
+        let mut now = whole.next().cloned().unwrap_or_default();
+        whole.for_each(|had| now.retain(|_, one| has(had, one)));
+        Cow::Owned(now)
+    }
+
+    /// Forgets those of these files that another unit has now to which the run did not come ([`Engine::has_now`]), if such a unit
+    /// left them: in a run of a part, a file that moved from the one to the other is not in doubt.
+    fn without_outputs_of_others(&self, files: &mut BTreeMap<PathBuf, String>, real: &Real) {
+        let is_other = |unit: &String| !self.settled.contains_key(unit) && !self.gone_units.contains(unit);
+        if !files.values().any(is_other) {
+            return;
+        }
+        for unit in self.others() {
+            for kept in self.has_now(unit).values() {
+                let at = if let Kept::Path(path, _) = kept { self.real_at(path, real) } else { None };
+                if let Some(at) = at.filter(|at| files.get(at).is_some_and(is_other)) {
+                    files.remove(&at);
+                }
+            }
         }
     }
 
@@ -3919,13 +3951,18 @@ impl<'a> Engine<'a> {
             let file = place(at).and_then(|place| by_place.remove(&place));
             file.into_iter().for_each(|file| drop(files.remove(&file)));
         };
-        for kept in self.settled.values().flat_map(|one| one.outputs.values()) {
+        let all =
+            self.settled.iter().flat_map(|(unit, one)| one.outputs.iter().map(move |(name, kept)| (unit, name, kept)));
+        for (unit, name, kept) in all {
             let Kept::Path(path, content) = kept else { continue };
             let Some(at) = self.world.places().at(path) else { continue };
             is_output(&at);
             // Few of the directories lie above one, and the list of what is in one is read from the store.
             let is_dir = world::kind_of(content).0 == world::Kind::Tree;
-            if is_dir && left::number(&at).is_some_and(|number| above.contains(&number)) {
+            if is_dir
+                && left::number(&at).is_some_and(|number| above.contains(&number))
+                && self.with_others(unit) != Some(name)
+            {
                 let entries = self.store.entries(content).ok().flatten();
                 entries.into_iter().flatten().for_each(|(below, _)| is_output(&at.join(below)));
             }
@@ -4184,7 +4221,9 @@ impl<'a> Engine<'a> {
         let places = self.world.places();
         now.iter().for_each(|(unit, outputs)| left.has(unit, outputs.iter().flat_map(|all| all.values()), true));
         for (unit, settled) in self.settled.iter().filter(|(unit, _)| !now.contains_key(unit.as_str())) {
-            left.has(unit, settled.outputs.values(), true);
+            let with_others = self.with_others(unit).and_then(|name| settled.outputs.get(name));
+            left.has(unit, settled.outputs.values().filter(|kept| Some(*kept) != with_others), true);
+            with_others.into_iter().for_each(|kept| left.has_with_others(unit, kept));
             // Those are not among its outputs of now.
             let as_they_are = self.left.get(unit).into_iter().flat_map(|left| left.values());
             as_they_are.filter_map(|path| places.at(path)).for_each(|at| left.has_left(unit, &at));
@@ -4826,6 +4865,18 @@ impl<'a> Engine<'a> {
             }
         }
         None
+    }
+
+    /// The output of this unit that is a directory with a file which a result of another unit left ([`Engine::holds_what_another_left`]),
+    /// if the unit ran in this run and has one. What is in it is not all its own.
+    fn with_others(&self, unit: &str) -> Option<&str> {
+        match &self.of_own_run(unit)?.complete {
+            Complete::No(missing) => match &*missing.gap {
+                Gap::OutputUnsure { output } => Some(output),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Shows each file in a directory that is one of these outputs, with the name of that, where it is and its content.
