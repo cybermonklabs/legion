@@ -111,7 +111,8 @@ type Result[T any] struct {
 // Each request is a Client's: Client's code builds it with the bearer, sends it and reads its
 // answer. The Caller adds its User-Agent and, on a keyed write, the Envoy-Reads header; its own Doer
 // adds a traded credential. An answer whose body is cut short is judged by its status, as Client
-// judges it.
+// judges it, unless the caller's context ended while the body was read: that call is CANCELLED
+// with the answer's status, whatever the status, a refusal's or a failure's as a 2xx's.
 //
 // The retry schedule is the TypeScript transport's (packages/envoy-client/src/transport.ts, with
 // LISTENER_CALL_ATTEMPTS, LISTENER_CALL_TIMEOUT_MS and LISTENER_CALL_RETRY_DELAY_MS of
@@ -380,11 +381,14 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 		return Result[struct{}]{}, transportFault(method, key, sent), sent
 	}
 	result := Result[struct{}]{Raw: got.body, Status: got.status, Headers: got.header}
+	if got.unread != nil && ctx.Err() != nil {
+		e := cancelled(method, key, ctx.Err(), true)
+		e.Status, e.RequestID = got.status, c.redact(requestID(got.header))
+		return result, e, true
+	}
 	if got.unread != nil && got.status/100 == 2 {
 		e := transportFault(method, key, true)
-		if cause := ctx.Err(); cause != nil {
-			e = cancelled(method, key, cause, true)
-		} else if method != http.MethodGet {
+		if method != http.MethodGet {
 			e.Applied, e.Retryable = AppliedAnswerLost, false
 		}
 		e.Status, e.RequestID = got.status, c.redact(requestID(got.header))

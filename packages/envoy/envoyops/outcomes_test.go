@@ -77,7 +77,8 @@ func scriptSocketRoutes(r *envoyopstest.Rig) {
 
 // scriptListenerRoutes answers the listener's interest and role routes as the listener does for
 // a role whose live holder is holder, or that no session holds when holder is empty: POST
-// /v1/roles/set takes a free role or one the caller (A) holds, and refuses another holder's (409).
+// /v1/roles/set takes a free role or one the caller (A) holds, and refuses another holder's with
+// the 409 of cmd/listener's role set handler, whose error is store.ErrRoleHeld's text.
 func scriptListenerRoutes(r *envoyopstest.Rig, holder string) {
 	for _, session := range []string{sessionA, sessionB} {
 		r.Listener.Script(http.MethodGet, "/v1/interests/"+session, listenerclienttest.Answer{Body: interestOf(session)})
@@ -92,7 +93,7 @@ func scriptListenerRoutes(r *envoyopstest.Rig, holder string) {
 	if holder == "" || holder == sessionA {
 		r.Listener.Script(http.MethodPost, "/v1/roles/set", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","machine_id":"m","dir":"/w","topics":["notifications.role.` + claimed + `"],"updated_at":7,"holder_epoch":3}`})
 	} else {
-		r.Listener.Script(http.MethodPost, "/v1/roles/set", listenerclienttest.Answer{Status: http.StatusConflict, Body: `{"error":"role held by another session","role":"` + claimed + `","holder":"` + holder + `"}`})
+		r.Listener.Script(http.MethodPost, "/v1/roles/set", listenerclienttest.Answer{Status: http.StatusConflict, Body: `{"error":"role ` + claimed + ` is held by ` + holder + `","role":"` + claimed + `","holder":"` + holder + `"}`})
 	}
 }
 

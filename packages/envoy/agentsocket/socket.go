@@ -29,6 +29,12 @@ type Options struct {
 // bytes went out; Unwrap gives the context's error.
 type Client struct {
 	options Options
+	shared  *binding
+	check   func(Session) error
+}
+
+// binding is the state a client and its views share: one call at a time, and the owner they bind.
+type binding struct {
 	gate    chan struct{}
 	owner   string
 	changed bool
@@ -39,7 +45,7 @@ func New(options Options) *Client {
 	if options.Timeout <= 0 {
 		options.Timeout = 10 * time.Second
 	}
-	return &Client{options: options, gate: make(chan struct{}, 1)}
+	return &Client{options: options, shared: &binding{gate: make(chan struct{}, 1)}}
 }
 
 // WithCheck returns a view of c for the calls of one operation. The view shares c's socket, its
@@ -49,7 +55,9 @@ func New(options Options) *Client {
 // /session once for each call. An error from check ends the call at once with nothing written,
 // and the call returns that error unchanged.
 func (c *Client) WithCheck(check func(Session) error) *Client {
-	return c
+	view := *c
+	view.check = check
+	return &view
 }
 
 // Session returns the freshly checked owner, reply address and local state.
@@ -114,12 +122,12 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 	ctx, cancel := context.WithTimeout(parent, c.options.Timeout)
 	defer cancel()
 	select {
-	case c.gate <- struct{}{}:
-		defer func() { <-c.gate }()
+	case c.shared.gate <- struct{}{}:
+		defer func() { <-c.shared.gate }()
 	case <-ctx.Done():
 		return Session{}, ended(parent)
 	}
-	if c.changed {
+	if c.shared.changed {
 		return Session{}, changedSession()
 	}
 	var payload []byte
@@ -194,11 +202,16 @@ func (c *Client) try(ctx context.Context, method, path string, payload []byte, o
 	if session.Session == "" || strings.ContainsAny(session.Session, " \t\r\n\x00") {
 		return Session{}, &Error{Code: "invalid", Applied: "no", Detail: "the socket did not return a valid session"}
 	}
-	if c.owner != "" && c.owner != session.Session {
-		c.changed = true
+	if c.shared.owner != "" && c.shared.owner != session.Session {
+		c.shared.changed = true
 		return Session{}, changedSession()
 	}
-	c.owner = session.Session
+	c.shared.owner = session.Session
+	if c.check != nil {
+		if err := c.check(session); err != nil {
+			return Session{}, err
+		}
+	}
 	if path == "" {
 		return session, nil
 	}
