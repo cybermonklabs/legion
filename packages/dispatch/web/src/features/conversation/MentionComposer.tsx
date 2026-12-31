@@ -37,6 +37,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
@@ -891,6 +892,7 @@ export function MentionComposer({
   const closeOrAskNow = useRef(() => closeOrAsk("escape"));
   closeOrAskNow.current = () => closeOrAsk("escape");
   const appendToField = useAppendToField(field, setBody, previousBody);
+  const offerLeft = useFocusHandOff(() => field.current?.textarea());
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
   const discardNow = useRef(() => {});
@@ -1169,6 +1171,7 @@ export function MentionComposer({
       goneTakes={awayTakes}
       keptEdit={keptEdit}
       kind={kind}
+      left={offerLeft}
       offered={offered}
       onDiscardChanged={discard}
       onDropGone={dropAway}
@@ -1344,6 +1347,7 @@ export function MentionComposer({
           dropAway={dropAway}
           endTarget={endTarget}
           goneStatements={goneStatements}
+          offerLeft={offerLeft}
           onKindChange={onKindChange}
           options={options}
           outline={outline}
@@ -1613,6 +1617,7 @@ function OutlineControls({
   dropAway,
   endTarget,
   goneStatements,
+  offerLeft,
   onKindChange,
   options,
   outline,
@@ -1631,6 +1636,7 @@ function OutlineControls({
   readonly dropAway: ComponentProps<typeof ComposerGoneStatementOffers>["onDrop"];
   readonly endTarget: () => void;
   readonly goneStatements: ComponentProps<typeof ComposerGoneStatementOffers>["goneStatements"];
+  readonly offerLeft: ComponentProps<typeof ComposerGoneStatementOffers>["left"];
   readonly onKindChange: MentionComposerProps["onKindChange"];
   readonly options: readonly MentionOption[];
   readonly outline: OutlineLook;
@@ -1746,6 +1752,7 @@ function OutlineControls({
       <ComposerGoneStatementOffers
         goneStatements={goneStatements}
         goneTakes={awayTakes}
+        left={offerLeft}
         onDrop={dropAway}
         onTake={takeAway}
         words={statementLook}
