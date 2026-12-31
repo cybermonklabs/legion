@@ -611,7 +611,8 @@ func DispatchOutboxInbox(machineID string) string {
 // machine id in the listener's spelling. The presence and control reads are allows with no deny
 // beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: the account
 // replies of the listener beside envoy-dispatch, for storeWords as Listener takes them, every
-// session's agent stream frames, the document-room subjects, the session-access requests and replies,
+// session's agent stream frames and its lines on the ACP relay, the document-room subjects, the session-access
+// requests and replies,
 // the server's answers about the stored privacy answer and session-use floor, and every subject under
 // Dispatch's reply prefix (DispatchReplyPrefix). Only Dispatch subscribes bus.SessionUseFloorReplyPrefix.
 // Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in

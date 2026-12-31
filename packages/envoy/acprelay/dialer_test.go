@@ -307,6 +307,95 @@ func TestAConnectionThatIsAwayGetsNoViewer(t *testing.T) {
 	require.EqualValues(t, 2, opened.Load())
 }
 
+// nats.go forgets a change of a connection when ten wait to be read. The dialer still learns how it ended.
+func TestAConnectionThatChangesFasterThanItIsWatchedIsSeenAsItIs(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	agents(t, url, 1)
+	d := &Dialer{Connect: func() (*nats.Conn, error) {
+		return nats.Connect(url, nats.ReconnectWait(time.Millisecond), nats.ReconnectJitter(0, 0))
+	}}
+	t.Cleanup(d.Close)
+	soon, end := context.WithTimeout(t.Context(), 20*time.Second)
+	defer end()
+	_, err := d.Dial(soon, session+"-0")
+	require.NoError(t, err)
+	nc := d.of(0).nc
+	// changes makes more changes than nats.go keeps, while the one who watches waits.
+	changes := func(last func()) bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for range 6 {
+			before := nc.Stats().Reconnects
+			if nc.ForceReconnect() != nil {
+				return false
+			}
+			for nc.Stats().Reconnects == before || !nc.IsConnected() {
+				if soon.Err() != nil {
+					return false
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		last()
+		return true
+	}
+	require.True(t, changes(func() {}), "the connection does not come back")
+	require.Eventually(t, func() bool { return !d.of(0).away }, 10*time.Second, time.Millisecond, "the connection is back and gets no viewer")
+	require.True(t, changes(nc.Close), "the connection does not come back")
+	require.Eventually(t, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.links) == 0
+	}, 10*time.Second, time.Millisecond, "the dialer keeps a connection that is closed")
+}
+
+// A dial that ends with its time is never counted as back before it is counted as held. Otherwise it hides
+// another one that is held.
+func TestADialIsCountedAsHeldBeforeItIsBack(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	agents(t, url, 1)
+	d, _ := dialer(t, url)
+	soon, end := context.WithTimeout(t.Context(), 20*time.Second)
+	defer end()
+	_, err := d.Dial(soon, session+"-0")
+	require.NoError(t, err)
+	over, now := context.WithCancel(t.Context())
+	now()
+	var dials sync.WaitGroup
+	for range 8 {
+		dials.Go(func() {
+			for range 500 {
+				_, _ = d.Dial(over, session+"-0")
+			}
+		})
+	}
+	ended := make(chan struct{})
+	go func() {
+		dials.Wait()
+		close(ended)
+	}()
+	counts := func() (viewers, least int) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for _, l := range d.links {
+			viewers, least = viewers+l.viewers, min(least, l.held)
+		}
+		return viewers, least
+	}
+	for running := true; running; {
+		select {
+		case <-ended:
+			running = false
+		default:
+		}
+		_, least := counts()
+		require.Zero(t, least, "a dial was counted as back before it was counted as held")
+	}
+	require.Eventually(t, func() bool { viewers, _ := counts(); return viewers == 1 }, 10*time.Second, time.Millisecond, "a dial that failed keeps its place")
+}
+
 func (d *Dialer) of(n int) link {
 	d.mu.Lock()
 	defer d.mu.Unlock()

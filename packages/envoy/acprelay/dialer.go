@@ -59,9 +59,14 @@ func (d *Dialer) Dial(ctx context.Context, session string) (io.ReadWriteCloser, 
 	defer stop(nil)
 	defer context.AfterFunc(d.life, func() { stop(context.Cause(d.life)) })()
 	return within(ctx, func() (*conn, error) {
-		back := context.AfterFunc(ctx, func() { d.count(l, 0, 1) })
+		held := make(chan struct{})
+		back := context.AfterFunc(ctx, func() {
+			d.count(l, 0, 1)
+			close(held)
+		})
 		viewer, err := l.dial(ctx, session)
 		if !back() {
+			<-held
 			d.count(l, 0, -1)
 		}
 		if err != nil {
@@ -107,7 +112,7 @@ func (d *Dialer) take() (*link, error) {
 		d.life, d.end = context.WithCancelCause(context.Background())
 	}
 	for _, l := range d.links {
-		if l.viewers < viewersEach && l.held <= 0 && !l.away {
+		if l.viewers < viewersEach && l.held == 0 && !l.away {
 			l.viewers++
 			return l, nil
 		}
@@ -129,11 +134,13 @@ func (d *Dialer) connect(l *link) {
 		return
 	}
 	close(l.ready)
+	// nats.go forgets a change when ten wait to be read, so a change says only that it is time to look.
 	changed := l.nc.StatusChanged()
-	for status := l.nc.Status(); status != nats.CLOSED; status = <-changed {
+	for status := l.nc.Status(); status != nats.CLOSED; status = l.nc.Status() {
 		d.mu.Lock()
 		l.away = status != nats.CONNECTED
 		d.mu.Unlock()
+		<-changed
 	}
 	d.forget(l)
 }
