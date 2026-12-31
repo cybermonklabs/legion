@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -399,6 +399,17 @@ func TestAPrivateProjectsSessionNeitherFillsNorCountsInABoundedListOfATokenThatD
 	}
 }
 
+func privateListReader(t *testing.T, d *listenerDeps, private *privateProjects) func(target string, projects ...string) *httptest.ResponseRecorder {
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, private)
+	return func(target string, projects ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		ctx := withBrokerCaller(testwait.Context(t), ciphertoken.Caller{Session: "ses_reader", Projects: projects})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil))
+		return response
+	}
+}
+
 func TestWhileThePrivateProjectsAreUnknownNoNewSelectorTellsOfAHiddenSession(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
@@ -414,15 +425,8 @@ func TestWhileThePrivateProjectsAreUnknownNoNewSelectorTellsOfAHiddenSession(t *
 	}
 	private := listedCopy("PRIV")
 	private.stale = time.Hour
-	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, private)
-	ask := func(target string) *http.Response {
-		t.Helper()
-		ctx := withBrokerCaller(testwait.Context(t), ciphertoken.Caller{Session: "ses_reader", Projects: []string{"INFRA"}})
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil))
-		return response.Result()
-	}
-	first := sessionPageOf(t, ask("/v1/sessions?limit=2"), "/v1/sessions?limit=2")
+	ask := privateListReader(t, d, private)
+	first := sessionPageOf(t, ask("/v1/sessions?limit=2", "INFRA").Result(), "/v1/sessions?limit=2")
 	if !slices.Equal(first.ids, []string{"a", "c"}) || first.total != 3 || first.next != "" {
 		t.Fatalf("while the private projects are known, an INFRA caller's list of 2 holds %v with total %d and Link %q, want a and c, total 3 and no Link", first.ids, first.total, first.next)
 	}
@@ -437,13 +441,48 @@ func TestWhileThePrivateProjectsAreUnknownNoNewSelectorTellsOfAHiddenSession(t *
 		"/v1/sessions?ids=b-subagent&subagents=false",
 		"/v1/sessions?limit=2",
 	} {
-		response := ask(target)
-		var answer listenerwire.EdgeRefusal
-		err := json.NewDecoder(response.Body).Decode(&answer)
-		response.Body.Close()
-		if response.StatusCode != http.StatusServiceUnavailable || err != nil || answer.Reason != "private_projects_unknown" {
-			t.Errorf("while the private projects are unknown, an INFRA caller's GET %s answers %d %+v (%v); want 503 private_projects_unknown,"+
-				" the answer whether or not its selectors keep the PRIV sessions", target, response.StatusCode, answer, err)
-		}
+		requirePrivateProjectsUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors keep the PRIV sessions,")
+	}
+}
+
+func TestWhileThePrivateProjectsAreUnknownNoNewSelectorOrLimitPassesOverAShownSessionsPrivateRoleOrTopic(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	for id, entry := range map[string]session.SessionEntry{
+		"a": {MachineID: "box-1", Title: "worker a", Projects: []string{"INFRA"}},
+		"r": {MachineID: "box-2", Projects: []string{"INFRA"}},
+		"t": {MachineID: "box-2", Title: "build (@Scout subagent)", Projects: []string{"INFRA"}},
+	} {
+		register(t, d, id, entry)
+	}
+	claimRoles(t, d.registry, "r", privRole)
+	if _, err := d.registry.Upsert(store.Interest{SessionID: "t", MachineID: "box-2"}, []string{privTopic}); err != nil {
+		t.Fatalf("subscribe t to %s: %v", privTopic, err)
+	}
+	private := listedCopy("PRIV")
+	private.stale = time.Hour
+	ask := privateListReader(t, d, private)
+	testwait.Until(t, "a caller naming PRIV to see r's PRIV role and t's PRIV topic", func() (error, bool) {
+		rows := listed(t, ask("/v1/sessions", "INFRA", "PRIV"))
+		return nil, slices.Contains(rows["r"].Roles, privRole) && slices.Contains(rows["t"].Topics, privTopic)
+	})
+	if rows := listed(t, ask("/v1/sessions", "INFRA")); len(rows) != 3 || slices.Contains(rows["r"].Roles, privRole) || slices.Contains(rows["t"].Topics, privTopic) {
+		t.Fatalf("while the private projects are known, an INFRA caller's list holds %+v; want a, r and t, without r's PRIV role or t's PRIV topic", rows)
+	}
+
+	private.stale = 0
+	if rows := listed(t, ask("/v1/sessions?ids=a", "INFRA")); len(rows) != 1 || rows["a"].SessionID != "a" {
+		t.Fatalf("while the private projects are unknown, an INFRA caller's GET /v1/sessions?ids=a holds %+v; want a alone", rows)
+	}
+	for _, target := range []string{
+		"/v1/sessions",
+		"/v1/sessions?limit=1",
+		"/v1/sessions?ids=a,r&limit=1",
+		"/v1/sessions?machine=box-1",
+		"/v1/sessions?exclude_ids=r,t",
+		"/v1/sessions?ids=a,t&subagents=false",
+		"/v1/sessions?ids=a,r&untitled=false",
+	} {
+		requirePrivateProjectsUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors or limit keep r and t,")
 	}
 }
