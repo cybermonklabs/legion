@@ -1194,14 +1194,10 @@ test("a message on the Conversation tab and on the Agents page sets the composer
 
   const read = await holdRequests(page, "PUT", AGENT_READ);
   await page.goto("/agents");
-  const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
-  await row.locator("[data-agent-toggle]").click();
-  const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
-  await expect(reply).toBeVisible();
+  const { reply, row } = await openUnreadAgent(page);
   const composer = row.locator("[data-agent-composer]");
   const emptyComposer = await heightWhenEmpty(composer.locator("textarea"));
   await releaseFocus(page);
-  await expect(row).toHaveAttribute("data-agent-section", "needs-you");
   await dragOver(page, reply, "Both hold", ".");
   await read.release();
   await expect(row, "the agent read on this page stays in Needs you").toHaveAttribute(

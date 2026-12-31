@@ -138,7 +138,7 @@ test("words that stay selected when another row moves are not selected again, an
   const select = spyOn(pageSelection(), "setBaseAndExtent");
   try {
     selectThen(["a", 5], ["a", 0], { order: ["a", "c", "b"], selectionStays: true });
-    expect(select).toHaveBeenCalledTimes(1);
+    expect(select, "the one call is the test's own, in selectThen").toHaveBeenCalledTimes(1);
   } finally {
     select.mockRestore();
   }

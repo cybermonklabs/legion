@@ -106,6 +106,26 @@ async function seedPhoneInbox(): Promise<{
   return { longFirstLine, longId: long.id, shortId: short.id, shortQuestion, thread };
 }
 
+async function expectOwnCheckBoxPresses(page: Page): Promise<void> {
+  const { bottom } = await edges(page.locator("[data-inbox-phone-bar]"));
+  const { top } = await edges(page.locator("[data-inbox-row]").first());
+  expect(top, "the first row begins where the bar ends").toBe(bottom);
+  const checkBoxes = page.locator("[data-inbox-row-head] label");
+  await expect(checkBoxes).toHaveCount(2);
+  const heights = await checkBoxes.evaluateAll((labels) =>
+    labels.map((label) => {
+      const { left, width } = label.getBoundingClientRect();
+      return Array.from({ length: window.innerHeight }, (_, y) =>
+        label.contains(document.elementFromPoint(left + width / 2, y + 0.5))
+      ).filter(Boolean).length;
+    })
+  );
+  expect(
+    Math.min(...heights),
+    `the least height that takes a tap for a row's check box, of ${heights.join(" and ")} px`
+  ).toBeGreaterThanOrEqual(44);
+}
+
 // If this test fails because it is brittle, delete it.
 test("on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only", async ({
   browser,
@@ -162,20 +182,7 @@ test("the phone Inbox bar's Open navigation, Search, Close search and Options ar
   try {
     const page = await openPhoneInbox(alice, "/?type=question", 2);
     const bar = page.locator("[data-inbox-phone-bar]");
-    const checkBoxes = page.locator("[data-inbox-row-head] label");
-    await expect(checkBoxes).toHaveCount(2);
-    const heights = await checkBoxes.evaluateAll((labels) =>
-      labels.map((label) => {
-        const { left, width } = label.getBoundingClientRect();
-        return Array.from({ length: window.innerHeight }, (_, y) =>
-          label.contains(document.elementFromPoint(left + width / 2, y + 0.5))
-        ).filter(Boolean).length;
-      })
-    );
-    expect(
-      Math.min(...heights),
-      `the least height that takes a tap for a row's check box, of ${heights.join(" and ")} px`
-    ).toBeGreaterThanOrEqual(44);
+    await expectOwnCheckBoxPresses(page);
     const tapAboveFace = async (name: string) => {
       const button = bar.getByRole("button", { exact: true, name });
       const face = await button.boundingBox();
@@ -199,8 +206,8 @@ test("the phone Inbox bar's Open navigation, Search, Close search and Options ar
   }
 });
 
-// SLOW(>=2s): two questions and a thread seeded, then the bar read with the search closed and open.
-test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search and Options are 28 px, and no press area covers another", async ({
+// SLOW(>=2s): two questions and a thread seeded, then the bar read with the search closed and open, and a list without groups.
+test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search and Options are 28 px, and no press area covers another, nor the check box of a row right under the bar", async ({
   browser,
 }) => {
   await seedPhoneInbox();
@@ -227,6 +234,10 @@ test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search a
     await bar.getByRole("button", { exact: true, name: "Inbox search" }).tap();
     await expect(inboxSearchBox(page)).toBeFocused();
     await expectOwnPresses(["Open navigation", "Close search", "Inbox options"]);
+
+    await page.goto("/?type=question&group=none");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    await expectOwnCheckBoxPresses(page);
   } finally {
     await alice.close();
   }

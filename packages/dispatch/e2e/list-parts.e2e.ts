@@ -536,6 +536,12 @@ test("The tables, the board and the Inbox's rows draw the card's corner, and the
     const status = page.locator('[data-list-form="select-pill"] button');
     await expect(status).toHaveText("In progress");
     await expect(status, "the issue's status").toHaveCSS("letter-spacing", "normal");
+    const statuses = page.locator('[data-list-part="status"]');
+    for (const drawn of await statuses.all()) await expect(drawn).toBeVisible();
+    expect(
+      await designFindings(page, '[data-list-part="status"]', "type"),
+      "the issue's status"
+    ).toEqual([]);
 
     await page.goto("/");
     await corners(page.locator('[data-list-part="inbox-row-frame"]'));
