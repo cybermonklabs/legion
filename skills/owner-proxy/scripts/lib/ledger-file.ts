@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { datedDays, insertInDay } from "./entry-format.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import type { InsertResult, LedgerBackend } from "./ledger.ts";
-import { checkWakeDeadline, WakeDeadlineExceeded, wakeDeadlineSignal } from "./wake-deadline.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 async function read(path: string): Promise<string> {
   checkWakeDeadline();
@@ -63,21 +64,8 @@ export function fileBackend(ref: string): LedgerBackend {
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
       const lock = await open(`${path}.lock`, "a", 0o600);
       try {
-        checkWakeDeadline();
-        const child = Bun.spawn(
-          ["flock", "--exclusive", "--wait", "5", "--conflict-exit-code", "75", "0"],
-          {
-            stdin: lock.fd,
-            stdout: "ignore",
-            stderr: "pipe",
-            signal: wakeDeadlineSignal(),
-          }
-        );
-        const [end, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-        checkWakeDeadline();
-        if (end === 75) return { status: "rejected", reason: "The ledger file lock stayed busy" };
-        if (end !== 0) return { status: "ambiguous", reason: stderr.trim() };
-        // flock leaves the lock on our open file description until this handle closes.
+        if (!(await acquireExclusiveFlock(lock.fd, 5_000)))
+          return { status: "rejected", reason: "The ledger file lock stayed busy" };
         return await insertFile(path, snapshot.token, day, section, rendered);
       } catch (error) {
         if (error instanceof WakeDeadlineExceeded) throw error;
