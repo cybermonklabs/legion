@@ -768,6 +768,27 @@ fn a_whole_directory_that_a_killed_engine_left_is_at_its_place_or_beside_it() {
     }
 }
 
+/// Only a thing that is gone is gone. Where the look at it fails in another way, its note is all that still names it.
+#[test]
+fn what_can_not_be_looked_at_after_a_kill_keeps_its_note() {
+    let _turn = turn();
+    let scratch = Scratch::new();
+    let (dir, moved) = (scratch.at("d"), scratch.at("moved"));
+    let (private, at) = (dir.join(".incremental-1-2"), dir.join("p"));
+    fs::create_dir(&dir).expect("dir");
+    fs::write(&private, "PERSON").expect("his");
+    let says = [private.as_os_str().as_bytes(), b"\0", at.as_os_str().as_bytes(), b"\0\0"].concat();
+    fs::write(scratch.notes().join(world::digest(private.as_os_str().as_bytes())), says).expect("note");
+    // A link that leads to itself: no look gets through it, whoever looks.
+    fs::rename(&dir, &moved).expect("away");
+    symlink("d", &dir).expect("link");
+    assert_eq!((scratch.found(), scratch.notes_left()), (Vec::new(), 1), "LOST FILE: no note names it any more");
+    fs::remove_file(&dir).expect("link");
+    fs::rename(&moved, &dir).expect("back");
+    assert_eq!(scratch.found(), [Found { at: at.clone(), beside: None }]);
+    assert_eq!((text(&at).as_str(), scratch.notes_left()), ("PERSON", 0));
+}
+
 /// The note of an older engine is that of a half. That engine takes all that is in a note for one path: it has to leave what a
 /// note of this one says alone, once it can be somebody's.
 #[test]
