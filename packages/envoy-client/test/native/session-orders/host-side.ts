@@ -47,7 +47,8 @@ export function gives(world: World, call: number, item: SessionItem): SessionEve
   return undefined;
 }
 
-export function tells(world: World, notice: SessionMailNotice): void {
+/** @internal `isListInStep` says that the host gets a save or the question for its whole list in the same step. */
+export function tells(world: World, notice: SessionMailNotice, isListInStep: boolean): void {
   const { judge, host } = world;
   world.outward?.push(notice);
   if ("since" in notice) judge.standsStill(notice.since, world.now);
@@ -55,7 +56,8 @@ export function tells(world: World, notice: SessionMailNotice): void {
     judge.waitsFor(notice.topics, host, world.now, world.askedAt);
   if (notice.kind === "mail-silent") {
     const { isAsked, save } = world.late;
-    judge.silent(true, world, world.link !== undefined, isAsked || save !== undefined);
+    const isListWithHost = isListInStep || isAsked || save !== undefined;
+    judge.silent(true, world, world.link !== undefined, isListWithHost);
   }
   if (notice.kind === "mail-answers") judge.silent(false, world);
   if (notice.kind === "receipts-silent")

@@ -10,8 +10,9 @@ import { knownDone, movesTo, OTHER_MAILBOX, takenAgain } from "./mailbox";
 import { NO_REFUSED_READS } from "./nothing";
 import { crossesGaps } from "./page-gaps";
 import { lowerPlace, toldSpots } from "./page-place";
+import type { Moment } from "./removals";
 import type { SessionRequest } from "./types";
-import { namedWait, waitsAt } from "./waits";
+import { namedWait, waitsStill } from "./waits";
 
 type MailRequest = Extract<SessionRequest, { verb: "mail" }>["request"];
 
@@ -124,10 +125,12 @@ export function pageFacts(
     now,
     host,
     read,
+    sent,
   }: {
     readonly now: number;
     readonly host: Host;
     readonly read: MailRequest;
+    readonly sent: Moment;
   }
 ): Facts {
   const isOtherTry =
@@ -244,7 +247,7 @@ export function pageFacts(
     doubts: stillDoubted,
     isElsewhere: false,
     openAt: call > (current.openAt ?? call) ? undefined : current.openAt,
-    ...namedWait({ ...current, waits: waitsAt(current.waits, "") }, call, page, now),
+    ...namedWait({ ...current, waits: waitsStill(current.waits, store, sent) }, call, page, now),
   };
   const { broughtGaps, gaps, had, slept } = current;
   const after = slept.after !== undefined && call > slept.after ? undefined : slept.after;

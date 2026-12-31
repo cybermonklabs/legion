@@ -110,12 +110,16 @@ export function forgets(facts: Facts, { host, now }: Pick<Seen, "host" | "now">)
     ({ at, id, request }) => id !== UNREAD && request.verb === "mail" && now - at < GIVEN_UP_MS
   );
   if (isOut || isStartOwed(facts, host)) return facts;
+  const isOver = (id: string) => facts.taken.get(id)?.confirmed !== undefined;
   return {
     ...facts,
     taken: new Map(
-      [...facts.taken].map(([id, one]) => [
-        id,
-        one.confirmed === undefined ? one : { ...one, confirmed: "over" },
+      [...facts.taken].map(([id, one]) => [id, isOver(id) ? { ...one, confirmed: "over" } : one])
+    ),
+    dropped: new Map(
+      [...facts.dropped].map(([name, one]) => [
+        name,
+        isOver(one.id) ? { ...one, isFinished: true } : one,
       ])
     ),
   };

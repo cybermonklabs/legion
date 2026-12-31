@@ -23,13 +23,8 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "follows.ts",
-        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds }) => holds === "list") ||\n  [',
-        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined) ||\n  [',
-      ],
-      [
-        "follows.ts",
-        '    state.hostQuestion !== undefined ||\n    state.news.some(({ holds }) => holds === "list") ||\n',
-        '    state.hostQuestion !== undefined ||\n    state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined) ||\n',
+        '  state.hostQuestion !== undefined || state.news.some(({ holds }) => holds === "list");',
+        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined);',
       ],
     ],
     expects: /^follows: an owed sign-in waits for an unrelated save/,
