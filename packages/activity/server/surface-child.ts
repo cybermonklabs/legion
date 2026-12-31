@@ -95,18 +95,11 @@ export function spawnSurfaceChild(
   });
   worker.addEventListener("error", (event) => {
     event.preventDefault();
-    let cause: unknown = event.error;
-    // A script that does not load gives the event no error, only a message.
-    if (cause === null || cause === undefined) {
-      const script = fileURLToPath(launcherScript);
-      console.error(
-        "The surface launcher's worker could not run its script",
-        script,
-        event.message
-      );
-      cause = new Error(`The surface launcher's worker could not run its script ${script}.`);
-    }
-    started.reject(cause);
+    // Bun gives a worker's error event no error object, only its message, both when the script
+    // does not load and when the launcher throws.
+    const script = fileURLToPath(launcherScript);
+    console.error("The surface launcher's worker failed", script, event.message);
+    started.reject(new Error(`The surface launcher's worker failed in ${script}.`));
     if (pid === undefined) {
       done = true;
       worker.terminate();

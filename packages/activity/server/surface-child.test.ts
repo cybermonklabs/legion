@@ -78,7 +78,8 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
 // Fails if the server's build, run as it is or compiled the way the preview's executable is,
 // cannot find its launcher's worker script, or if its child does not run in its own mode. Also
 // fails if a worker whose script is gone does not log that script's path, or rejects the child's
-// start with no error, which the Ask surface logs as "unknown error".
+// start with no error, which the Ask surface logs as "unknown error", or if a launcher that throws
+// after its child started is logged as a script that could not run.
 processRow(
   "a built server and an executable compiled from it start a surface child through the launcher beside the service",
   async () => {
@@ -139,9 +140,21 @@ if (process.argv[2] === "--surface") {
       0,
       { rejected: true, exited: 1 },
     ]);
-    expect(unchecked.errors).toContain(
-      `The surface launcher's worker could not run its script ${launcher}`
+    expect(unchecked.errors).toContain(`The surface launcher's worker failed ${launcher}`);
+    await Bun.write(
+      launcher,
+      `import { parentPort } from "node:worker_threads";
+parentPort.on("message", () => {
+  parentPort.postMessage({ type: "started", pid: process.pid });
+  throw new Error("planted launcher fault");
+});
+`
     );
+    const thrown = await run([process.execPath, service, "--unchecked"]);
+    expect([thrown.code, JSON.parse(thrown.printed)]).toEqual([0, { rejected: false, exited: 1 }]);
+    expect(thrown.errors).toContain(`The surface launcher's worker failed ${launcher}`);
+    expect(thrown.errors).toContain("planted launcher fault");
+    expect(thrown.errors).not.toContain("could not run");
   }
 );
 
