@@ -143,6 +143,80 @@ func fakeCgroup(t *testing.T) (cgroup, string) {
 	return cgroup(link), dir
 }
 
+// When the fake cannot wait for the leader to exit, reap waits through
+// cmd.Wait, which frees the leader's number, so it cannot kill the rest of the
+// process group. It writes a line about that through its descriptor for the
+// actor's pid1.log, because a new open can fail for the same lack of
+// descriptors; the test moves pid1.log away to check that. In a cgroup, stop
+// later ends the rest of the group through cgroup.kill, and the line says so.
+func TestReapLogsAnExitWaitThatFailed(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		cgroup bool
+		want   string
+	}{
+		{name: "leader without a cgroup", want: "the fake does not kill the rest of its process group"},
+		{name: "leader in a cgroup", cgroup: true, want: "the fake kills the rest of its cgroup when it stops the process"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.cgroup && runtime.GOOS != "linux" {
+				t.Skip("cgroup v2 needs Linux")
+			}
+			release := make(chan struct{})
+			real := waitExited
+			waitExited = func(int) error {
+				<-release
+				return syscall.EMFILE
+			}
+			t.Cleanup(func() { waitExited = real })
+			s, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{
+				"sh", "-c", `while [ ! -e "$ATEFAKE_VOLUME/exit" ]; do sleep .01; done`,
+			}}}})
+			releaseOnce := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseOnce)
+			var fake cgroup
+			if row.cgroup {
+				fake, _ = fakeCgroup(t)
+			}
+			ref, uid := actor(t, c, nil)
+			_, err := resume(t.Context(), c, ref, uid)
+			must(t, err)
+			paths, err := s.Paths(ref)
+			must(t, err)
+			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(paths.Volume, "exit"), nil, 0600) })
+			moved := filepath.Join(paths.Share, "pid1.log.moved")
+			must(t, os.Rename(filepath.Join(paths.Share, "pid1.log"), moved))
+			s.mu.Lock()
+			proc := s.actors[refID(ref)].proc
+			pid, group := proc.cmd.Process.Pid, proc.group
+			if row.cgroup && group == "" {
+				group, proc.group = fake, fake
+			}
+			s.mu.Unlock()
+			releaseOnce()
+			if !row.cgroup && group != "" {
+				t.Skip("the process has a cgroup, so the line names the cgroup")
+			}
+			must(t, os.WriteFile(filepath.Join(paths.Volume, "exit"), nil, 0600))
+			if !eventually(func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.actors[refID(ref)].record.Status.State == crashed
+			}) {
+				t.Fatal("the fake did not reap the leader after it exited")
+			}
+			data, err := os.ReadFile(moved)
+			must(t, err)
+			for line := range strings.SplitSeq(string(data), "\n") {
+				if strings.Contains(line, "process "+strconv.Itoa(pid)+" ") && strings.Contains(line, syscall.EMFILE.Error()) && strings.Contains(line, row.want) {
+					return
+				}
+			}
+			t.Fatalf("the process's log has no line that names process %d, the error %q and %q:\n%s", pid, syscall.EMFILE.Error(), row.want, data)
+		})
+	}
+}
+
 // The process helpers of these tests read /proc only on Linux. exited works
 // everywhere, and processState is what frozen uses where there is no /proc.
 func TestProcessHelpersSeeStoppedAndExitedProcesses(t *testing.T) {

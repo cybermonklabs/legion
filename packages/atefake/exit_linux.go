@@ -5,7 +5,7 @@ import (
 	"unsafe"
 )
 
-func waitExited(pid int) error {
+func waitForExit(pid int) error {
 	const pPID = 1
 	var info [128]byte
 	for {
