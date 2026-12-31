@@ -191,6 +191,13 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"required column after a SET keeps its own refusal", "set local lock_timeout = '1s'; alter table claims add column release_id bigint not null check (release_id > 0);", "adds a required column public.claims.release_id without a non-null default"},
 		{"check on a column of type text after a temporary table named text", "create temp table text (n integer); alter table public.issues add column rollback_probe text check (rollback_probe is null);", "adds a CHECK constraint to public.issues.rollback_probe whose type text names a relation or type the migration creates, which PostgreSQL can find before pg_catalog's"},
 		{"check on a column of type int8 after a type pg_temp.int8", "create type pg_temp.int8 as enum ('a'); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type text after a table named text in the session's temporary schema", "create table pg_temp_3.text (n integer); alter table public.issues add column rollback_probe text check (rollback_probe is null);", "adds a CHECK constraint to public.issues.rollback_probe whose type text names a relation or type the migration creates"},
+		{"check on a column of type int8 after a type in the session's temporary schema", "create type pg_temp_3.int8 as enum ('a'); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type text after a temporary table renamed text", "create temp table probe (n integer); alter table probe rename to text; alter table public.issues add column rollback_probe text check (rollback_probe is null);", "adds a CHECK constraint to public.issues.rollback_probe whose type text names a relation or type the migration creates"},
+		{"check after a SET on a column of type text after a temporary table named text keeps that refusal", "set local lock_timeout = '1s'; create temp table text (n integer); alter table public.issues add column rollback_probe text check (rollback_probe is null);", "adds a CHECK constraint to public.issues.rollback_probe whose type text names a relation or type the migration creates"},
+		{"check after a SET that reads a column the previous daemon writes keeps that refusal", "set local lock_timeout = '1s'; alter table claims add column x bigint check (session_agent <> '');", "adds a CHECK constraint to public.claims.x that reads public.claims.session_agent"},
+		{"check that compares two text literals", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0 and 'a' = 'a');", "adds a CHECK constraint to public.issues.links_seq whose result for its default the rollback check cannot decide: it compares two literals"},
+		{"check with a text literal IN a list of text literals", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0 and 'a' in ('a', 'b'));", "adds a CHECK constraint to public.issues.links_seq whose result for its default the rollback check cannot decide: it compares two literals"},
 		{"required column with a check that NULL leaves unknown", "alter table claims add column release_id bigint not null check (release_id > 0);", "adds a required column public.claims.release_id without a non-null default"},
 		{"new table inline foreign key", "create table claim_notes (token text references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
 		{"new table foreign key constraint", "create table claim_notes (token text, foreign key (token) references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
@@ -1957,7 +1964,7 @@ func TestARecordWithAnEmptyFindingDoesNotAcceptAChangeWithoutOne(t *testing.T) {
 func TestAStatementsFindingCoversItsExactText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, sql, text string }{
-		{"a no-break space that ends an identifier", "SET search_path TO public\u00a0\n", "SET search_path TO public\u00a0"},
+		{"a no-break space that ends an identifier", "SET application_name TO probe\u00a0\n", "SET application_name TO probe\u00a0"},
 		{"empty statements before the first", ";\n;\nset local lock_timeout = '1s';\n", "set local lock_timeout = '1s';"},
 		{"a final statement with no semicolon", "alter table claims add column note text;\nset local lock_timeout = '1s'\n", "set local lock_timeout = '1s'"},
 	} {
@@ -1986,5 +1993,59 @@ func TestUnrecordedRefusalsPrintTheirFindings(t *testing.T) {
 		if err == nil || !want.MatchString(err.Error()) {
 			t.Errorf("check = %v, want a match for %q", err, want)
 		}
+	}
+}
+
+// TestNoRecordAcceptsAStatementThatChangesTheSearchPath runs check on one statement at a time under
+// a record of its exact file that lists the statement's finding: its kind and the SHA-256 of its
+// text. A statement that sets the search path, for its session or for later ones, refuses with no
+// finding, and the record accepts nothing. A statement that sets another setting, and a function's
+// own SET search_path clause, which applies only while the function runs, are accepted as before.
+func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
+	for _, tc := range []struct{ name, sql, kind, reason string }{
+		{"SET", "set search_path = public, pg_catalog;", "SET", "sets or resets search_path"},
+		{"SET LOCAL", "set local search_path = public, pg_catalog;", "SET", "sets or resets search_path"},
+		{"SET SCHEMA", "set schema 'public';", "SET", "sets or resets search_path"},
+		{"a quoted name in another case", `set "Search_Path" = public, pg_catalog;`, "SET", "sets or resets search_path"},
+		{"RESET", "reset search_path;", "SET", "sets or resets search_path"},
+		{"RESET ALL", "reset all;", "SET", "sets or resets search_path"},
+		{"set_config", "select set_config('search_path', 'public, pg_catalog', true);", "SELECT", "calls set_config on search_path"},
+		{"set_config with its schema and another case", "select pg_catalog.set_config('SEARCH_PATH', 'public', false);", "SELECT", "calls set_config on search_path"},
+		{"set_config with a setting name that is not a literal", "select set_config(name, 'public', true) from (values ('search_path')) as v (name);", "SELECT", "calls set_config with a setting name that is not a literal"},
+		{"ALTER ROLE", "alter role legion set search_path = public, pg_catalog;", "ALTER ROLE SET", "sets or resets the search_path that later sessions start with"},
+		{"ALTER ROLE IN DATABASE RESET", "alter role legion in database legion reset search_path;", "ALTER ROLE SET", "sets or resets the search_path that later sessions start with"},
+		{"ALTER DATABASE", "alter database legion set search_path = public, pg_catalog;", "ALTER DATABASE SET", "sets or resets the search_path that later sessions start with"},
+		{"ALTER SYSTEM", "alter system set search_path = public, pg_catalog;", "ALTER SYSTEM", "sets or resets the search_path that later sessions start with"},
+		{"an UPDATE of pg_settings", "update pg_settings set setting = 'public, pg_catalog' where name = 'search_path';", "UPDATE", "updates pg_settings"},
+		{"a DO block", "do $$ begin perform set_config('search_path', 'public', false); end $$;", "DO", "has a body that names search_path"},
+		{"a function body", "create function probe_path() returns void language plpgsql as $$ begin set local search_path = public; end $$;", "CREATE FUNCTION", "has a body that names search_path"},
+		{"control: SET of another setting", "set local lock_timeout = '1s';", "SET", ""},
+		{"control: set_config of another setting", "select set_config('lock_timeout', '1s', true);", "SELECT", ""},
+		{"control: ALTER ROLE of another setting", "alter role legion set lock_timeout = '1s';", "ALTER ROLE SET", ""},
+		{"control: a DO block that sets another setting", "do $$ begin perform set_config('lock_timeout', '1s', true); end $$;", "DO", ""},
+		{"control: a function's SET search_path clause", "create function probe_path() returns void language plpgsql set search_path = pg_catalog, public as $$ begin end $$;", "CREATE FUNCTION", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
+			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+				findings: []string{tc.kind + " sha256:" + fileSum(tc.sql)}, reason: "the probe's audit"})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if tc.reason == "" {
+				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
+					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
+				}
+				return
+			}
+			if want := tc.reason + ", and no record can accept a change of the search path: " + tc.sql; err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("check = %v, want the refusal %q", err, want)
+			}
+			if err != nil && strings.Contains(err.Error(), "record finding:") {
+				t.Errorf("check = %v, want no record finding", err)
+			}
+			if strings.Contains(out.String(), "accepted by record") {
+				t.Errorf("output = %q, want no refusal accepted", out.String())
+			}
+		})
 	}
 }
