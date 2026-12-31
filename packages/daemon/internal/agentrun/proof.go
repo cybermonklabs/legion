@@ -108,18 +108,22 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 // untilRead waits until the model has a message that is in the conversation, and starts one turn when it does not come
 // to that. So it does after a bad end too, because the launcher does not owe a turn after each of them. But after a
 // person's stop, a full context or a refusal of the model no turn starts by itself, and a new try has the message too.
-// A compaction asks the model only for a summary, so that is no answer, and the turn comes after it.
+// While a turn runs, it can still read the message, so the launcher counts its looks only after it. A compaction asks
+// the model only for a summary, and that is no answer.
 func (r *runner) untilRead(id string) {
 	message := r.journal.Message(id)
 	for wait, late := firstLook, 0; late < missedLooks || !r.readsNow(id, message); wait = min(2*wait, slowestLook) {
-		if open, _ := r.journal.OpenTurn(); open.Kind == journal.KindCompact {
-			late = 0
-		} else if shown, _, read := r.shows(id, message.Conversation, message.Sent); shown.Read {
+		_, runs := r.journal.OpenTurn()
+		shown, _, read := r.shows(id, message.Conversation, message.Sent)
+		switch {
+		case shown.Read:
 			if err := r.failure(r.journal.Seen(id)); err != nil {
 				r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
 			}
 			return
-		} else if read && open.ID != message.Turn {
+		case runs:
+			late = 0
+		case read:
 			late++
 		}
 		if backoff.Sleep(r.life, wait) != nil {
@@ -128,11 +132,11 @@ func (r *runner) untilRead(id string) {
 	}
 }
 
-// readsNow starts the turn for an unread message, when one is due. While a compaction runs, it says no.
+// readsNow starts the turn for an unread message, when one is due. While another turn runs, it says no.
 func (r *runner) readsNow(id string, message journal.Message) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.turn != nil && r.turn.kind == journal.KindCompact {
+	if r.turn != nil {
 		return false
 	}
 	end, _ := r.journal.LastEnd()

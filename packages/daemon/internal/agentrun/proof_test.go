@@ -201,6 +201,23 @@ func TestAMessageIsSavedOnlyWhenItsRowIsOnTheDisk(t *testing.T) {
 	})
 }
 
+func TestAMessageHasItsWriterWhenItsRowComesAfterItsTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			time.AfterFunc(time.Second, turn.Show)
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		at := time.Now().UnixMilli()
+		v.prompt("m-81", "Use main.")
+		pass(time.Minute)
+		v.wantStates("m-81", "saved")
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
+	})
+}
+
 func TestTheWriterOfEqualMessagesIsRightOrAbsentWheneverTheLauncherDies(t *testing.T) {
 	for _, gap := range []time.Duration{0, 20 * time.Millisecond, 150 * time.Millisecond} {
 		for later := time.Duration(0); later <= 400*time.Millisecond; later += 40 * time.Millisecond {
@@ -771,12 +788,16 @@ func TestAMessageFoundOnlyInTheNextTurnGetsATurnUnlessThatOneReadIt(t *testing.T
 	const reads = "What came in before this message, at the very end of your turn"
 	for name, tc := range map[string]struct {
 		ends        agentruntest.Outcome
+		takes       time.Duration
 		late, reads bool
 		want        []string
 	}{
-		"it fails without an answer":      {ends: agentruntest.Overloaded(), want: []string{"Do it.", "Go on.", reads}},
-		"the message comes in at its end": {late: true, want: []string{"Do it.", "Go on.", reads}},
-		"it reads the message":            {reads: true, want: []string{"Do it.", "Go on."}},
+		"it fails at once":                        {ends: agentruntest.Overloaded(), want: []string{"Do it.", "Go on.", reads}},
+		"it fails after a while":                  {ends: agentruntest.Overloaded(), takes: time.Minute, want: []string{"Do it.", "Go on.", reads}},
+		"the message comes in at its end":         {late: true, want: []string{"Do it.", "Go on.", reads}},
+		"the message comes in at its later end":   {late: true, takes: time.Minute, want: []string{"Do it.", "Go on.", reads}},
+		"it reads the message":                    {reads: true, want: []string{"Do it.", "Go on."}},
+		"it reads the message only after a while": {reads: true, takes: time.Minute, want: []string{"Do it.", "Go on."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -797,7 +818,7 @@ func TestAMessageFoundOnlyInTheNextTurnGetsATurnUnlessThatOneReadIt(t *testing.T
 						}
 						return agentruntest.Outcome{}
 					case "Go on.":
-						time.Sleep(10 * time.Millisecond)
+						time.Sleep(10*time.Millisecond + tc.takes)
 						if tc.late {
 							turn.ShowSteered(steered)
 						}
