@@ -242,7 +242,7 @@ type ReleaseStart struct {
 
 func (r ReleaseStart) Holds(c Claim) bool {
 	return c.State == StateQueued && c.treeRoot() &&
-		(r.Generation == 0 || c.ReleaseStoppedRoot() && c.Generation == r.Generation && c.Session != "") &&
+		(r.Generation == 0 || c.ReleaseGeneration() == r.Generation) &&
 		r.Row > c.StoppedStartRow && r.Row >= c.LastStartRow
 }
 

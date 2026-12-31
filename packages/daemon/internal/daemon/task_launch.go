@@ -106,7 +106,7 @@ func taskSlotRunsOn(slot dispatch.WorkflowTaskSlot, team string) bool {
 	return taskSlotLaunchReady(slot) && team != "" && team == slot.TeamRun
 }
 
-func taskAttemptDispatchOpens(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (opened dispatch.WorkflowAttempt, task, linked bool) {
+func taskAttemptDispatchOpens(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (opened dispatch.WorkflowAttempt, planned, linked bool) {
 	if snapshot.Plan == nil {
 		return opened, false, false
 	}
@@ -332,9 +332,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	if key != "" {
 		for _, input := range attempt.Inputs {
 			a, found := taskAttemptOf(snapshot, input.Attempt)
-			if found && input.Attests && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskLaunchAgent(snapshot.Issue, l) == key && a.Report != nil && a.Report.Launch == l.Number
-			}) {
+			if found && input.Attests && taskAttemptReportedBy(snapshot.Issue, a, key) {
 				key = ""
 				break
 			}
@@ -345,6 +343,12 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	}
 	sum := sha256.Sum256([]byte(attempt.TaskKey))
 	return fmt.Sprintf("task-%x", sum[:12])
+}
+
+func taskAttemptReportedBy(issue string, a dispatch.WorkflowAttempt, agent string) bool {
+	return a.Report != nil && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
+		return taskLaunchAgent(issue, l) == agent && a.Report.Launch == l.Number
+	})
 }
 
 type selectedTaskWorker struct {
@@ -374,12 +378,12 @@ func selectedTaskWorkerOf(ctx context.Context, st *store.Store, issue string, sl
 	return chosen, nil
 }
 
-func (chosen selectedTaskWorker) stopHeld(ctx context.Context, st *store.Store, issue string, slot dispatch.WorkflowTaskSlot,
-	attempt dispatch.WorkflowAttempt, c supervise.Claim) (bool, error) {
+func taskStopHeld(ctx context.Context, st *store.Store, issue string, slot dispatch.WorkflowTaskSlot,
+	attempt dispatch.WorkflowAttempt, c supervise.Claim, recorded bool) (bool, error) {
 	if !c.StopHolds() {
 		return false, nil
 	}
-	if chosen.found || chosen.queued.ID != "" {
+	if recorded {
 		return true, nil
 	}
 	position, err := st.TaskTakePosition(ctx, issue, slot.Key, attempt.TeamRun, attempt.ID)
@@ -559,7 +563,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			c = m.View().Claim
 		}
-		if held, err := (selectedTaskWorker{found: found, queued: queued}).stopHeld(ctx, w.bootStore, snapshot.Issue, slot, attempt, c); err != nil || held {
+		if held, err := taskStopHeld(ctx, w.bootStore, snapshot.Issue, slot, attempt, c, found || queued.ID != ""); err != nil || held {
 			return err
 		}
 		if p := c.Pending; p != nil && p.TaskLaunch != nil && (!found || *p.TaskLaunch != launch.TaskLaunch || launch.EndedAt != nil) {
