@@ -13,7 +13,6 @@ import (
 
 const (
 	TourDecodeCapMargin = 256
-	TourDecodeCapAsk    = "# Notes\n\n:::ask{#tour-cap}\nWhich way does the tour go?\n:::\n"
 )
 
 var tourDecodeCapFiller struct {
