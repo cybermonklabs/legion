@@ -2,7 +2,10 @@ package docs
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -135,6 +138,63 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 			}
 			if markdown != test.text || !reflect.DeepEqual(named, test.want) {
 				t.Errorf("the choice is %q with the paragraphs %v, want %q with %v", markdown, named, test.text, test.want)
+			}
+		})
+	}
+}
+
+func TestTheWindowPassWaitsForTheSettlementThatNamesALiveBlock(t *testing.T) {
+	t.Parallel()
+	for _, pending := range []bool{true, false} {
+		t.Run(fmt.Sprintf("settlement pending %t", pending), func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			holdRoomsResident(t, service)
+			document := writeIndexedDocument(t, database, service, "retyped", "First paragraph.\n\nLast paragraph.\n")
+			settle(t, database, document)
+			pass := func(when string, want bool) {
+				t.Helper()
+				if windowed, err := service.windowDocument(t.Context(), document); err != nil || windowed != want {
+					t.Fatalf("%s the pass answered %t, %v, want %t", when, windowed, err, want)
+				}
+				owed, err := refs.DocumentsOwedWindows(t.Context(), database.Pool, "", 10)
+				if err != nil || slices.Contains(owed, document) == want {
+					t.Errorf("%s the owed documents are %v (%v), want this one among them %t", when, owed, err, !want)
+				}
+			}
+			change := func(sql string) {
+				t.Helper()
+				if _, err := database.Pool.Exec(t.Context(), sql, document); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pass("before the edit", true)
+			texts := windowTextsOf(t, database, refs.DocumentWindowKind, document)
+
+			retypeLastParagraph(t, service, document, func(*pmdoc.Node) string { return "" })
+			if !pending {
+				change(`delete from doc_settlements_pending where artifact_id = $1`)
+			}
+			change(`update document_block_versions set windows_owed_at = now() where artifact_id = $1`)
+			pass("with a block that has no ID", !pending)
+			if !pending {
+				return
+			}
+			if got := windowTextsOf(t, database, refs.DocumentWindowKind, document); !reflect.DeepEqual(got, texts) {
+				t.Errorf("the pass before the settlement left the windows %q, want %q", got, texts)
+			}
+
+			settleCurrentGeneration(t, service, document)
+			pass("after the settlement", true)
+			_, blocks, err := service.TextWithBlocks(t.Context(), document)
+			if err != nil || len(blocks) != 2 {
+				t.Fatalf("after the settlement the live document has the blocks %v (%v), want two", blocks, err)
+			}
+			covered := slices.Concat(slices.Collect(maps.Values(windowsOf(t, database, refs.DocumentWindowKind, document)))...)
+			for _, block := range blocks {
+				if !slices.Contains(covered, block.ID) {
+					t.Errorf("after the settlement the windows cover %q, and not the live block %s", covered, block.ID)
+				}
 			}
 		})
 	}

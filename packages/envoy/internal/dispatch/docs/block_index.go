@@ -487,6 +487,9 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if source.windowless || source.replaced {
 		return false, source.tx.Commit(ctx)
 	}
+	if source.settling && source.lacksLiveID() {
+		return false, nil
+	}
 	markdown, blocks, err := source.windowText()
 	var reason lastingRefusal
 	if err != nil && !errors.As(err, &reason) {
