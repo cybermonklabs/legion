@@ -255,7 +255,7 @@ func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, bad := range map[string]rolemailbox.Copy{
-		strings.Repeat("1", 64): {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body},
+		strings.Repeat("1", 64): {Meta: map[string]string{"Envoy-Role-Record": `{"v":2}`}, Body: good.Body},
 		strings.Repeat("2", 64): {Meta: good.Meta, Body: []byte("{\"topic\":\"\xff\"}")},
 		"short":                 {Meta: good.Meta, Body: good.Body},
 	} {

@@ -113,7 +113,7 @@ func (s *passScene) recordOf(role, id string, projects ...string) string {
 
 func (s *passScene) storesAs(subject, record string) string {
 	s.Helper()
-	header := map[string]string{"Envoy-Role-Copy": base64.StdEncoding.EncodeToString([]byte(record))}
+	header := map[string]string{"Envoy-Role-Record": base64.StdEncoding.EncodeToString([]byte(record))}
 	body := `{"event_id":"e1","source":"envoy","source_event_id":"s1","topic":"notifications.role.reviewer","dedupe_key":"k1","payload_summary":"hello","payload":"hello"}`
 	if err := s.world.Mail.Put(s.Context(), subject, header, []byte(body)); err != nil {
 		s.Fatal(err)
