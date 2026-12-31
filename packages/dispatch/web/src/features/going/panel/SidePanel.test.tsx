@@ -734,7 +734,7 @@ test("Continue after a Stop goes on with the question as a question, not as a ch
   }
 });
 
-test("no chip shows for the run the open panel shows, and the chip comes back once the panel closes", async () => {
+test("no chip shows for the run the open panel shows, nor once the panel that showed its end closes", async () => {
   const shell = openShell();
   try {
     await shell.user.click(searchBox());
@@ -746,7 +746,8 @@ test("no chip shows for the run the open panel shows, and the chip comes back on
     expect(screen.queryByTestId("going-chip")).toBeNull();
     await shell.user.click(screen.getByRole("button", { name: "Close the panel" }));
     await flush();
-    expect(screen.getByTestId("going-chip-text").textContent).toBe(`Done · ${ASKED}`);
+    expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(screen.queryByTestId("going-chip")).toBeNull();
   } finally {
     shell.restore();
   }
@@ -881,7 +882,6 @@ async function chipBesideAnEmptyPanel(narrow: boolean): Promise<HTMLElement | nu
     await shell.user.keyboard("{Escape}");
     await flush();
     await askAtTheSide();
-    await answered(shell, "run-1", "Two are open.");
     await shell.user.click(within(panel()).getByRole("button", { name: "New conversation" }));
     await flush();
     expect(panel()).toBeTruthy();

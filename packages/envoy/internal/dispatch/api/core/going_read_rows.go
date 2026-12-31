@@ -57,8 +57,28 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 			addressed = append(addressed, named[at])
 		}
 	}
-	lost, err := s.goingHiddenNames(ctx, reader, slices.Concat(goingRowNames(body, nil), goingRowNames(addressed, nil)), sessions)
-	if err != nil || len(lost) == 0 {
+	names := slices.Concat(goingRowNames(body, nil), goingRowNames(addressed, nil))
+	// A page that holds only some of the read's rows counts, in its total, rows of other pages that
+	// the filter never sees.
+	page, _ := body.(map[string]any)
+	before, _ := page["items"].([]any)
+	total, counted := goingPageNumber(page, "total")
+	offset, _ := goingPageNumber(page, "offset")
+	partial := counted && total > int64(len(before))
+	if len(names) == 0 && len(sessions) == 0 && !partial {
+		return answer, nil
+	}
+	viewer, carried := ctx.Value(goingReadViewerKey{}).(model.Viewer)
+	if !carried {
+		if viewer, err = s.ViewerOf(ctx, reader); err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+	}
+	if access.SeesEveryRow(viewer) {
+		return answer, nil
+	}
+	lost, seesEveryProject, err := s.goingHiddenNames(ctx, viewer, names, sessions)
+	if err != nil || seesEveryProject || len(lost) == 0 && !partial {
 		return answer, err
 	}
 	ofSessions := make(map[string][]string)
@@ -97,13 +117,16 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	if hidden(kept) {
 		return goingRowsWithheld(), nil
 	}
-	if page, isPage := kept.(map[string]any); isPage {
-		before, _ := body.(map[string]any)["items"].([]any)
+	if page, isPage := kept.(map[string]any); isPage && counted {
 		after, _ := page["items"].([]any)
-		if total, counted := page["total"].(json.Number); counted && len(after) < len(before) {
-			if n, err := total.Int64(); err == nil {
-				page["total"] = n - int64(len(before)-len(after))
-			}
+		switch {
+		case partial:
+			// The person's count is unknown: the answer may say how many rows it holds, and that more
+			// may follow, never a total.
+			delete(page, "total")
+			page["has_more"] = offset+int64(len(before)) < total
+		case len(after) < len(before):
+			page["total"] = total - int64(len(before)-len(after))
 		}
 	}
 	encoded, err := json.Marshal(kept)
@@ -112,6 +135,15 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	}
 	answer.Body, answer.ETag = encoded, ""
 	return answer, nil
+}
+
+func goingPageNumber(page map[string]any, member string) (int64, bool) {
+	number, isNumber := page[member].(json.Number)
+	if !isNumber {
+		return 0, false
+	}
+	n, err := number.Int64()
+	return n, err == nil
 }
 
 func goingKeepRows(rows []any, hidden func(any) bool) []any {
@@ -203,33 +235,25 @@ var goingHiddenRowNamesSQL = `/* going rows hidden */ with pairs as (
 	), hidden as (
 		select p.key::text as key from projects p
 		where p.visibility = 'private' and not ` + access.ProjectClause("p.key", "$3") + `
-			and (p.key = any($1::text[]) or p.key in (select project_key from pairs))
 	)
 	select key from hidden where key = any($1::text[])
-	union select pairs.session_id from pairs join hidden on hidden.key = pairs.project_key`
+	union select pairs.session_id from pairs join hidden on hidden.key = pairs.project_key
+	union select '' from hidden`
 
-func (s *Server) goingHiddenNames(ctx context.Context, reader model.Actor, names, sessions []string) ([]string, error) {
-	if len(names) == 0 && len(sessions) == 0 {
-		return nil, nil
-	}
-	viewer, carried := ctx.Value(goingReadViewerKey{}).(model.Viewer)
-	if !carried {
-		var err error
-		if viewer, err = s.ViewerOf(ctx, reader); err != nil {
-			return nil, err
-		}
-	}
-	if access.SeesEveryRow(viewer) {
-		return nil, nil
-	}
+func (s *Server) goingHiddenNames(ctx context.Context, viewer model.Viewer, names, sessions []string) ([]string, bool, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, goingHiddenRowNamesSQL, names, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
-		return nil, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)
+		return nil, false, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)
 	}
 	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)
+		return nil, false, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)
 	}
 	slices.Sort(hidden)
-	return slices.Compact(hidden), nil
+	hidden = slices.Compact(hidden)
+	// The statement answers "" while the person may not see some private project.
+	if len(hidden) == 0 || hidden[0] != "" {
+		return nil, true, nil
+	}
+	return hidden[1:], false, nil
 }

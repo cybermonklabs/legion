@@ -273,7 +273,7 @@ func (a *answer) sayUnmatched(l listing, source listed) {
 	limit := strings.Join(l.unmatched, " and ")
 	part := ""
 	if !source.whole {
-		part = fmt.Sprintf(" These are not all %d of them, so say that others may fit.", source.total)
+		part = fmt.Sprintf(" These are not all%s of them, so say that others may fit.", ofAll(source.counted, source.total))
 	}
 	a.facts = append(a.facts, fmt.Sprintf("The question limits the %s to %s it names, and none of the %d %s that Dispatch read fits that name.%s Say so in a few words, give no number for it, and never answer for the %s without that limit.",
 		noun, limit, len(source.rows), source.of, part, noun))

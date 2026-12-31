@@ -49,6 +49,37 @@ func servedList(path string, filters []string, versions ...[]string) func(string
 	}
 }
 
+func servedOpen(serve func(string) (string, bool), hidden ...string) func(string) (string, bool) {
+	return func(asked string) (string, bool) {
+		body, served := serve(asked)
+		if !served {
+			return body, served
+		}
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+			Total int               `json:"total"`
+		}
+		if json.Unmarshal([]byte(body), &page) != nil {
+			return body, served
+		}
+		_, rest, _ := strings.Cut(asked, "?")
+		values, _ := url.ParseQuery(rest)
+		offset, _ := strconv.Atoi(values.Get("offset"))
+		limit, _ := strconv.Atoi(values.Get("limit"))
+		kept := slices.DeleteFunc(slices.Clone(page.Items), func(row json.RawMessage) bool {
+			return slices.ContainsFunc(hidden, func(key string) bool { return strings.Contains(string(row), strconv.Quote(key)) })
+		})
+		answer := map[string]any{"items": kept, "limit": limit, "offset": offset}
+		if page.Total > len(page.Items) {
+			answer["has_more"] = offset+len(page.Items) < page.Total
+		} else {
+			answer["total"] = page.Total - len(page.Items) + len(kept)
+		}
+		encoded, _ := json.Marshal(answer)
+		return string(encoded), true
+	}
+}
+
 func rowsOf(from, count int, row func(n int) string) []string {
 	rows := make([]string, count)
 	for at := range rows {
@@ -176,5 +207,85 @@ func TestASessionThatJoinsBehindTheCursorIsReadOnTheNextReading(t *testing.T) {
 	}
 	if !read.whole || len(ids) != 301 || !slices.Contains(ids, "s-001") {
 		t.Errorf("whole %t with %d rows, s-001 %t; want the 301 sessions of the list as it is now", read.whole, len(ids), slices.Contains(ids, "s-001"))
+	}
+}
+
+func readOpenIssues(t *testing.T, hidden []string, versions ...[]string) (*fakeRun, paged[map[string]any], []string) {
+	t.Helper()
+	served := servedList("/api/v2/issues", []string{""}, versions...)
+	if hidden != nil {
+		served = servedOpen(served, hidden...)
+	}
+	run := &fakeRun{reads: map[string]string{}, lists: []func(string) (string, bool){served}}
+	read := readIssues(t, newAnswer(run, Request{Words: "every issue"}))
+	var asked []string
+	for _, step := range read.steps {
+		asked = append(asked, run.steps[step])
+	}
+	return run, read, asked
+}
+
+func TestAnOpenListWithoutATotalIsReadWholeOverItsPages(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		hidden []string
+		want   int
+	}{
+		{name: "an asker who may not see some private project", hidden: []string{"OPS-5", "OPS-200", "OPS-201", "OPS-450"}, want: 446},
+		{name: "control: an asker who sees every project", want: 450},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, read, asked := readOpenIssues(t, c.hidden, rowsOf(1, 450, issueRow))
+			keys := keysOf(read.rows)
+			if !read.whole || read.moved || read.total != c.want || len(keys) != c.want || keys[len(keys)-1] != "OPS-449" && keys[len(keys)-1] != "OPS-450" {
+				t.Errorf("whole %t, moved %t, total %d, %d rows; want the %d rows the asker may see, whole", read.whole, read.moved, read.total, len(keys), c.want)
+			}
+			for _, key := range c.hidden {
+				if slices.Contains(keys, key) {
+					t.Errorf("the rows hold %s, which the server withheld", key)
+				}
+			}
+			want := []string{"/api/v2/issues?limit=200&offset=0", "/api/v2/issues?limit=200&offset=199", "/api/v2/issues?limit=200&offset=398"}
+			if !slices.Equal(asked, want) {
+				t.Errorf("the pages asked are %v, want %v", asked, want)
+			}
+		})
+	}
+}
+
+func TestAnOpenListWithoutATotalThatGainsARowBetweenTwoPagesIsReadAgainWhole(t *testing.T) {
+	before := rowsOf(1, 300, issueRow)
+	after := slices.Concat([]string{issueRow(900)}, rowsOf(1, 300, issueRow))
+	run, read, asked := readOpenIssues(t, []string{"OPS-7"}, before, after)
+	keys := keysOf(read.rows)
+	if !read.whole || read.moved || len(keys) != 300 || !slices.Contains(keys, "OPS-900") || !slices.Contains(keys, "OPS-300") || slices.Contains(keys, "OPS-7") {
+		t.Errorf("whole %t, moved %t, %d rows, OPS-900 %t; want the 300 rows the asker may see of the list as it is now", read.whole, read.moved, len(keys), slices.Contains(keys, "OPS-900"))
+	}
+	if len(run.steps) != 4 || len(asked) != 2 {
+		t.Errorf("the list was read in %d pages, and its rows come from %v; want two pages read twice", len(run.steps), asked)
+	}
+}
+
+func TestAnOpenListWithoutATotalLongerThanTheBoundIsNotWholeAndNotReadAgain(t *testing.T) {
+	run, read, _ := readOpenIssues(t, []string{"OPS-3"}, rowsOf(1, 1000, issueRow))
+	if read.whole || read.moved || len(run.steps) != 4 || len(read.rows) != 796 {
+		t.Errorf("whole %t, moved %t, %d rows after %d reads; want 796 rows of a list not whole after 4 reads", read.whole, read.moved, len(read.rows), len(run.steps))
+	}
+}
+
+func TestACountReadWithoutATotalCountsNothing(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		counted    bool
+		total      int
+	}{
+		{name: "an asker who may not see some private project", body: `{"items":[{"id":"a-1"}],"limit":1,"offset":0,"has_more":true}`},
+		{name: "control: an asker who sees every project", body: `{"items":[{"id":"a-1"}],"limit":1,"offset":0,"total":7}`, counted: true, total: 7},
+	} {
+		run := &fakeRun{reads: map[string]string{"/api/v2/asks?limit=1&offset=0&state=open": c.body}}
+		total, counted, err := newAnswer(run, Request{Words: "how many asks are open"}).count(t.Context(), "/api/v2/asks", "Count the open asks", url.Values{"state": {"open"}})
+		if err != nil || counted != c.counted || total != c.total {
+			t.Errorf("%s: the count is %d, counted %t, %v; want %d, counted %t", c.name, total, counted, err, c.total, c.counted)
+		}
 	}
 }
