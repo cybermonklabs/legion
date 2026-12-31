@@ -83,15 +83,13 @@ func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) 
 
 func isJSONLine(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "{") }
 
-func jsonFields(line string) (map[string]string, error) {
-	line = strings.TrimSpace(line)
+func jsonFields(line, message string) (map[string]string, error) {
 	read, err := dispatchlog.CloudLineOrPayload(line)
 	if err != nil {
 		if older, olderErr := dispatchlog.SlogJSONLine(line); olderErr == nil {
 			return fieldsOf(older), nil
 		}
-		// A whole object with no message of its own is no request, so it is no damaged one either.
-		if whole := read.Raw != ""; !whole || read.Message != "" {
+		if whole := read.Raw != ""; !whole || read.Message == message {
 			return nil, err
 		}
 	}
@@ -111,7 +109,7 @@ func fieldsOf(read dispatchlog.Line) map[string]string {
 
 func looseLineFields(line string) (map[string]string, error) {
 	if isJSONLine(line) {
-		return jsonFields(line)
+		return jsonFields(strings.TrimSpace(line), accesslog.Message)
 	}
 	fields := openDocsParseLogfmt(line)
 	if fields["msg"] != accesslog.Message && dispatchlog.HasRawMessage(line, accesslog.Message) {
@@ -120,45 +118,23 @@ func looseLineFields(line string) (map[string]string, error) {
 	return fields, nil
 }
 
-func lineFields(line string) (map[string]string, error) {
+func lineFields(line, message string) (map[string]string, error) {
+	line = strings.TrimSpace(line)
 	if isJSONLine(line) {
-		return jsonFields(line)
+		return jsonFields(line, message)
 	}
-	fields := map[string]string{}
-	rest := strings.TrimSpace(line)
-	for rest != "" {
-		eq := strings.IndexByte(rest, '=')
-		if eq <= 0 || strings.ContainsAny(rest[:eq], " \"") {
-			return nil, fmt.Errorf("no key=value at %q", trunc([]byte(rest)))
-		}
-		key := rest[:eq]
-		rest = rest[eq+1:]
-		var value string
-		if strings.HasPrefix(rest, `"`) {
-			quoted, err := strconv.QuotedPrefix(rest)
-			if err != nil {
-				return nil, fmt.Errorf("the value of %s is an unclosed quote", key)
-			}
-			if value, err = strconv.Unquote(quoted); err != nil {
-				return nil, fmt.Errorf("the value of %s: %w", key, err)
-			}
-			rest = rest[len(quoted):]
-		} else if end := strings.IndexByte(rest, ' '); end >= 0 {
-			value, rest = rest[:end], rest[end:]
-		} else {
-			value, rest = rest, ""
-		}
-		fields[key] = value
-		rest = strings.TrimLeft(rest, " ")
+	read, err := dispatchlog.TextLine(line)
+	if err != nil {
+		return nil, err
 	}
-	return fields, nil
+	return fieldsOf(read), nil
 }
 
 func parseAccessLine(line string) (accessLine, bool, error) {
 	if !strings.Contains(line, `"`+accesslog.Message+`"`) {
 		return accessLine{}, false, nil
 	}
-	fields, err := lineFields(line)
+	fields, err := lineFields(line, accesslog.Message)
 	if err != nil {
 		return accessLine{}, false, err
 	}
@@ -239,7 +215,7 @@ func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
 		if !strings.Contains(scanner.Text(), `"`+accesslog.RolesMessage+`"`) {
 			continue
 		}
-		fields, err := lineFields(scanner.Text())
+		fields, err := lineFields(scanner.Text(), accesslog.RolesMessage)
 		if err != nil {
 			return 0, fmt.Errorf("%s: line %d: %w", logPath, n, err)
 		}

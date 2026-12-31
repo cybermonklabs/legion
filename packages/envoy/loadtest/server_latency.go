@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +47,7 @@ func isRequestLine(line string) bool {
 	if !dispatchlog.HasRawMessage(line, accesslog.Message) {
 		return false
 	}
-	fields, err := lineFields(line)
+	fields, err := lineFields(line, accesslog.Message)
 	return err != nil || fields["msg"] == accesslog.Message
 }
 
@@ -67,53 +67,35 @@ var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {k
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
 	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
 
-func eachRequestLineField(line string, fn func(key, value string) error) error {
-	fields, err := wholeLineFields(line)
-	if err != nil {
-		if at, ok := damagedLineTime(line); ok {
-			return cmp.Or(fn("time", at), err)
-		}
-		return err
-	}
-	for _, field := range requestLineFields {
-		if value, ok := fields[field.key]; ok {
-			if err := fn(field.key, value); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
+var writtenTime = regexp.MustCompile(`(?:time=|"time":")\d{4}-`)
 
-func wholeLineFields(line string) (map[string]string, error) {
-	if isJSONLine(line) {
-		return jsonFields(line)
+func damagedLineTime(line string) time.Time {
+	if len(writtenTime.FindAllString(line, 2)) > 1 {
+		return time.Time{}
 	}
-	read, err := dispatchlog.TextLine(strings.TrimSpace(line))
-	return fieldsOf(read), err
-}
-
-// damagedLineTime is the time of a damaged line that names one. A request behind another writer's
-// partial line stands beside that writer's time, and nothing says which is its own. A request that
-// lost its own time there takes the writer's, and may so count as outside the window: the server
-// writes no such line.
-func damagedLineTime(line string) (string, bool) {
-	if strings.Count(line, "time=")+strings.Count(line, `"time"`) > 1 {
-		return "", false
-	}
-	return dispatchlog.RawField(line, "time")
+	value, _ := dispatchlog.RawField(line, "time")
+	at, _ := time.Parse(time.RFC3339Nano, value)
+	return at
 }
 
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
-	var have uint16
-	err := eachRequestLineField(line, func(key, value string) error {
-		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
-		if field < 0 {
-			return nil
+	fields, err := lineFields(line, accesslog.Message)
+	if err != nil {
+		r.at = damagedLineTime(line)
+		return r, err
+	}
+	var missing []string
+	for _, field := range requestLineFields {
+		value, ok := fields[field.key]
+		if !ok {
+			if !field.optional {
+				missing = append(missing, field.key)
+			}
+			continue
 		}
 		var err error
-		switch key {
+		switch field.key {
 		case "time":
 			r.at, err = time.Parse(time.RFC3339Nano, value)
 		case "method":
@@ -135,21 +117,7 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.agent = value
 		}
 		if err != nil {
-			if key == "time" {
-				r.at = time.Time{}
-			}
-			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
-		}
-		have |= 1 << field
-		return nil
-	})
-	if err != nil {
-		return r, err
-	}
-	var missing []string
-	for field, f := range requestLineFields {
-		if !f.optional && have&(1<<field) == 0 {
-			missing = append(missing, f.key)
+			return r, fmt.Errorf("%s=%q does not parse", field.key, clipField(value))
 		}
 	}
 	if len(missing) > 0 {
