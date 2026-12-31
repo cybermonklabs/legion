@@ -299,7 +299,6 @@ go_test(
         "footnote_referring_test.go",
         "footnotes_test.go",
         "fragment_test.go",
-        "frozen_operations_test.go",
         "frozen_test.go",
         "hard_break_before_html_grid_test.go",
         "hard_break_before_html_test.go",

@@ -15,190 +15,112 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+var generatedBlocks = []string{
+	"# alpha beta", "### gamma", "alpha **beta** gamma `one`", "beta [one two](https://example.com/a) alpha *gamma* end.",
+	"https://example.com/b alpha ~~beta~~ é😀 up", "one", "```\nalpha\nbeta\n```", "- alpha\n- **beta** one\n  - alpha two", "- [ ] one two\n- [x] alpha",
+	"1. alpha\n2. two\n\n   gamma", "| alpha | one |\n| --- | --- |\n| **beta** two | gamma |\n| one | alpha |", "> alpha\n>\n> beta one",
+	":::callout{#c1 kind=\"note\" title=\"T\"}\nalpha one\n\n*beta*\n:::",
+	":::ask{#q1 urgency=\"med\" multiple=\"false\"}\ngamma?\n\n- one: alpha\n- two: beta\n:::",
+}
+
 type batchGen struct {
 	*rand.Rand
-	typed, marked int
+	named int
 }
 
 func (g *batchGen) one(from ...string) string { return from[g.IntN(len(from))] }
 
+func (g *batchGen) id() string {
+	g.named++
+	return fmt.Sprintf("b%d", g.named)
+}
+
 func (g *batchGen) words() string {
-	words := make([]string, 1+g.IntN(3))
-	for index := range words {
-		words[index] = g.one("alpha", "beta", "gamma", "delta", "one", "two", "é", "😀", "a1", "end.")
-	}
-	return strings.Join(words, " ")
+	return g.one("alpha", "beta two", "é gamma", "**one** end.", "`gamma` alpha", "[two](https://example.com/a)")
 }
 
-func (g *batchGen) inline() string {
-	runs := make([]string, 1+g.IntN(4))
-	for index := range runs {
-		words := g.words()
-		runs[index] = g.one(words, words, words, words, "**"+words+"**", "*"+words+"*", "`"+words+"`",
-			"["+words+"](https://example.com/a)", "https://example.com/b", "~~"+words+"~~")
-	}
-	return strings.Join(runs, " ")
+func (g *batchGen) blocks(count int) string {
+	blocks := slices.Clone(generatedBlocks)
+	g.Shuffle(len(blocks), func(i, j int) { blocks[i], blocks[j] = blocks[j], blocks[i] })
+	return strings.NewReplacer("#c1", "#"+g.id(), "#q1", "#"+g.id()).Replace(strings.Join(blocks[:count], "\n\n") + "\n")
 }
 
-func (g *batchGen) block() string {
-	switch g.IntN(12) {
-	case 0, 1:
-		return strings.Repeat("#", 1+g.IntN(3)) + " " + g.words()
-	case 2:
-		return "- " + g.inline() + "\n- " + g.inline() + "\n  - " + g.inline()
-	case 3:
-		return "- [ ] " + g.inline() + "\n- [x] " + g.inline()
-	case 4:
-		return "1. " + g.inline() + "\n2. " + g.inline() + "\n\n   " + g.inline()
-	case 5:
-		return "| " + g.words() + " | " + g.words() + " |\n| --- | --- |\n| " + g.inline() + " | " + g.words() + " |\n| " + g.words() + " | " + g.inline() + " |"
-	case 6:
-		return "> " + g.inline() + "\n>\n> " + g.inline()
-	case 7:
-		g.typed++
-		return fmt.Sprintf(":::callout{#c%d kind=\"note\" title=\"T\"}\n%s\n\n%s\n:::", g.typed, g.inline(), g.inline())
-	case 8:
-		g.typed++
-		return fmt.Sprintf(":::ask{#q%d urgency=\"med\" multiple=\"false\"}\n%s?\n\n- %s: %s\n- %s: %s\n:::", g.typed, g.words(), g.words(), g.words(), g.words(), g.words())
-	case 9:
-		return "```\n" + g.words() + "\n" + g.words() + "\n```"
-	}
-	return g.inline()
-}
-
-func (g *batchGen) document() *pmdoc.Node {
-	blocks := make([]string, 4+g.IntN(8))
-	for index := range blocks {
-		blocks[index] = g.block()
-	}
-	tree, err := pmdoc.Parse(strings.Join(blocks, "\n\n") + "\n")
+func (g *batchGen) document(t *testing.T) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.ParseWithBlockIDs(g.blocks(4+g.IntN(8)), g.id)
 	if err != nil {
-		return g.document()
+		t.Fatal(err)
 	}
-	var texts []*pmdoc.Node
-	named := 0
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "text" {
-			texts = append(texts, node)
+		switch {
+		case node.Type == "paragraph" && g.IntN(30) == 0:
+			node.SetID("repeated")
+		case node.Type == "text" && g.IntN(12) == 0:
+			attrs := pmdoc.RecordMarkAttrs{ID: pmdoc.Some(g.one("m1", "m2", "m3")), By: pmdoc.Some("user:alice")}
+			node.Marks = append(node.Marks, pmdoc.Mark{Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: attrs}})
 		}
-		if mintedBlockID.MatchString(node.ID()) {
-			named++
-			if node.SetID(fmt.Sprintf("b%d", named)); g.IntN(40) == 0 {
-				node.SetID("b1")
-			}
-		}
-		return true
+		return node.Type != "code_block"
 	})
-	for range g.IntN(4) {
-		first := g.IntN(len(texts))
-		if g.IntN(3) > 0 {
-			g.marked++
-		}
-		for _, node := range texts[first:min(len(texts), first+1+g.IntN(2))] {
-			mark := pmdoc.Mark{Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(fmt.Sprintf("m%d", g.marked)), By: pmdoc.Some("user:alice")}}}
-			if !slices.ContainsFunc(node.Marks, func(held pmdoc.Mark) bool { return held.Type == mark.Type }) {
-				node.Marks = append(slices.Clone(node.Marks), mark)
-			}
-		}
-	}
 	return tree
 }
 
 func (g *batchGen) quoteOf(tree *pmdoc.Node) string {
-	var texts []string
+	texts := []string{g.words()}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if text := pmdoc.TextContent(node); text != "" && len(node.Children) > 0 && node.Children[0].Type == "text" {
-			texts = append(texts, text)
+		if len(node.Children) > 0 && node.Children[0].Type == "text" {
+			texts = append(texts, pmdoc.TextContent(node))
 		}
 		return true
 	})
-	if len(texts) == 0 || g.IntN(20) == 0 {
-		return g.words()
-	}
-	chars := []rune(texts[g.IntN(len(texts))])
-	if g.IntN(3) == 0 {
-		return string(chars)
-	}
+	whole := g.one(texts...)
+	chars := []rune(whole)
 	from := g.IntN(len(chars))
-	quote := string(chars[from : from+1+g.IntN(len(chars)-from)])
-	return g.one(quote, quote, quote, quote, quote, quote+" ", "**"+quote+"**", "# "+quote, "- "+strings.TrimSpace(quote), "["+quote+"](https://example.com/a)")
+	part := string(chars[from : from+1+g.IntN(len(chars)-from)])
+	return g.one(whole, whole, whole, part, part, part, part+" ", "**"+part+"**", "# "+whole, "- "+whole, "["+part+"](https://example.com/a)")
 }
 
 func (g *batchGen) idOf(tree *pmdoc.Node, nodeType string) string {
-	var ids []string
+	ids := []string{"absent"}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.ID() != "" && (nodeType == "" || node.Type == nodeType) {
 			ids = append(ids, node.ID())
 		}
 		return true
 	})
-	if len(ids) == 0 {
-		return "absent"
-	}
-	return ids[g.IntN(len(ids))]
-}
-
-func (g *batchGen) with() string {
-	switch g.IntN(16) {
-	case 0:
-		return ""
-	case 1:
-		return g.inline() + "\n\n" + g.block()
-	case 2:
-		return "- " + g.inline()
-	case 3:
-		return "[x] " + g.words()
-	case 4:
-		return strings.Repeat("#", 1+g.IntN(3)) + " " + g.words()
-	case 5:
-		return g.words() + "[^1]"
-	case 6:
-		return g.words() + "\\\n" + g.words()
-	case 7:
-		return " " + g.words() + " "
-	case 8, 9, 10:
-		return g.inline()
-	}
-	return g.words()
-}
-
-func (g *batchGen) anchor(tree *pmdoc.Node, op *model.EditOp) {
-	anchor := g.one("start", "end", "block:"+g.idOf(tree, ""), "block:"+g.idOf(tree, "list_item"), "heading:"+g.quoteOf(tree), g.quoteOf(tree), g.quoteOf(tree))
-	if g.IntN(2) == 0 {
-		op.After = anchor
-	} else {
-		op.Before = anchor
-	}
+	return g.one(ids...)
 }
 
 func (g *batchGen) operation(tree *pmdoc.Node) model.EditOp {
-	var op model.EditOp
-	if g.IntN(3) == 0 {
-		op.Occurrence = new(g.IntN(3))
-	}
-	switch g.IntN(16) {
-	case 0:
-		op.Op, op.Markdown = "insert", g.block()
-		g.anchor(tree, &op)
-	case 1:
-		op.Op, op.Markdown = "insert", g.one("| x | y |", "- "+g.inline(), "[^1]: "+g.words(), g.block())
-		if op.Into = "block:" + g.idOf(tree, "callout"); g.IntN(2) == 0 {
-			op.Into = ""
-			g.anchor(tree, &op)
+	op := model.EditOp{Op: g.one("replace", "replace", "replace", "replace", "insert", "insert", "delete", "move", "retype", "delete_row", "delete_column")}
+	switch op.Op {
+	case "replace":
+		op.Find = g.quoteOf(tree)
+		op.With = g.one("", g.words(), g.words(), g.words(), " "+g.words()+" ", g.words()+"\\\n"+g.words(),
+			g.words()+"\n\n"+g.blocks(1), "- "+g.words(), "[x] "+g.words(), "## "+g.words(), g.words()+"[^1]")
+	case "insert":
+		op.Markdown = g.one(g.blocks(1), g.blocks(2), "| x | y |", "- "+g.words(), "[^1]: "+g.words())
+		if g.IntN(4) == 0 {
+			op.Into = "block:" + g.idOf(tree, "callout")
 		}
-	case 2:
-		op.Op, op.Find = "delete", g.quoteOf(tree)
-	case 3:
-		op.Op, op.Block = "delete", g.idOf(tree, g.one("", "", "paragraph", "list_item"))
-	case 4:
-		op.Op, op.Block = "move", g.idOf(tree, g.one("", "paragraph", "list_item"))
-		g.anchor(tree, &op)
-	case 5:
-		op.Op, op.Block, op.Type, op.Attributes = "retype", g.idOf(tree, g.one("", "paragraph")), "callout", model.EditAttributes{"kind": json.RawMessage(`"note"`)}
-	case 6:
-		op.Op, op.Block, op.Index = g.one("delete_row", "delete_column"), g.idOf(tree, "table"), json.RawMessage(strconv.Itoa(g.IntN(4)))
+	case "delete":
+		if op.Find = g.quoteOf(tree); g.IntN(2) == 0 {
+			op.Find, op.Block = "", g.idOf(tree, g.one("", "paragraph", "list_item"))
+		}
+	case "move":
+		op.Block = g.idOf(tree, g.one("", "paragraph", "list_item"))
+	case "retype":
+		op.Block, op.Type, op.Attributes = g.idOf(tree, "paragraph"), "callout", model.EditAttributes{"kind": json.RawMessage(`"note"`)}
 	default:
-		op.Op, op.Find, op.With = "replace", g.quoteOf(tree), g.with()
+		op.Block, op.Index = g.idOf(tree, "table"), json.RawMessage(strconv.Itoa(g.IntN(4)))
+	}
+	if op.Op == "move" || op.Op == "insert" && op.Into == "" {
+		op.After = g.one("start", "end", "block:"+g.idOf(tree, ""), "block:"+g.idOf(tree, "list_item"), "heading:"+g.quoteOf(tree), g.quoteOf(tree))
+		if g.IntN(2) == 0 {
+			op.After, op.Before = "", op.After
+		}
+	}
+	if (op.Find != "" || op.After+op.Before != "") && g.IntN(3) == 0 {
+		op.Occurrence = new(g.IntN(3))
 	}
 	return op
 }
@@ -206,98 +128,59 @@ func (g *batchGen) operation(tree *pmdoc.Node) model.EditOp {
 var mintedBlockID = regexp.MustCompile(`[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
 
 func describedBatch(batch editBatch, err error) string {
-	fresh := map[string]string{}
-	named := func(text string) string {
-		return mintedBlockID.ReplaceAllStringFunc(text, func(id string) string {
-			if fresh[id] == "" {
-				fresh[id] = fmt.Sprintf("fresh%d", len(fresh)+1)
-			}
-			return fresh[id]
-		})
-	}
-	if err != nil {
-		types := []string{}
-		for reason := err; reason != nil; reason = errors.Unwrap(reason) {
-			types = append(types, fmt.Sprintf("%T", reason))
-		}
-		return named(fmt.Sprintf("refused with %s: %v", strings.Join(types, " "), err))
-	}
 	var out strings.Builder
-	var describe func(node *pmdoc.Node)
-	describe = func(node *pmdoc.Node) {
-		fmt.Fprintf(&out, "(%s#%s %q", node.Type, node.ID(), node.Text)
-		for _, mark := range node.Marks {
-			fmt.Fprintf(&out, " @%s %s", mark.Type, mark.Attrs.ID().Value())
-		}
-		for _, child := range node.Children {
-			describe(child)
-		}
-		out.WriteByte(')')
+	for reason := err; reason != nil; reason = errors.Unwrap(reason) {
+		fmt.Fprintf(&out, "%T: %v\n", reason, reason)
 	}
-	describe(batch.tree)
-	markdown, renderErr := pmdoc.Render(batch.tree)
-	fmt.Fprintf(&out, "\n%s\n%v\nunchanged %v of %d, linked %t, staged links %d\n", markdown, renderErr, batch.unchanged, batch.operations, batch.linked, batch.stagedLinks)
-	for _, write := range batch.written {
-		fmt.Fprintf(&out, "wrote %v\n", write.ids)
+	if err == nil {
+		pmdoc.Walk(batch.tree, func(node *pmdoc.Node) bool {
+			fmt.Fprintf(&out, "%s %+v %q %+v holds %d\n", node.Type, node.Attrs, node.Text, node.Marks, len(node.Children))
+			return true
+		})
+		fmt.Fprintf(&out, "unchanged %v of %d, linked %t, staged links %d\n", batch.unchanged, batch.operations, batch.linked, batch.stagedLinks)
+		fmt.Fprintf(&out, "wrote %v\nremoved %+v\nmoved %v\n", batch.written, batch.removedMarks, batch.moveBlocks)
 	}
-	fmt.Fprintf(&out, "removed %+v\nmoved %v\n", batch.removedMarks, batch.moveBlocks)
-	return named(out.String())
+	fresh := map[string]string{}
+	return mintedBlockID.ReplaceAllStringFunc(out.String(), func(id string) string {
+		if fresh[id] == "" {
+			fresh[id] = fmt.Sprintf("fresh%d", len(fresh)+1)
+		}
+		return fresh[id]
+	})
 }
 
-func unlessItPanics(run func() (editBatch, error)) (batch editBatch, err error) {
-	defer func() {
-		if recover() != nil {
-			batch, err = editBatch{}, errPanicked
-		}
-	}()
-	return run()
+func onADocumentOfItsOwn(tree *batchTree, _ model.EditOp) error {
+	*tree = batchTree{node: tree.node.Clone(), footnotes: tree.footnotes, wrote: tree.wrote}
+	return nil
 }
-
-var errPanicked = errors.New("the batch panicked")
-
-const generatedBatches = 1500
 
 func TestABatchAnswersAsWhereEachOperationReadsADocumentOfItsOwn(t *testing.T) {
 	t.Parallel()
-	const shards = 8
-	for shard := range uint64(shards) {
-		t.Run(strconv.FormatUint(shard, 10), func(t *testing.T) {
-			t.Parallel()
-			done := map[string]int{}
-			refused := 0
-			for seed := shard; seed < generatedBatches; seed += shards {
-				ops, answered := requireBatchLikeFrozen(t, seed)
-				if !answered {
-					refused++
-					continue
-				}
-				for _, op := range ops {
-					done[op.Op]++
-				}
-			}
-			for _, name := range []string{"replace", "insert", "delete", "move", "retype", "delete_row"} {
-				if done[name] < 2 {
-					t.Errorf("a batch that was not refused did %s %d times, too few to compare", name, done[name])
-				}
-			}
-			if refused < 20 {
-				t.Errorf("%d batches were refused, too few to compare", refused)
-			}
-		})
+	done := map[string]int{}
+	for seed := range uint64(1000) {
+		requireBatchLikeOneOnDocumentsOfItsOwn(t, seed, done)
+	}
+	t.Logf("operations done, and batches refused: %v", done)
+	for _, name := range []string{"replace", "insert", "delete", "move", "retype", "delete_row", "delete_column", "refused"} {
+		if done[name] < 20 {
+			t.Errorf("%s: %d, too few to compare", name, done[name])
+		}
 	}
 }
 
-func requireBatchLikeFrozen(t *testing.T, seed uint64) (ops []model.EditOp, answered bool) {
+func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[string]int) {
 	t.Helper()
 	g := &batchGen{Rand: rand.New(rand.NewPCG(20261231, seed))}
-	tree := g.document()
-	started, frozenTree := tree.Clone(), tree.Clone()
-	latest := tree
+	tree := g.document(t)
+	started := tree.Clone()
+	var ops []model.EditOp
+	apart := func(ops []model.EditOp, backs blockReadBacks) (editBatch, error) {
+		return runBatch(newBatchTree(started.Clone()), ops, onADocumentOfItsOwn, "", backs, notInTransaction)
+	}
+	latest := started
 	for range 1 + g.IntN(8) {
 		op := g.operation(latest)
-		batch, err := unlessItPanics(func() (editBatch, error) {
-			return frozenRunBatch(newBatchTree(frozenTree.Clone()), append(slices.Clone(ops), op), nil)
-		})
+		batch, err := apart(append(slices.Clone(ops), op), nil)
 		if err != nil && g.IntN(12) > 0 {
 			continue
 		}
@@ -306,47 +189,36 @@ func requireBatchLikeFrozen(t *testing.T, seed uint64) (ops []model.EditOp, answ
 		}
 		latest = batch.tree
 	}
-	start := newBatchTree(tree)
-	if g.IntN(2) == 0 {
-		valid, err := pmdoc.ValidateDocument(tree, "test")
-		if err != nil {
-			t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
-		}
-		start = validatedBatchTree(valid)
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
 	}
-	compare := func(when string, batch, frozen editBatch, err, frozenErr error) {
+	described, _ := json.Marshal(ops)
+	same := func(what string, got, want string) {
 		t.Helper()
-		if got, want := describedBatch(batch, err), describedBatch(frozen, frozenErr); got != want {
-			t.Fatalf("seed %d: %s of %s answers\n%s\nwant\n%s", seed, when, describedOperations(ops), got, want)
-		}
-		if err == nil && !batch.tree.Equal(frozen.tree) {
-			t.Fatalf("seed %d: %s of %s answers a tree whose attributes differ", seed, when, describedOperations(ops))
+		if got != want {
+			t.Fatalf("seed %d: %s of %s answers\n%s\nwant\n%s", seed, what, described, got, want)
 		}
 		if !tree.EqualWithBlockIDs(started) {
-			t.Fatalf("seed %d: %s of %s changed the document it started from", seed, when, describedOperations(ops))
+			t.Fatalf("seed %d: %s of %s changed the document it started from", seed, what, described)
 		}
 	}
-	batch, err := unlessItPanics(func() (editBatch, error) {
-		return runBatch(newBatchTree(tree), ops, nil, "", nil, notInTransaction)
-	})
-	frozen, frozenErr := unlessItPanics(func() (editBatch, error) {
-		return frozenRunBatch(newBatchTree(frozenTree.Clone()), ops, nil)
-	})
-	compare("a batch that reads nothing back", batch, frozen, err, frozenErr)
-	batch, err = unlessItPanics(func() (editBatch, error) {
-		return runBatch(start, ops, nil, "", blockReadBacks{}, notInTransaction)
-	})
-	frozen, frozenErr = unlessItPanics(func() (editBatch, error) {
-		return frozenRunBatch(newBatchTree(frozenTree), ops, blockReadBacks{})
-	})
-	compare("a batch", batch, frozen, err, frozenErr)
-	if err != nil {
-		return ops, false
+	batch, err := runBatch(newBatchTree(tree), ops, nil, "", nil, notInTransaction)
+	same("a batch that reads nothing back", describedBatch(batch, err), describedBatch(apart(ops, nil)))
+	batch, err = runBatch(validatedBatchTree(valid), ops, nil, "", blockReadBacks{}, notInTransaction)
+	want, wantErr := apart(ops, blockReadBacks{})
+	if same("a batch", describedBatch(batch, err), describedBatch(want, wantErr)); err != nil {
+		done["refused"]++
+		return
 	}
 	batch, err = settleBatchTree(batch)
-	frozen, frozenErr = settleBatchTree(frozen)
-	compare("the settled batch", batch, frozen, err, frozenErr)
-	return ops, err == nil
+	if same("the settled batch", describedBatch(batch, err), describedBatch(settleBatchTree(want))); err != nil {
+		done["refused"]++
+		return
+	}
+	for _, op := range ops {
+		done[op.Op]++
+	}
 }
 
 func TestAReplacementByBlocksWritesIntoNoBlockThatTwoTreesHold(t *testing.T) {
@@ -398,180 +270,4 @@ func TestTheIDsOfWrittenBlocksReachNoBlockThatTwoTreesHold(t *testing.T) {
 	if held.ID() != "" {
 		t.Fatalf("the item of the document before the write got the id %q", held.ID())
 	}
-}
-
-func describedOperations(ops []model.EditOp) string {
-	described, err := json.Marshal(ops)
-	if err != nil {
-		return err.Error()
-	}
-	return string(described)
-}
-
-func frozenRunBatch(start *batchTree, ops []model.EditOp, backs blockReadBacks) (editBatch, error) {
-	var labels []string
-	var replacements map[int][]string
-	for index, op := range ops {
-		labels = appendFootnoteLabels(labels, pmdoc.DefinedFootnoteLabels(op.Markdown))
-		with := pmdoc.DefinedFootnoteLabels(op.With)
-		if len(with) == 0 {
-			continue
-		}
-		switch {
-		case op.Op != "replace":
-			labels = appendFootnoteLabels(labels, with)
-		case index == 0:
-			if !replacementTargetsCode(start, withLineFeeds(op)) {
-				labels = appendFootnoteLabels(labels, with)
-			}
-		default:
-			if replacements == nil {
-				replacements = make(map[int][]string)
-			}
-			replacements[index] = with
-		}
-	}
-	if len(replacements) != 0 {
-		predicted := slices.Clone(labels)
-		for index := range ops {
-			predicted = appendFootnoteLabels(predicted, replacements[index])
-		}
-		_, _ = frozenRunBatchWithFootnotes(newBatchTree(start.node), ops, nil, nil, predicted, replacements)
-		for index := range ops {
-			labels = appendFootnoteLabels(labels, replacements[index])
-		}
-	}
-	if mayDefineFootnotesBesideLinks(ops) {
-		if first, err := frozenRunBatchWithFootnotes(newBatchTree(start.node), ops, nil, nil, labels, nil); err == nil && first.linked {
-			labels = appendFootnoteLabels(labels, pmdoc.FootnoteDefinitionLabels(first.tree))
-		}
-	}
-	var kept *pmdoc.WrittenReadBack
-	if backs != nil {
-		kept = &pmdoc.WrittenReadBack{}
-	}
-	return frozenRunBatchWithFootnotes(start, ops, backs, kept, labels, nil)
-}
-
-func frozenRunBatchWithFootnotes(start *batchTree, ops []model.EditOp, backs blockReadBacks, kept *pmdoc.WrittenReadBack, labels []string, replacements map[int][]string) (editBatch, error) {
-	tree := start
-	tree.footnotes = labels
-	beforeTree := start.node
-	budget := pmdoc.NewWriteBudget()
-	valid, err := tree.validated("EncodeTokenJSON")
-	if err != nil {
-		return editBatch{}, err
-	}
-	before, err := validToken(valid)
-	if err != nil {
-		return editBatch{}, err
-	}
-	removed := make(map[string]batchRemoval)
-	var unchanged []int
-	written := make([]operationWrite, len(ops))
-	tellOperationsApart := len(ops) > 1
-	var blockText map[string]string
-	if tellOperationsApart {
-		blockText = pmdoc.BlockText(tree.node)
-	}
-	markedBefore := anchoredMarkSplits(tree.node)
-	var removedMarks map[pmdoc.MarkRef]markRecord
-	deferredAt, deferredField := -1, ""
-	for index, op := range ops {
-		op = withLineFeeds(op)
-		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
-			return editBatch{}, stampOperation(index, removedBlockError(op.Block, removal))
-		}
-		if _, candidate := replacements[index]; candidate && replacementTargetsCode(tree, op) {
-			delete(replacements, index)
-		}
-		var deleted deleteTarget
-		var next *pmdoc.Node
-		var err error
-		if op.Op == "delete" {
-			deleted, next, err = deleteOperation(tree, op)
-		} else {
-			next, err = applyOperation(tree, op, budget, backs, kept)
-		}
-		if err != nil {
-			return editBatch{}, stampOperation(index, err)
-		}
-		if replacements != nil && budget.ReadLinkDefinition() {
-			return editBatch{}, nil
-		}
-		if field := tree.deferredReadBack; field != "" {
-			tree.deferredReadBack = ""
-			if deferredAt < 0 {
-				deferredAt, deferredField = index, field
-			}
-		}
-		if next.Equal(tree.node) {
-			unchanged = append(unchanged, index)
-		}
-		var wrote []string
-		if tellOperationsApart {
-			prior := blockText
-			written[index].ids, blockText = pmdoc.BlocksGainingText(blockText, next)
-			switch {
-			case index+1 == len(ops):
-			case op.Op == "insert":
-				for id := range blockText {
-					if _, held := prior[id]; !held {
-						wrote = append(wrote, id)
-					}
-				}
-			case op.Op == "move":
-				valid, err := tree.validated("BlockDescendantIDs")
-				if err == nil {
-					wrote, err = valid.BlockDescendantIDs(op.Block)
-				}
-				if err != nil {
-					return editBatch{}, stampOperation(index, err)
-				}
-			}
-		}
-		if len(markedBefore) > 0 {
-			markedAfter := anchoredMarkSplits(next)
-			if removedMarks, err = recordRemovedMarkBlocks(removedMarks, tree.node, markedBefore, markedAfter); err != nil {
-				return editBatch{}, stampOperation(index, err)
-			}
-			markedBefore = markedAfter
-		}
-		if op.Op == "delete" && op.Block != "" {
-			for blockID := range deleted.held {
-				removed[blockID] = batchRemoval{
-					operation: index,
-					parent:    op.Block,
-					cascaded:  blockID != op.Block,
-				}
-			}
-		}
-		tree = tree.next(next.Clone(), wrote)
-		tree.prior = pmdoc.ValidDocument{}
-	}
-	if deferredAt >= 0 {
-		if err := pmdoc.RefuseMisreadWrite(beforeTree, tree.node, kept); err != nil {
-			return editBatch{}, stampOperation(deferredAt, invalidSchemaOp(deferredField, err))
-		}
-	}
-	moveBlocks := map[string]bool{}
-	for _, op := range ops {
-		if op.Op == "move" && op.Block != "" {
-			moveBlocks[op.Block] = true
-		}
-	}
-	return editBatch{
-		tree:         tree.node,
-		beforeTree:   beforeTree,
-		before:       before,
-		unchanged:    unchanged,
-		operations:   len(ops),
-		written:      written,
-		removedMarks: removedMarks,
-		moveBlocks:   moveBlocks,
-		backs:        backs,
-		linked:       budget.ReadLinkDefinition(),
-		kept:         kept,
-		stagedLinks:  budget.DroppedImageLinks(),
-	}, nil
 }
