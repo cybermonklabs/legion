@@ -290,7 +290,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 		if snapshot.Open && before < snapshot.Revision {
 			var applied int64
-			if hint.Kind == intake.StopReachedEventType && !waits {
+			_ = waits
+			if hint.Kind == intake.StopReachedEventType {
 				applied = hint.Event
 			}
 			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan); err != nil {
