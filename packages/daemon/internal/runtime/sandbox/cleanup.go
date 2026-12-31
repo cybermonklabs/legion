@@ -62,35 +62,57 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
 	if !provisioned {
 		issue = s.Labels[labelIssue]
 	}
-	home, held, err := r.sandboxHome(ctx, issue, s.Labels[labelTree])
-	if err != nil {
-		return false, err
+	label := s.Labels[labelTree]
+	// The act is decided on a read of the issue's home that holds back every move of the issue and every change of
+	// its trees until the act is made, so a move that commits after the read cannot meet a delete decided before it.
+	// The wait for the deleted Sandbox to go comes after the hold.
+	var kept, deleted bool
+	err = r.store.ActOnIssueHome(ctx, r.project, issue, tree, func(ctx context.Context, read runtime.IssueHome) error {
+		kept, deleted = false, false
+		home, held := homeFrom(read, issue, label)
+		switch {
+		case home == "" || labelValue(home) == label:
+			deleted = true
+			return r.requestSandboxDelete(ctx, object)
+		case held != "":
+			r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while a role of its issue still runs outside the tree the issue is in",
+				"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "running", held)
+			kept = true
+			return nil
+		}
+		kept = true
+		return r.relabelForHome(ctx, s, home)
+	})
+	if err != nil || !deleted {
+		return kept, err
 	}
-	switch {
-	case home == "" || labelValue(home) == s.Labels[labelTree]:
-		return false, r.deleteSandbox(ctx, object)
-	case held != "":
-		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while a role of its issue still runs outside the tree the issue is in",
-			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "running", held)
-		return true, nil
-	}
-	return true, r.relabelForHome(ctx, s, home)
+	return false, r.awaitSandboxDeleted(ctx, object.GetName(), object.GetUID())
 }
 
 func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, err error) {
 	read, err := r.store.ReadIssueHome(ctx, r.project, issue)
-	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
-		return read.Tree, "", err
+	if err != nil {
+		return "", "", err
+	}
+	home, held = homeFrom(read, issue, label)
+	return home, held, nil
+}
+
+// homeFrom decides, from read alone, the tree the Sandbox of issue labelled with tree label belongs to (home, "" for
+// none) and a role of the issue that still runs outside that tree (held).
+func homeFrom(read runtime.IssueHome, issue, label string) (home, held string) {
+	if read.Tree == "" || labelValue(read.Tree) == label {
+		return read.Tree, ""
 	}
 	// A root that waits for its slot opens its tree again when it is admitted; until then its tree is not live,
 	// and the Sandboxes of its issues stay for it.
 	if read.Tree != issue && !read.TreeLive && !read.TreeWaits {
-		return "", "", nil
+		return "", ""
 	}
 	if label == labelValue(issue) && !read.OwnTreeLive {
-		return read.Tree, "", nil
+		return read.Tree, ""
 	}
-	return read.Tree, read.RunsElsewhere, nil
+	return read.Tree, read.RunsElsewhere
 }
 
 func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {
@@ -127,6 +149,14 @@ func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructur
 }
 
 func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstructured) error {
+	if err := r.requestSandboxDelete(ctx, object); err != nil {
+		return err
+	}
+	return r.awaitSandboxDeleted(ctx, object.GetName(), object.GetUID())
+}
+
+// requestSandboxDelete asks the API server to delete the Sandbox at object's uid and version, and waits for nothing.
+func (r *Runtime) requestSandboxDelete(ctx context.Context, object *unstructured.Unstructured) error {
 	s, err := decodeSandbox(object)
 	if err != nil {
 		return err
@@ -151,7 +181,7 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 	}
 	r.forgetLauncherCredentials(s)
 	r.noteTaken(name, sandboxTaken{uid: uid})
-	return r.awaitSandboxDeleted(ctx, name, uid)
+	return nil
 }
 
 type sandboxTaken struct {
