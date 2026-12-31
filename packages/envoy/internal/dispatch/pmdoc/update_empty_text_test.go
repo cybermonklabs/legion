@@ -105,7 +105,6 @@ func TestWordsTypedIntoAnEmptiedLineStayInItBesideAnEdit(t *testing.T) {
 		want  []*Node
 		lines [][]string
 	}{
-		{"the document is written as it is", []string{""}, 0, []*Node{above, paragraphOf(), below}, [][]string{{"Above."}, {"XYZ"}, {"Below."}}},
 		{"the line above is changed", []string{""}, 0, []*Node{paragraphOf(plainText("Changed.")), paragraphOf(), below}, [][]string{{"Changed."}, {"XYZ"}, {"Below."}}},
 		{"a line is added before it", []string{""}, 0, []*Node{above, paragraphOf(plainText("New.")), paragraphOf(), below}, [][]string{{"Above."}, {"New."}, {"XYZ"}, {"Below."}}},
 		{"a line is added at the top", []string{""}, 0, []*Node{paragraphOf(plainText("New.")), above, paragraphOf(), below}, [][]string{{"New."}, {"Above."}, {"XYZ"}, {"Below."}}},

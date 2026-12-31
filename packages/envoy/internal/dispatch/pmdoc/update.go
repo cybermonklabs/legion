@@ -193,6 +193,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	y, p, yEnd, pEnd := unequalMiddle(ychildren, pchildren, buffers.unchanged)
 	blank := firstHeld(ychildren, 0, len(ychildren)) == len(ychildren)
 	inserted := 0 // the texts that frag holds in front of ychildren[y] and ychildren does not
+	leftFactor, comparedLeft := 0, -1
 
 	for y < yEnd && p < pEnd {
 		leftY := ychildren[y]
@@ -227,7 +228,9 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightMatches = rightMatches && sameKind(rightY, rightP)
 
 		if leftMatches && rightMatches {
-			leftFactor := computeChildEqualityFactor(leftElement, leftP.element, buffers.unchanged)
+			if comparedLeft != y {
+				leftFactor, comparedLeft = computeChildEqualityFactor(leftElement, leftP.element, buffers.unchanged), y
+			}
 			leftUnchanged := buffers.unchanged[leftP.element] == leftElement
 			if leftUnchanged && len(rightP.element.Children) <= leftFactor ||
 				computeChildEqualityFactor(rightElement, rightP.element, buffers.unchanged) <= leftFactor {
@@ -273,23 +276,29 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			return nil
 		}
 	}
-	deleteChildren := func(from, to int) {
+	deleteUnwanted(txn, frag, ychildren, y, yEnd, inserted)
+	return insertPChildren(txn, frag, y+inserted, pchildren[p:pEnd], buffers)
+}
+
+// deleteUnwanted deletes ychildren[y:yEnd], which frag holds inserted places further on, and keeps
+// the empty texts among them but those that the deletion joins to words behind it (isEmptyText).
+func deleteUnwanted(txn *crdt.Transaction, frag *crdt.YXmlFragment, ychildren []crdt.XMLNode, y, yEnd, inserted int) {
+	deleteBetween := func(from, to int) {
 		frag.Delete(txn, from+inserted, to-from)
 		countUpdateWork(to - from)
 	}
-	joinsWords := yEnd < len(ychildren) && isText(ychildren[yEnd])
-	end, beforeWords := yEnd, joinsWords
+	wordsBehind := yEnd < len(ychildren) && isText(ychildren[yEnd])
+	joined, end := false, yEnd
 	for at := yEnd - 1; at >= y; at-- {
 		switch {
 		case !isEmptyText(ychildren[at]):
-			beforeWords = isText(ychildren[at])
-		case beforeWords || !joinsWords:
-			deleteChildren(at+1, end)
+			joined = wordsBehind && !isText(ychildren[at])
+		case !joined:
+			deleteBetween(at+1, end)
 			end = at
 		}
 	}
-	deleteChildren(y, end)
-	return insertPChildren(txn, frag, y+inserted, pchildren[p:pEnd], buffers)
+	deleteBetween(y, end)
 }
 
 // isEmptyText reports whether child is a text that holds nothing. A document's tree holds no node
@@ -309,17 +318,17 @@ func isText(child any) bool {
 }
 
 // onlyText is the text that alone of children is not an empty text, or nil.
-func onlyText[Y any](children []Y) *crdt.YXmlText {
+func onlyText(children []crdt.XMLNode) *crdt.YXmlText {
 	only := firstHeld(children, 0, len(children))
 	if only == len(children) || firstHeld(children, only+1, len(children)) < len(children) {
 		return nil
 	}
-	text, _ := any(children[only]).(*crdt.YXmlText)
+	text, _ := children[only].(*crdt.YXmlText)
 	return text
 }
 
 // firstHeld is the index of the first child of children[from:to] that is not an empty text, or to.
-func firstHeld[Y any](children []Y, from, to int) int {
+func firstHeld(children []crdt.XMLNode, from, to int) int {
 	for from < to && isEmptyText(children[from]) {
 		from++
 	}
@@ -328,7 +337,7 @@ func firstHeld[Y any](children []Y, from, to int) int {
 
 // unequalMiddle is what is left of both lists, ychildren[y:yEnd] and pchildren[p:pEnd], without the
 // children that are equal from their start and from their end.
-func unequalMiddle[Y any](ychildren []Y, pchildren []normalizedChild, unchanged map[*Node]*crdt.YXmlElement) (y, p, yEnd, pEnd int) {
+func unequalMiddle(ychildren []crdt.XMLNode, pchildren []normalizedChild, unchanged map[*Node]*crdt.YXmlElement) (y, p, yEnd, pEnd int) {
 	yEnd, pEnd = len(ychildren), len(pchildren)
 	for p < pEnd {
 		next := firstHeld(ychildren, y, yEnd)

@@ -117,3 +117,27 @@ func TestAnEditOfOneBlockListsNothingInTheOthers(t *testing.T) {
 		}
 	}
 }
+
+// A page can store many empty texts in one line. The write compares that line with its new one
+// once, however many changed lines below it are taken from the document's end.
+//
+//nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).
+func TestALineOfManyEmptyTextsIsNotListedAgainForEachChangedLineBelowIt(t *testing.T) {
+	const few, many, below, listsOfTheLine = 10, 1010, 50, 5
+	listed := func(empties int) uint64 {
+		lines := [][]string{append([]string{"First."}, make([]string, empties)...)}
+		want := &Node{Type: "doc", Children: []*Node{paragraphOf(plainText("Changed."))}}
+		for range below {
+			lines = append(lines, []string{"Words.", "\n", "old"})
+			want.Children = append(want.Children, paragraphOf(plainText("Words."), &Node{Type: "hardbreak"}, plainText("new")))
+		}
+		doc, fragment := storedLines(t, lines...)
+		from := UpdateWork()
+		writeUpdate(t, doc, fragment, want)
+		return UpdateWork() - from
+	}
+	if grown := listed(many) - listed(few); grown > listsOfTheLine*(many-few) {
+		t.Errorf("%d more empty texts in a line above %d changed ones made the write list %d more children, want at most %d for each",
+			many-few, below, grown, listsOfTheLine)
+	}
+}

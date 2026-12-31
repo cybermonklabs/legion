@@ -127,9 +127,7 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 			if err != nil {
 				return nil, err
 			}
-			switch {
-			case inexact == nil || isEmptyText(c):
-			case len(nodes) == 0, len(out) > 0 && out[len(out)-1].Type == "text":
+			if inexact != nil && !isEmptyText(c) && (len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text") {
 				inexact.found++
 			}
 			out = append(out, nodes...)
