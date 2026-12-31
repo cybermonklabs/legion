@@ -304,6 +304,29 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch'}), ['programs', 'api', 'other'])
         self.assertEqual(ROUTER['plan'](packages | {'packages/envoy-client'}), ['tools', 'other'])
 
+    def test_web_with_both_plugins_client_and_root_checks(self):
+        self.assert_parts(layout=LAYOUT, web=[WEB],
+                          plugins=['//packages/claude-envoy:unit', '//packages/envoy-client:unit',
+                                   '//packages/pi-envoy:unit'],
+                          other=['//:guard', '//scripts:unit'])
+        packages = {'', 'scripts', 'packages/dispatch', 'packages/claude-envoy', 'packages/pi-envoy',
+                    'packages/envoy-client'}
+        for missing in packages - {'packages/dispatch'}:
+            with self.subTest(missing=missing):
+                self.assertEqual(ROUTER['plan'](packages - {missing}), ['layout', 'web', 'other'])
+
+    def test_daemon_and_envoy_vets_run_apart_from_the_daemon_tests(self):
+        self.assert_parts(vets=['//packages/daemon:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                          other=['//packages/daemon/internal/daemon:unit', '//packages/envoy:unit'])
+        packages = {'packages/daemon', 'packages/daemon/internal/daemon', 'packages/envoy'}
+        for missing in packages:
+            with self.subTest(missing=missing):
+                self.assertEqual(ROUTER['plan'](packages - {missing}), [])
+        self.assertEqual(ROUTER['plan'](packages | {'', 'packages/envoy/infra/gcp'}), ['tools', 'other'])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy-client'}), [])
+        self.assertEqual(ROUTER['divide'](['//packages/daemon:go_vet_darwin'], ['programs', 'vets', 'other']),
+                         {'programs': [], 'vets': [], 'other': ['//packages/daemon:go_vet_darwin']})
+
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=['//packages/dispatch/e2e:test', WEB])
