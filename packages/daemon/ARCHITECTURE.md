@@ -674,6 +674,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   If the replacement is cancelled, the daemon clears the record durably before it sends or ends work.
   It reaches no API, tool or state projection.
 
+- The caller record (`internal/callerrecord`) is an object that the deployment makes and the model gateway reads: the daemon only updates it, never creates or deletes it, and reads it before it lists the callers, so an update at that read's version never holds an older list than another writer's.
+
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
 
@@ -869,6 +871,74 @@ Where the disk lacks entries of that list and the transcript there holds no word
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
+
+`cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
+It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
+Then it ends each queued notice to the controller that this build no longer sends, as the daemon's first pass over its queue does.
+It takes the migrations from `store.Migrations`, as `Store.Migrate` does, so both run the same SQL.
+Each lost or changed row needs an entry in `reviewed.json`.
+An entry lets a row go where the same work, known by its identity (project, issue, generation, kind, subject, episode, text), stands somewhere after the move (`rows`, a condition that finds it).
+It can also let a row go that is only a cache, a flag or a reminder (`source`, with the fact in the source), or that the coordinator of the move retired (`decision`).
+Everything else holds: an entry that has none of the three, and each row that does not meet the condition of its entry.
+A hold refuses the store with the entry, the number of rows and the evidence that the move needs, and the coordinator of the move decides on it.
+So an entry for a new migration starts as a hold.
+
+`reviewed.json` also says which rows are the protected classes: live sessions, attempts, workspaces, pauses, queued starts, wait deadlines and valid evidence.
+Each line has a table, a condition, the line of the daemon's source from which the condition comes, and a control row.
+The report counts each class before and after, and a row that is added to a class needs an entry too, also in a table that the move makes, so a second start or a second attempt is refused.
+An entry compares agents as the daemon names them (`record.ClaimOrOwn`), so a start that names its agent and one that leaves it to the daemon are starts of one agent.
+A start that names no agent of its issue and project counts as no start, so an entry for an added start holds it.
+The check makes each start that a migration queues or changes again, from the store before the move (`owed_starts.sql` and `resumed_starts.sql`).
+The queued start must have the same value in every field, so its text, its agent and its obligation are the ones that the store held (`derived_after`, made by `deriveStarts`).
+A field with another value holds the start, and the finding names the field.
+An entry that keeps a queued start or the queued stop of a session also needs the new daemon to run it (`runnable_after`, made by `outboxRuns`).
+The check asks the daemon's own functions, each on the moved store: whether the row serves the current run and tree of the issue, whether the issue and its step still stand, and whether its agent can take it.
+A start or a stop is held if its result depends on Dispatch, on a person, on a setting, on a time limit or on the moment when the daemon acts.
+It is also held if it has a field that the check does not judge (`saysOnlyJudgedFields` in `waits.go`), so a new field of the daemon holds until someone reviews it.
+If the agent already holds an unread task of the same entry, the daemon sends that task in place of the start, so each field of it must be the one that the start gives (`isTheTaskOf` in `runnable.go`).
+A start may stay where the daemon makes it wait and a stored fact of the daemon ends that wait, for example until a slot is free.
+The condition must also find the control row, which the query adds to the table and nothing stores; otherwise the class is not counted, and the run cannot end with exit 0.
+The control row shows a wrong condition, and not one that is too narrow.
+At the end the check restores the dump again and compares it with the first restore, row by row.
+
+The daemon's own code then reads the moved copy, and changes nothing in it: the loader of the workflow core reads each issue with its obligations, and the converter of the task import (`daemon.ReadStagedTaskImport`) reads each issue that the import takes over.
+A refusal of that code is a finding that names the issue.
+The converter asks Dispatch nothing here, so what only an answer of Dispatch shows stays open.
+Exit 0 means that no loss was found, 3 that there are findings, and 2 that the check could not run, could not finish or did not judge a part of the store.
+It does not judge a task import that the new daemon has already finished, so a store that holds one never gets exit 0.
+It refuses a store that lacks a migration which `reviewed.json` does not hold, so a build with a new migration needs that review before a rehearsal can pass.
+The package's tests read the same list, so they fail in the pull request that adds the migration until it has its entry.
+A dump without any table is an empty store: the check takes the project from the record, which must name no version and no row and declare no version, and runs every migration and the boot.
+A version that the build does not know is refused unless the record declares it in `expected_versions`, a list of numbers, because only the deployment knows which database has one.
+The store must then hold each declared version.
+The record must name the one project of the store.
+The check reads the projects from every table with a column `project`, and from the issue of each protected row whose table has no such column.
+Two tables do not count: `dispatch_issues`, where the daemon keeps what Dispatch says of issues of other projects too, and `dispatch_issue_refills`, where a migration left a mark for each project of those issues.
+
+A dump is code: its triggers and functions run during a migration.
+So the check first copies the dump into a directory that only it can write to, hashes that copy, and uses nothing else.
+It reads the list of the copy, and refuses an object that no migration of the build makes.
+A user without special rights then restores the definitions alone, without a row, into a database of their own.
+They must be exactly those that the build's migrations make for the versions that the dump holds.
+The functions come first and are compared before a table is made, because PostgreSQL works out the constant part of a generated column while it makes the table.
+Only then does the check restore a row or run the build on one: where one of these first steps does not finish, or one definition differs, the run ends with exit 2.
+It then prints one line for each definition that differs, `definition KIND NAME: only in the store`, `only in the build` or `differs`: the name alone, never the text, and at most twenty of them.
+The run stops at the first group that differs (functions and types, then tables, then the rest), so the next run can name more.
+The superuser of `SCRATCH_DSN` makes only that user, the empty databases, and a login trigger in a database while it is restored.
+That trigger needs PostgreSQL 17 or later on the scratch server.
+The check does not start on a server that holds a database beside those of a fresh one.
+Each connection first asks the server for its identifier and start time, and closes if they are not those of the first one.
+So a server that restarted, or another one in its place, gets no statement that writes, and the run ends with exit 2.
+`pg_restore` opens its own connection, so the login trigger asks the same there: a server that restarted refuses the connection before its first statement, and another server does not hold the database with this run's random name.
+The check trusts whoever made the archive for the statements that `pg_restore` runs without listing them.
+It cannot close the network around that server: whoever starts the check must do that.
+
+Of the stored values it prints only project keys, issue keys, and the words that the migrations or `reviewed.json` name.
+Any other word appears as a number, with the query that finds it.
+
+These losses it cannot see: a row that a migration adds wrongly outside the protected classes, a new column with a wrong value, an entry whose condition, decision or cited fact is wrong, and work that stands only in Dispatch, in GitHub or in a runtime.
+The [store check image workflow](../../.github/workflows/store-check-image.yaml) builds its image, and publishes it from `main` alone.
+
 An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

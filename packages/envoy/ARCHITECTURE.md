@@ -282,6 +282,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Only test targets can link the shared helpers in `api/apitest` and `api/apitest/testserver`.
   Tests reach private API operations through subject bridge files compiled only with `testhooks`, the tag the module's Bazel test transition already supplies.
 
+- The side-by-side run (`cmd/dispatch-side-by-side`) sends the same requests to the servers of two checkouts and compares what each answers, publishes and stores.
+  It builds the route tests' program (`api/tests/routes`) at both checkouts: the base's records the requests, and each side's serves them on its own clone of one seed, so the server holds no code for the run.
+  `internal/dispatch/sidebyside` holds what the command and the two programs exchange, and `sidebyside/comparison` the rules that let two unequal values pass, such as a generated id.
+  `sidebyside/generate` makes further requests out of what a route declares, and only the route tests link it.
+  Each rule has a name and a reason, and the report names each place where one was used, so a reader sees what a run without a difference does not show.
+  A difference that a change makes on purpose stands in the run's `--subject` file with a reference to who accepted it, and in no rule.
+
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
@@ -670,6 +677,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - The stored settings for new issues can name a session that some callers may not see.
   Their read withholds the session from such a caller, as the list of agents does, and a save with no session by that caller keeps the stored one and does not say so.
 
+- The test-gated Dispatch serving and migration paths and plain seed executable accept a separate explicit root PostgreSQL application name.
+  The store applies that typed option once after DSN, environment and service expansion, without rewriting the connection string or opaque startup options.
+
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
@@ -873,10 +883,15 @@ The four share one module, which pins their dependency versions, and one image; 
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
-  The launch of a generated merger or retro right after an ended one takes a new place when the task has an assigned pull request.
-  For a merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
-  For a retro, it checks the repository name, the number and the head.
+  The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger, a merger that the import converted from the older workflow, or a generated retro.
+  For a generated merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
+  For a converted merger or a retro, it checks the repository name, the number and the head.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
+  A converted merger moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report, and only while that producer's pass stands: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
+  A merger that a plan names, and not the import, keeps the rules of an ordinary task, also when its name starts with `converted-`: Dispatch knows a converted merger by the id that the import gives it, `converted-` and a UUID.
+  At that launch a converted merger keeps the ended launch's workspace and place key, and takes only the pull request's present head.
+  At an unchanged head the daemon opens the imported worktree again.
+  At a new head the daemon makes the merger a copy of its own at that head, since it opens an imported worktree only at the imported launch's place key and revision.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
@@ -989,6 +1004,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
   The start of a run has a rule for the two limits on a person's runs, because a policy hides the runs of a project that the person no longer sees, and a limit that misses a run lets one more through.
+  Its statement also resolves what the asker sees, so a start about a project or an issue costs none of its own while every project is public.
   Only the check of a call by the run's agent brings that rule itself (`authorizeCallOn` in `internal/dispatch/api/core/going_agent_call.go`), because a row of the run's plan goes through the route of its tool, which does not declare it.
   The snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
 
@@ -996,12 +1012,13 @@ The four share one module, which pins their dependency versions, and one image; 
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
   A keyed write whose path names no row says in `keptAnswers` what its answer names, or the server does not start.
   A write of the caller's own things or of the deployment needs no entry there.
-  Where its answer can name an item all the same, as the plan of a command run does, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
+  The start of a command run has one, because a run can be about a project: its repeat gets the kept answer only while its caller can read the run (`RequireStartedRun`).
+  Where the answer also holds the run's plan, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
   While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
   Any other kept refusal of a write whose path names a row keeps its status and its code alone for a caller who does not see every project (`projectKeptRefusal`).
   No rule looks for hidden names in its words: they can quote what the request sent, so the sender would learn from the difference which names exist.
-  A refused result, carry or dry run answers such a caller `ANSWER_NOT_KEPT` with its status (`refuseRefusedResult`), because its code alone can tell that a check stands on a hidden parent.
+  A refused result or carry, and each dry run of one, answers such a caller `ANSWER_NOT_KEPT` with its status (`refuseUnplacedCheck`), because the answer tells of a check that can stand on a hidden parent and doesn't say where it stands.
   A `404` keeps its words, because the answer for a missing row has them too.
   A refused change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list (`ProjectKeptIssueKeys`).
   A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
@@ -1052,6 +1069,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - A run of the command bar reads with the rights of the credential that started it, and nothing holds it to the project that it was asked in.
   So the project opens no run: once one is private, a run goes to its person at their own sign-in and to the personal token that asked it, each only while they see every project that the run, or a run that it continues, names.
   `visibleRun` (`internal/dispatch/goingrun/run.go`) is the one condition for that, and each function of `goingrun` that reads, locks, stops or follows a run for a caller takes the caller, not a login.
+  A start about a project or an issue that its asker does not see is refused then, as one about a name that nobody made is (`RequireSeen`), and so is a question of the older bar about such a project.
+  A run recorded about a hidden project would be missing for its own asker, and one about a made-up project would not, so the two would tell which of them exists.
   `goingplan.PlanOf` takes a login, so for a caller it is called only behind such a read.
   The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `EarlierTurns`, `PlanOf`), because what the worker writes is held to whoever reads the run.
   `asked_by` names the personal token that asked, since every personal token of a person writes as the same author; in `going_requests` it can also name a session.
@@ -2138,7 +2157,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reason of a failed delivery is stored as the listener or the agent gave it and can hold the agent's title, so this cut writes `the delivery failed` over each `error` and `resolve_error` of an agent that the list of agents does not show the reader (`ProjectVisibleSessions`).
   A delivery that notes no session goes by its target: a role hides its reason when the role's name gives a project that the reader does not see (`legionclaim.RoleProjects`).
   Where a read that decides this fails, the cut hides every reason that it asked for and logs the failure: the write behind the answer can be done already.
-  Where the handler of such a read makes a tag itself, a reader from whom rows are hidden gets the hash of the text after the cuts in its place, and the layer compares it with `If-None-Match`: a tag made before them changes with a reason that the reader does not see, and stays when an agent becomes hidden.
+  Where the handler of a read makes a tag itself, and the declared shape of the read can hold a delivery, or can name an agent and is never a file, a reader from whom rows are hidden gets the hash of the text after the cuts in its place, and the layer compares it with `If-None-Match`: a tag made before them changes with a reason that the reader does not see, and stays when an agent becomes hidden.
+  A read that can answer a file keeps its handler's tag, since the layer passes a file on without holding it and so could not compare a tag again.
 
 - The sentence that refuses a claim gives the title of the session that holds the issue only to a caller whom the list of agents shows that session (`ClaimHolderFor`, `internal/dispatch/api/core/issue_claim.go`).
   It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.

@@ -29,8 +29,8 @@ After a change of an entry, write them with `go test ./internal/dispatch/store -
 A file that `main` holds stays as it is: the changed function goes into a new migration.
 When a pull request that changes this package is ready for review, the required `ci` runs these three tests and the other checks on two lists in [`BUILD.bazel`](BUILD.bazel), each list in its own small target.
 A check of the entries on neither list runs only in the medium `store_test`, which the required `ci` does not run.
-`store_generated_sql_test` (`_GENERATED_SQL`) runs the checks of generated SQL: the two tests above that render the triggers, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
-It runs the plain build, because the race detector makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and the server runs neither the parser nor the renderer.
+`store_generated_sql_test` (`_GENERATED_SQL`) runs the checks that parse or render SQL: the two tests above that compare the triggers with the generator, the checks of the propagation and stamp SQL that the entries render, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
+It runs the plain build, because the server runs neither the parser nor the renderer, and the race detector slows these checks down: it makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and `TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey`, which installs the propagation and the stamps that the entries render, took 22.2 s under it against 8.9 s in the plain build.
 `store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableStatesItsClass` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
 
@@ -1582,6 +1582,8 @@ It exports its snapshot as the transaction's first statement: a failed export ab
 A helper waits `meaningArmsAcquireWait` for a connection and not zero, because `pgxpool` refuses a context that has already ended even while a connection is idle; the wait is ten times the p95 of its ping of an idle connection.
 Bound that wait alone and not the round trip that opens the transaction, because a context that ends in that round trip makes pgx close the connection.
 The first helper locks every relation that the search's statements read, so name each table that an arm reads in its `relations`.
+Where its transaction ends before the queue's last read, as when its session is lost, a move of a project's vectors can commit under a later read, which then finds none of the project and does not fail.
+So once the page is read, such a search compares the partitions of its snapshot's catalog with those of now, and is marked `graph_missing` where one moved.
 A statement whose wait for a lock ends on another connection runs on that helper: an exclusive request queued behind one connection of the search, such as a plain `REINDEX`, would otherwise hold another connection of the same search behind it, a cycle that PostgreSQL cannot see.
 Send a statement's `statement_timeout` and savepoint in a round trip before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 Roll back to a savepoint and release it in two statements, because in one batch PostgreSQL refuses the release before the rollback runs.

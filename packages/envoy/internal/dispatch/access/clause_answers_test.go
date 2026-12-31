@@ -41,6 +41,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"ProjectKeyHiddenClause over a missing key":               ProjectKeyHiddenClause("null::text", "$1"),
 		"ProjectKeyHiddenClause over no project":                  ProjectKeyHiddenClause("'NOPE'", "$1"),
 		"ProjectKeyHiddenClause over a hidden key":                ProjectKeyHiddenClause("'OTHER'", "$1"),
+		"MissesListedProjectClause over no list":                  MissesListedProjectClause("$1"),
+		"MissesListedProjectClause over a hidden key":             MissesListedProjectClause(`($1::jsonb || '{"lists": ["OTHER"]}')`),
 		"ItemOwnerClause over no owner":                           ItemOwnerClause("null::text", "null::uuid", "$1"),
 		"ItemOwnerClause over a missing document":                 ItemOwnerClause("null::text", "'00000000-0000-4000-8000-000000000000'::uuid", "$1"),
 		"ItemClause over no owner":                                ItemClause("unowned_row", "$1"),
