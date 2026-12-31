@@ -22,6 +22,7 @@ from casecap.bun_timeouts import (
     inherited_default,
     literal_rows,
     parse_sources,
+    path_words,
     preload_paths,
     registration_scope,
     stale_source_rows,
@@ -457,16 +458,19 @@ class FilesRunTest(TestCase):
     TRACKED = {"pkg/package.json", "pkg/a.test.ts", "pkg/b.test.ts", "pkg/e2e/c.test.ts", "pkg/src/main.ts",
                "pkg/tsconfig.json", "pkg/check.sh", "other/d.test.ts", "pkg/xa.test.ts", "pkg/setup.ts",
                "pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/helper.ts", "pkg/other/sub/c.test.ts",
-               "pkg/sub2/f.test.ts", "pkg/sub/deep/d.test.ts"}
+               "pkg/sub2/f.test.ts", "pkg/sub/deep/d.test.ts", "pkg/node_modules/m.test.ts", "pkg/NODE_MODULES/u.test.ts",
+               "pkg/sub/node_modules/m.test.ts", "pkg/.cache/h.test.ts", "pkg/sub/.hid/h.test.ts"}
     MANY = ["//pkg:a.test.ts", "//pkg:xa.test.ts", "//pkg:sub/a.test.ts", "//pkg:sub/b.test.ts", "//pkg:sub/helper.ts",
             "//pkg:sub/deep/d.test.ts", "//pkg:other/sub/c.test.ts", "//pkg:sub2/f.test.ts", "//other:d.test.ts"]
     TESTS = {"pkg/a.test.ts", "pkg/xa.test.ts", "pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts",
              "pkg/other/sub/c.test.ts", "pkg/sub2/f.test.ts"}
     MANIFEST = json.dumps({"scripts": {"test": "bun test --path-ignore-patterns=e2e/**", "lint": "biome check ."}})
     CAPPED = ("bun-runner", "bun-case-cap")
+    HIDDEN = ["//pkg:node_modules/m.test.ts", "//pkg:NODE_MODULES/u.test.ts", "//pkg:sub/node_modules/m.test.ts",
+              "//pkg:.cache/h.test.ts", "//pkg:sub/.hid/h.test.ts"]
 
-    def graph(self, command, data, tags=CAPPED, service=False):
-        args = [BUN, "members", "pkg", "--junit", "--", *command]
+    def graph(self, command, data, tags=CAPPED, service=False, directory="pkg"):
+        args = [BUN, "members", directory, "--junit", "--", *command]
         held = {"srcs": ["//bazel/bun:runner.sh"], "data": data, "tags": tags}
         if service:
             return rule_graph([("//pkg:t", "service_test", {"args": args, "test": ["//pkg:t_inner"]}),
@@ -490,7 +494,8 @@ class FilesRunTest(TestCase):
 
     def test_a_path_word_names_one_file_or_the_test_files_of_one_directory(self):
         """Bun reads a word that starts with ./, ../ or / as a path, not as a filter a path holds:
-        it runs that one file, whatever its name, or the test files under that directory."""
+        it runs that one file, whatever its name, or the test files that its scan of that
+        directory finds (test_a_scan_passes_over_node_modules_and_dot_directories)."""
         files = ["//pkg:a.test.ts", "//pkg:xa.test.ts", "//pkg:sub/a.test.ts", "//pkg:sub/b.test.ts",
                  "//pkg:sub/helper.ts", "//pkg:other/sub/c.test.ts", "//pkg:sub2/f.test.ts", "//other:d.test.ts"]
         for words, run in (
@@ -530,6 +535,51 @@ class FilesRunTest(TestCase):
         self.assertEqual(self.runs(["bun", "test", "sub"], self.MANY),
                          {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts", "pkg/other/sub/c.test.ts",
                           "pkg/sub2/f.test.ts"})
+
+    def test_a_scan_passes_over_node_modules_and_dot_directories(self):
+        """Bun's scan of a directory, where it has no word, a filter or a path that names a
+        directory, walks no directory below it that is named node_modules, in any case, or whose
+        name starts with `.`. It walks such a directory that a path names, and runs a file in one
+        that a path names."""
+        sub = {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts"}
+        for words, run in (
+            ([], self.TESTS),
+            (["."], self.TESTS),
+            (["./"], self.TESTS),
+            (["sub"], sub | {"pkg/other/sub/c.test.ts", "pkg/sub2/f.test.ts"}),
+            (["m.test"], set()),
+            (["./sub"], sub),
+            (["./a.test.ts", "sub"], sub | {"pkg/a.test.ts"}),
+            (["./node_modules"], {"pkg/node_modules/m.test.ts"}),
+            (["./NODE_MODULES"], {"pkg/NODE_MODULES/u.test.ts"}),
+            (["./sub/.hid"], {"pkg/sub/.hid/h.test.ts"}),
+            (["./a.test.ts", ".cache"], {"pkg/a.test.ts", "pkg/.cache/h.test.ts"}),
+            (["./sub/node_modules/m.test.ts"], {"pkg/sub/node_modules/m.test.ts"}),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(self.runs(["bun", "test", *words], self.MANY + self.HIDDEN), run)
+
+    def test_a_scan_walks_no_directory_bun_has_read(self):
+        """Bun reads its working directory and each directory above it before it scans, and
+        walks no directory it has read. So a path above the working directory does not run the
+        test files of the directory below it that holds the working directory, and a path that
+        names a directory Bun has read runs nothing once a scan has met a file or directory."""
+        sub = {"pkg/sub/a.test.ts", "pkg/sub/b.test.ts", "pkg/sub/deep/d.test.ts"}
+        for words, run in (
+            (["./a.test.ts", ".."], {"pkg/a.test.ts", "other/d.test.ts"}),
+            (["../"], {"other/d.test.ts"}),
+            (["./nope", ".."], {"other/d.test.ts"}),
+            (["..", "./sub"], sub | {"other/d.test.ts"}),
+            (["./sub", ".."], sub),
+            (["./sub", "."], sub),
+            (["../pkg"], self.TESTS),
+            (["../", "../pkg"], {"other/d.test.ts"}),
+            (["../other", "./"], {"other/d.test.ts"}),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(self.runs(["bun", "test", *words], self.MANY), run)
+        self.assertEqual(self.runs(["bun", "test", "./a.test.ts", "../.."], self.MANY, directory="pkg/sub"),
+                         {"pkg/sub/a.test.ts", "other/d.test.ts"})
 
     def test_a_bare_parallel_takes_no_value(self):
         """Bun 1.4.4 takes the value of --parallel only after `=`."""
@@ -577,6 +627,36 @@ class FilesRunTest(TestCase):
             with self.subTest(words=words):
                 self.assertEqual(self.runs(["bun", "test", *words], data), run)
         self.assertTrue(applies("pkg/setup.ts", "pkg", ["--preload", "./setup.ts", "a.test.ts"]))
+        self.assertTrue(applies("pkg/setup.ts", "pkg", ["--preload", "./setup.ts", "--path-ignore-patterns=setup.ts", "a.test"]))
+        self.assertTrue(applies("pkg/sub/helper.ts", "pkg", ["--preload=./sub/helper.ts", "--path-ignore-patterns=sub", "a.test"]))
+
+    def test_the_word_after_a_value_flag_is_its_value(self):
+        """Bun 1.4.4 takes the next word as the value of these flags where no `=` gives one, so
+        that word is no filter and no path; it takes the value of --bail and --config (-c) only
+        after `=`. Alone, `2` and `sub2` are filters that sub2/f.test.ts holds."""
+        named = {"pkg/a.test.ts", "pkg/xa.test.ts", "pkg/sub/a.test.ts"}
+        for flag, value in (("--retry", "2"), ("--rerun-each", "2"), ("--seed", "2"), ("--parallel-delay", "2"),
+                            ("--max-concurrency", "2"), ("--coverage-dir", "sub2"), ("--reporter-outfile", "sub2"),
+                            ("--env-file", "sub2"), ("--tsconfig-override", "sub2"), ("--conditions", "sub2")):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.runs(["bun", "test", flag, value, "a.test"], self.MANY), named)
+        for words in (["a.test", "2"], ["--bail", "2", "a.test"], ["-c", "sub2", "a.test"], ["--config", "sub2", "a.test"]):
+            with self.subTest(words=words):
+                self.assertEqual(self.runs(["bun", "test", *words], self.MANY), named | {"pkg/sub2/f.test.ts"})
+        for flag, value in (("--coverage-reporter", "text"), ("--reporter", "junit"), ("--define", "x:1"),
+                            ("-d", "x:1"), ("--timings", "t.json"), ("--shard", "1/2"), ("-t", "name")):
+            with self.subTest(flag=flag):
+                self.assertEqual(path_words([flag, value, "a.test"]), ([], ["a.test"], [flag, value]))
+
+    def test_each_spelling_of_a_preload_is_a_preload(self):
+        """Bun reads -r, --require and --import as --preload, with the value after a space or `=`."""
+        data = [*self.MANY, "//pkg:setup.ts"]
+        for words in (["-r", "./setup.ts", "sub2"], ["--require", "./setup.ts", "sub2"],
+                      ["--import", "./setup.ts", "sub2"], ["-r=./setup.ts", "sub2"], ["--preload=./setup.ts", "sub2"]):
+            with self.subTest(words=words):
+                self.assertEqual(self.runs(["bun", "test", *words], data), {"pkg/setup.ts", "pkg/sub2/f.test.ts"})
+                self.assertTrue(applies("pkg/setup.ts", "pkg", words))
+                self.assertFalse(applies("pkg/a.test.ts", "pkg", words))
 
     def test_a_script_run_finds_test_files_in_its_directory_less_its_ignore_patterns(self):
         data = ["//pkg:a.test.ts", "//pkg:b.test.ts", "//pkg:e2e/c.test.ts", "//pkg:src/main.ts", "//other:d.test.ts"]

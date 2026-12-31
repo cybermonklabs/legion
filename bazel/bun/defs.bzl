@@ -5,11 +5,15 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   bun_test_<lane>. Its srcs are the test files it runs. The macro puts them in the test or
   service runner's data. bazel/test-inventory.sh counts as run the files of that data that the
   command picks as Bun 1.4.4 reads it (files_run in bazel/casecap/bun_timeouts.py): its preloads,
-  and, less its ignore patterns, the file or the test files under the directory that each of its
-  words names where one word starts with `./`, `../` or `/`, or else the test files under its
-  directory whose path holds a word, or all of them where it has no word. A file in bun_args but
-  not in srcs or data is not in the target's sandbox, so the inventory does not count it as run
-  by that target.
+  and, less its ignore patterns, the file that each of its words names, or the test files that
+  Bun's scan of the directory it names finds, where one word starts with `./`, `../` or `/`; or
+  else the test files that its scan of its directory finds whose path holds a word, or all of
+  them where it has no word. The scan passes over each directory named node_modules or whose
+  name starts with `.`, and each one Bun has read before it: the run's directory and those above
+  it, and those that an earlier word's scan read (bun_scan). So a word that names a directory
+  above the run's directory does not run the test files of the one that holds it. A file in
+  bun_args but not in srcs or data is not in the target's sandbox, so the inventory does not
+  count it as run by that target.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start

@@ -24,9 +24,15 @@ BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
-# Bun's flags that take the next word as their value where no `=` gives one. Bun 1.4.4 takes the
-# value of `--parallel` only after `=`, so the word after a bare `--parallel` is a path or a filter.
-VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
+# Bun's flags that take the next word as their value where no `=` gives one (Bun 1.4.4, probed).
+# Bun takes the value of `--parallel`, `--bail` and `--config` (`-c`) only after `=`, so the word
+# after one of them alone is a path or a filter.
+PRELOAD_FLAGS = frozenset(("--preload", "-r", "--require", "--import"))
+VALUE_FLAGS = PRELOAD_FLAGS | frozenset((
+    "--timeout", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel-delay",
+    "--max-concurrency", "--shard", "--seed", "--retry", "--rerun-each", "--coverage-dir", "--coverage-reporter",
+    "--reporter", "--reporter-outfile", "--define", "-d", "--env-file", "--tsconfig-override", "--conditions",
+))
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
 _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
@@ -92,7 +98,7 @@ def track_words(words):
             value = next(args, "")
         if flag == "--path-ignore-patterns":
             excludes.append(value)
-        elif flag == "--preload":
+        elif flag in PRELOAD_FLAGS:
             preloads.append(value)
         elif not word.startswith("-"):
             includes.append(word.lstrip("./"))
@@ -422,8 +428,11 @@ def applies(path, directory, words):
 
 
 def preloaded(rel, preloads):
-    """Whether the file at rel (from Bun's working directory) is one of the --preload values,
-    which Bun loads, from `./setup.ts` as from `setup.ts`, whatever the ignore patterns say."""
+    """Whether the file at rel (from Bun's working directory) is one of the preload values
+    (`--preload`, `-r`, `--require`, `--import`), which Bun loads whatever the ignore patterns
+    say. Bun finds a preload by a path that starts with `./`, `../` or `/`: `./setup.ts` is
+    setup.ts, and a bare `--preload setup.ts` makes Bun 1.4.4 exit 1 (preload not found)
+    before it runs any file."""
     return rel in {posixpath.normpath(preload) for preload in preloads}
 
 
@@ -483,9 +492,10 @@ def path_words(words):
     """(paths, filters, other words) of a Bun command, as Bun 1.4.4 reads its positional words
     (those that are no flag and no flag's value). Where one of them starts with `./`, `../` or
     `/`, Bun reads each of them as a path: it runs the one file a path names, whatever its name,
-    or the test files under the directory it names, and skips a path that names nothing. Where
-    none does, it reads each as a filter and runs the test files whose path from its working
-    directory holds one; `.` and `..` alone are filters."""
+    or the test files its scan of the directory a path names finds (bun_scan), and skips a path
+    that names nothing. Where none does, it reads each as a filter and runs the test files its
+    scan of its working directory finds whose path from there holds one; `.` and `..` alone are
+    filters."""
     positional, rest = [], []
     args = iter(words)
     for word in args:
@@ -499,6 +509,45 @@ def path_words(words):
     if any(word.startswith(("./", "../", "/")) for word in positional):
         return positional, [], rest
     return [], positional, rest
+
+
+def bun_scan(files, directory, roots):
+    """The files of `files` (paths from the repository root) that Bun 1.4.4 finds where it scans
+    each of roots (paths from the repository root, `.` for the root) in turn from its working
+    directory `directory`: a root that is one of the files, whatever its name, or else the test
+    files of the directory a root names and of each directory below it that the scan walks to.
+    A directory is one that holds one of `files`. The scan walks to no directory named
+    node_modules or whose name starts with `.`, and to no directory that Bun has read: it reads
+    its working directory and each directory above it before the first scan, and each directory
+    a scan walks to. So a root above the working directory does not run the test files of the
+    directory below it that holds the working directory. A root that Bun has read is scanned only
+    while no scan has met a file or directory, so `./sub ..` and `./sub .` run the test files of
+    sub alone."""
+
+    def entries(folder):
+        prefix = "" if folder == "." else folder + "/"
+        return {prefix + path[len(prefix):].split("/")[0] for path in files if path.startswith(prefix)}
+
+    parts = [] if directory == "." else directory.split("/")
+    read = {"/".join(parts[:end]) or "." for end in range(len(parts) + 1)}
+    found, met = set(), False
+    for root in roots:
+        if root in files:
+            found.add(root)
+        elif root not in read or not met:
+            read.add(root)
+            folders = [root]
+            for folder in folders:
+                for entry in sorted(entries(folder)):
+                    met = True
+                    name = entry.rsplit("/", 1)[-1]
+                    if entry in files:
+                        if _TEST_NAME.search(entry):
+                            found.add(entry)
+                    elif not (name.startswith(".") or name.lower() == "node_modules" or entry in read):
+                        read.add(entry)
+                        folders.append(entry)
+    return found
 
 
 def bun_command(graph, name, wrappers=()):
@@ -523,15 +572,16 @@ def files_run(graph, name, manifest_text, tracked, wrappers=()):
 
     A `bun test` command, or `bun run` of a script that is one literal `bun test`, runs the files
     of its srcs and data that its words pick: its preloads; less its ignore patterns (ignored),
-    the file, or the test files under the directory, that a path names, or the test files under
-    its directory whose path holds a filter, or all of them where it names neither. A file it
-    names that the target does not declare is not in its sandbox, so this target does not run
-    it. Another command whose first word is `bun` (a type check, a lint) is no test run: it reads
-    only the declared files it names. A command whose first word is another program, such as a
-    shell script, may run the test files of its data, as codegraph-text-test.sh does, so it gives
-    None; so does a capped run whose command this module cannot read, which graph_commands
-    reports. manifest_text(path) is the text of the package.json at path, or None. wrappers are
-    the service wrappers that start `name` (bun_command)."""
+    the file that a path names, or the test files that Bun's scan of the directory a path names
+    finds, or the test files that its scan of its directory finds whose path holds a filter, or
+    all of those where it names neither (bun_scan, over the declared files). A file it names that
+    the target does not declare is not in its sandbox, so this target does not run it. Another
+    command whose first word is `bun` (a type check, a lint) is no test run: it reads only the
+    declared files it names. A command whose first word is another program, such as a shell
+    script, may run the test files of its data, as codegraph-text-test.sh does, so it gives None;
+    so does a capped run whose command this module cannot read, which graph_commands reports.
+    manifest_text(path) is the text of the package.json at path, or None. wrappers are the
+    service wrappers that start `name` (bun_command)."""
     if not graph.listed(name, "tags", r"\bbun-runner\b"):
         return None
     found = bun_command(graph, name, wrappers)
@@ -548,7 +598,8 @@ def files_run(graph, name, manifest_text, tracked, wrappers=()):
         return {posixpath.normpath(posixpath.join(directory, word)) for word in command} & declared
     paths, filters, rest = path_words(words)
     _, excludes, preloads = track_words(rest)
-    targets = [posixpath.normpath(posixpath.join(directory, path)) for path in paths]
+    scanned = bun_scan(declared, directory or ".", [
+        posixpath.normpath(posixpath.join(directory, path)) for path in paths] or [directory or "."])
 
     def picked(path):
         rel = posixpath.relpath(path, directory or ".")
@@ -556,11 +607,7 @@ def files_run(graph, name, manifest_text, tracked, wrappers=()):
             return True
         if ignored(rel, excludes):
             return False
-        if targets:
-            return any(path == target or _TEST_NAME.search(path) and (
-                target == "." or path.startswith(target + "/")) for target in targets)
-        return bool(_TEST_NAME.search(rel)) and not rel.startswith("../") and (
-            not filters or any(word in rel for word in filters))
+        return path in scanned and (not filters or any(word in rel for word in filters))
 
     return {path for path in declared if picked(path)}
 
