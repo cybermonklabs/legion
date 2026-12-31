@@ -67,11 +67,6 @@ type Problem struct {
 // has none, a type built from the code, the title "Command failed" when it has none, and the
 // title as its detail when it has none.
 func Complete(problem Problem) Problem {
-	return problem
-}
-
-// Write reports one problem: with machine set, as one JSON object on one line, else as text.
-func Write(w io.Writer, machine bool, problem Problem) error {
 	if problem.Code == "" {
 		problem.Code = "FAILED"
 	}
@@ -84,6 +79,13 @@ func Write(w io.Writer, machine bool, problem Problem) error {
 	if problem.Detail == "" {
 		problem.Detail = problem.Title
 	}
+	return problem
+}
+
+// Write reports one problem, completed: with machine set, as one JSON object on one line, else as
+// text.
+func Write(w io.Writer, machine bool, problem Problem) error {
+	problem = Complete(problem)
 	if machine {
 		return json.NewEncoder(w).Encode(problem)
 	}
