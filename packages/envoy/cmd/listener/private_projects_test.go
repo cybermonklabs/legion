@@ -80,6 +80,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	met := metrics.New()
 	configure := func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		relays.cfg.privateProjects = private.current
 		outcomes := newDeliveryOutcomes(met)
 		relays.delivery.outcomes = outcomes
 		outcomes.follow(relays)
@@ -115,6 +116,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
+	rig.deps.delivery.privateProjects = private.current
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.dispatchPrincipal = listenerListedSubject
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)

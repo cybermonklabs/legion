@@ -56,9 +56,9 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 		where i.issue = $1 and i.imported_at is not null and (a->>'current')::boolean and a->>'role' = 'reviewer'`, r.key); !slices.Equal(got, []string{want}) {
 		t.Fatalf("at %s the import of %s holds the current reviewer attempts %q, want the run the uncounted start opened, %s", mark, r.key, got, want)
 	}
-	if got := textRows(t, pool, `select concat_ws(' ', attempt::text, session, process_generation::text) from task_agent_launches
-		where issue = $1 and claim_token = $2`, r.key, string(token)); !slices.Equal(got, []string{want + " " + recorded + " 1"}) {
-		t.Fatalf("at %s the task custody of %s is %q, want attempt %s in the recorded session %s at generation 1", mark, token, got, want, recorded)
+	if got := textRows(t, pool, `select concat_ws(' ', l.attempt::text, l.session, l.process_generation in (1, c.generation)) from task_agent_launches l
+		join claims c on c.token = l.claim_token where l.issue = $1 and l.claim_token = $2`, r.key, string(token)); !slices.Equal(got, []string{want + " " + recorded + " t"}) {
+		t.Fatalf("at %s the task custody of %s is %q, want attempt %s in the recorded session %s, at the imported generation 1 or the claim's own", mark, token, got, want, recorded)
 	}
 	if got := textRows(t, pool, `select concat_ws(' ', (attempt).starts::text, run, claim, record->>'id', entry::text) from step_starts
 		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place); !slices.Equal(got, []string{

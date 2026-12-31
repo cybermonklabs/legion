@@ -1,0 +1,6 @@
+kind: Changed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Listener image builds choose the command from the checked-out source, so older
+  commits still use `gen:go`.

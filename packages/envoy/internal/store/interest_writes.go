@@ -468,19 +468,54 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 	if err != nil {
 		return InterestRemoval{}, err
 	}
-	removed := topicsExcept(topics, kept)
-	if len(removed) == 0 {
-		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
+	topics = topicsExcept(topics, kept)
+	if len(topics) == 0 {
+		return InterestRemoval{Removed: topics, Superseded: superseded}, nil
 	}
-	others := r.otherFormsHeld(ctx, sessionID, removed)
-	err = r.removeInterestTopics(ctx, sessionID, removed, sent)
+	others := r.otherFormsHeld(ctx, sessionID, topics)
+	err = r.removeInterestTopics(ctx, sessionID, topics, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
 		return InterestRemoval{}, err
 	}
-	return InterestRemoval{Removed: slices.Concat(removed, others), Superseded: superseded}, nil
+	return InterestRemoval{Removed: slices.Concat(topics, others), Superseded: superseded}, nil
+}
+
+// RemoveTopics takes topics, in every form, out of sessionID's interest row and answers those it took:
+// the ones that the row its write replaced held. It weighs no role claim, where Remove marks a claim
+// that it may not free as handed back: it is for a caller that decides about the session's claims by
+// itself.
+func (r *Registry) RemoveTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) ([]string, error) {
+	if len(topics) == 0 {
+		return nil, nil
+	}
+	taken, err := r.takeInterestTopics(ctx, sessionID, topics, sent)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return nil, nil
+	}
+	return taken, err
+}
+
+// HeldLanes answers those of topics that are the lane of a role sessionID holds, by the claims that
+// the bucket's stream leader holds. It answers those it read beside an error.
+func (r *Registry) HeldLanes(ctx context.Context, sessionID string, topics []string) ([]string, error) {
+	var held []string
+	var failures []error
+	for _, topic := range topics {
+		role, lane := roleOfTopic(topic)
+		if !lane {
+			continue
+		}
+		claim, err := r.RoleClaimFromLeader(ctx, role)
+		if err != nil {
+			failures = append(failures, err)
+		} else if claim.HolderSessionID == sessionID {
+			held = append(held, topic)
+		}
+	}
+	return held, errors.Join(failures...)
 }
 
 type InterestRemoval struct {
@@ -537,6 +572,11 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
 func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
+	_, err := r.takeInterestTopics(ctx, sessionID, topics, sent)
+	return err
+}
+
+func (r *Registry) takeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) ([]string, error) {
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
@@ -551,7 +591,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0:
 			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
 			if err != nil || deleted {
-				return err
+				return nil, err
 			}
 			continue
 		case errors.Is(err, ErrMalformedInterest):
@@ -559,15 +599,19 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 				slog.String("session_id", sessionID),
 				slog.Any("topics", topics),
 			)
-			return nil
+			return nil, nil
 		case err != nil:
-			return err
+			return nil, err
 		}
-		if written, err := r.writeRemovedRow(ctx, sessionID, Remove(read.Interest, topics), revision, read.layout, sent); err != nil || written {
-			return err
+		left := Remove(read.Interest, topics)
+		taken := topicsExcept(read.Topics, left.Topics)
+		if written, err := r.writeRemovedRow(ctx, sessionID, left, revision, read.layout, sent); err != nil {
+			return nil, err
+		} else if written {
+			return taken, nil
 		}
 	}
-	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
+	return nil, fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
 }
 

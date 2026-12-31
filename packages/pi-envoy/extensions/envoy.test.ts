@@ -50,6 +50,7 @@ import {
   legacyDispatchIssueSubject,
   type PublishedDispatchEvent,
   parseAgentStreamInterruptAnswer,
+  publicForm,
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -10279,6 +10280,66 @@ describe("envoy OMP extension", () => {
       }
     );
   }
+
+  test("a controller process is shown one card for the private and the public copy of one record", async () => {
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?controller-record-copies"
+    );
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    const context = sessionContext("ses_controller");
+    await fixture.handlers.get("session_start")?.({}, context);
+    const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+    await subscribe.execute("", { topics: ["notifications.dispatch.record.ACME.>"] });
+    const relayed = natsState.controls.get("notifications.envoy.deliver.ses_controller");
+    if (relayed === undefined) throw new Error("the controller has no relay");
+    const canonical = "notifications.dispatch.record.ACME.ACME-7.plan.recorded";
+    const push = (id: number, subject: string, seq: number) =>
+      relayed.push(
+        JSON.stringify({
+          event_id: `evt-plan-${id}`,
+          source: "dispatch",
+          source_event_id: String(id),
+          topic: subject,
+          dedupe_key: `dispatch.${id}`,
+          issued_at: 1,
+          payload_summary: "plan.recorded",
+          payload: JSON.stringify({
+            id,
+            project: "ACME",
+            issue_key: "ACME-7",
+            seq: 7,
+            type: "plan.recorded",
+            actor: { kind: "session", id: "ses_writer" },
+            notify: false,
+            quiet: true,
+            created_at: "2026-12-26T00:00:00Z",
+            payload: { body: "the plan" },
+          }),
+          trace_id: `trace-plan-${id}`,
+        }),
+        `_INBOX.plan.${seq}`,
+        {
+          [RelayHeader.subject]: subject,
+          [RelayHeader.streamSeq]: String(seq),
+          [RelayHeader.streamID]: TEST_STREAM_ID,
+          [RelayHeader.delivered]: "1",
+          [RelayHeader.storedAt]: new Date().toISOString(),
+        }
+      );
+    push(41, `private.ACME.${canonical}`, 1);
+    push(41, canonical, 2);
+    push(42, canonical, 3);
+    const shown = () =>
+      fixture.messages.map((message) => (decode(message) as { envoy?: { id?: string } }).envoy?.id);
+    await until("the second record's card", () => shown().includes("evt-plan-42"));
+    expect(shown()).toEqual(["evt-plan-41", "evt-plan-42"]);
+  });
 
   test("a session that holds no controller role registers no controller notice lane", async () => {
     const lane = "notifications.legion.acme.controller";
@@ -24887,8 +24948,11 @@ describe("envoy OMP extension", () => {
         "private.OTHER.notifications.dispatch.record.OTHER.OTHER-3.plan.recorded";
       await tool(host.parent, "subscribe", ["notifications.dispatch.record.OTHER.>"]);
       await tool(child, "subscribe", ["notifications.dispatch.record.PRIV.>"]);
-      for (const seq of [13, 14]) {
-        expect(await publishRecord(childRecord, plan, seq)).toEqual(["received", "done"]);
+      for (const [subject, seq] of [
+        [childRecord, 13],
+        [publicForm(childRecord), 14],
+      ] as const) {
+        expect(await publishRecord(subject, plan, seq)).toEqual(["received", "done"]);
       }
       expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
 

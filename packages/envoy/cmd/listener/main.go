@@ -1286,6 +1286,7 @@ func main() {
 		consumerHold:           consumerCopyHold,
 		deferredUnplaceable:    newUnplaceableDeferrals(max(unplaceableRetryWindow, consumerCopyHold)),
 		roleKeepDrains:         newRoleKeepGuards(),
+		privateProjects:        walkedPrivateProjects(cfg, private),
 		followedWakes:          &followedWakeMemo{},
 		undecided:              newUndecidedMessages(copiesRead),
 		reports:                reports,

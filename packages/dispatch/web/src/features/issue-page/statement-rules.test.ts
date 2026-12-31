@@ -114,6 +114,56 @@ test("a fail at the named commit leaves its statement Not met, and a fail at ano
   expect(statementState(atNamedCommit([passed, failedElsewhere]))).toBe("unknown");
 });
 
+test("a check that failed at one head and passed later at another reads Failed on that fail", () => {
+  const fail = result({
+    check_block_id: "c-heads",
+    commit_sha: OTHER_COMMIT,
+    created_at: "2026-11-13T09:00:00Z",
+    failed: 1,
+    id: "fail-other-head",
+    verdict: "fail",
+  });
+  const pass = result({ check_block_id: "c-heads", id: "pass-head" });
+  const block = twoHeads({
+    block_id: "c-heads",
+    pass_stands: { answer: "no", reason: "fail" },
+    results: [pass, fail],
+  });
+
+  expect(checkStanding(block)).toEqual({ stands: fail, state: "failed" });
+  expect(statementState(atNamedCommit([block]))).not.toBe("met");
+});
+
+test("a fail that a later pass at the same head replaced does not read Failed", () => {
+  const block = twoHeads({
+    block_id: "c-heads",
+    pass_stands: { answer: "no", reason: "no_result" },
+    results: [
+      result({ check_block_id: "c-heads", id: "pass-head" }),
+      result({
+        check_block_id: "c-heads",
+        created_at: "2026-11-13T09:00:00Z",
+        failed: 1,
+        id: "fail-same-head",
+        verdict: "fail",
+      }),
+    ],
+  });
+
+  expect(checkStanding(block)).toEqual({ state: "no-result" });
+});
+
+test("a check that passed at one head and has no result at the other reads No result", () => {
+  const block = twoHeads({
+    block_id: "c-heads",
+    pass_stands: { answer: "no", reason: "no_result" },
+    results: [result({ check_block_id: "c-heads", id: "pass-head" })],
+  });
+
+  expect(checkStanding(block)).toEqual({ state: "no-result" });
+  expect(statementState(atNamedCommit([block]))).not.toBe("met");
+});
+
 test("a check the server says passed with no pass in the read is Out of date at the named commit", () => {
   const unheld = twoHeads({
     block_id: "c-unheld",

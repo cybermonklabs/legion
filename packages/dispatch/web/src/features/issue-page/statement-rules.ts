@@ -86,13 +86,25 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
     return liveStanding(check);
   }
   const standing = newestFirst(standingResults(check));
-  const here = check.pass_stands === undefined ? undefined : standing.find(standsAtBasis);
+  const answer = check.pass_stands?.answer;
+  const atBasis = answer === undefined ? [] : newestAtEachCommit(standing.filter(standsAtBasis));
+  const failed = answer === "no" ? atBasis.find((result) => result.verdict !== "pass") : undefined;
+  const here = failed ?? atBasis[0];
   if (here !== undefined) {
-    return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
+    if (here.verdict !== "pass") return { stands: here, state: "failed" };
+    return answer === "no" ? { state: "no-result" } : { stands: here, state: "passed" };
   }
   const state = checkState(check, standing);
   const stands = state === "passed" ? undefined : standing[0];
   return { state, ...(stands === undefined ? {} : { stands }) };
+}
+
+function newestAtEachCommit(newestFirstResults: readonly CheckResult[]): readonly CheckResult[] {
+  const newest = new Map<string, CheckResult>();
+  for (const result of newestFirstResults) {
+    if (!newest.has(result.commit_sha)) newest.set(result.commit_sha, result);
+  }
+  return [...newest.values()];
 }
 
 function readsTheLiveDeploy(check: CheckStateReads): boolean {

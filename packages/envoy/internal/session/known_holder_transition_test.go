@@ -88,23 +88,23 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 				}
 				refused := errors.New("continuity refused")
 				var holder string
-				checkEve := func(a Admission) error {
+				checkEve := func(a Admission) (StandingEntry, error) {
 					holder = a.KeyPrincipal()
 					if _, _, allowed, _ := a.RegistrationKey("eve-new-key", "", a.KeyPrincipal() == eve); !allowed {
-						return refused
+						return nil, refused
 					}
-					return nil
+					return nil, nil
 				}
 				if _, err := known.AdmitRegistration(ctx, id, eve, nil, checkEve); !errors.Is(err, refused) || holder != "" {
 					t.Fatalf("control: the earlier build's head must name no holder and refuse Eve's new key, got holder %q, %v", holder, err)
 				}
 				proveAndFail := func() {
 					t.Helper()
-					if _, err := known.AdmitRegistration(ctx, id, ada, nil, func(a Admission) error {
+					if _, err := known.AdmitRegistration(ctx, id, ada, nil, func(a Admission) (StandingEntry, error) {
 						if _, _, allowed, _ := a.RegistrationKey(key, "", false); !allowed {
-							return refused
+							return nil, refused
 						}
-						return nil
+						return nil, nil
 					}); err != nil {
 						t.Fatalf("control: the current key could not clear the record: %v", err)
 					}

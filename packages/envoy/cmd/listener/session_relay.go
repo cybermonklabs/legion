@@ -2769,29 +2769,33 @@ func (m *sessionRelays) edgeCheckedWithholds(sessionID string, msg bus.SessionMe
 	if m.repositories == nil {
 		return m.privateCheckedWithholds(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
 	}
-	projects, verdict := m.edgeProjects(sessionID)
-	if verdict.action != framePass {
+	return m.edgeJudges(sessionID, func(projects []string) frameVerdict {
+		scope := checkedCopyScope(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
+		verdict := edgeFrameVerdict(m.repositories, projects, scope)
+		if verdict.action == framePass && scope.text.Event != nil {
+			verdict.judgedBy = oauthwire.JoinProjects(projects)
+		}
 		return verdict
-	}
-	scope := checkedCopyScope(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
-	verdict = edgeFrameVerdict(m.repositories, projects, scope)
-	if verdict.action == framePass && scope.text.Event != nil {
-		verdict.judgedBy = oauthwire.JoinProjects(projects)
-	}
-	return verdict
+	})
 }
 
-func (m *sessionRelays) edgeProjects(sessionID string) ([]string, frameVerdict) {
+func (m *sessionRelays) edgeJudges(sessionID string, judge func(projects []string) frameVerdict) frameVerdict {
 	projects, admitted := m.delivery.admissions.of(sessionID)
 	if !admitted {
-		return nil, frameHolds()
+		return frameHolds()
 	}
+	narrowing := false
 	if m.sessions != nil {
-		if entry, err := m.sessions.Get(sessionID); err != nil || len(projects) == 0 || !sameProjects(projects, entryScope(entry).mail().receives) {
-			return nil, frameGivesBack()
+		var names bool
+		if names, narrowing = entryNames(m.sessions, sessionID, projects); !names {
+			return frameGivesBack()
 		}
 	}
-	return projects, framePasses()
+	verdict := judge(projects)
+	if narrowing && verdict.action != framePass {
+		return frameGivesBack()
+	}
+	return verdict
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

@@ -1006,14 +1006,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.LingerClose:
 		return r.linger(ctx, row, value)
 	case record.SelectedClaimRefresh:
-		if r.refreshSelectedClaims == nil {
-			return fmt.Errorf("selected claim publication is not configured")
-		}
-		now := r.now().UTC()
-		if now.Before(value.DueAt) {
-			return wait.Until(value.DueAt, "the selected claim refresh deadline has not arrived")
-		}
-		return r.refreshSelectedClaims(ctx, row.Issue, now)
+		return r.selectedClaimRefresh(ctx, row, value)
 	case record.IssueSuspend:
 		return r.suspendIssue(ctx, row, value)
 	case record.WorkspaceRemove:
@@ -4543,6 +4536,17 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 		return fmt.Errorf("apply linger expiration for %s: %w", row.Issue, err)
 	}
 	return nil
+}
+
+func (r *outbox) selectedClaimRefresh(ctx context.Context, row record.OutboxRow, payload record.SelectedClaimRefresh) error {
+	if r.refreshSelectedClaims == nil {
+		return fmt.Errorf("selected claim publication is not configured")
+	}
+	now := r.now().UTC()
+	if now.Before(payload.DueAt) {
+		return wait.Until(payload.DueAt, "the selected claim refresh deadline has not arrived")
+	}
+	return r.refreshSelectedClaims(ctx, row.Issue, now)
 }
 
 type gateSnapshot struct {

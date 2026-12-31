@@ -771,6 +771,7 @@ exports_files(
         "schemas/daemon-state/state.schema.json",
     ],
     visibility = [
+        "//packages/daemon/internal/api:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
     ],
 )

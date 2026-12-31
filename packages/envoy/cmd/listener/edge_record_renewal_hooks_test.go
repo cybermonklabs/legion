@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,8 +31,10 @@ func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	const claimant = "ses_d1r_claimant"
 	rig.placeElsewhere(t, claimant, "PRIV", "PUB")
+	rig.recordKeyOf(t, claimant)
 	_, byToken := rig.sharedRoleClaims(t)
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant,
 		session.SessionEntry{SessionID: "", MachineID: "shared-listener", Projects: []string{"PUB"}}, true, nil)
@@ -45,8 +48,10 @@ func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	const claimant = "ses_h1_claimant"
 	rig.placeElsewhere(t, claimant, "PRIV")
+	rig.recordKeyOf(t, claimant)
 	if err := rig.deps.sessions.Put(claimant, session.SessionEntry{
 		MachineID: "shared-listener", SelfSubscribed: true,
 		Title: "forged-title", Dir: "/forged", Delivery: "broken", Epoch: "forged-epoch",
@@ -87,9 +92,10 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		Projects:          []string{"PRIV"},
 		BrokerToken:       true,
 		ProjectsCheckedAt: answer.ProjectsCheckedAt,
+		NarrowedUntil:     1,
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the time they were checked, and the stamped UpdatedAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
+		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the time they were checked, the narrowing mark its claim moved on and the stamped UpdatedAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
 			got, want)
 	}
 }

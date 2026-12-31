@@ -732,7 +732,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			}
 			for project, reads := range map[string]bool{"ALIAS": false, "CANONICAL": true} {
 				relays.repositories, relays.delivery = repositories, &sessionDelivery{}
-				relays.delivery.admissions.admit("ses_test", []string{project})
+				relays.delivery.admissions.admitUnstored("ses_test", []string{project})()
 				if _, ok, err := relays.resolveCICopy(ctx, run, "stream", msg); err != nil || ok != reads {
 					t.Fatalf("a session of project %s has the copy resolved=%t err=%v, want resolved=%t", project, ok, err, reads)
 				}
