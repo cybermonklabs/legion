@@ -96,6 +96,12 @@ func TestBothReadersRefuseWhatTheDetectorWouldThrowOn(t *testing.T) {
 			absent: []string{"acme.project", "SHOP-1", "acme.credential", "gateway"},
 		},
 		{
+			name:   "a member naming the repository the runtime writes itself",
+			value:  "acme.project=legion,legion.repository=acme%2Fwidgets,acme.credential=gateway",
+			reason: `its member 2 names legion.repository, which the runtime writes into every launch that works in a repository`,
+			absent: []string{"acme.project", "acme%2Fwidgets", "acme/widgets", "acme.credential", "gateway"},
+		},
+		{
 			name:   "a member after an empty one",
 			value:  "acme.project=legion,,acme.lane=legion=infra",
 			reason: `its member 3 does not split on = into exactly one key and one value`,
