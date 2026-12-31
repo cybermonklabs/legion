@@ -23,6 +23,8 @@ const (
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
 	effectMergeWindow     = "merge_window"
+
+	effectReadinessRefusal = "readiness_refusal_warned"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour

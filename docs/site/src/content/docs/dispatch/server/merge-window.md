@@ -168,6 +168,8 @@ It keeps one query for each further page of the longest list of check runs that 
 For a further page of reviews it keeps four, since GitHub does not say how many follow.
 A pull request whose list a sweep still cannot finish keeps its age, so the next sweep asks about it among the first.
 After each query the sweep and the repair pause, so that GitHub works for the sweep at most 18 seconds of each minute and for the repair at most 6.
+After each query of a list that held more than 20 pull requests the repair may take 12 seconds, so it pauses for four times GitHub's time and not for nine.
+In the hour after GitHub refuses the installation's queries for its secondary limit (`struck_at` in `github_rate_limits`) it keeps the 6 seconds, and one warning names that refusal with `installation`, `refused_at` and `long_pause_until`.
 They store the answer before they pause: until then the other one takes the pull request for unread and asks about it too.
 
 GitHub's answer whether a pull request conflicts counts for its head and its base branch until a newer answer comes, and `UNKNOWN` is no answer.

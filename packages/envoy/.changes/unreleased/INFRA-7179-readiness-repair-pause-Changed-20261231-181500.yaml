@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  When more than 20 pull requests wait for GitHub's answer after an event, the merge window's
+  readiness repair now takes up to 12 seconds of GitHub's time in each minute, instead of 6, so that a
+  burst of events is answered sooner. With 20 or fewer it keeps the 6 seconds. In the hour after
+  GitHub refuses the installation's queries for its secondary rate limit it keeps them too, and it
+  logs one warning for each such refusal, with `installation`, `refused_at` and `long_pause_until`.
+time: 2026-12-31T18:15:00Z
+custom:
+  Issue: INFRA-7179

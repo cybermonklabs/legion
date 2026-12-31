@@ -27,6 +27,7 @@ const (
 	windowReadinessSweepShare    = 18 * time.Second
 	windowReadinessSweepQueries  = 26
 	windowReadinessEventShare    = 6 * time.Second
+	windowReadinessBacklogShare  = 12 * time.Second
 	windowReadinessCheckBatch    = 20
 )
 

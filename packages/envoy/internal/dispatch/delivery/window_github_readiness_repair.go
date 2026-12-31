@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -200,7 +201,7 @@ func (r *WindowReconcile) repairGitHubReadiness(ctx context.Context, query strin
 			err := r.waitForPace(ctx, cost.pace)
 			var members []windowReadinessMember
 			if err == nil {
-				members, err = r.collectReadinessMembers(ctx, query, full, nil, windowReadinessCheckBatch, asked, windowReadinessRepairInterval)
+				members, err = r.collectReadinessMembers(ctx, query, full, nil, windowReadinessCheckBatch+1, asked, windowReadinessRepairInterval)
 			}
 			if err != nil {
 				errs = append(errs, err)
@@ -208,6 +209,18 @@ func (r *WindowReconcile) repairGitHubReadiness(ctx context.Context, query strin
 			}
 			if len(members) == 0 {
 				break
+			}
+			refused, err := r.readinessRefused(ctx, repo)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", full, err))
+				break
+			}
+			cost.pace.share = windowReadinessEventShare
+			if len(members) > windowReadinessCheckBatch {
+				members = members[:windowReadinessCheckBatch]
+				if !refused {
+					cost.pace.share = windowReadinessBacklogShare
+				}
 			}
 			scope := readinessScope(repo, members[0].trunk, members)
 			first := len(asked)
@@ -232,6 +245,26 @@ func (r *WindowReconcile) repairGitHubReadiness(ctx context.Context, query strin
 	}
 	r.logUnread(&cost)
 	return errors.Join(append(errs, r.waitForPace(outer, cost.pace))...)
+}
+
+func (r *WindowReconcile) readinessRefused(ctx context.Context, repo windowRepo) (bool, error) {
+	installation, err := r.github.RepositoryInstallation(ctx, repo.owner, repo.name)
+	if err != nil {
+		return false, err
+	}
+	scope := githubapp.InstallationScope(installation)
+	var at *time.Time
+	if err := r.pool.QueryRow(ctx, `select max(struck_at) from github_rate_limits
+		where scope = $1 and struck_at > clock_timestamp() - $2::interval`, scope, ratelimit.StrikeReset).Scan(&at); err != nil || at == nil {
+		return false, err
+	}
+	refusal := at.UTC().Format(time.RFC3339Nano)
+	return true, appliedOnce(withDeliveryID(ctx, scope+"@"+refusal), r.pool, effectReadinessRefusal, func(dbWriter) error {
+		r.logger.Warn("dispatch: merge window: GitHub refused the queries of an installation for its secondary rate limit, so the readiness repair keeps its long pause between queries for an hour after the refusal. "+
+			"Dispatch goes on by itself. If this comes again, look for what else sends GraphQL queries for the installation in the minute before",
+			"installation", installation, "repo", repo.full, "refused_at", refusal, "long_pause_until", at.Add(ratelimit.StrikeReset).UTC().Format(time.RFC3339))
+		return nil
+	})
 }
 
 func (r *WindowReconcile) recordReadinessAsked(ctx context.Context, repo windowReadinessRepo, asked []windowReadinessSubject, uncovered map[int]error) error {

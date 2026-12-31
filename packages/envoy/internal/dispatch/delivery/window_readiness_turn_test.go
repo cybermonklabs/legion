@@ -1,13 +1,16 @@
 package delivery
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -22,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -376,7 +380,6 @@ type sweepLoad struct {
 	incomplete           int
 	fivePages            bool
 	small                bool
-	turnAtAQuarter       time.Duration
 }
 
 func partOfTheSweepsLoad(t *testing.T) int {
@@ -451,13 +454,14 @@ func measuredSweepLoad(t *testing.T, share float64) sweepLoad {
 // the events and of the run, and at most a quarter of the two hours for a turn (ARCHITECTURE.md). So as many
 // events come in an hour as with the whole load, and all that the product fixes stays: the queries of a
 // sweep, their pace, the minute. An event may wait five minutes at each size. DISPATCH_READINESS_LOAD_PART=1 gives the
-// whole load, which alone proves the two hours. The next day had a fuller hour. The whole load judges it too,
-// with DISPATCH_READINESS_EVENTS=testdata/window-readiness-events-31-december.txt. The copies of such a file
-// start within five minutes, since starts spread over an hour would make its fullest hour flatter.
+// whole load, which alone proves the two hours. Two other days had fuller hours and judge the whole load, with
+// DISPATCH_READINESS_EVENTS=testdata/window-readiness-events-31-december.txt and the file of 29 December beside
+// it. The copies of such a file start within five minutes, since starts spread over an hour would make its
+// fullest hour flatter.
 func TestASweepTakesEachPullRequestInTurn(t *testing.T) {
 	t.Parallel()
 	load := measuredSweepLoad(t, 1)
-	load.incomplete, load.turnAtAQuarter = windowReadinessCheckBatch, 21*time.Minute
+	load.incomplete = windowReadinessCheckBatch
 	sweepUntilEachHadItsTurn(t, load)
 }
 
@@ -523,11 +527,6 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 	t.Helper()
 	part := partOfTheSweepsLoad(t)
 	turnWithin, eventWithin := 2*time.Hour/time.Duration(part), 5*time.Minute
-	source := fmt.Sprintf("two hours for 1/%d of the load", part)
-	if part == 4 && load.turnAtAQuarter != 0 {
-		turnWithin = (load.turnAtAQuarter * 115 / 100).Truncate(time.Minute)
-		source = fmt.Sprintf("%s of the right order at a quarter of the load, and 15%% by which the sizes may differ", load.turnAtAQuarter)
-	}
 	load.lasts /= time.Duration(part)
 	const small, inSmall = "acme/gadgets", 17071
 	ctx := t.Context()
@@ -791,7 +790,7 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 	t.Logf("1/%d of the load, %d members, %d events reached them in the fullest %s, where the sweep sent %d queries and the repair %d, %.2f s a query: %s at most between two answers about one pull request, and an event waited %s at most (in the small repository %s). The run: %s, %d sweeps with %.1f queries each, %d events",
 		part, waiting, most, hour, inHour[true], inHour[false], (inBatches / time.Duration(batches)).Seconds(), turn, longest[false], longest[true], end.Sub(start), sweeps, float64(sent)/float64(sweeps), events)
 	if turn > turnWithin {
-		t.Errorf("a pull request waited %s for its turn, want %s at most: %s", turn, turnWithin, source)
+		t.Errorf("a pull request waited %s for its turn, want %s at most: two hours for 1/%d of the load", turn, turnWithin, part)
 	}
 	for _, wait := range longest {
 		if wait > eventWithin {
@@ -804,7 +803,7 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 // answer outlasts the pass.
 func TestAnAnswerIsStoredBeforeThePauseAfterIt(t *testing.T) {
 	t.Parallel()
-	const took = 15 * time.Second
+	const took = 17 * time.Second
 	var pulls []reviewedReadinessPull
 	ready := map[int]bool{}
 	for number := range windowReadinessCheckBatch + 1 {
@@ -813,18 +812,155 @@ func TestAnAnswerIsStoredBeforeThePauseAfterIt(t *testing.T) {
 	clock := &sweepClock{Fake: clocktest.New(windowTestStart)}
 	r, fake := newReviewedReadinessWithClock(t, clock, pulls...)
 	fake.readinessQueryTime = func(string, string) { clock.pass(took) }
-	pause := githubapp.GraphQLWait(took, windowReadinessEventShare)
-	if 2*(took+pause) <= windowPassTimeout {
-		t.Fatalf("two queries of %s and their pauses of %s fit into the pass of %s", took, pause, windowPassTimeout)
+	pauses := 4*took + 9*took
+	if 2*took+pauses <= windowPassTimeout {
+		t.Fatalf("two queries of %s and their pauses of %s together fit into the pass of %s", took, pauses, windowPassTimeout)
 	}
 	start := clock.Now()
 	if err := r.refreshGitHubReadiness(t.Context()); err != nil {
 		t.Errorf("the repair: %v", err)
 	}
 	requireNextTasks(t, r, "after the repair", ready)
-	if got := clock.Now().Sub(start); got != 2*(took+pause) {
-		t.Errorf("the repair ended after %s, want %s for two queries and all of their pauses", got, 2*(took+pause))
+	if got := clock.Now().Sub(start); got != 2*took+pauses {
+		t.Errorf("the repair ended after %s, want %s for two queries and all of their pauses", got, 2*took+pauses)
 	}
+}
+
+type pacedRepair struct {
+	r     *WindowReconcile
+	fake  *windowTestGitHub
+	clock *sweepClock
+	pulls []reviewedReadinessPull
+}
+
+func newPacedRepair(t *testing.T, waiting int) *pacedRepair {
+	t.Helper()
+	p := &pacedRepair{clock: &sweepClock{Fake: clocktest.New(windowTestStart)}}
+	for number := range waiting {
+		p.pulls = append(p.pulls, reviewedReadinessPull{7 + number, "main"})
+	}
+	p.r, p.fake = newReviewedReadinessWithClock(t, p.clock, p.pulls...)
+	return p
+}
+
+func (p *pacedRepair) secondsAfterEachQuery(t *testing.T) []float64 {
+	t.Helper()
+	var ends []time.Time
+	var pauses []float64
+	paused := func() {
+		if len(ends) != 0 {
+			pauses = append(pauses, p.clock.Now().Sub(ends[len(ends)-1]).Seconds())
+		}
+	}
+	p.fake.readinessQueryTime = func(string, string) {
+		paused()
+		p.clock.pass(time.Second)
+		ends = append(ends, p.clock.Now())
+	}
+	if err := p.r.refreshGitHubReadiness(t.Context()); err != nil {
+		t.Fatalf("the repair: %v", err)
+	}
+	paused()
+	return pauses
+}
+
+func TestTheRepairPausesLessWhileMoreThanAQueryWaits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		waiting int
+		want    []float64
+	}{
+		{windowReadinessCheckBatch, []float64{9}},
+		{windowReadinessCheckBatch + 1, []float64{4, 9}},
+		{2*windowReadinessCheckBatch + 1, []float64{4, 4}},
+	} {
+		t.Run(strconv.Itoa(tc.waiting), func(t *testing.T) {
+			t.Parallel()
+			if got := newPacedRepair(t, tc.waiting).secondsAfterEachQuery(t); !slices.Equal(got, tc.want) {
+				t.Fatalf("with %d pull requests that wait, the repair pauses for %v times GitHub's time after its queries, want %v", tc.waiting, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestARefusalGivesTheRepairItsLongPauseForAnHour(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p := newPacedRepair(t, 2*windowReadinessCheckBatch+1)
+	var logged bytes.Buffer
+	p.r.logger = slog.New(slog.NewJSONHandler(&logged, nil))
+	p.fake.reply = func(w http.ResponseWriter, _, _ string) bool {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusForbidden)
+		mustEncode(t, w, map[string]any{"message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."})
+		return true
+	}
+	if err := p.r.refreshGitHubReadiness(ctx); err == nil {
+		t.Fatal("the repair that GitHub refused reported no failure")
+	}
+	p.fake.reply = nil
+
+	refusedAgo := func(ago time.Duration) (at time.Time) {
+		t.Helper()
+		p.clock.Advance(2 * time.Hour)
+		if err := p.r.pool.QueryRow(ctx, `
+			with ended as (update github_rate_limits set until = clock_timestamp(), shared_until = clock_timestamp(),
+				struck_at = case when struck_at is not null then clock_timestamp() - $1::interval end returning struck_at)
+			select struck_at from ended where struck_at is not null`, ago).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	requirePauses := func(when string, want ...float64) {
+		t.Helper()
+		for _, pull := range p.pulls {
+			if err := OweGitHubReadiness(ctx, p.r.pool, readinessReadsRepo, pull.number, fmt.Sprintf("head-%d", pull.number)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := p.secondsAfterEachQuery(t); !slices.Equal(got, want) {
+			t.Errorf("%s the repair pauses for %v times GitHub's time after its queries, want %v", when, got, want)
+		}
+	}
+	requireWarnings := func(when string, want ...time.Time) {
+		t.Helper()
+		var got []time.Time
+		for line := range strings.Lines(logged.String()) {
+			var warning struct {
+				Level        string
+				Installation int64
+				RefusedAt    time.Time `json:"refused_at"`
+			}
+			if err := json.Unmarshal([]byte(line), &warning); err != nil {
+				t.Fatal(err)
+			}
+			if warning.Level == "WARN" && warning.Installation != 0 {
+				got = append(got, warning.RefusedAt)
+			}
+		}
+		if !slices.EqualFunc(got, want, time.Time.Equal) {
+			t.Errorf("%s the log names the refusals of %v, want %v", when, got, want)
+		}
+		logged.Reset()
+	}
+
+	first := refusedAgo(2 * time.Minute)
+	requirePauses("once the hold has ended", 9, 9)
+	requireWarnings("once the hold has ended", first)
+
+	restarted := NewWindowReconcile(p.r.pool, p.fake.app.newTestClient(githubapp.WithLimits(ratelimit.New(p.r.pool)), githubapp.WithRateLimitClock(p.clock)),
+		p.r.ci, p.r.repos, p.r.logger).WithGitHubReadiness([]string{readinessReadsRepo})
+	restarted.clock, p.r = p.clock, restarted
+	requirePauses("after a process start in that hour", 9, 9)
+	requireWarnings("after a process start in that hour")
+
+	last := refusedAgo(ratelimit.StrikeReset - time.Minute)
+	requirePauses("a minute before the hour ends", 9, 9)
+	requireWarnings("after another refusal", last)
+
+	refusedAgo(ratelimit.StrikeReset + time.Minute)
+	requirePauses("after the hour", 4, 4)
+	requireWarnings("after the hour")
 }
 
 // TestASweepLeavesALaterRepositoryItsQueries gives the first repository more pull requests than one
