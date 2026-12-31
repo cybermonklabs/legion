@@ -439,6 +439,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
+		{"an exclusion roster's service reaches a project's roster alone", row(http.MethodGet, "/projects/{key}/issues", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest),
+			row(http.MethodGet, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest), "this route is not a project's exclusion roster"},
 		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
 			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerSignedInForTest),

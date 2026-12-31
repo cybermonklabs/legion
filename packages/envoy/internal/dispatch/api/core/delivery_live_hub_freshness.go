@@ -10,6 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
+const unseenDeliveryError = "The last delivery reconcile failed."
+
+// SeenDeliveryError is the delivery settings' last error as a reader is shown it. Its words can name any
+// project's issue, so a reader who does not see every project learns only that there is one.
+func SeenDeliveryError(missesProject bool, lastError *string) *string {
+	if !missesProject || lastError == nil {
+		return lastError
+	}
+	return new(unseenDeliveryError)
+}
+
 type deliveryFreshnessRow struct {
 	LastEventAt     *time.Time `json:"last_event_at"`
 	LastReconcileAt *time.Time `json:"last_reconcile_at"`

@@ -126,6 +126,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
