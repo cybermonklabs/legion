@@ -59,7 +59,6 @@
 ["TestAServerListensBeforeItsRecountEnds"]	120
 ["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120
 ["TestAServerWhoseBusDoesNotAnswerServes"]	120
-["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120
 ["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]	120
 ["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]	120
 ["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]	120

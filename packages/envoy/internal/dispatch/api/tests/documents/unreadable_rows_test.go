@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -35,7 +37,7 @@ func TestATokenWritesALensInAPrivateProjectForAPersonWhoSeesIt(t *testing.T) {
 	}
 	invoked := rig.Send(t, apitest.NamingToken, http.MethodPost, path+"/lenses", body)
 	apitest.RequireTaken(t, "the lens that the member's token writes", invoked, http.StatusCreated)
-	lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	state := map[string]any{"state": graphstore.StateOvertaken}
 	apitest.RequireTaken(t, "the state that the member's token writes on its lens",
 		rig.Send(t, apitest.NamingToken, http.MethodPost, apitest.StatePath(issue, lens.Address, "state"), state), http.StatusOK)
@@ -78,7 +80,7 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 
 	proposed := func(login string) []string {
 		t.Helper()
-		return testserver.ProposedRefs(apitest.DecodeBody[api.IssueProposedForTest](t, apitest.WantStatus(t, login+" reads the proposed nodes",
+		return testserver.ProposedRefs(apitest.DecodeBody[issues.IssueProposedForTest](t, apitest.WantStatus(t, login+" reads the proposed nodes",
 			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/proposed", nil, login), http.StatusOK)))
 	}
 	rig.WriteState(lens.Address, graphstore.StateProposed)
@@ -124,10 +126,10 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		if err != nil {
 			t.Fatalf("give the issue to the model of %s's run: %v", login, err)
 		}
-		if _, err := api.AppendGoingEventForTest(ctx, database.Pool, asked.ID, going.Text(words)); err != nil {
+		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, database.Pool, asked.ID, going.Text(words)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := api.EndGoingRunForTest(ctx, database.Pool, asked.ID, going.End(1, 1)); err != nil {
+		if _, err := apiMoveGoing.EndGoingRunForTest(ctx, database.Pool, asked.ID, going.End(1, 1)); err != nil {
 			t.Fatal(err)
 		}
 		return asked.ID, bodies[hit.Key()].Fields
