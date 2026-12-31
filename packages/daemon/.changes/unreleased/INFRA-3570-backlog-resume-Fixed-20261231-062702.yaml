@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A started task comes back after its issue goes to Backlog and later back to todo.
+  The stop closed the task's grant in Dispatch and ended its agents, and nothing opened the grant again, so the todo granted no new attempt and only the architect came back.
+  Now the daemon opens the grant with the exact launch ends once each agent of the stopped team and the work it left on the task have ended, while the issue is still parked; the stopped team starts nothing until its todo, which then starts the task once.
+  A grant that an earlier build or a crash left closed opens on the next read of the issue once that end is proved.
+time: 2026-12-31T06:27:02Z
+custom:
+    Issue: INFRA-3570

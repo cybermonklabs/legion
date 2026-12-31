@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os/exec"
 	"reflect"
 	"runtime/debug"
@@ -495,6 +496,9 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 		t.Fatalf("old custody release changed its binding or rewrote its measured execution end: launch %+v, execution end %v, want %v",
 			ended, execution, oldExecution)
 	}
+	if client.opens != 1 {
+		t.Fatalf("the old task opened %d times after its launch ended, want once (R57)", client.opens)
+	}
 	slots[0].ClosedAt, slots[0].ReleaseID = client.closed.ClosedAt, client.closed.ReleaseID
 	if err := w.releaseSelectedTask(ctx, snapshot, slots[0]); err != nil {
 		t.Fatalf("replay the old release after it was recorded: %v", err)
@@ -539,7 +543,7 @@ type foldStaleReleaseClient struct {
 	agent         string
 	placement     report.Placement
 	closed        dispatch.TaskRelease
-	closes        int
+	closes, opens int
 }
 
 func (c *foldStaleReleaseClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
@@ -561,6 +565,10 @@ func (c *foldStaleReleaseClient) ConfirmTaskLaunch(ctx context.Context, issue, a
 }
 
 func (c *foldStaleReleaseClient) CloseTaskRelease(ctx context.Context, issue, task string, input dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {
+	if c.opens != 0 {
+		// Dispatch refuses the old attempt once its task is open again.
+		return dispatch.TaskRelease{}, &dispatch.Error{Status: http.StatusConflict}
+	}
 	slot := c.first
 	if issue != custodyTestIssue || task != slot.Key || input.TeamRun != slot.TeamRun || input.Attempt != slot.Attempt ||
 		input.ReleaseID != "" || c.closes != 0 {
@@ -575,4 +583,13 @@ func (c *foldStaleReleaseClient) CloseTaskRelease(ctx context.Context, issue, ta
 	c.closed = dispatch.TaskRelease{Task: task, ReleaseID: uuid.NewString(), ClosedAt: &at,
 		Launches: []dispatch.TaskLaunchEnd{{Attempt: launch.Attempt, Number: launch.Launch, BindingID: launch.BindingID}}}
 	return c.closed, nil
+}
+
+func (c *foldStaleReleaseClient) OpenTaskRelease(_ context.Context, issue, task string, input dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
+	if issue != custodyTestIssue || task != c.closed.Task || input.TeamRun != c.first.TeamRun || input.ReleaseID != c.closed.ReleaseID ||
+		!reflect.DeepEqual(input.Ended, c.closed.Launches) {
+		return dispatch.TaskRelease{}, fmt.Errorf("the open did not name the exact release and launch ends: %s/%s %+v, closed %+v", issue, task, input, c.closed)
+	}
+	c.opens++
+	return dispatch.TaskRelease{Task: task, ReleaseID: c.closed.ReleaseID}, nil
 }

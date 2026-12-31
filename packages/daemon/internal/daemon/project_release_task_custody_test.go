@@ -405,14 +405,16 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 			if err := boot.releaseSelectedTask(ctx, snapshot, snapshot.Tasks[0]); err != nil {
 				t.Fatal(err)
 			}
-			if f.opened.Load() {
-				t.Fatal("process teardown opened the standing release")
+			if f.opened.Load() == tc.own {
+				t.Fatalf("process teardown opened custody = %t, want %t: the boot opens a project release's close, a task stop opens once its agent ended (R57)",
+					f.opened.Load(), !tc.own)
 			}
+			// The fixture fails a second open of the same release, so the boot opens only the project release's close.
 			if err := boot.resumeProjectTaskReleases(ctx, f.client, snapshot); err != nil {
 				t.Fatal(err)
 			}
-			if f.opened.Load() != tc.own {
-				t.Fatalf("the recorded project operation opened custody = %t, want %t", f.opened.Load(), tc.own)
+			if !f.opened.Load() {
+				t.Fatal("the closed task did not open after its agent ended")
 			}
 		})
 	}

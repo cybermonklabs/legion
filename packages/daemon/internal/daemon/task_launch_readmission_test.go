@@ -336,6 +336,9 @@ func (r *readmitTaskRig) stopByPerson() {
 	if released := r.board.releasedAttempts(); !slices.Contains(released, r.attempt.ID) {
 		r.t.Fatalf("Dispatch released the attempts %v, want %s of the stopped root among them", released, r.attempt.ID)
 	}
+	if opened := r.board.openedReleases(); !slices.Contains(opened, r.attempt.ID) {
+		r.t.Fatalf("Dispatch opened the releases %v, want the stopped root's release of %s once its worker ended (R57)", opened, r.attempt.ID)
+	}
 	r.snapshot.Attempts = nil
 	r.revision++
 	spawns, granted := len(r.rt.CallsOf("Spawn")), len(r.board.granted())
@@ -373,7 +376,8 @@ func applyReadmitTaskMove(t *testing.T, queue *taskIssueQueue, board *readmitTas
 
 // readmitTaskBoard is the Dispatch that a person moves roots on. Each move commits an issue.updated event
 // at the root's next revision, as Dispatch does. The board serves the reads of the lifecycle path: the
-// event, the issue history and the issue row. For a root's task it grants, confirms and releases attempts.
+// event, the issue history and the issue row. For a root's task it grants, confirms, releases and opens
+// attempts.
 type readmitTaskBoard struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
@@ -385,6 +389,7 @@ type readmitTaskBoard struct {
 	event     int64
 	grants    []string
 	released  []string
+	opened    []string
 }
 
 type readmitTaskBoardIssue struct {
@@ -500,7 +505,24 @@ func (b *readmitTaskBoard) CloseTaskRelease(_ context.Context, _, task string, c
 	defer b.mu.Unlock()
 	b.released = append(b.released, closed.Attempt)
 	at := time.Now()
-	return dispatch.TaskRelease{Task: task, ReleaseID: closed.ReleaseID, ClosedAt: &at}, nil
+	id := closed.ReleaseID
+	if id == "" {
+		id = closed.Attempt
+	}
+	return dispatch.TaskRelease{Task: task, ReleaseID: id, ClosedAt: &at, Launches: []dispatch.TaskLaunchEnd{}}, nil
+}
+
+func (b *readmitTaskBoard) OpenTaskRelease(_ context.Context, _, task string, open dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.opened = append(b.opened, open.ReleaseID)
+	return dispatch.TaskRelease{Task: task, ReleaseID: open.ReleaseID}, nil
+}
+
+func (b *readmitTaskBoard) openedReleases() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.opened)
 }
 
 func (b *readmitTaskBoard) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {

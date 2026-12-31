@@ -253,7 +253,7 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 	}
 }
 
-func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) {
+func TestTaskReleaseClosesBeforeStopAndOpensOnlyAfterDurableEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, status string
@@ -428,8 +428,9 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || !ended {
 		t.Fatalf("the exact durable end did not let the issue resume: ended %t, %v", ended, err)
 	}
-	if client.opened {
-		t.Fatal("ordinary reconciliation opened the task after recording its process end without an authorized Open")
+	if client.opened != open {
+		t.Fatalf("after the exact durable end of its agent, the %s issue's task opened = %t, want %t: a stopped team's task reopens once its agents end (R57), a closed issue's task does not",
+			status, client.opened, open)
 	}
 	c, found, err := st.ReadClaim(ctx, initial.Claim)
 	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
@@ -528,6 +529,11 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 	if ended, err := rt.TaskScopeEnd(ctx, loc, c.Generation); ended || err != nil {
 		t.Fatalf("the original Pod's task scope should still block removal: ended %t, error %v", ended, err)
 	}
+	// The work the agent left in its launcher's scope keeps its released task closed (R57).
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: snapshot.Project, projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+	if ended, err := work.taskGrantWorkEnded(ctx, snapshot, snapshot.Tasks[0]); ended || err != nil {
+		t.Fatalf("the released task may open while the work its agent left still runs: ended %t, error %v", ended, err)
+	}
 	runner := &outbox{supervisor: r.sup, project: r.project, dispatchProject: snapshot.Project, trees: st, log: quietLogger(),
 		dispatch: nativeScopeSnapshotClient{snapshot: &snapshot}}
 	row := record.OutboxRow{Issue: closing.Issue, ID: closing.Row}
@@ -549,6 +555,9 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 		ended, err := rt.NativeTaskScopeEnd(ctx, loc, c.Generation, nil)
 		return err == nil && ended
 	})
+	if ended, err := work.taskGrantWorkEnded(ctx, snapshot, snapshot.Tasks[0]); !ended || err != nil {
+		t.Fatalf("the released task may not open after its agent and the work it left ended: ended %t, error %v", ended, err)
+	}
 	if err := runner.suspendIssue(ctx, row, value); err != nil {
 		t.Fatalf("suspend after the original native scope drained: %v", err)
 	}

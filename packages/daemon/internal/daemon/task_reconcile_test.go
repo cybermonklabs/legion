@@ -850,6 +850,22 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 		t.Fatalf("local custody after stored stop: nested %q and sibling %q, want both attempts released (originals %q and %q)",
 			nestedAfterStop, siblingAfterStop, oldNested, oldSibling)
 	}
+	// Each stopped child's agents have ended (it had no launch), so its grant is open again while
+	// it stays stopped (R57), and nothing starts it (R36).
+	opened := func(issue, original, team string) {
+		t.Helper()
+		snapshot, slot := read(issue)
+		if slot.ClosedAt != nil || slot.Attempt != "" {
+			t.Fatalf("%s's grant is not open again after its agents ended: closed at %v, held attempt %q", issue, slot.ClosedAt, slot.Attempt)
+		}
+		if !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+			return a.ID == original && a.TeamRun == team && !a.Current
+		}) {
+			t.Fatalf("%s's open grant lost its original attempt %s of team %s", issue, original, team)
+		}
+	}
+	opened(nested, oldNested, nestedTeam)
+	opened(sibling, oldSibling, siblingTeam)
 
 	receive(rootResume)
 	if err := queue.reconcile(ctx, rootStop); err != nil {
@@ -867,23 +883,19 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	}
 	receive(write(sibling, map[string]any{"status": "backlog"}, "issue.updated"))
 	source(sibling, root)
-	receive(write(sibling, map[string]any{"status": "todo"}, "issue.updated"))
+	siblingTodo := write(sibling, map[string]any{"status": "todo"}, "issue.updated")
+	receive(siblingTodo)
 	source(sibling, "")
 	write(sibling, map[string]any{"status": "in_progress"}, "issue.updated")
-	reconcile(sibling)
-	_, closed := read(sibling)
-	if closed.ClosedAt == nil || closed.ReleaseID == "" || closed.Attempt != oldSibling || closed.TeamRun != siblingTeam {
-		t.Fatalf("the separately resumed child did not retain its closed task grant: %+v", closed)
-	}
-	if _, err := client.OpenTaskRelease(ctx, sibling, closed.Key, dispatch.TaskReleaseOpen{
-		ReleaseID: closed.ReleaseID, TeamRun: closed.TeamRun, Ended: []dispatch.TaskLaunchEnd{},
-	}); err != nil {
-		t.Fatalf("authorize Open of the separately resumed child's exact grant: %v", err)
-	}
+	opened(sibling, oldSibling, siblingTeam)
 	reconcile(sibling)
 	newSibling, newSiblingTeam = custody(sibling)
 	if newSibling == "" || newSibling == oldSibling || newSiblingTeam != siblingTeam {
 		t.Fatalf("the sibling's own resume left %q/%q, want a new attempt under team %q", newSibling, newSiblingTeam, siblingTeam)
+	}
+	receive(siblingTodo)
+	if again, team := custody(sibling); again != newSibling || team != siblingTeam {
+		t.Fatalf("a second delivery of the sibling's todo left %q/%q, want its one new attempt %q", again, team, newSibling)
 	}
 	source(nested, ancestor)
 	receive(write(root, map[string]any{"status": "done"}, "issue.closed"))

@@ -1650,7 +1650,7 @@ func (q *taskIssueQueue) stopGrantPending(ctx context.Context, snapshot dispatch
 		if slot.ClosedAt == nil {
 			return true, nil
 		}
-		ended, err := q.work.closedTaskGrantEnded(ctx, snapshot, slot)
+		ended, err := q.work.taskGrantWorkEnded(ctx, snapshot, slot)
 		if err != nil || !ended {
 			return !ended, err
 		}
