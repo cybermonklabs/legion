@@ -620,7 +620,8 @@ type AirlockConnection struct {
 	// Operator is the enrollment's operator, the person its session acts for, whose hold the
 	// proxy asks about (proxy's holdRefusal), and "" for an enrollment that names none: a
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
-	// enrollment row already.
+	// enrollment row already. For a minted grant, which belongs to no enrollment, it is the
+	// person the grant's claims name (mintedConnection).
 	Operator string
 }
 

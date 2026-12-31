@@ -26,7 +26,9 @@ const KeptFullMessage = "broker: Dispatch could not be asked what kind of member
 
 const KeptStaleProjectMessage = "broker: the project answer Dispatch last gave is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
-const keepFailedMessage = "broker: Dispatch's answer for a person could not be kept; while Dispatch cannot be asked they are answered from the answer kept before it, and refused where this one is not full or holds them"
+const keepFailedMessage = "broker: Dispatch's answer for a person could not be kept; while Dispatch cannot be asked their member kind is answered from the kind kept before it, and refused where this one is not full; their hold is answered from this answer, held or released, and each check that reads the kept hold tries the save again"
+
+const forgetKindFailedMessage = "broker: Dispatch's person answer carries no member_kind_as_of, and the member kind kept for the person could not be removed; this process refuses their member-kind read while Dispatch cannot be asked"
 
 var errKeepsNothing = errors.New("projectaccess: this client keeps no answer of Dispatch's (Keep)")
 
@@ -34,7 +36,8 @@ var errNotKeptYet = errors.New("projectaccess: no write has kept Dispatch's answ
 
 type Keeper interface {
 	AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error)
-	KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error
+	KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) (bool, error)
+	ForgetMemberKind(ctx context.Context, person string, count int64) error
 	KeptMemberKind(ctx context.Context, person string) (member store.MemberKind, found bool, err error)
 	PersonStanding(ctx context.Context, person string) (standing store.Standing, found bool, err error)
 	KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding, counts accesscount.Counts) error
@@ -49,7 +52,10 @@ type keeping struct {
 	kindUnchecked    *metrics.Counter
 	projectUnchecked *metrics.Counter
 	unkept           map[string]unkeptKind
+	kindRemoveFailed map[string]struct{}
 	unkeptHeld       map[string]cachedPerson
+	unkeptRelease    map[string]cachedPerson
+	pendingRelease   map[string]cachedPerson
 	unkeptProjects   map[accessKey]time.Time
 	unkeptMissing    map[string]time.Time
 	unkeptExists     map[string]time.Time
@@ -59,8 +65,8 @@ type keeping struct {
 }
 
 type unkeptKind struct {
-	kind string
-	asOf time.Time
+	kind     string
+	kindAsOf time.Time
 }
 
 type keptNote struct {
@@ -73,18 +79,21 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 		log = slog.Default()
 	}
 	kept := &keeping{
-		keeper:         keeper,
-		unstored:       semaphore.NewWeighted(maxCached),
-		turns:          semaphore.NewWeighted(writesAtOnce),
-		log:            log,
-		unkept:         map[string]unkeptKind{},
-		unkeptHeld:     map[string]cachedPerson{},
-		unkeptProjects: map[accessKey]time.Time{},
-		unkeptMissing:  map[string]time.Time{},
-		unkeptExists:   map[string]time.Time{},
-		unkeptPrivate:  map[string]time.Time{},
-		kindNoted:      map[string]keptNote{},
-		projectNoted:   map[accessKey]keptNote{},
+		keeper:           keeper,
+		unstored:         semaphore.NewWeighted(maxCached),
+		turns:            semaphore.NewWeighted(writesAtOnce),
+		log:              log,
+		unkept:           map[string]unkeptKind{},
+		kindRemoveFailed: map[string]struct{}{},
+		unkeptHeld:       map[string]cachedPerson{},
+		unkeptRelease:    map[string]cachedPerson{},
+		pendingRelease:   map[string]cachedPerson{},
+		unkeptProjects:   map[accessKey]time.Time{},
+		unkeptMissing:    map[string]time.Time{},
+		unkeptExists:     map[string]time.Time{},
+		unkeptPrivate:    map[string]time.Time{},
+		kindNoted:        map[string]keptNote{},
+		projectNoted:     map[accessKey]keptNote{},
 	}
 	if registry != nil {
 		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
@@ -134,26 +143,31 @@ func KeptKindWithin(ctx, whole context.Context) context.Context {
 	return context.WithValue(ctx, keptKindWithinKey{}, whole)
 }
 
-func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
+func keptKindContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if whole, ok := ctx.Value(keptKindWithinKey{}).(context.Context); ok {
 		return whole, func() {}
 	}
-	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 }
 
 // keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
 // where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := keptKindContext(ctx)
+	readCtx, cancel := keptKindContext(ctx, c.holdTimingScale.Duration(keptReadTimeout))
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
 	unkept, remembered := c.kept.unkept[person]
+	_, removalFailed := c.kept.kindRemoveFailed[person]
 	c.mu.Unlock()
 	var kept string
 	switch {
-	case remembered && member.Kind != MemberRestricted && (readErr != nil || !found || !unkept.asOf.Before(member.AsOf)):
-		member, kept = store.MemberKind{Kind: unkept.kind, AsOf: unkept.asOf}, keptLabel(unkept.kind)
+	case readErr == nil && found && member.Kind == MemberRestricted:
+		kept = keptRestricted
+	case remembered && (readErr != nil || !found || !unkept.kindAsOf.Before(member.AsOf)):
+		member, kept = store.MemberKind{Kind: unkept.kind, AsOf: unkept.kindAsOf}, keptLabel(unkept.kind)
+	case removalFailed:
+		kept = keptNone
 	case readErr != nil:
 		kept = keptUnreadable
 	case !found:
@@ -197,13 +211,35 @@ func keptLabel(kind string) string {
 const writesAtOnce = 2
 
 func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPerson) {
-	if c.kept == nil || answer.asOf.IsZero() {
+	if c.kept == nil {
 		return
+	}
+	if answer.kindAsOf.IsZero() {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.holdTimingScale.Duration(keepTimeout))
+		err := c.kept.keeper.ForgetMemberKind(writeCtx, person, answer.counts[accesscount.Person(person)])
+		cancel()
+		if err != nil {
+			c.mu.Lock()
+			c.kept.kindRemoveFailed[person] = struct{}{}
+			c.mu.Unlock()
+			if !errors.Is(err, accesscount.ErrMoved) {
+				c.kept.log.Warn(forgetKindFailedMessage, "person", person, "error", err)
+			}
+		}
+		return
+	}
+	if answer.asOf.IsZero() {
+		answer.held = nil
 	}
 	if !c.takesNothingAway(answer) || !c.kept.unstored.TryAcquire(1) {
 		c.storePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
 		return
 	}
+	c.mu.Lock()
+	if pending, ok := c.kept.pendingRelease[person]; !ok || answer.asOf.After(pending.asOf) {
+		c.kept.pendingRelease[person] = answer
+	}
+	c.mu.Unlock()
 	go func() {
 		defer c.kept.unstored.Release(1)
 		c.storePerson(ctx, person, answer, c.kept.keepInTurn)
@@ -220,10 +256,9 @@ func (c *Client) takesNothingAway(answer cachedPerson) bool {
 // DeadlineState is what NotHeldDeadline says of an answer's deadline.
 type DeadlineState int
 
-// The states of a deadline: DeadlineStands allows the answer's use, the others refuse it.
+// The states of a deadline: DeadlineStands allows the answer's use, DeadlinePassed refuses it.
 const (
 	DeadlineStands DeadlineState = iota
-	DeadlineMissing
 	DeadlinePassed
 )
 
@@ -231,23 +266,20 @@ const (
 // The hold gate refuses a person by it, and this client stores an answer that it refuses before handing it out:
 // an answer that takes a person's access away must reach the other copies of the broker first.
 func (c *Client) NotHeldDeadline(until, asOf time.Time) DeadlineState {
-	switch {
-	case until.IsZero() && c.RequireDeadline:
-		return DeadlineMissing
-	case !until.IsZero() && (until.Equal(asOf) || !until.After(c.now())):
+	if !until.IsZero() && (until.Equal(asOf) || !until.After(c.now())) {
 		return DeadlinePassed
 	}
 	return DeadlineStands
 }
 
-type personWrite func(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error
+type personWrite func(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) (bool, error)
 
-func (k *keeping) keepInTurn(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error {
+func (k *keeping) keepInTurn(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) (bool, error) {
 	if err := k.turns.Acquire(ctx, 1); err != nil {
-		return err
+		return false, err
 	}
 	defer k.turns.Release(1)
-	return k.keeper.KeepPersonAnswer(ctx, person, memberKind, held, asOf, notHeldUntil, count)
+	return k.keeper.KeepPersonAnswer(ctx, person, memberKind, kindAsOf, held, asOf, notHeldUntil, count)
 }
 
 // AwaitKept returns when each answer that was handed out before its write is stored or its write has failed.
@@ -265,16 +297,21 @@ func (c *Client) AwaitKept(ctx context.Context) error {
 
 func (c *Client) storePerson(ctx context.Context, person string, answer cachedPerson, write personWrite) {
 	if err := c.writePerson(ctx, person, answer, write); err != nil && !errors.Is(err, accesscount.ErrMoved) {
-		c.kept.log.Warn(keepFailedMessage, "person", person, "member_kind", answer.kind, "as_of", answer.asOf.UTC().Format(time.RFC3339Nano), "error", err)
+		c.kept.log.Warn(keepFailedMessage, "person", person, "member_kind", answer.kind,
+			"member_kind_as_of", answer.kindAsOf.UTC().Format(time.RFC3339Nano), "as_of", answer.asOf.UTC().Format(time.RFC3339Nano), "error", err)
 	}
 }
 
 func (c *Client) writePerson(ctx context.Context, person string, answer cachedPerson, write personWrite) error {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
-	err := write(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer), answer.counts[accesscount.Person(person)])
+	return c.writePersonWithin(context.WithoutCancel(ctx), person, answer, write)
+}
+
+func (c *Client) writePersonWithin(ctx context.Context, person string, answer cachedPerson, write personWrite) error {
+	writeCtx, cancel := context.WithTimeout(ctx, c.holdTimingScale.Duration(keepTimeout))
+	kindWritten, err := write(writeCtx, person, answer.kind, answer.kindAsOf, answer.held, answer.asOf, deadline(answer), answer.counts[accesscount.Person(person)])
 	cancel()
 	c.mu.Lock()
-	c.kept.settleLocked(person, answer, err)
+	c.kept.settleLocked(person, answer, kindWritten, err)
 	c.mu.Unlock()
 	return err
 }
@@ -287,25 +324,37 @@ func deadline(answer cachedPerson) *time.Time {
 	return &until
 }
 
-// settleLocked remembers what an answer refuses where err says that it is not stored. An err of
-// accesscount.ErrMoved says that only what it allows was left out, which is remembered no more. An
-// answer without a known kind leaves a remembered restricted, as store.KeepPersonAnswer does.
-func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
+// settleLocked remembers what a failed write leaves out. An accesscount.ErrMoved
+// commits restrictions and drops the parts that would restore access.
+func (k *keeping) settleLocked(person string, answer cachedPerson, kindWritten bool, err error) {
 	overtaken := errors.Is(err, accesscount.ErrMoved)
-	switch remembered, ok := k.unkept[person]; {
-	case ok && remembered.kind == MemberRestricted && !knownKind(answer.kind):
-		if answer.asOf.After(remembered.asOf) {
-			k.unkept[person] = unkeptKind{kind: MemberRestricted, asOf: answer.asOf}
-		}
-	case err == nil && ok && !remembered.asOf.After(answer.asOf):
-		delete(k.unkept, person)
-	case err != nil && answer.kind != MemberFull && (!ok || answer.asOf.After(remembered.asOf)):
-		k.unkept[person] = unkeptKind{kind: answer.kind, asOf: answer.asOf}
+	if kindWritten {
+		delete(k.kindRemoveFailed, person)
 	}
-	if answer.held == nil || overtaken && !*answer.held {
+	switch remembered, ok := k.unkept[person]; {
+	case overtaken && !kindWritten:
+	case ok && remembered.kind == MemberRestricted && !knownKind(answer.kind):
+		if answer.kindAsOf.After(remembered.kindAsOf) {
+			k.unkept[person] = unkeptKind{kind: MemberRestricted, kindAsOf: answer.kindAsOf}
+		}
+	case (err == nil || kindWritten) && ok && !remembered.kindAsOf.After(answer.kindAsOf):
+		delete(k.unkept, person)
+	case err != nil && answer.kind != MemberFull && (!ok || answer.kindAsOf.After(remembered.kindAsOf)):
+		k.unkept[person] = unkeptKind{kind: answer.kind, kindAsOf: answer.kindAsOf}
+	}
+	if answer.held == nil {
 		return
 	}
+	if pending, ok := k.pendingRelease[person]; ok && !pending.asOf.After(answer.asOf) {
+		delete(k.pendingRelease, person)
+	}
 	if overtaken {
+		if !*answer.held {
+			if release, ok := k.unkeptRelease[person]; ok && !release.asOf.After(answer.asOf) {
+				delete(k.unkeptRelease, person)
+			}
+			return
+		}
 		err = nil
 	}
 	switch remembered, ok := k.unkeptHeld[person]; {
@@ -314,19 +363,34 @@ func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
 	case ok && (answer.asOf.After(remembered.asOf) || err == nil && answer.asOf.Equal(remembered.asOf)):
 		delete(k.unkeptHeld, person)
 	}
+	// A release whose save failed is remembered too, as an unsaved held answer is, so the kept
+	// row's older hold never refuses the person while this process knows Dispatch released them
+	// (KeptHold).
+	switch remembered, ok := k.unkeptRelease[person]; {
+	case err != nil && !*answer.held && (!ok || answer.asOf.After(remembered.asOf)):
+		k.unkeptRelease[person] = answer
+	case ok && (answer.asOf.After(remembered.asOf) || err == nil && answer.asOf.Equal(remembered.asOf)):
+		delete(k.unkeptRelease, person)
+	}
 }
 
 func (c *Client) keepHeldAgain(ctx context.Context, person string) error {
 	if c.kept == nil {
 		return errKeepsNothing
 	}
+	return c.keepAgain(ctx, person, c.kept.unkeptHeld)
+}
+
+// keepAgain tries again the save of the answer for person that unkept remembers (unkeptHeld or
+// unkeptRelease), and answers nil when it remembers none. The client keeps answers (Keep).
+func (c *Client) keepAgain(ctx context.Context, person string, unkept map[string]cachedPerson) error {
 	c.mu.Lock()
-	answer, remembered := c.kept.unkeptHeld[person]
+	answer, remembered := unkept[person]
 	c.mu.Unlock()
 	if !remembered {
 		return nil
 	}
-	err := c.writePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
+	err := c.writePersonWithin(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
 	if errors.Is(err, accesscount.ErrMoved) {
 		return nil
 	}
@@ -338,24 +402,45 @@ type KeptStanding struct {
 	Unkept error
 }
 
+// KeptHold answers the hold kept for person, which a check reads while Dispatch cannot be asked.
+// It first tries again the save of each answer for person whose save failed. An unsaved held
+// answer at least as new as the row is answered held, with the save's failure (Unkept). A release
+// whose save is pending or failed is answered as Dispatch gave it while it is at least as new as
+// a readable row and newer than a remembered hold. Its not-held deadline still bounds it.
 func (c *Client) KeptHold(ctx context.Context, person string) (standing KeptStanding, found bool, err error) {
 	if c.kept == nil {
 		return KeptStanding{}, false, errKeepsNothing
 	}
 	person = record.CanonicalLogin(person)
 	writeErr := c.keepHeldAgain(ctx, person)
+	_ = c.keepAgain(ctx, person, c.kept.unkeptRelease)
+	c.mu.Lock()
+	release, releaseUnkept := c.kept.unkeptRelease[person]
+	if pending, ok := c.kept.pendingRelease[person]; ok && (!releaseUnkept || pending.asOf.After(release.asOf)) {
+		release, releaseUnkept = pending, true
+	}
+	c.mu.Unlock()
+	if releaseUnkept {
+		name := accesscount.Person(person)
+		count := c.counts(ctx, name)[name]
+		releaseUnkept = count != uncounted && count == release.counts[name]
+	}
 	row, found, readErr := c.kept.keeper.PersonStanding(ctx, person)
 	c.mu.Lock()
 	unkept, remembered := c.kept.unkeptHeld[person]
 	c.mu.Unlock()
+	releaseCurrent := releaseUnkept && readErr == nil && (!found || !release.asOf.Before(row.AsOf))
 	switch {
-	case remembered && (readErr != nil || !found || !unkept.asOf.Before(row.AsOf)):
+	case remembered && (readErr != nil || !found || !unkept.asOf.Before(row.AsOf)) &&
+		(!releaseCurrent || !unkept.asOf.Before(release.asOf)):
 		if writeErr == nil {
 			writeErr = errNotKeptYet
 		}
 		return KeptStanding{Standing: store.Standing{Held: true, AsOf: unkept.asOf}, Unkept: writeErr}, true, nil
 	case readErr != nil:
 		return KeptStanding{}, false, readErr
+	case releaseCurrent:
+		return KeptStanding{Standing: store.Standing{Held: false, AsOf: release.asOf, NotHeldUntil: deadline(release)}}, true, nil
 	}
 	return KeptStanding{Standing: row}, found, nil
 }

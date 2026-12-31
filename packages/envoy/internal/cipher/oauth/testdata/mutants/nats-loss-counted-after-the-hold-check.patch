@@ -12,11 +12,10 @@
  	if slices.Contains(r.PostForm[FormSubjectTokenType], oauthwire.SubjectTokenTypeRegisteredSession) {
  		p.delegationGrant(w, r)
  		return
-@@ -380,6 +380,7 @@
- 	}
+@@ -385,5 +385,6 @@
  	expectProjects(ctx, decided.Projects)
  	held := p.heldRefusal(ctx, decided.Person)
 +	ctx = accesscount.Track(ctx)
- 	if err := p.projectAccess(ctx, subjectTokenType, session.Principal, decided); err != nil {
- 		p.writeError(ctx, w, request, err)
- 		return
+ 	asking := ctx
+ 	if held == nil {
+ 		asking = projectaccess.OrKeptPublic(ctx)

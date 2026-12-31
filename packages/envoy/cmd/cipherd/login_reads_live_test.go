@@ -34,6 +34,17 @@ func (s *pathStand) reads(t *testing.T) map[string]float64 {
 	return counts
 }
 
+// uncheckedServes sums broker_hold_unchecked_total{last_answer="none"} over the stand's brokers: the
+// people each served while Dispatch could not be asked and no answer of theirs was kept.
+func (s *pathStand) uncheckedServes(t *testing.T) float64 {
+	t.Helper()
+	count := 0.0
+	for _, broker := range s.brokers {
+		count += scrapeMetric(t, broker.MetricsAddr(t), "broker_hold_unchecked_total")[`last_answer="none"`]
+	}
+	return count
+}
+
 func (s *pathStand) countedSince(t *testing.T, before map[string]float64) map[string]float64 {
 	t.Helper()
 	rose := map[string]float64{}
@@ -331,7 +342,7 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, map[string]string{person: projectaccess.MemberFull})
 	dispatch.SetNotHeldUntil(person, time.Now().Add(time.Hour))
-	settings := []string{offersNative, startsOnNative, "BROKER_HOLD_REQUIRES_DEADLINE=true", "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
+	settings := []string{offersNative, startsOnNative, "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n"))}
 	s.start(t, settings)
 	p := s.session(t, "ses_on_native")
@@ -348,8 +359,15 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 		})
 	}
 	dispatch.SetStall(time.Minute)
-	asked, counted := dispatch.Calls(), s.reads(t)
-	p.refused(t, token, "while Dispatch does not say whether its person is held")
+	asked, counted, unchecked := dispatch.Calls(), s.reads(t), s.uncheckedServes(t)
+	in := testwait.Receive(t, "the hub's answer to "+p.name, p.signInMeanwhile(token))
+	if in.err != nil {
+		t.Fatalf("the sign-in of %s while Dispatch does not say whether its person is held ended with %v, want the hub to admit it: the broker keeps no answer for the person, so it serves them unchecked", p.name, in.err)
+	}
+	in.conn.Close()
+	if rose := s.uncheckedServes(t) - unchecked; rose != 1 {
+		t.Errorf("serving %s unchecked raised broker_hold_unchecked_total{last_answer=\"none\"} by %v, want 1", p.name, rose)
+	}
 	if dispatch.Calls() == asked {
 		t.Fatal("the sign-in asked Dispatch nothing, so it proves nothing")
 	}

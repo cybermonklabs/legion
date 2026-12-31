@@ -197,6 +197,7 @@ export interface BrokerTokenClientOptions {
 interface HeldToken {
   readonly token: BrokerToken;
   readonly renewsAt: number;
+  readonly kept?: true;
 }
 
 let tradesBegun = 0;
@@ -391,9 +392,17 @@ export class BrokerTokenClient {
     );
   }
 
+  // drop keeps a token that a server refused while it is live, and makes it due: the next token()
+  // trades for another. A hold refuses each of those trades (membership_held) until it ends, and
+  // through it the token in hand is presented again until its expiry, which drops it for good, with
+  // a trade at most every retry wait. A hold discards no credential (R4); a revoked token is replaced
+  // by the next trade, and a revoked sign-in's final refusal drops the token.
   drop(accessToken?: string): void {
-    if (accessToken !== undefined && this.#held?.token.accessToken !== accessToken) return;
-    this.#held = null;
+    const held = this.#held;
+    if (held === null || (accessToken !== undefined && held.token.accessToken !== accessToken)) {
+      return;
+    }
+    this.#held = { token: held.token, renewsAt: 0, kept: true };
   }
 
   admitted(): void {
@@ -475,17 +484,19 @@ export class BrokerTokenClient {
       this.#retryWait = Math.min(this.#retryWait * 2, RETRY_MAX_WAIT_MS);
       return false;
     }
+    const held = this.#held;
+    const live = held !== null && now < held.token.expiresAt.getTime();
     let wait: number;
     if (failure.kind === "pending") {
       wait = this.#jittered(this.#pendingWait);
       this.#pendingWait = Math.min(this.#pendingWait * 2, PENDING_MAX_WAIT_MS);
     } else {
-      wait = this.#jittered(this.#retryWait);
+      // A token kept through a server's refusals trades again once per retry wait, with no jitter
+      // that could bring the trade sooner; a renewal keeps its jitter.
+      wait = live && held.kept === true ? this.#retryWait : this.#jittered(this.#retryWait);
       this.#retryWait = Math.min(this.#retryWait * 2, RETRY_MAX_WAIT_MS);
     }
-    const held = this.#held;
-    const live = held !== null && now < held.token.expiresAt.getTime();
-    if (live) {
+    if (live && held.kept !== true) {
       const half = Math.ceil((held.token.expiresAt.getTime() - now) / 2);
       wait =
         held.token.pathProblem === PATH_TRY_AGAIN

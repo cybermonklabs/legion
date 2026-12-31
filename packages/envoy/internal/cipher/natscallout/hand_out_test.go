@@ -29,10 +29,10 @@ type gatedKeeper struct {
 	release chan struct{}
 }
 
-func (k *gatedKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
+func (k *gatedKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, kindAsOf time.Time, held *bool, asOf time.Time, until *time.Time, count int64) (bool, error) {
 	close(k.began[person])
 	<-k.release
-	return k.Store.KeepPersonAnswer(context.WithoutCancel(ctx), person, kind, held, asOf, until, count)
+	return k.Store.KeepPersonAnswer(context.WithoutCancel(ctx), person, kind, kindAsOf, held, asOf, until, count)
 }
 
 func TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway(t *testing.T) {
@@ -45,7 +45,7 @@ func TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway(t *testing.T
 	asOf := now.UTC().Truncate(time.Microsecond)
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"member_kind":"full","held":%t,"as_of":%q}`, r.URL.Query().Get("person") == held.answer.Person, asOf.Format(time.RFC3339Nano))
+		_, _ = fmt.Fprintf(w, `{"member_kind":"full","member_kind_as_of":%[2]q,"held":%[1]t,"as_of":%[2]q}`, r.URL.Query().Get("person") == held.answer.Person, asOf.Format(time.RFC3339Nano))
 	}))
 	t.Cleanup(dispatch.Close)
 

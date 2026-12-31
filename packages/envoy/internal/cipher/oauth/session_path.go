@@ -138,7 +138,7 @@ func replacedSessions(form url.Values) []string {
 // whatever the token was told, and why the hub gives the session's program no mail with this token
 // now (oauthwire.Introspection.StoredPath, StoredPathPlace, PathProblem, PathInstall and ListDiffers).
 func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, func(error) {}, storedPath)
+	return p.introspectAs(ctx, token, reader, func(error) {}, storedPath, false)
 }
 
 // IntrospectServedPathAs is IntrospectStoredPathAs for a listener that is about to serve the token's
@@ -149,7 +149,7 @@ func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, rea
 // names this listener and leaves the hub out is judged like any other, although the hub refuses it:
 // the listener alone serves its session, which then keeps its path if the entry names the hub later.
 func (p *Provider) IntrospectServedPathAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, func(error) {}, servedPath)
+	return p.introspectAs(ctx, token, reader, func(error) {}, servedPath, false)
 }
 
 type pathAsked int

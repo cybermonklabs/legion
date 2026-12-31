@@ -4,8 +4,7 @@
 # must fail: TestNoTokenAfterALossSaysThatItsPersonIsFull
 --- a/packages/envoy/internal/cipher/projectaccess/person.go
 +++ b/packages/envoy/internal/cipher/projectaccess/person.go
-@@ -135,7 +135,7 @@
- 		return c.personAnswerNow(ctx, person, use, basis)
+@@ -202,6 +202,6 @@
  	}
  	c.mu.Lock()
 -	if cached, ok := c.people[person]; ok && c.now().Sub(cached.at) < use.keep(cached) && basis.takes(cached.counts, use.refuses(cached)) {

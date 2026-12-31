@@ -306,7 +306,6 @@ func main() {
 	}
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
-		projectClient.RequireDeadline = cfg.HoldRequiresDeadline
 		projectClient.Keep(st, slog.Default(), registry)
 		projectAccess = projectClient
 	}
@@ -1820,7 +1819,7 @@ func logIntrospectors(cfg config.Config) {
 func natsIntrospect(provider *oauth.Provider, metrics *natscallout.Metrics) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		reading := metrics.Reading(ctx, natscallout.ReadToken)
-		return provider.IntrospectReading(ctx, token, config.NATSAuthReader(), func(err error) {
+		return provider.IntrospectForNATS(ctx, token, config.NATSAuthReader(), func(err error) {
 			if errors.Is(err, oauth.ErrStoredClaimMalformed) {
 				reading(natscallout.BadRow, nil)
 				return

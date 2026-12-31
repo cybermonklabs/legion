@@ -129,11 +129,11 @@ func TestALateYesKeepsOnlyThatTheProjectExists(t *testing.T) {
 // keeperWithoutNone fails to keep that a person is no member.
 type keeperWithoutNone struct{ projectaccess.Keeper }
 
-func (k keeperWithoutNone) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
+func (k keeperWithoutNone) KeepPersonAnswer(ctx context.Context, person, kind string, kindAsOf time.Time, held *bool, asOf time.Time, until *time.Time, count int64) (bool, error) {
 	if kind == projectaccess.MemberNone {
-		return errors.New("the store takes no answer now")
+		return false, errors.New("the store takes no answer now")
 	}
-	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until, count)
+	return k.Keeper.KeepPersonAnswer(ctx, person, kind, kindAsOf, held, asOf, until, count)
 }
 
 func TestAKeptRestrictedStandsOverALaterNoneThatIsNotKept(t *testing.T) {

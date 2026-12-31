@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/ciphertoken/brokertoken.go
 +++ b/packages/envoy/internal/ciphertoken/brokertoken.go
-@@ -892,7 +892,7 @@
+@@ -540,7 +540,7 @@
  			}
  			giveBack = back
  		}
@@ -9,12 +9,12 @@
  		if err != nil {
  			return timedAnswer{}, err
  		}
-@@ -908,7 +908,7 @@
+@@ -548,7 +548,7 @@
+ 			return timedAnswer{answer: answer}, nil
+ 		}
+ 		giveBack(v.now())
+-		kept, err := v.timedIntrospection(answer, sent)
++		kept, err := v.timedIntrospection(answer, v.elapsed()) // revocation-check's receipt-validity control: validity counted from the answer's arrival
  		if err != nil {
  			return timedAnswer{}, err
  		}
--		kept := timedAnswer{answer: answer, deadline: sent + validFor}
-+		kept := timedAnswer{answer: answer, deadline: v.elapsed() + validFor} // revocation-check's receipt-validity control: validity counted from the answer's arrival
- 		v.cache.remember(key, kept, v.elapsed())
- 		return kept, nil
- 	})

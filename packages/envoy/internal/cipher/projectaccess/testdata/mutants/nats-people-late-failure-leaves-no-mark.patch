@@ -3,13 +3,13 @@
 # must fail: TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -261,7 +261,9 @@
- 	err := write(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer), answer.counts[accesscount.Person(person)])
+@@ -311,7 +311,9 @@
+ 	kindWritten, err := write(writeCtx, person, answer.kind, answer.kindAsOf, answer.held, answer.asOf, deadline(answer), answer.counts[accesscount.Person(person)])
  	cancel()
  	c.mu.Lock()
--	c.kept.settleLocked(person, answer, err)
+-	c.kept.settleLocked(person, answer, kindWritten, err)
 +	if err == nil || answer.kind != MemberFull {
-+		c.kept.settleLocked(person, answer, err)
++		c.kept.settleLocked(person, answer, kindWritten, err)
 +	}
  	c.mu.Unlock()
  	return err

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -195,14 +196,18 @@ func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string
 	w := s.carried
 	g, ok := w.watches[grantID]
 	if !ok {
+		interval := s.watch
+		if s.hold != nil && operator != "" && interval > hold.DecisionBudget {
+			interval -= hold.DecisionBudget
+		}
 		ctx, stop := context.WithCancel(context.Background())
 		g = &grantWatch{
 			grant:       grantID,
 			placeholder: placeholder,
 			operator:    operator,
 			members:     map[*carriedCall]struct{}{},
-			timer:       s.clock.NewTimer(s.watch),
-			due:         now.Add(s.watch),
+			timer:       s.clock.NewTimer(interval),
+			due:         now.Add(interval),
 			stop:        stop,
 		}
 		w.watches[grantID] = g
@@ -257,6 +262,10 @@ func (w *carriedCalls) settleLocked() {
 // At most one read begins in each interval of the grid: the moments that pass while a read runs,
 // or while this goroutine is not scheduled, are read for once.
 func (s *Server) watchGrant(ctx context.Context, g *grantWatch) {
+	if s.hold != nil && g.operator != "" {
+		s.watchPersonGrant(ctx, g)
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -271,6 +280,56 @@ func (s *Server) watchGrant(ctx context.Context, g *grantWatch) {
 		reading.began = began
 		if !s.publishCarried(g, reading, start) {
 			return
+		}
+	}
+}
+
+func (s *Server) watchPersonGrant(ctx context.Context, g *grantWatch) {
+	interval := s.watch
+	if interval > hold.DecisionBudget {
+		interval -= hold.DecisionBudget
+	}
+	results := make(chan *grantReading, 1)
+	var pending <-chan *grantReading
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case reading := <-pending:
+			pending = nil
+			if !s.publishCarried(g, reading, time.Time{}) {
+				return
+			}
+		case <-g.timer.C():
+			_, began, values, open := s.beginCarriedRead(g)
+			if !open {
+				return
+			}
+			next := s.clock.Now().Add(interval)
+			s.carried.mu.Lock()
+			if g.closed {
+				s.carried.mu.Unlock()
+				return
+			}
+			g.due = next
+			g.timer.ResetAt(next)
+			s.carried.mu.Unlock()
+			if cut := s.watchHold(ctx, g.operator); cut != nil {
+				if !s.publishCarried(g, &grantReading{began: began, decided: true, cut: cut}, time.Time{}) {
+					return
+				}
+				continue
+			}
+			if pending == nil {
+				pending = results
+				read, cancel := s.clock.WithDeadline(ctx, next)
+				go func() {
+					defer cancel()
+					reading := s.readCarriedGrant(read, g.placeholder, g.operator, values, true)
+					reading.began = began
+					results <- reading
+				}()
+			}
 		}
 	}
 }
@@ -337,6 +396,10 @@ func (s *Server) beginCarriedRead(g *grantWatch) (start time.Time, began uint64,
 // (grantReads) from watch, the entry's context, which the end of the grant's last call ends: a
 // store that stalls fails that one read with its ERROR line, and the next read follows it at once.
 func (s *Server) readCarried(watch context.Context, placeholder, operator string, values bool) *grantReading {
+	return s.readCarriedGrant(watch, placeholder, operator, values, false)
+}
+
+func (s *Server) readCarriedGrant(watch context.Context, placeholder, operator string, values, checkedHold bool) *grantReading {
 	ctx, endRead := s.grantReads(watch)
 	defer endRead()
 	reading := &grantReading{}
@@ -348,19 +411,21 @@ func (s *Server) readCarried(watch context.Context, placeholder, operator string
 		// on as a live grant does, so the values read below can end the calls.
 		if reading.cut = s.carryRead(ctx, "connection", err); reading.cut != nil || !pausedRead(grant, err) {
 			reading.decided = true
-			if reading.cut == nil {
+			if reading.cut == nil && !checkedHold {
 				reading.cut = s.carryHold(ctx, operator)
 			}
 			return reading
 		}
 	}
 	reading.grant = grant
-	if reading.cut = s.carryHold(ctx, grant.Operator); reading.cut != nil {
-		reading.decided = true
-		return reading
+	if !checkedHold || grant.Operator != operator {
+		if reading.cut = s.carryHold(ctx, grant.Operator); reading.cut != nil {
+			reading.decided = true
+			return reading
+		}
 	}
 	if values {
-		if reading.values, err = s.valuesFor(ctx, grant); err != nil {
+		if reading.values, err = s.readValues(ctx, grant, !checkedHold); err != nil && !errors.Is(err, errValuesRefreshInProgress) {
 			reading.valuesCut = s.carryRead(ctx, "values", err)
 		}
 	}
@@ -411,6 +476,11 @@ func (s *Server) publishCarried(g *grantWatch, reading *grantReading, start time
 		}
 	}
 
+	// A zero start arms nothing: the watch of a person's grant (watchPersonGrant) arms g's timer
+	// itself before each read.
+	if start.IsZero() {
+		return true
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if g.closed {
@@ -455,6 +525,11 @@ func (s *Server) cutCarried(call *carriedCall, why *cutCall) {
 	info, chosen := call.info, call.chosen
 	w.mu.Unlock()
 	if ended {
+		return
+	}
+	if why.code == hold.CodeHeld {
+		call.end(why)
+		s.log.Info(call.message, s.callFields(call.id, info.callFor(chosen), call.r, why.status, why.why)...)
 		return
 	}
 	s.log.Info(call.message, s.callFields(call.id, info.callFor(chosen), call.r, why.status, why.why)...)

@@ -252,12 +252,11 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // same test fails, without changing the probe or its expected outcomes.
 //
 // The person rows hold the release to what it did before validity, against the same candidate
-// binary on a second database, with the project-access check on and, once each person has logged
-// in, a deadline required, as an IAP deployment's broker runs. A future not-held deadline verifies,
-// names that deadline's whole second and is not lapsed. A held person verifies with Held set: the
-// listener refuses a held caller after verification, not the verifier. A passed deadline either
-// verifies with the release's own Lapsed judging it lapsed or is refused as broker_unreachable
-// for zero validity; neither outcome admits a fresh caller.
+// binary on a second database, with the project-access check on. A future not-held deadline
+// verifies, names that deadline's whole second and is not lapsed. A held person verifies with
+// Held set: the listener refuses a held caller after verification, not the verifier. A passed
+// deadline either verifies with the release's own Lapsed judging it lapsed or is refused as
+// broker_unreachable for zero validity; neither outcome admits a fresh caller.
 //
 //nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
@@ -314,7 +313,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	passedKey, passedToken := releasedSession(t, gate.Addr, apiToken, passedPerson, "released-client-lee")
 	stopBroker(t, gate)
 	dispatch.SetHeld(heldPerson, true)
-	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	gate = startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	gated := newPlainBroker(gate.Addr)
 	gated.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the hold observation")
@@ -336,7 +335,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 
 	stopBroker(t, gate)
 	dispatch.SetNotHeldUntil(passedPerson, time.Now().Add(-time.Hour))
-	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	gate = startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	gated = newPlainBroker(gate.Addr)
 	status, answer, _ = gated.scalarAnswer(t, passedToken, apiToken)
