@@ -2436,7 +2436,7 @@ or nothing; any other value refuses the start.
 
 The broker leaves ordinary Linux grade admission and reads unavailable by default.
 Set `BROKER_ORDINARY_GRADE_CONFIG_FILE` to a private JSON file on each broker replica.
-The file names these deployment values, and no other field: the broker refuses a file with any other field.
+The file names each of these deployment values, and no other field: the broker refuses to start with a file that lacks one of them or has any other field.
 
 | Field | Value |
 | --- | --- |
@@ -2446,6 +2446,7 @@ The file names these deployment values, and no other field: the broker refuses a
 | `protected_workflow`, `protected_workflow_ref` | The approved `owner/repository/.github/workflows/file.yml` and its full `refs/tags/…` ref. |
 | `publication_bucket` | The Cloud Storage bucket of the protected publication's retained results, which every roster row names. |
 | `shared_layout_repository` | The one repository, as `owner/name`, whose retained results use the shared layout; GitHub's names are compared without regard to case. |
+| `installers` | The sessions that may admit an installation: one or more objects, each the `issuer` URL and the Kubernetes service account `subject` (`system:serviceaccount:<namespace>:<account>`) of a pod session's token, each named once and none of them the writer. |
 
 For example:
 
@@ -2458,7 +2459,8 @@ For example:
   "protected_workflow": "example/grader/.github/workflows/grade.yml",
   "protected_workflow_ref": "refs/tags/reviewed",
   "publication_bucket": "example-grade-copies",
-  "shared_layout_repository": "example/shared-grades"
+  "shared_layout_repository": "example/shared-grades",
+  "installers": [{"issuer": "https://issuer.example", "subject": "system:serviceaccount:example:grade-installer"}]
 }
 ```
 
@@ -2471,7 +2473,7 @@ The policy load still logs `agent secret policy refused` for it once at start.
 
 **Admission.** `POST /v1/linux/ordinary/installs` takes the installer's authenticated request.
 The request is the authority for the operation: no clearance, lock, maker or launch record is read.
-The broker checks the installer's scope (any caller but the writer, for a repository of `github_owner`) and then reads, per admission:
+The broker checks the installer's scope (a configured installer, for a repository of `github_owner`) and then reads, per admission:
 
 - an installation token for the request's numerical repository ID, `POST /app/installations/{github_installation_id}/access_tokens`, whose answer names that repository: the request's `repository` must be that name, ignoring case, because an installation token can also read any public repository. The broker asks for one token before the activity read and another before the caller reads;
 - the ref's activity, `GET /repos/{owner}/{repo}/activity?ref=…&per_page=100`, at most three pages through the answer's next link, for the request's activity ID with the same `before`, `after` and `timestamp`, of type `branch_creation` for a dedicated launch and `push` for a migration;
@@ -2489,10 +2491,11 @@ A `404` for the workflow is one too: the broker reads the workflow only after Gi
 The store admits at most one operation of a run at a time: it locks the run's binding row, answers an exact replay of a stored operation with the stored admission, refuses the same operation with other facts, and admits a new operation only when its push is strictly later than every stored admission of the run.
 An equal or earlier push is `403 install_unverified`.
 
-**Who may admit, and what binds.** The broker adds no check of the installer's identity beyond the scope above: the operator's `experiment.py ci <id> --ordinary` is the approval of the operation.
+**Who may admit, and what binds.** Only a configured installer may admit: a Kubernetes pod session whose token issuer and service account subject an entry of `installers` names, and which is not the writer. The installer's `experiment.py ci <id> --ordinary` is the approval of the operation.
 
-- Any authenticated session in `github_owner`'s scope, other than the writer, may admit.
-- The request's pins (release, wrapper, release commit, grading image, workflow commit, caller path and blob) are the installer's statement. The broker binds them to GitHub only through the caller file's blob at the pushed commit. The writer checks every graded job against the pins, so a wrong pin gives an unknown grade, never a wrong one.
+- Any other session is `403 install_unverified` before the broker reads GitHub, and nothing is stored. A session that enrolled with a machine identity, as an experiment pod's session does with the identity its token server serves, is not a pod session, so it is refused even when an entry names its subject.
+- The roster and every read ignore a stored admission whose actor is not a configured installer now.
+- The request's pins (release, wrapper, release commit, grading image, workflow commit, caller path and blob) are the installer's statement. The broker binds them to GitHub only through the caller file's blob at the pushed commit, and it compares that blob with no approved caller.
 - A dedicated launch's `maker_request_id` and `maker_run_id` are also the installer's statement, and the broker checks neither: the maker request ID is only the operation's key.
 - The first admission of a run binds its run UUID to the repository ID and ref, and no other run can then bind that repository and ref (`unique (repository_id, ref)` on `ordinary_grade_install_bindings`).
 - A later push admitted as a new operation of the same run replaces the current admission.
@@ -2538,6 +2541,7 @@ The rows are read in turn: first each admission with no observation ticket, then
 
 `pending_grade` is the newest grading producer a broker observation verified for the admission. It is absent when that newest producer already has an import receipt: an older producer without a receipt never comes back.
 An observation verifies a producer when its successor holds the completed `grade / merge` job of the selected completed run, at a revision with the admitted caller, or, for a publication-only retry, the merge job of the origin attempt; the broker records it in `ordinary_grade_producers` in the transaction that saves the successor.
+Two `grade / merge` jobs in one run make the producer ambiguous: the jobs page that holds both is unknown evidence, and the broker records no producer for that run and permits no read of either job's log.
 A fresh admission has no `pending_grade` and is not an unavailable-evidence case.
 The roster flags `pending_evidence_unavailable` when an admission in scope has no row because the broker could not read its tip or caller from GitHub, the roster's time ran out before that read, its producer or scope failed the check, or the forwarding check denied its ticket.
 It keeps the other admissions eligible.

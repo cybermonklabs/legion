@@ -34,7 +34,8 @@ func (f ordinaryGradeRoundTrip) RoundTrip(r *http.Request) (*http.Response, erro
 
 // The configured broker admits an installation from GitHub facts read through its own App, reads
 // the roster's tip under the budget, takes the pending grade from its own producer records and
-// the publication bucket from its configuration, and drops a retired admission.
+// the publication bucket from its configuration, ignores stored admissions of sessions that are
+// not a configured installer, and drops a retired admission.
 func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	const (
 		installs     = "/v1/linux/ordinary/installs"
@@ -75,8 +76,9 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		"protected_workflow": %q,
 		"protected_workflow_ref": %q,
 		"publication_bucket": "example-copies",
-		"shared_layout_repository": "example/shared-grades"
-	}`, service, issuer, account, appSecret, work, tag)
+		"shared_layout_repository": "example/shared-grades",
+		"installers": [{"issuer": %q, "subject": %q}]
+	}`, service, issuer, account, appSecret, work, tag, issuer, installer)
 	if err := os.WriteFile(path, []byte(deployment), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -288,6 +290,25 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	admission, err := grades.Installer.Admit(ctx, actor, install)
 	if err != nil || admission.Install.WorkflowID != 11 || admission.EventType != "branch_creation" {
 		t.Fatalf("dedicated install from GitHub facts = %+v, %v", admission, err)
+	}
+	// Admissions stored for other sessions, a pod session that the installers do not name and a
+	// session that is not a pod session though it carries the installer's subject, are not read:
+	// the rosters below have the installer's row alone and read no tip for the others.
+	for i, other := range []ordinarygrade.InstallActor{
+		{Kind: "pod", Issuer: issuer, Subject: "system:serviceaccount:example:stranger", SessionID: "stranger-session"},
+		{Kind: "session", Issuer: issuer, Subject: installer, SessionID: "machine-session"},
+	} {
+		foreign := install
+		foreign.RunUUID = fmt.Sprintf("%032x", i+1)
+		foreign.Ref = fmt.Sprintf("refs/heads/foreign-%d", i+1)
+		foreign.MakerRequestID = fmt.Sprintf("01234567-89ab-4cde-8fab-%012x", i+1)
+		foreign.Push.EventID = int64(200 + i)
+		if _, err := st.ClaimOrdinaryGradeInstall(ctx, ordinarygrade.InstallClaim{
+			Install: ordinarygrade.AdmittedInstall{InstallRequest: foreign, WorkflowID: 11}, Actor: other,
+			InstallationID: 123, ProtectedWorkflow: work, ProtectedWorkflowRef: tag, EventType: "branch_creation",
+		}); err != nil {
+			t.Fatalf("store the admission of %+v: %v", other, err)
+		}
 	}
 	key, err := proof.NewKey()
 	if err != nil {

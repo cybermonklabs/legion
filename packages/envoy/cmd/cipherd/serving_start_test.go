@@ -126,8 +126,9 @@ func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
 		"protected_workflow": "example/grader/.github/workflows/grade.yml",
 		"protected_workflow_ref": "refs/tags/reviewed",
 		"publication_bucket": "example-ordinary-grade-copies",
-		"shared_layout_repository": "example/shared-grades"
-	}`, service, issuer.URL(), writerAccount)
+		"shared_layout_repository": "example/shared-grades",
+		"installers": [{"issuer": %q, "subject": "system:serviceaccount:example:installer"}]
+	}`, service, issuer.URL(), writerAccount, issuer.URL())
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

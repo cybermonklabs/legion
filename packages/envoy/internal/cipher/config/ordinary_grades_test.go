@@ -4,24 +4,33 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
 // The ordinary grade configuration names the writer, the broker's own GitHub App installation
-// and secret, the protected workflow and the publication bucket, and nothing else: the evidence
-// and clearance buckets, their issuers, the maker IDs and the download hosts are gone. Every name
+// and secret, the protected workflow, the publication bucket, the shared layout repository and the
+// installers, and nothing else: the evidence and clearance buckets, their issuers, the maker IDs
+// and the download hosts are gone. An installer is a Kubernetes service account: a machine
+// identity, which is what an experiment pod's session enrolls with, cannot be named. Every name
 // here is invented.
 func TestOrdinaryGradeConfiguration(t *testing.T) {
+	const (
+		issuer     = "https://container.googleapis.com/v1/projects/example-project/locations/example-region/clusters/example-cluster"
+		installer  = `{"issuer": "` + issuer + `", "subject": "system:serviceaccount:example:installer"}`
+		installers = `"installers": [` + installer + `]`
+	)
 	const valid = `{
-		"writer": {"service": "grade-writer", "issuer": "https://container.googleapis.com/v1/projects/example-project/locations/example-region/clusters/example-cluster", "subject": "system:serviceaccount:example:writer"},
+		"writer": {"service": "grade-writer", "issuer": "` + issuer + `", "subject": "system:serviceaccount:example:writer"},
 		"github_installation_id": 12345678,
 		"github_owner": "example",
 		"github_app_secret": "EXAMPLE_GRADE_APP",
 		"protected_workflow": "example/grader/.github/workflows/grade.yml",
 		"protected_workflow_ref": "refs/tags/reviewed",
 		"publication_bucket": "example-grade-copies",
-		"shared_layout_repository": "example/shared-grades"
+		"shared_layout_repository": "example/shared-grades",
+		` + installers + `
 	}`
 	services := map[string]string{"system:serviceaccount:example:writer": "grade-writer"}
 	load := func(contents string) (*OrdinaryGrades, error) {
@@ -33,14 +42,13 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 	}
 	got, err := load(valid)
 	want := OrdinaryGrades{
-		Writer: OrdinaryGradeWriter{Service: "grade-writer",
-			Issuer:  "https://container.googleapis.com/v1/projects/example-project/locations/example-region/clusters/example-cluster",
-			Subject: "system:serviceaccount:example:writer"},
+		Writer:               OrdinaryGradeWriter{Service: "grade-writer", Issuer: issuer, Subject: "system:serviceaccount:example:writer"},
 		GitHubInstallationID: 12345678, GitHubOwner: "example", GitHubAppSecret: "EXAMPLE_GRADE_APP",
 		ProtectedWorkflow: "example/grader/.github/workflows/grade.yml", ProtectedWorkflowRef: "refs/tags/reviewed",
 		PublicationBucket: "example-grade-copies", SharedLayoutRepository: "example/shared-grades",
+		Installers: []OrdinaryGradeInstaller{{Issuer: issuer, Subject: "system:serviceaccount:example:installer"}},
 	}
-	if err != nil || got == nil || *got != want {
+	if err != nil || got == nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("valid configuration = %+v, %v; want %+v", got, err, want)
 	}
 	for _, tc := range []struct{ name, old, new string }{
@@ -54,6 +62,12 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 		{"no installation", `12345678`, `0`},
 		{"a shared layout repository with no owner", `"example/shared-grades"`, `"shared-grades"`},
 		{"a shared layout repository with a path", `"example/shared-grades"`, `"example/shared-grades/more"`},
+		{"no installer", installers, `"installers": []`},
+		{"an installer with no issuer", installer, `{"subject": "system:serviceaccount:example:installer"}`},
+		{"an installer that is a machine identity", `"system:serviceaccount:example:installer"`, `"experiments@example.invalid#thumbprint"`},
+		{"an installer named twice", installers, `"installers": [` + installer + `, ` + installer + `]`},
+		{"the writer as an installer", `"system:serviceaccount:example:installer"`, `"system:serviceaccount:example:writer"`},
+		{"an installer with another member", `"system:serviceaccount:example:installer"}`, `"system:serviceaccount:example:installer", "kind": "pod"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := strings.Replace(valid, tc.old, tc.new, 1)
@@ -68,7 +82,7 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 	// Each member the deployment writes is required: the file without it is refused.
 	for _, field := range []string{"writer", "writer.service", "writer.issuer", "writer.subject", "github_installation_id",
 		"github_owner", "github_app_secret", "protected_workflow", "protected_workflow_ref", "publication_bucket",
-		"shared_layout_repository"} {
+		"shared_layout_repository", "installers"} {
 		t.Run("without "+field, func(t *testing.T) {
 			var object map[string]any
 			if err := json.Unmarshal([]byte(valid), &object); err != nil {

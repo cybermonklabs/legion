@@ -28,10 +28,13 @@ import (
 )
 
 // POST /v1/linux/ordinary/installs answers over HTTP, through the configured broker's own GitHub
-// adapter, from a non-writer pod session and from the writer pod session: 400 for a malformed
-// request, 403 for a refusal, and 503 for evidence the broker could not read. Only the writer
-// retires a real admission. The GitHub fixture answers only the activity, caller file, workflow
-// and token requests: any other read fails the request.
+// adapter, from the configured installer's pod session and from other sessions: 400 for a
+// malformed request, 403 for a refusal, and 503 for evidence the broker could not read. Only the
+// configured installer admits: the writer, a pod session that the installers do not name, and a
+// session that is not a pod session, as an experiment pod's is, are refused before any GitHub
+// read, whatever GitHub would confirm. Only the writer retires a real admission. The GitHub
+// fixture answers only the activity, caller file, workflow and token requests: any other read
+// fails the request.
 func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	const (
 		installs     = "/v1/linux/ordinary/installs"
@@ -59,8 +62,9 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 		"protected_workflow": %q,
 		"protected_workflow_ref": %q,
 		"publication_bucket": "example-copies",
-		"shared_layout_repository": "example/shared-grades"
-	}`, service, issuer, account, appSecret, work, tag)
+		"shared_layout_repository": "example/shared-grades",
+		"installers": [{"issuer": %q, "subject": %q}]
+	}`, service, issuer, account, appSecret, work, tag, issuer, installer)
 	if err := os.WriteFile(path, []byte(deployment), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +93,8 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 		"refs/heads/outage":       {"id": 500, "activity_type": "branch_creation", "before": zero},
 		"refs/heads/mint":         {"id": 600, "activity_type": "branch_creation", "before": zero},
 		"refs/heads/unregistered": {"id": 800, "activity_type": "branch_creation", "before": zero},
+		"refs/heads/stranger":     {"id": 900, "activity_type": "branch_creation", "before": zero},
+		"refs/heads/machine":      {"id": 910, "activity_type": "branch_creation", "before": zero},
 	}
 	var providerCalls atomic.Int64
 	// mintStatus, when set, is GitHub's status for the installation token request.
@@ -168,7 +174,7 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 		Proof:   &proof.Verifier{Skew: time.Minute, Lookup: enroller.Lookup, Replay: enroller.Replay},
 		Machine: &requests.Machine{ServicesByAccount: map[string]string{account: service}},
 	})
-	enrollPod := func(runtime, launcherService, subject string) podclient.Pod {
+	enroll := func(kind, runtime, launcherService, subject string) podclient.Pod {
 		t.Helper()
 		key, err := proof.NewKey()
 		if err != nil {
@@ -184,14 +190,19 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := st.Pool.QueryRow(ctx, `insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, subject, issuer)
-			values (gen_random_uuid(),'pod',$1,$2,$3,now() + interval '1 hour',$4,$5) returning id::text`, runtime, thumbprint, launcher, subject, issuer).Scan(&enrollment); err != nil {
+			values (gen_random_uuid(),$1,$2,$3,$4,now() + interval '1 hour',$5,$6) returning id::text`, kind, runtime, thumbprint, launcher, subject, issuer).Scan(&enrollment); err != nil {
 			t.Fatal(err)
 		}
 		return podclient.Pod{RuntimeID: runtime, Key: key, EnrollmentID: enrollment}
 	}
 	pods := podclient.Pods{T: t, Base: broker.URL, Context: ctx, HTTP: broker.Client()}
-	writer := enrollPod("writer-pod", service, account)
-	installerPod := enrollPod("installer-pod", "example-installer", installer)
+	writer := enroll("pod", "writer-pod", service, account)
+	installerPod := enroll("pod", "installer-pod", "example-installer", installer)
+	// A pod session of a service account that the installers do not name.
+	strangerPod := enroll("pod", "stranger-pod", "example-stranger", "system:serviceaccount:example:stranger")
+	// A session that is not a pod session, as an experiment pod's session is, which enrolls with a
+	// machine identity. It carries the installer's issuer and subject, and is still refused.
+	machineSession := enroll("session", "machine-session", "example-machine", installer)
 
 	request := func(mode ordinarygrade.InstallMode, run int, ref string, event int64) ordinarygrade.InstallRequest {
 		req := ordinarygrade.InstallRequest{
@@ -244,6 +255,24 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	expect("dedicated launch from the writer pod", post(writer, request(ordinarygrade.InstallDedicatedLaunch, 4, "refs/heads/writer", 400)), http.StatusForbidden, "install_unverified")
 	if providerCalls.Load() != calls {
 		t.Errorf("the writer's refused admission made %d GitHub requests, want none", providerCalls.Load()-calls)
+	}
+	// A session that the installers do not name is refused before any GitHub read, though GitHub
+	// would confirm its request in full, and stores nothing.
+	for _, tc := range []struct {
+		name    string
+		session podclient.Pod
+		run     int
+		ref     string
+		event   int64
+	}{
+		{"a pod session that the installers do not name", strangerPod, 9, "refs/heads/stranger", 900},
+		{"a session that is not a pod session, with the installer's subject", machineSession, 10, "refs/heads/machine", 910},
+	} {
+		calls := providerCalls.Load()
+		expect("dedicated launch from "+tc.name, post(tc.session, request(ordinarygrade.InstallDedicatedLaunch, tc.run, tc.ref, tc.event)), http.StatusForbidden, "install_unverified")
+		if providerCalls.Load() != calls {
+			t.Errorf("the refused admission of %s made %d GitHub requests, want none", tc.name, providerCalls.Load()-calls)
+		}
 	}
 	// A migration without operation_id is 400.
 	var withoutOperation map[string]any

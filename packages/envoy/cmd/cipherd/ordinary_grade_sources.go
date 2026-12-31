@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -67,19 +68,33 @@ func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, v
 	})
 }
 
-// allowsInstall is the deployment's static scope: an installer other than the writer, for a
-// repository of the configured owner.
+// allowsInstall is the deployment's static scope: a configured installer, for a repository of the
+// configured owner.
 func (s ordinaryGradeSources) allowsInstall(actor ordinarygrade.InstallActor, req ordinarygrade.InstallRequest) bool {
-	writer := s.settings.Writer
-	if actor.Issuer == writer.Issuer && actor.Subject == writer.Subject {
+	if !s.configuredInstaller(actor) {
 		return false
 	}
 	owner, repo, ok := strings.Cut(req.Repository, "/")
 	return ok && strings.EqualFold(owner, s.settings.GitHubOwner) && githubname.ValidRepositoryName(repo)
 }
 
+// configuredInstaller reports whether the actor is a Kubernetes pod session whose issuer and
+// service account subject an entry of the configured installers names exactly, and is not the
+// writer. Only a pod session carries the issuer and subject of the pod token it enrolled with. A
+// session that enrolled with a machine identity, as an experiment pod's session does with the
+// identity its token server serves, is not a pod session, so it never matches, whatever subject it
+// carries.
+func (s ordinaryGradeSources) configuredInstaller(actor ordinarygrade.InstallActor) bool {
+	writer := s.settings.Writer
+	if actor.Kind != "pod" || actor.Issuer == "" || (actor.Issuer == writer.Issuer && actor.Subject == writer.Subject) {
+		return false
+	}
+	return slices.Contains(s.settings.Installers, config.OrdinaryGradeInstaller{Issuer: actor.Issuer, Subject: actor.Subject})
+}
+
 // allowsRead applies the same static scope to a stored admission, and requires the admission's
-// installation and protected workflow to be the configured ones.
+// installation and protected workflow to be the configured ones. An admission whose actor is not
+// a configured installer now is not read, whenever it was stored.
 func (s ordinaryGradeSources) allowsRead(admission ordinarygrade.InstallAdmission) bool {
 	return admission.InstallClaim.Valid() && admission.InstallationID == s.settings.GitHubInstallationID &&
 		admission.ProtectedWorkflow == s.settings.ProtectedWorkflow && admission.ProtectedWorkflowRef == s.settings.ProtectedWorkflowRef &&
