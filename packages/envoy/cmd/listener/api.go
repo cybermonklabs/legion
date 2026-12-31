@@ -1513,8 +1513,10 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			return
 		}
 		query := r.URL.Query()
+		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		list := sessions.List
 		readRoles := registry.RolesBySession
+		var named map[string]bool
 		if query.Has("ids") {
 			values := query["ids"]
 			if len(values) != 1 {
@@ -1526,10 +1528,19 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("ids may name at most %d sessions", listenerwire.MaxSessionQueryIDs), "ids")
 				return
 			}
-			list = func(include ...session.ListOption) ([]session.ListEntry, error) {
-				return sessions.ListByIDs(ids, include...)
-			}
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
+			// For a caller the private-project check applies to, the whole list is judged first and
+			// ids selects among the sessions it may see; for any other caller only the named rows are read.
+			if hold == nil {
+				list = func(include ...session.ListOption) ([]session.ListEntry, error) {
+					return sessions.ListByIDs(ids, include...)
+				}
+			} else {
+				named = make(map[string]bool, len(ids))
+				for _, id := range ids {
+					named[id] = true
+				}
+			}
 		}
 		include := sessionsListing
 		if includes(query.Get("include"), string(session.Unresponsive)) {
@@ -1552,13 +1563,11 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 		dirFilter := query.Get("dir")
 		titleFilter := query.Get("title")
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
-		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
-			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
-				continue
-			}
+			// The private-project check judges every listed session before ids, dir and title select
+			// any, so the filters select only among the sessions the caller may see.
 			hidden, err := hold.over(entry.SessionID).hidesScope(entryScope(entry.SessionEntry))
 			if err != nil {
 				writePrivateHoldError(w, err)
@@ -1567,6 +1576,11 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			if hidden {
 				continue
 			}
+			if named != nil && !named[entry.SessionID] || !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
+				continue
+			}
+			// The edge scope's check runs after the filters: for each session whose cached entry the
+			// edge shows, it reads the stored entry from the bucket's leader.
 			shown, err := scope.showsConfirmed(ctx, sessions, entry.SessionID, entry.SessionEntry)
 			if err != nil {
 				writeBusUnavailable(w, err)
@@ -1880,7 +1894,14 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			items, err := registry.ListMatching(subject)
+			hold := private.holdOf(r)
+			// For a caller the private-project check applies to, every row is judged before subject
+			// selects any; for any other caller only the rows the subject index finds are read.
+			candidates := subject
+			if hold != nil {
+				candidates = ""
+			}
+			items, err := registry.ListMatching(candidates)
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
 				return
@@ -1890,18 +1911,18 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				return
 			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
-			hold := private.holdOf(r)
 			for _, item := range items {
 				hidden, err := hold.hidesSession(sessions, known, item.SessionID)
-				if err == nil && !hidden {
-					item.Topics, err = hold.topics(item.SessionID, item.Topics)
-				}
 				if err != nil {
 					writePrivateHoldError(w, err)
 					return
 				}
-				if hidden {
+				if hidden || subject != "" && len(store.MatchingTopics(item.Topics, subject)) == 0 {
 					continue
+				}
+				if item.Topics, err = hold.topics(item.SessionID, item.Topics); err != nil {
+					writePrivateHoldError(w, err)
+					return
 				}
 				if subject != "" {
 					item.Topics = store.MatchingTopics(item.Topics, subject)

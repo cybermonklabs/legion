@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `GET /v1/sessions` checks each session's visibility before it applies the `ids`, `dir` and `title`
+  filters, and `GET /v1/interests/` checks each row's visibility before it applies `subject`, for a
+  caller that the private-project check applies to. While the listener holds no list of private
+  projects it may act on, such a caller's filtered list answers as the unfiltered list does:
+  `503` `private_projects_unknown` with `Retry-After: 1` when any listed session needs that list,
+  whatever the filters name. Dispatch's account and an edge listener's callers keep the reads by key
+  and by subject that they had.
+time: 2026-12-31T11:17:30Z
+custom:
+  Issue: INFRA-9380

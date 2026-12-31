@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -28,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -650,6 +654,93 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 			}
 			if row := rows[service]; !slices.Contains(row.Roles, privRole) || !slices.Contains(row.Topics, privTopic) {
 				t.Errorf("the service session's row is %+v, want PRIV's role and topic", row)
+			}
+		})
+	}
+}
+
+func TestAListFilterThatMatchesOnlyASessionTheCallerMayNotSeeAnswersAsOneThatMatchesNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		shown                   = "ses_infra_shown"
+		hiddenTitle, hiddenDir  = "title-of-the-priv-session", "/work/dir-of-the-priv-session"
+		shownTitle, shownDir    = "title-of-the-infra-session", "/work/dir-of-the-infra-session"
+		hiddenTopic, shownTopic = "notifications.slack.priv-channel.>", "notifications.slack.infra-channel.>"
+	)
+	filters := []struct{ name, matchesHidden, matchesNothing, matchesShown string }{
+		{"title", "/v1/sessions?title=" + hiddenTitle, "/v1/sessions?title=title-of-no-session", "/v1/sessions?title=" + shownTitle},
+		{"dir", "/v1/sessions?dir=" + hiddenDir, "/v1/sessions?dir=/work/dir-of-no-session", "/v1/sessions?dir=" + shownDir},
+		{"ids", "/v1/sessions?ids=" + privOwner, "/v1/sessions?ids=ses_no_such_session", "/v1/sessions?ids=" + shown},
+		{"subject", "/v1/interests/?subject=" + url.QueryEscape("notifications.slack.priv-channel.message"),
+			"/v1/interests/?subject=" + url.QueryEscape("notifications.slack.no-channel.message"),
+			"/v1/interests/?subject=" + url.QueryEscape("notifications.slack.infra-channel.message")},
+	}
+	listedIDs := func(t *testing.T, answer *httptest.ResponseRecorder, path string) []string {
+		t.Helper()
+		requireStatus(t, answer, http.StatusOK, "GET "+path)
+		var rows []struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &rows); err != nil || rows == nil {
+			t.Fatalf("decode GET %s %s: %v; want an array", path, answer.Body.String(), err)
+		}
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.SessionID)
+		}
+		return ids
+	}
+	for _, state := range []struct {
+		name    string
+		options privateRigOptions
+		known   bool
+	}{
+		{"the list known", privateRigOptions{}, true},
+		{"the list unknown", privateRigOptions{unread: true}, false},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRigWith(t, state.options)
+			token := rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
+			for _, placed := range []struct{ id, title, dir, project, topic string }{
+				{privOwner, hiddenTitle, hiddenDir, "PRIV", hiddenTopic},
+				{shown, shownTitle, shownDir, "INFRA", shownTopic},
+			} {
+				entry := session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Title: placed.title, Dir: placed.dir, Projects: []string{placed.project}}
+				if err := rig.deps.sessions.Put(placed.id, entry); err != nil {
+					t.Fatalf("register %s on another listener: %v", placed.id, err)
+				}
+				if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: placed.id, MachineID: "shared-listener"}, []string{placed.topic}); err != nil {
+					t.Fatalf("write %s's interest row: %v", placed.id, err)
+				}
+			}
+			if state.known {
+				rig.makePrivate(t, "PRIV")
+			}
+			read := func(path string) *httptest.ResponseRecorder { return rig.call(t, http.MethodGet, token, path, "") }
+			for _, filter := range filters {
+				t.Run(filter.name, func(t *testing.T) {
+					hidden, nothing := read(filter.matchesHidden), read(filter.matchesNothing)
+					t.Logf("GET %s: %d %s; GET %s: %d %s", filter.matchesHidden, hidden.Code, strings.TrimSpace(hidden.Body.String()),
+						filter.matchesNothing, nothing.Code, strings.TrimSpace(nothing.Body.String()))
+					if hidden.Code != nothing.Code || hidden.Body.String() != nothing.Body.String() || !maps.EqualFunc(hidden.Header(), nothing.Header(), slices.Equal) {
+						t.Errorf("GET %s answered %d %v %s, want the answer of GET %s, %d %v %s", filter.matchesHidden, hidden.Code, hidden.Header(), hidden.Body.String(),
+							filter.matchesNothing, nothing.Code, nothing.Header(), nothing.Body.String())
+					}
+					matched := read(filter.matchesShown)
+					if !state.known {
+						requirePrivateProjectsUnknown(t, nothing, "GET "+filter.matchesNothing)
+						requirePrivateProjectsUnknown(t, matched, "GET "+filter.matchesShown)
+						return
+					}
+					if ids := listedIDs(t, nothing, filter.matchesNothing); len(ids) != 0 {
+						t.Errorf("GET %s lists %v, want none", filter.matchesNothing, ids)
+					}
+					if ids := listedIDs(t, matched, filter.matchesShown); !slices.Equal(ids, []string{shown}) {
+						t.Errorf("GET %s lists %v, want [%s]", filter.matchesShown, ids, shown)
+					}
+				})
 			}
 		})
 	}
