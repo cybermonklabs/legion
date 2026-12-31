@@ -1212,11 +1212,12 @@ The four share one module, which pins their dependency versions, and one image; 
   Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.
 
 - Dispatch writes the `controller.feed` events itself, in a trigger on `events` that runs at commit as the table's owner.
-  A write gives one feed to each project it touches whose controller a daemon has published: an issue created or closed, a change of an issue's own or inherited priority or of the priorities it serves, and a rename, move or deletion of a priority that an open issue serves.
-  An issue below that already serves the priority some other way does not count as touched.
+  A write gives one feed to each project it touches, whether or not a daemon has published the project's controller: an issue created or closed, a change of an issue's own or inherited priority or of the priorities it serves, and a rename, move or deletion of a priority that an issue of the project serves, open or closed.
+  An issue below that already serves the priority some other way does not count as touched, and a change of an issue's `advances` that leaves every issue serving the same priorities touches no project.
   A feed names only its own project's issues, and names the writer of another project's issue as the feed's system actor.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
+  An issue created, and an issue closed or edited with no change of its inherited priority or of the priorities it serves, touch only the issue's project, so both triggers take that project without planning the reads of priorities and of the issues below.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
