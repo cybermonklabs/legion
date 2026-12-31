@@ -150,6 +150,9 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Skipped != 1 || done.Nodes != 1 {
 		t.Errorf("the backfill reports %+v for documents, want one node written and one row skipped", done)
 	}
+	if done := reportedKind(t, report, graphstore.KindComment); done.Skipped != 1 || done.Nodes != 0 || done.Remaining != 1 {
+		t.Errorf("the backfill reports %+v for comments, want the one on the skipped file skipped with it", done)
+	}
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("the issue's document's node is %+v (held %t, %v), want live: one bad row stops nothing else", node, held, err)
 	}
