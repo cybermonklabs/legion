@@ -93,7 +93,7 @@ const windowReadinessDue = `with open_pulls as (
 			or exists(select from merge_window_event_gaps g where ` + windowReadinessGapOwed + `)) as listing_owed,
 		l.number is not null as landing,
 		l.number is not null and f.github_readiness->>'conflict' = 'UNKNOWN' and (h.base_ref = coalesce(w.default_branch, '')
-			or f.github_readiness->>'mergeability_pending' is distinct from 'true') as unknown_landing
+			or f.github_readiness->>'base_pushed' = 'true') as unknown_landing
 	from heads h
 	left join pull_request_window_facts f on f.repo = h.repo and f.number = h.number
 	left join merge_window_repositories w on w.repo = h.repo
@@ -105,7 +105,8 @@ const windowReadinessDue = `with open_pulls as (
 		case when invalidated_at >= coalesce(read_at, '-infinity') then invalidated_at end,
 		case when retry then '-infinity'::timestamptz end,
 		case when landing and evidence->>'base' is distinct from base_sha then '-infinity'::timestamptz end,
-		-- A landing pull with unknown mergeability is due at once. Once GitHub has answered unknown at
+		-- A landing pull with unknown mergeability that targets the default branch, or whose unknown a
+		-- push to its target branch set, is due at once. Once GitHub has answered unknown at
 		-- the head, target branch and base it holds, it is read again 15 s after that read, then 30 s,
 		-- then every 60 s (storeReadinessSubject counts those answers); a move of the default branch
 		-- since that read makes it due at once again.
@@ -113,6 +114,7 @@ const windowReadinessDue = `with open_pulls as (
 				or evidence->>'head' is distinct from head_sha or evidence->>'base_ref' is distinct from base_ref
 				or base_ref = trunk and moved_at > read_at then '-infinity'::timestamptz
 			else coalesce(read_at, '-infinity') + $3::interval * power(2, least(landing_unknown - 1, 2)) end end,
+		case when landing and evidence->>'conflict' = 'UNKNOWN' then read_at + $2::interval end,
 		case when read_at is null then known_at + $2::interval end,
 		case when not listing_owed and evidence->>'base' is distinct from moved_to
 			and read_at >= moved_at and read_at < moved_at + $2::interval then read_at + $2::interval end,
@@ -153,7 +155,9 @@ const windowReadinessDue = `with open_pulls as (
 		-- A read that was not believed (recordWindowTaskBase) is repeated soon while the pull lands,
 		-- after 15 s and then 30 s more, and every five minutes otherwise. The count holds for one head
 		-- and one stored commit, and only reads refused while landing count, so a pull that starts to
-		-- land after a refused read waits five minutes like any other.
+		-- land after a refused read waits five minutes like any other. The wait holds while the evidence
+		-- names another commit than the stored one, and otherwise until an event of the pull arrives
+		-- after the refusal.
 		case when refused_at is not null and refused_same_head and refused_base = coalesce(base_sha, '')
 			and (evidence->>'base' is distinct from base_sha or refused_at > coalesce(invalidated_at, '-infinity'))
 			then refused_at + case when landing and refused_quick between 1 and 2
@@ -229,7 +233,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 			return repo == exhausted || now.Before(retryAfter[repo].until)
 		})
 	}
-	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
+	loop := duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock,
 		Pass: func(ctx context.Context) time.Time {
 			var progress readinessRepairProgress
 			var deadlineErr error
@@ -288,9 +292,14 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 					next = retry.until
 				}
 			}
+			if look := r.clock.Now().Add(windowReadinessRetry); next.IsZero() || next.After(look) {
+				return look
+			}
 			return next
 		},
-	})
+	}
+	r.hearReadinessRests(&loop, r.clock)
+	go duty.RunWoken(ctx, loop)
 	return ordinary
 }
 

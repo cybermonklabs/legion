@@ -6,6 +6,7 @@ import "time"
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
 // native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
 // UNKNOWN is not affirmative conflict evidence. Nil rules or check sets were not read whole.
+// BasePushed marks a conflict that a push to BaseRef set to UNKNOWN; a read never sets it.
 type GitHubReadiness struct {
 	Head                string                 `json:"head"`
 	BaseRef             string                 `json:"base_ref"`
@@ -16,6 +17,7 @@ type GitHubReadiness struct {
 	PullID              int64                  `json:"pull_id,omitempty"`
 	MergeabilityPending bool                   `json:"mergeability_pending,omitempty"`
 	NonCandidate        bool                   `json:"non_candidate,omitempty"`
+	BasePushed          bool                   `json:"base_pushed,omitempty"`
 	Rules               *GitHubReadinessRules  `json:"rules"`
 	HeadApprovals       int                    `json:"head_approvals,omitempty"`
 	AllApprovalsCurrent bool                   `json:"all_approvals_current,omitempty"`

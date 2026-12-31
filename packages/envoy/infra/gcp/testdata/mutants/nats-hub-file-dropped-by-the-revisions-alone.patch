@@ -1,0 +1,14 @@
+# nats-hub-file-dropped-by-the-revisions-alone: the setting takes two equal revisions for a roll that every server has.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne/one_server_still_has_the_template_of_a_roll_that_went_back/preview-true
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -180,7 +180,7 @@
+ 	switch without := servers - int(hub.Status.UpdatedReplicas); {
+ 	case hub.Status.ObservedGeneration != hub.Generation:
+ 		return errors.New("the controller of the StatefulSet has not observed its last change, so nothing says which servers have its pod template")
+-	case without > 0:
++	case without > 0 && hub.Status.CurrentRevision != hub.Status.UpdateRevision:
+ 		return fmt.Errorf("%d of %d servers do not have the StatefulSet's pod template of now, and may still read the text there", without, servers)
+ 	case hub.Status.CurrentRevision != hub.Status.UpdateRevision:
+ 		return errors.New("the roll of the StatefulSet has not ended, so a server that restarts can get the pod template from before")

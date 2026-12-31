@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -40,11 +42,20 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("create the ungated project: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	if answer := apitest.PublishGatedSteps(t, handler, "GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
+	publish := func(project string, steps []string) access.ProjectGatedStepsForTest {
+		t.Helper()
+		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
+			map[string]any{"steps": steps, "actor": apitest.SessionActor()}, "agent-token")
+		if response.Code != http.StatusOK {
+			t.Fatalf("publish %v on %s: status=%d body=%s", steps, project, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[access.ProjectGatedStepsForTest](t, response)
+	}
+	if answer := publish("GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
 		!slices.Equal(answer.Steps, []string{"criteria", "spec"}) {
 		t.Fatalf("publish answered %#v, want GATED gating criteria then spec", answer)
 	}
-	apitest.PublishGatedSteps(t, handler, "UNGATED", []string{})
+	publish("UNGATED", []string{})
 	if listed := apitest.ListedGatedSteps(t, handler, "GATED"); !slices.Equal(listed, []string{"criteria", "spec"}) {
 		t.Fatalf("GATED gates %v, want criteria then spec", listed)
 	}
@@ -61,8 +72,8 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		{why: "a list naming the spec twice", body: map[string]any{"steps": []string{"spec", "criteria", "spec"}, "actor": apitest.SessionActor()}},
 	} {
 		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/GATED/gated-steps", refused.body, "agent-token")
-		code, _ := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
+		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_PROJECT" {
 			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_PROJECT", refused.why, response.Code, response.Body.String())
 		}
 	}
@@ -74,12 +85,12 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if published != 1 {
 		t.Fatalf("the first publish appended %d project events, want one", published)
 	}
-	apitest.PublishGatedSteps(t, handler, "GATED", []string{"criteria", "spec"})
+	publish("GATED", []string{"criteria", "spec"})
 	if again := apitest.ProjectUpdates(t, database, "GATED"); again != published {
 		t.Fatalf("republishing the same list appended %d project events, want the %d already there", again, published)
 	}
 	gated := []string{"spec", "criteria"}
-	apitest.PublishGatedSteps(t, handler, "GATED", gated)
+	publish("GATED", gated)
 	if changed := apitest.ProjectUpdates(t, database, "GATED"); changed != published+1 {
 		t.Fatalf("a changed list appended %d project events, want %d", changed, published+1)
 	}
@@ -111,7 +122,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("request approval of the spec: status=%d body=%s", approved.Code, approved.Body.String())
 	}
-	approvalAsk := apitest.DecodeBody[api.ApprovalRequestResponseForTest](t, approved).Ask
+	approvalAsk := apitest.DecodeBody[apiMoveDocuments.ApprovalRequestResponseForTest](t, approved).Ask
 	if approvalAsk == nil {
 		t.Fatalf("the approval request of the spec answered no ask: %s", approved.Body.String())
 	}
@@ -154,11 +165,15 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		if !found {
 			t.Fatalf("the %s step names no document of %s: %#v", step, issue.Key, documents)
 		}
-		approval := apitest.ReadApproval(t, handler, document.ID)
-		if approval.Approval == nil {
+		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice")
+		if answered.Code != http.StatusOK {
+			t.Fatalf("read the %s step's document %s: status=%d body=%s", step, document.Name, answered.Code, answered.Body.String())
+		}
+		approval := apitest.DecodeBody[core.ArtifactReadForTest](t, answered).Approval
+		if approval == nil {
 			t.Fatalf("the %s step's document %s carries no approval", step, document.Name)
 		}
-		state[step] = approval.Approval.State
+		state[step] = approval.State
 	}
 	if state[model.GatedStepSpec] != "approved" || state[model.GatedStepCriteria] != "changes_requested" {
 		t.Fatalf("the steps stand at %#v, want spec approved and criteria changes_requested", state)

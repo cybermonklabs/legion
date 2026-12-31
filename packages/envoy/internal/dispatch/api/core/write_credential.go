@@ -63,9 +63,6 @@ func ForgetEndedCaller(ctx context.Context, header http.Header, refusal error) {
 	}
 	header.Del(TokenExpiresHeader)
 	ForgetCaller(ctx)
-	if noted, ok := ctx.Value(RefusalScopeKey{}).(*RefusalScope); ok {
-		noted.Known = false
-	}
 }
 
 func credentialEnded(refusal error) bool {
@@ -74,6 +71,18 @@ func credentialEnded(refusal error) bool {
 		return refused.Code.Status() == http.StatusUnauthorized
 	}
 	return errors.Is(refusal, identity.ErrNoIdentity)
+}
+
+type KeyRecordKey struct{}
+
+func withKeyRecord(ctx context.Context) context.Context {
+	return context.WithValue(ctx, KeyRecordKey{}, true)
+}
+
+func RefuseWrite(ctx context.Context, held *WriteCredential, refusal error) error {
+	ForgetEndedCaller(ctx, held.Header, refusal)
+	DropKeyedAnswer(ctx)
+	return &WriteCredentialRefusal{Err: refusal}
 }
 
 const commitAnswerBound = time.Second

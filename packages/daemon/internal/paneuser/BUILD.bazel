@@ -11,8 +11,6 @@ go_library(
         "logbound.go",
         "modes.go",
         "nofollow.go",
-        "nofollow_linux.go",
-        "nofollow_other.go",
         "paneuser.go",
         "statedir.go",
         "switch.go",
