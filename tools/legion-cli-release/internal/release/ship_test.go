@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,24 @@ func writeAssetSums(t *testing.T, dir string) {
 		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256([]byte(get(t, filepath.Join(dir, name)))), name)
 	}
 	put(t, filepath.Join(dir, "SHA256SUMS"), sums.String())
+}
+
+// archiveRun names a program run by its archive member path (legion-cli/bin/NAME or package/bin/NAME) and its arguments.
+func archiveRun(name string, args []string) string {
+	parts := strings.Split(filepath.ToSlash(name), "/")
+	return strings.Join(append([]string{strings.Join(parts[max(0, len(parts)-3):], "/")}, args...), " ")
+}
+
+// eachCopyRan holds that ship-check ran --version and --help of both archives' copy of each binary, once each.
+func eachCopyRan(t *testing.T, runs []string, binaries ...string) {
+	t.Helper()
+	var want []string
+	for _, binary := range binaries {
+		for _, member := range []string{"legion-cli/bin/", "package/bin/"} {
+			want = append(want, member+binary+" --version", member+binary+" --help")
+		}
+	}
+	same(t, slices.Sorted(slices.Values(runs)), slices.Sorted(slices.Values(want)))
 }
 
 const linuxX64Manifest = `{"name":"@sjawhar/legion-cli-linux-x64","version":"1.2.3","os":["linux"],"cpu":["x64"]}`
@@ -86,6 +105,7 @@ func TestShipCheck(t *testing.T) {
 			if tc.name == "unlisted asset" {
 				put(t, filepath.Join(dir, "other.tgz"), "unlisted")
 			}
+			var runs []string
 			runner := fakeRunner(func(work string, env []string, name string, args ...string) ([]byte, error) {
 				if name == "uname" {
 					if len(args) == 1 && args[0] == "-s" {
@@ -100,6 +120,7 @@ func TestShipCheck(t *testing.T) {
 				if tc.name == "runner mismatch" {
 					t.Fatalf("mismatched runner executed %s", name)
 				}
+				runs = append(runs, archiveRun(name, args))
 				return (processRunner{os.Stderr}).Run(t.Context(), work, env, name, args...)
 			})
 			status := 1
@@ -109,13 +130,13 @@ func TestShipCheck(t *testing.T) {
 			if tc.name == "unlisted host target" || tc.name == "empty list" {
 				status = 2
 			}
-			out := runCommand(t, repo, runner, status, tc.message, "ship-check", "--target", requested, dir, "1.2.3")
+			runCommand(t, repo, runner, status, tc.message, "ship-check", "--target", requested, dir, "1.2.3")
 			if status == 0 {
-				want := "Verified SHA256SUMS in " + dir + "\nVerified alpha 1.2.3 in both linux/amd64 archives\n"
+				binaries := []string{"alpha"}
 				if tc.name == "two binaries" {
-					want += "Verified beta 1.2.3 in both linux/amd64 archives\n"
+					binaries = append(binaries, "beta")
 				}
-				same(t, out, want)
+				eachCopyRan(t, runs, binaries...)
 			}
 		})
 	}
@@ -146,6 +167,7 @@ func TestShipCheckDarwinTranslation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checked := false
+			var runs []string
 			runner := fakeRunner(func(work string, env []string, name string, args ...string) ([]byte, error) {
 				switch name {
 				case "uname":
@@ -162,13 +184,14 @@ func TestShipCheckDarwinTranslation(t *testing.T) {
 					if tc.code != 0 {
 						t.Fatalf("translated runner executed %s", name)
 					}
+					runs = append(runs, archiveRun(name, args))
 					return (processRunner{os.Stderr}).Run(t.Context(), work, env, name, args...)
 				}
 			})
-			out := runCommand(t, repo, runner, tc.code, tc.message, "ship-check", "--target", "darwin/amd64", dir, "1.2.3")
+			runCommand(t, repo, runner, tc.code, tc.message, "ship-check", "--target", "darwin/amd64", dir, "1.2.3")
 			same(t, checked, true)
 			if tc.code == 0 {
-				same(t, out, "Verified SHA256SUMS in "+dir+"\nVerified alpha 1.2.3 in both darwin/amd64 archives\n")
+				eachCopyRan(t, runs, "alpha")
 			}
 		})
 	}

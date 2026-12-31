@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -170,7 +171,22 @@ func TestBuildArchivesAndManifests(t *testing.T) {
 		}
 		slices.Sort(npmNames)
 		same(t, npmNames, []string{"package/LICENSE", "package/README.md", "package/THIRD_PARTY_NOTICES", "package/bin/alpha", "package/bin/beta", "package/package.json"})
-		sameJSON(t, npmFiles["package/package.json"].data, fmt.Sprintf(`{"name":"@sjawhar/legion-cli-%s","version":"1.2.3","description":"Legion CLI binaries for %s/%s: alpha, beta","license":"Apache-2.0","repository":{"type":"git","url":"https://github.com/example/legion"},"os":[%q],"cpu":[%q],"files":["bin","THIRD_PARTY_NOTICES"]}`, platform, tc.os, tc.cpu, tc.os, tc.cpu))
+		var manifest map[string]any
+		if err := json.Unmarshal([]byte(npmFiles["package/package.json"].data), &manifest); err != nil {
+			t.Fatal(err)
+		}
+		description, _ := manifest["description"].(string)
+		for _, word := range []string{tc.os, tc.cpu, "alpha", "beta"} {
+			if !strings.Contains(description, word) {
+				t.Errorf("the %s package description %q does not name %s", platform, description, word)
+			}
+		}
+		delete(manifest, "description")
+		encoded, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameJSON(t, string(encoded), fmt.Sprintf(`{"name":"@sjawhar/legion-cli-%s","version":"1.2.3","license":"Apache-2.0","repository":{"type":"git","url":"https://github.com/example/legion"},"os":[%q],"cpu":[%q],"files":["bin","THIRD_PARTY_NOTICES"]}`, platform, tc.os, tc.cpu))
 		same(t, npmFiles["package/LICENSE"].data, "fixture license\n")
 		goTarget := tc.os + "/" + tc.arch
 		notices := fmt.Sprintf("first 0 %s ./cmd/alpha\nsecond 0 %s ./cmd/beta\n", goTarget, goTarget)

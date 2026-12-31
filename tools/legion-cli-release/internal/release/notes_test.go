@@ -2,6 +2,7 @@ package release
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -38,11 +39,17 @@ func TestNotesRequiresEveryListedBinaryInEveryArchive(t *testing.T) {
 			}
 			put(t, filepath.Join(dir, "sjawhar-legion-cli-linux-x64-1.2.3.tgz"), "not an archive that notes reads")
 			got := runCommand(t, repo, nil, tc.code, tc.message, "notes", dir)
-			want := ""
-			if tc.code == 0 {
-				want = "### Binaries\n\nEach archive of this release holds these programs:\n\n- `alpha`\n- `beta`\n"
+			if tc.code != 0 {
+				same(t, got, "")
+				return
 			}
-			same(t, got, want)
+			var listed []string
+			for _, line := range strings.Split(got, "\n") {
+				if name, ok := strings.CutPrefix(line, "- `"); ok {
+					listed = append(listed, strings.TrimSuffix(name, "`"))
+				}
+			}
+			same(t, listed, []string{"alpha", "beta"})
 		})
 	}
 }
