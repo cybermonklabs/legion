@@ -1,22 +1,25 @@
 import argparse
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing, suppress
 import datetime as dt
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from uuid import uuid4
 
 import actions_refusal_inputs as base
-from actions_refusal_inputs import actions_credential, matching_lines, read_signed_actions_log as read_signed_log
+from actions_refusal_inputs import actions_credential, matching_lines
 
 ROOT = None
 SCANNER = None
@@ -333,6 +336,8 @@ FIXTURE_DUMP_HEADER = re.compile(r'[\w.-]+: fixture [^\s:]+:', re.ASCII)
 # The Go reader's pattern for an installation ID (scan.go installationID), read the same way.
 TEST_INSTALLATION = re.compile(r'''\binstallation(?:[ _-]id)?["']?\s*[:=]?\s*["']?([1-9]\d*)\b( of \d+\b)?''',
                                re.ASCII | re.I)
+# A log read keeps at most 16 MiB of rate-limit lines, the limit main had for a whole log. A log with more is UNKNOWN.
+MATCHED_LINES_LIMIT = 16 * 1024**2
 
 
 def shape_text(line):
@@ -449,14 +454,18 @@ def dumped_lines(lines):
 
 def log_outcome(lines):
     """The log's rate-limit lines (matches), with the indexes in matches of those in a Bazel test-output section
-    (test_output_at) and of those a script prints indented under its header "NAME: fixture FILE:" (fixture_dump_at)."""
-    matches, test_output_at, fixture_dump_at, in_section = [], [], [], False
+    (test_output_at) and of those a script prints indented under its header "NAME: fixture FILE:" (fixture_dump_at).
+    Raise once the rate-limit lines pass MATCHED_LINES_LIMIT bytes, before the read keeps more of them."""
+    matches, test_output_at, fixture_dump_at, in_section, kept = [], [], [], False, 0
     for raw, dumped in dumped_lines(lines):
         entry = LOG_TIMESTAMP.fullmatch(raw)
         text = (entry[2] if entry else raw).rstrip(' \t\r')
         inside = in_section or text.startswith(BAZEL_TEST_OUTPUT_START)
         in_section = inside and not (in_section and text == BAZEL_TEST_OUTPUT_END)
         for line in matching_lines(raw):
+            kept += len(line.encode())
+            if kept > MATCHED_LINES_LIMIT:
+                raise RuntimeError('signed job log has over 16 MiB of rate-limit lines')
             if inside:
                 test_output_at.append(len(matches))
             if dumped:
@@ -502,24 +511,116 @@ def scanner_lines(lines, outcome, repositories):
         yield '\n' if blanked_for_scanner(line, dumped, fixture, real) else line
 
 
+def mount_id(fd):
+    """The ID of the mount that holds the open directory fd, or None where /proc does not say. A bind mount has an ID
+    of its own, though it has the device of its source."""
+    try:
+        with open(f'/proc/self/fdinfo/{fd}', encoding='ascii') as info:
+            for line in info:
+                if line.startswith('mnt_id:'):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def directory_mount(fd):
+    return os.fstat(fd).st_dev, mount_id(fd)
+
+
+def remove_within(parent, name, mount):
+    """Remove name in the open directory parent, and return whether it went. A link or a file goes as itself, never
+    what a link points to. A directory goes with what it holds, but a directory on a mount other than mount (a bind
+    mount too) stays with all it holds, and so do the directories above it."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTDIR, errno.ELOOP):
+            raise
+        os.unlink(name, dir_fd=parent)
+        return True
+    try:
+        if directory_mount(fd) != mount:
+            return False
+        with os.scandir(fd) as entries:
+            names = [entry.name for entry in entries]
+        kept = [entry for entry in names if not remove_within(fd, entry, mount)]
+    finally:
+        os.close(fd)
+    if not kept:
+        os.rmdir(name, dir_fd=parent)
+    return not kept
+
+
+def sweep_scratch():
+    """Remove what a killed run left in ROOT/scratch, on ROOT's mount only."""
+    root = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with suppress(FileNotFoundError):
+            remove_within(root, 'scratch', directory_mount(root))
+    finally:
+        os.close(root)
+
+
+def scan_seconds(size):
+    # The scanner had 15 seconds for a log of up to 16 MiB. A log of any size gets one more second per MiB.
+    return 15 + size // 2**20
+
+
+# The Go scanner reads its input with a 64 KiB buffer (scan.go scanBuffer, bufio ReadLine). A line whose bytes before
+# its LF fill the buffer, a CR at its end included, it judges by that part alone.
+SCANNER_LINE_BYTES = 64 * 1024
+SCANNER_CUT_LINE = 'scanner input has a line of 64 KiB or more, which the scanner reads only in part'
+
+
+def write_scanner_input(path, lines):
+    """Write the lines, which keep their line ends, to path as UTF-8, and return whether the scanner reads a line of
+    them only in part. The count is of the bytes written from one LF to the next, so lines that only Python splits,
+    at a bare CR for one, count as the one line the scanner reads."""
+    cut, open_bytes = False, 0
+    with path.open('wb') as out:
+        for line in lines:
+            data = line.encode()
+            out.write(data)
+            open_bytes += len(data)
+            # A line holds an LF only at its end.
+            ended = data.endswith(b'\n')
+            cut = cut or open_bytes - ended >= SCANNER_LINE_BYTES
+            if ended:
+                open_bytes = 0
+    return cut
+
+
+
 def read_signed_outcome(location, repositories):
-    try:
-        log = read_signed_log(location)
-    except base.READ_ERRORS as exc:
-        return dict(reason=str(exc) if type(exc) is RuntimeError else f'signed job log failed ({type(exc).__name__})')
-    outcome = log_outcome(log.splitlines())
-    log = ''.join(scanner_lines(log.splitlines(keepends=True), outcome, repositories))
-    outcome.update(dispatch_refusals=None, dispatch_scan_complete=False)
-    try:
-        scan = subprocess.run([SCANNER, 'scan-actions-log'], input=log, text=True, encoding='utf-8',
-                              capture_output=True, timeout=15, check=True)
-        answer = json.loads(scan.stdout)
-        if not isinstance(answer['records'], list) or type(answer['complete']) is not bool:
-            raise ValueError('scanner answer has no records list and complete flag')
-        outcome.update(dispatch_refusals=answer['records'], dispatch_scan_complete=answer['complete'])
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
-        outcome['dispatch_scan_reason'] = f'structured scan failed ({type(exc).__name__})'
-    return outcome
+    # Only the lock holder reads logs, so what a killed run left in scratch is removed when the next one starts.
+    (ROOT / 'scratch').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='actions-log-', dir=ROOT / 'scratch') as scratch:
+        log, scan_input = Path(scratch, 'log'), Path(scratch, 'scan-input')
+        try:
+            base.download_signed_actions_log(location, log)
+            outcome = log_outcome(base.signed_log_lines(log))
+        except base.READ_ERRORS as exc:
+            reason = str(exc) if type(exc) is RuntimeError else f'signed job log failed ({type(exc).__name__})'
+            return dict(reason=reason)
+        outcome.update(dispatch_refusals=None, dispatch_scan_complete=False)
+        try:
+            # The scanner reads the log one line at a time from a file.
+            cut = write_scanner_input(scan_input, scanner_lines(base.signed_log_lines(log, keepends=True), outcome,
+                                                                repositories))
+            with scan_input.open('rb') as scanned:
+                scan = subprocess.run([SCANNER, 'scan-actions-log'], stdin=scanned, capture_output=True,
+                                      timeout=scan_seconds(scan_input.stat().st_size), check=True)
+            answer = json.loads(scan.stdout)
+            if not isinstance(answer['records'], list) or type(answer['complete']) is not bool:
+                raise ValueError('scanner answer has no records list and complete flag')
+            # A scan that read a line only in part is incomplete, whatever the scanner says.
+            outcome.update(dispatch_refusals=answer['records'], dispatch_scan_complete=answer['complete'] and not cut)
+            if cut:
+                outcome['dispatch_scan_reason'] = SCANNER_CUT_LINE
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            outcome['dispatch_scan_reason'] = f'structured scan failed ({type(exc).__name__})'
+        return outcome
 
 
 def track_report(db, hour, capture_id):
@@ -548,6 +649,8 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
                     scan_complete=outcome.get('dispatch_scan_complete', False))
         if scan['records'] is None:
             scan['reason'] = outcome.get('reason', outcome.get('dispatch_scan_reason', 'no structured scan was saved'))
+        elif not scan['scan_complete'] and 'dispatch_scan_reason' in outcome:
+            scan['reason'] = outcome['dispatch_scan_reason']
         cell['job_log_scans'].append(scan)
         if 'matches' in outcome:
             cell['logs_read'] += 1
@@ -562,12 +665,25 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
             cell['unknown_logs'].append(dict(job_url=url, status='UNKNOWN', reason=outcome['reason']))
 
     def settle_download():
-        repo, run, job, future = inflight.popleft()
+        repo, run, job, future = inflight[0]
         outcome = future.result()
         persist_outcome(db, job, outcome)
+        # A download leaves the queue once the ledger holds its outcome, so a stop before then still keeps it.
+        inflight.popleft()
         record(repo, run, job, outcome)
 
-    with ThreadPoolExecutor(max_workers=SIGNED_DOWNLOADS) as workers:
+    def keep_finished_downloads():
+        # A stop request or an error leaves the loop with downloads that finished, also while the executor waited
+        # for them, and that no one recorded. Their outcomes go to the ledger, so the next run reuses them and sends
+        # no second request for their jobs.
+        for _, _, job, future in inflight:
+            if future.done() and not future.cancelled() and future.exception() is None:
+                persist_outcome(db, job, future.result())
+
+    with ExitStack() as stack:
+        # The stack waits for the running downloads before it keeps their outcomes.
+        stack.callback(keep_finished_downloads)
+        workers = stack.enter_context(ThreadPoolExecutor(max_workers=SIGNED_DOWNLOADS))
         for repo, run, job in jobs:
             if len(inflight) >= SIGNED_DOWNLOADS:
                 settle_download()
@@ -707,18 +823,21 @@ def observed_result(found, unknown):
 
 def summarize_refusals(result):
     cells = result['repositories'].values()
+    # An hour with no failed job to read has UNKNOWN coverage, and so an UNKNOWN result in every repository: an empty
+    # selection is no pass.
+    unselected = result['identifiable_job_log_coverage_percent'] == 'UNKNOWN'
     for cell in cells:
         cell['refusals_found'] = len(cell['refusals'])
         cell['fixture_rate_limit_lines_found'] = len(cell['fixture_rate_limit_lines'])
         cell['coverage_status'] = 'UNKNOWN'
         cell['observed_result'] = observed_result(
             cell['refusals_found'] + cell['job_log_scan_refusals'],
-            cell['unknown_logs'] or result['unknown_reasons'] or cell['job_log_scans_unavailable'])
+            cell['unknown_logs'] or result['unknown_reasons'] or cell['job_log_scans_unavailable'] or unselected)
     result['refusals_found'] = sum(cell['refusals_found'] for cell in cells)
     result['fixture_rate_limit_lines_found'] = sum(cell['fixture_rate_limit_lines_found'] for cell in cells)
     result['observed_result'] = observed_result(
         result['refusals_found'] + result['job_log_scan_refusals'],
-        result['unknown_by_reason'] or result['unknown_reasons'] or result['job_log_scans_unavailable'])
+        result['unknown_by_reason'] or result['unknown_reasons'] or result['job_log_scans_unavailable'] or unselected)
 
 
 def capture(end, stored=None):
@@ -995,6 +1114,8 @@ def main():
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.execute('SELECT job_id FROM collector_requests LIMIT 1').fetchone()
         initialize()
+        # A run killed during a download left its files in scratch. This run holds the lock, so none is in use.
+        sweep_scratch()
         while True:
             due = end + base.INGESTION_ALLOWANCE
             now = clock_utc()
@@ -1026,5 +1147,13 @@ def main():
             end += base.HOUR
 
 
+def stop(signum, frame):
+    # A stop request unwinds like an error: running downloads finish, remove their scratch files and leave their
+    # outcomes in the ledger. A second request waits with the first, so the lock stays held until they finish.
+    signal.signal(signum, signal.SIG_IGN)
+    sys.exit(128 + signum)
+
+
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, stop)
     raise SystemExit(main())

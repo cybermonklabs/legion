@@ -1169,6 +1169,7 @@ The collector refuses to start when `--scanner` names no executable.
 A log read in the report's hour without a complete scan counts in `job_log_scans_unavailable`, including a scan that timed out or was killed.
 It makes the hour's `observed_result` UNKNOWN, unless a refusal was observed, and makes the hour an exception.
 Each structured record of a log read in the report's hour counts in `job_log_scan_refusals`, makes `observed_result` OBSERVED and makes the hour an exception, also where no line matched the refusal wording.
+An hour with no failed job to read has `identifiable_job_log_coverage_percent` UNKNOWN, so its `observed_result` and each repository's are UNKNOWN, not NO_OBSERVED.
 After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent.
 A reused log counts in its original hour only, so a log read before the replacement adds to no later hour.
 The ledger keeps that result, so the collector does not download the log again.
@@ -1176,6 +1177,13 @@ A complete scan describes the downloaded log after the collector blanks fixture 
 Apart from a few exact test lines the classifier skips first, a selected line that names an observed owner, an installation ID of seven or more digits, or a known repository (as a `repo` or `repository` field or in a GitHub URL) is a refusal in any shape, and reaches the scanner unblanked; otherwise the classifier also takes for a fixture a line that names an installation ID below 1,000,000 (a test's value), a pytest result line whose test ID holds the words, a line a script prints indented under its header `NAME: fixture FILE:`, and a line in a Bazel test-output section, which the Go scanner skips whole.
 As in the Go scanner, `installation 2 of 3` counts installations and names no installation ID.
 The classifier and the blanking read each line in its own place: a line with the same text as a dumped or test-output line, but outside the dump or section, is not a fixture for that reason.
+A signed job log has no size cap: curl writes it to a temporary directory under `<state-dir>/scratch`, and the collector reads it one line at a time and then removes it.
+A download that takes over 900 seconds, or moves under 16 KiB per second for 60 seconds, leaves the log UNKNOWN.
+A start removes what a killed collector left in `scratch`, on the state directory's mount only: it removes a link as a link, never what the link points to, and leaves a directory on another mount, a bind mount too, with all it holds.
+SIGTERM stops the collector with exit status 143 after its running downloads finish, and a second SIGTERM waits with the first.
+The ledger keeps the outcome of each download that finished, so the next run reuses it and sends no second request; a log request that the stop interrupted keeps `request began but recorded no log outcome`, as after a kill.
+A single line over 16 MiB, not counting its LF or CRLF, leaves the log UNKNOWN, and so do over 16 MiB of rate-limit lines in all.
+The Go scanner judges a line of 64 KiB or more by its first 64 KiB, so such a line in what the collector gives the scanner, counted in bytes up to its LF with any CR, makes the scan incomplete, and `job_log_scans` gives the reason.
 Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts

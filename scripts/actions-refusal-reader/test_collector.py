@@ -5,11 +5,13 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -82,6 +84,8 @@ REPEATED = '\n'.join([
 COUNTED = '\n'.join([
     '2026-12-31T04:00:00.0000000Z installation 2 of 3: gh: API rate limit exceeded (HTTP 403)',
     '2026-12-31T04:00:01.0000000Z gh: API rate limit exceeded for acme/widgets, installation 2 of 3'])
+# A refusal line longer than the Go scanner's 64 KiB line buffer.
+WIDE = '2026-12-30T00:59:51Z ' + REFUSAL + ' ' + 'x' * 64 * 1024
 SCANNER_RUNFILE = os.environ.get('ACTIONS_TEST_SCANNER_RUNFILE')
 SCANNER = str(Path(os.environ['TEST_SRCDIR'], SCANNER_RUNFILE)) if SCANNER_RUNFILE else 'event-jobs'
 SCANNER_STUBS = ('broken', 'killed', 'garbled', 'incomplete', 'clean', 'record')
@@ -116,7 +120,8 @@ if name == 'tq':
     sql = args[-1]
     if 'FROM events.ci_jobs_public' in sql:
         assert sql.count("conclusion = 'failure'") == 2
-        jobs = [11, 12] if case == 'warm' else [] if case in ('unaffected', 'check-only') else [11]
+        warm = ('warm', 'terminated-after-scan')
+        jobs = [11, 12] if case in warm else [] if case in ('unaffected', 'check-only', 'none-failed') else [11]
         print(json.dumps(dict(repository='example/widgets', settled=len(jobs) + 2,
             failed_jobs=[[91, job] for job in jobs], failure_times=[[job, 1000 + job] for job in jobs],
             latest_receipt=end, projection_lag_seconds=1)))
@@ -126,7 +131,7 @@ if name == 'tq':
             print(json.dumps(dict(repository='example/widgets', number=7, received_at=event,
                 failed_checks=['CI'], check_apps=[['CI', 15368]], projection_lag_seconds=1,
                 failing_checks=[dict(name='CI', url='https://github.com/example/widgets/actions/runs/91/job/13')])))
-        elif case == 'quiet':
+        elif case in ('quiet', 'none-failed'):
             # A passing pull request in the hour and a receipt at its end leave no source unknown.
             for number, received_at in ((8, event), (9, end)):
                 print(json.dumps(dict(repository='example/widgets', number=number, received_at=received_at,
@@ -137,7 +142,7 @@ elif name == 'agent-secrets':
     record('broker')
     print(json.dumps(dict(installations=dict(example=dict(installation_id=42, token='ghs_fixture')))))
 elif name == 'curl':
-    assert args[:8] == ['-q', '--silent', '--show-error', '--proto', '=https', '--max-time', '15', '--max-filesize']
+    assert args[:6] == ['-q', '--silent', '--show-error', '--proto', '=https', '--max-time']
     assert '--location' not in args and '-L' not in args and '--retry' not in args
     wire = sys.stdin.read()
     if args[-2:] == ['--config', '-']:
@@ -145,46 +150,99 @@ elif name == 'curl':
         signed = json.loads(wire.removeprefix('url = '))
         assert signed.startswith('https://fixture.actions.githubusercontent.com/log?job=')
         record('signed ' + signed.split('=')[-1])
+        if '--output' in args:
+            with (root / 'output-paths').open('a') as paths:
+                paths.write(args[args.index('--output') + 1] + '\\n')
         if case == 'interrupted':
             os.kill(os.getppid(), signal.SIGKILL)
             sys.exit(0)
+        if case == 'terminated':
+            os.kill(os.getppid(), signal.SIGTERM)
+        if case == 'terminated-twice':
+            import fcntl
+            import time
+            os.kill(os.getppid(), signal.SIGTERM)
+            time.sleep(0.5)
+            os.kill(os.getppid(), signal.SIGTERM)
+            time.sleep(1)
+            with (root / 'actions-collector.lock').open('r+') as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held = 'free'
+                except BlockingIOError:
+                    held = 'held'
+            (root / 'lock-after-stop').write_text(held)
+        status, filler, long_line, line = '200', 0, 0, b'2026-12-30T00:59:50Z ' + b'x' * 106 + b'\\n'
         if case == 'storage-failure':
-            sys.stdout.write('\\n503')
+            status, body = '503', ''
         elif case == 'marked':
-            sys.stdout.write('2026-12-30T00:59:50Z ##[group]Run cat "$RUNNER_TEMP/github-rate-refusals"\\n'
-                             '2026-12-30T00:59:50Z shell: /usr/bin/bash\\n'
-                             '2026-12-30T00:59:50Z ##[endgroup]\\n'
-                             '2026-12-30T00:59:51Z github-rate-refusal class=primary credential=actions-job-token request=ABCD:1234:5432:ABCD answer=1\\n'
-                             '2026-12-30T00:59:52Z gh: API rate limit exceeded (HTTP 403)\\n'
-                             '2026-12-30T00:59:52Z run 4242 could not be read: GitHub API rate limit exceeded, reset 2030-01-01T00:00:00Z\\n'
-                             '2026-12-30T00:59:53Z gh: Resource not accessible by integration (HTTP 403)\\n200')
+            body = ('2026-12-30T00:59:50Z ##[group]Run cat "$RUNNER_TEMP/github-rate-refusals"\\n'
+                    '2026-12-30T00:59:50Z shell: /usr/bin/bash\\n'
+                    '2026-12-30T00:59:50Z ##[endgroup]\\n'
+                    '2026-12-30T00:59:51Z github-rate-refusal class=primary credential=actions-job-token request=ABCD:1234:5432:ABCD answer=1\\n'
+                    '2026-12-30T00:59:52Z gh: API rate limit exceeded (HTTP 403)\\n'
+                    '2026-12-30T00:59:52Z run 4242 could not be read: GitHub API rate limit exceeded, reset 2030-01-01T00:00:00Z\\n'
+                    '2026-12-30T00:59:53Z gh: Resource not accessible by integration (HTTP 403)')
         elif case == 'quiet':
-            sys.stdout.write('2026-12-30T00:59:51Z ##[error]Process completed with exit code 1.\\n200')
+            body = '2026-12-30T00:59:51Z ##[error]Process completed with exit code 1.'
         elif case == 'section':
-            sys.stdout.write('2026-12-30T00:59:50Z ==================== Test output for //x:y_test (shard 1 of 2):\\n'
-                             '2026-12-30T00:59:51Z gh: API rate limit exceeded (HTTP 403)\\n'
-                             '2026-12-30T00:59:52Z ' + '=' * 80 + '\\n'
-                             '2026-12-30T00:59:53Z ' + {refusal} + '\\n200')
+            body = ('2026-12-30T00:59:50Z ==================== Test output for //x:y_test (shard 1 of 2):\\n'
+                    '2026-12-30T00:59:51Z gh: API rate limit exceeded (HTTP 403)\\n'
+                    '2026-12-30T00:59:52Z ' + '=' * 80 + '\\n'
+                    '2026-12-30T00:59:53Z ' + {refusal})
         elif case == 'dumped':
             # A fixture dump of an HTTP answer: shapes the Go reader takes for a refusal and this reader does not
             # select.
-            sys.stdout.write('2026-12-31T02:17:26Z plant: fixture rate-answer:\\n'
-                             '2026-12-31T02:17:26Z   HTTP/2 403\\n'
-                             '2026-12-31T02:17:26Z   x-ratelimit-remaining: 0\\n'
-                             '2026-12-31T02:17:26Z   retry-after: 60\\n'
-                             '2026-12-31T02:17:26Z   {{"message": "Forbidden", "status": "403"}}\\n'
-                             '2026-12-31T02:17:26Z   API rate limit exceeded\\n'
-                             '2026-12-31T02:17:27Z ' + {refusal} + '\\n200')
+            body = ('2026-12-31T02:17:26Z plant: fixture rate-answer:\\n'
+                    '2026-12-31T02:17:26Z   HTTP/2 403\\n'
+                    '2026-12-31T02:17:26Z   x-ratelimit-remaining: 0\\n'
+                    '2026-12-31T02:17:26Z   retry-after: 60\\n'
+                    '2026-12-31T02:17:26Z   {{"message": "Forbidden", "status": "403"}}\\n'
+                    '2026-12-31T02:17:26Z   API rate limit exceeded\\n'
+                    '2026-12-31T02:17:27Z ' + {refusal})
         elif case in {bodies}:
-            sys.stdout.write({bodies}[case] + '\\n200')
+            body = {bodies}[case]
+        elif case == 'large':
+            # A real refusal after 17 MiB of other lines.
+            filler, body = 17 * 1024 ** 2, '2026-12-30T00:59:51Z ' + {refusal}
+        elif case == 'long-line':
+            long_line, body = 16 * 1024 ** 2, ' API rate limit exceeded'
+        elif case == 'all-matching':
+            # 17 MiB of rate-limit lines, more than a read keeps.
+            filler, body = 17 * 1024 ** 2, ''
+            line = b'2026-12-30T00:59:50Z gh: API rate limit exceeded (HTTP 403) ' + b'x' * 67 + b'\\n'
         else:
-            sys.stdout.write('2026-12-30T00:59:51Z ' + {refusal} + '\\n200')
+            body = '2026-12-30T00:59:51Z ' + {refusal}
+        body = body.encode()
+        if '--max-filesize' in args and filler + long_line + len(body) > int(args[args.index('--max-filesize') + 1]):
+            sys.stderr.write('curl: (63) Maximum file size exceeded\\n')
+            sys.exit(63)
+        write_out = args[args.index('--write-out') + 1].replace('%{{http_code}}', status)
+        out = open(args[args.index('--output') + 1], 'wb') if '--output' in args else sys.stdout.buffer
+        block = line * 8192
+        for _ in range(filler // len(block)):
+            out.write(block)
+        out.write(b'x' * long_line + body)
+        out.flush()
+        if '--output' in args:
+            out.close()
+        sys.stdout.write(write_out)
     else:
         assert args[-3:-1] == ['--header', '@-']
         assert args[-1].startswith('https://api.github.com/repos/example/widgets/actions/jobs/')
         assert wire.startswith('Authorization: Bearer ghs_fixture\\n')
         job = args[-1].split('/')[-2]
         record('api ' + job)
+        if case == 'terminated-after-scan' and job == '11':
+            # The stop request comes while this log request runs, after job 12's download and scan finished.
+            import time
+            for _ in range(400):
+                if (root / 'scanned').exists() and not list((root / 'scratch').glob('actions-log-*')):
+                    break
+                time.sleep(0.05)
+            time.sleep(0.2)
+            os.kill(os.getppid(), signal.SIGTERM)
+            time.sleep(10)
         status = '403' if case == 'refused' else '404' if case == 'missing' else '302'
         location = 'https://fixture.actions.githubusercontent.com/log?job=' + job if status == '302' else ''
         body = 'API rate limit exceeded' if status == '403' else ''
@@ -235,7 +293,7 @@ class CollectorTest(unittest.TestCase):
         stub = self.root / 'wire-stub'
         stub.write_text(WIRE.format(python=sys.executable, refusal=repr(REFUSAL),
                                     bodies=repr(dict(planted=PLANTED, shapes=SHAPES, mixed=MIXED, repeated=REPEATED,
-                                                     counted=COUNTED))))
+                                                     counted=COUNTED, wide=WIDE))))
         stub.chmod(0o700)
         for cmd in ('agent-secrets', 'curl', 'tq', *(f'{name}-scanner' for name in SCANNER_STUBS)):
             (self.root / cmd).symlink_to(stub)
@@ -269,6 +327,21 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(report['repositories'][REPO]['settled_jobs_seen'], 2)
         self.assertEqual(report['repositories'][REPO]['job_log_scans'], [])
         self.assertEqual(report['identifiable_job_log_coverage_percent'], 'UNKNOWN')
+
+    def test_an_hour_whose_projections_select_no_failed_job_is_unknown(self):
+        # Both projections have receipts through the hour's end, and no job in it failed.
+        report, calls = self.run_case('none-failed', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, [])
+        self.assertEqual((report['unknown_reasons'], report['failed_jobs_seen']), ([], 0))
+        self.assertEqual(report['identifiable_job_log_coverage_percent'], 'UNKNOWN')
+        self.assertEqual((report['observed_result'], report['repositories'][REPO]['observed_result']),
+                         ('UNKNOWN', 'UNKNOWN'))
+        self.assertEqual([line['observed'] for line in self.printed], ['UNKNOWN'])
+        # Control: the same projections with one failed job, whose log reads clean, give NO_OBSERVED.
+        self.fresh_state()
+        report, _ = self.run_case('quiet', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual((report['identifiable_job_log_coverage_percent'], report['observed_result']),
+                         (100.0, 'NO_OBSERVED'))
 
     def test_paced_installation_stops_at_the_operator_hourly_cap(self):
         # The collector holds every paced request in the last 20 seconds of a UTC hour.
@@ -570,12 +643,16 @@ class CollectorTest(unittest.TestCase):
                stamp.format(6) + 'PASSED t.py::test[API rate limit exceeded https://api.github.com/rate_limit?x=1 retry]']
         scanned = []
 
-        def scan(args, **options):
-            scanned.append(options['input'])
-            return subprocess.CompletedProcess(args, 0, '{"records": [], "complete": true}', '')
+        def download(location, path):
+            path.write_text('\n'.join(log) + '\n')
 
-        with mock.patch.object(collector, 'read_signed_log', lambda location: '\n'.join(log) + '\n'), \
-                mock.patch.object(collector, 'SCANNER', 'scanner'), mock.patch.object(subprocess, 'run', scan):
+        def scan(args, **options):
+            scanned.append(options['stdin'].read().decode())
+            return subprocess.CompletedProcess(args, 0, b'{"records": [], "complete": true}', b'')
+
+        with mock.patch.object(collector, 'ROOT', self.root), mock.patch.object(collector, 'SCANNER', 'scanner'), \
+                mock.patch.object(collector.base, 'download_signed_actions_log', download), \
+                mock.patch.object(subprocess, 'run', scan):
             outcome = collector.read_signed_outcome('https://fixture.actions.githubusercontent.com/log', {REPO})
         self.assertEqual(len(outcome['matches']), 5)
         # The header reaches the scanner, and so does each line that names a real installation; the other dumped and
@@ -726,6 +803,136 @@ class CollectorTest(unittest.TestCase):
                          [['unclassified', 'unclassified']])
         self.assertEqual((report['job_log_scan_refusals'], report['observed_result']), (2, 'OBSERVED'))
 
+    def test_a_refusal_after_17_mib_of_a_signed_log_is_found_without_a_size_cap(self):
+        report, calls = self.run_case('large', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, ['api 11', 'broker', 'scan', 'signed 11'])
+        self.assertEqual(report['unknown_by_reason'], {})
+        refusal = '2026-12-30T00:59:51Z ' + REFUSAL
+        self.assertEqual([entry['matched_line'] for entry in report['repositories'][REPO]['refusals']], [refusal])
+        self.assertEqual(report['job_log_scans_unavailable'], 0)
+        self.assertEqual((self.root / 'scanned').stat().st_size, 17 * 1024 ** 2 + len(refusal))
+
+    def test_a_signed_log_line_over_16_mib_is_unknown(self):
+        report, calls = self.run_case('long-line', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, ['api 11', 'broker', 'signed 11'])
+        self.assertEqual(report['unknown_by_reason'], {'signed job log has a line over 16 MiB': 1})
+
+    def test_a_signed_log_with_over_16_mib_of_rate_limit_lines_is_unknown_and_its_read_keeps_no_more(self):
+        report, calls = self.run_case('all-matching', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, ['api 11', 'broker', 'signed 11'])
+        self.assertEqual(report['unknown_by_reason'], {'signed job log has over 16 MiB of rate-limit lines': 1})
+        self.assertEqual((report['logs_read'], report['observed_result']), (0, 'UNKNOWN'))
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        # Exactly 16 MiB of rate-limit lines are kept whole; one byte more is over the limit.
+        prefix = '2026-12-30T00:59:50Z gh: API rate limit exceeded (HTTP 403) '
+        lines = [f'{prefix}{index:068d}' for index in range(8 * 2 ** 14)]
+        self.assertEqual(sum(len(line) for line in lines), 16 * 2 ** 20)
+        self.assertEqual(len(collector.log_outcome(lines)['matches']), len(lines))
+        lines[-1] += 'x'
+        with self.assertRaisesRegex(RuntimeError, '^signed job log has over 16 MiB of rate-limit lines$'):
+            collector.log_outcome(lines)
+        # The read stops at the limit: 40 MiB of rate-limit lines take under twice the limit at their peak.
+        del lines
+        tracemalloc.start()
+        try:
+            with self.assertRaises(RuntimeError):
+                collector.log_outcome(f'{prefix}{index:068d}' for index in range(20 * 2 ** 14))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 32 * 2 ** 20)
+
+    def test_a_signed_log_is_read_a_line_at_a_time_up_to_16_mib_and_an_empty_one_is_unknown(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_inputs as inputs
+        log = self.root / 'log'
+        # Whitespace is Unicode's: a no-break space, a line separator and an ideographic space are no content.
+        for body in (b'', b'\n', b' \r\n\t\n', '\u00a0\n\u2028\u3000\r\n'.encode()):
+            log.write_bytes(body)
+            with self.assertRaisesRegex(RuntimeError, '^signed job log is empty$'):
+                list(inputs.signed_log_lines(log))
+        # A line of exactly 16 MiB is whole, ended by LF, by CRLF or by the log's end; one byte more is not.
+        limit = 16 * 1024 ** 2
+        for body, lengths in ((b'x' * limit + b'\nlast\n', [5, limit, 4]), (b'x' * limit + b'\r\nlast\n', [5, limit, 4]),
+                              (b'x' * limit, [5, limit])):
+            log.write_bytes(b'first\r\n' + body)
+            self.assertEqual([len(line) for line in inputs.signed_log_lines(log)], lengths)
+            log.write_bytes(b'first\n' + body.replace(b'x' * limit, b'x' * (limit + 1)))
+            with self.assertRaisesRegex(RuntimeError, '^signed job log has a line over 16 MiB$'):
+                list(inputs.signed_log_lines(log))
+        # A bare CR is no line end for the bound: 16 MiB and a CR at the log's end, or before more text, is over it.
+        for body in (b'x' * limit + b'\r', b'x' * limit + b'\rnext\n'):
+            log.write_bytes(b'first\n' + body)
+            with self.assertRaisesRegex(RuntimeError, '^signed job log has a line over 16 MiB$'):
+                list(inputs.signed_log_lines(log))
+        # An 8 MiB log of short lines is never held whole.
+        log.write_bytes((b'2026-12-30T00:59:50Z ' + b'x' * 106 + b'\n') * (8 * 8192))
+        tracemalloc.start()
+        try:
+            lines = sum(1 for _ in inputs.signed_log_lines(log))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(lines, 8 * 8192)
+        self.assertLess(peak, 2 ** 20)
+
+    def test_the_scanner_gets_one_more_second_per_mib_of_log(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        timeouts = []
+
+        def download(location, path):
+            path.write_bytes((b'2026-12-30T00:59:50Z ' + b'x' * 1002 + b'\n') * (17 * 1024))
+
+        def scan(args, **options):
+            timeouts.append(options['timeout'])
+            return subprocess.CompletedProcess(args, 0, b'{"records": [], "complete": true}', b'')
+
+        with mock.patch.object(collector, 'ROOT', self.root), mock.patch.object(collector, 'SCANNER', 'scanner'), \
+                mock.patch.object(collector.base, 'download_signed_actions_log', download), \
+                mock.patch.object(subprocess, 'run', scan):
+            outcome = collector.read_signed_outcome('https://fixture.actions.githubusercontent.com/log', {REPO})
+        self.assertEqual((outcome['dispatch_scan_complete'], timeouts), (True, [15 + 17]))
+        self.assertEqual(list(self.root.glob('scratch/*')), [])
+
+    def test_a_line_the_scanner_reads_only_in_part_leaves_the_scan_incomplete(self):
+        report, _ = self.run_case('wide', scanner=str(self.root / 'clean-scanner'))
+        scan = report['repositories'][REPO]['job_log_scans'][0]
+        reason = 'scanner input has a line of 64 KiB or more, which the scanner reads only in part'
+        self.assertEqual((scan['scan_complete'], scan.get('reason')), (False, reason))
+        self.assertEqual((report['job_log_scans_unavailable'], report['refusals_found']), (1, 1))
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        limit, stamp = 64 * 1024, '2026-12-30T00:59:50Z '
+        logs = [
+            # The scanner's buffer holds the line and its LF, and the log's last line with no LF.
+            ('a' * (limit - 1) + '\n', True), ('a' * (limit - 1), True),
+            ('a' * limit + '\n', False), ('a' * limit, False),
+            # A CR before the LF fills the buffer too. The scanner loses only the CR, but the count errs to UNKNOWN.
+            ('a' * (limit - 1) + '\r\n', False),
+            # Bytes fill the buffer, not characters.
+            ('\u00e9' * (limit // 2) + '\n', False),
+            # A bare CR ends a line for Python, not for the scanner.
+            ('a' * (limit // 2) + '\r' + 'b' * (limit // 2) + '\n', False),
+            # A dumped line reaches the scanner blank, so its length cuts nothing.
+            (stamp + 'plant: fixture wide:\n' + stamp + '  API rate limit exceeded ' + 'a' * limit + '\n', True)]
+        complete = []
+
+        def scan(args, **options):
+            return subprocess.CompletedProcess(args, 0, b'{"records": [], "complete": true}', b'')
+
+        for text, _ in logs:
+            def download(location, path, text=text):
+                path.write_bytes(text.encode())
+
+            with mock.patch.object(collector, 'ROOT', self.root), mock.patch.object(collector, 'SCANNER', 'scanner'), \
+                    mock.patch.object(collector.base, 'download_signed_actions_log', download), \
+                    mock.patch.object(subprocess, 'run', scan):
+                outcome = collector.read_signed_outcome('https://fixture.actions.githubusercontent.com/log', {REPO})
+            complete.append(outcome['dispatch_scan_complete'])
+        self.assertEqual(complete, [whole for _, whole in logs])
+
     def test_missing_api_log_never_calls_signed_storage(self):
         report, calls = self.run_case('missing')
         self.assertEqual(calls, ['api 11', 'broker'])
@@ -750,6 +957,106 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(calls, ['api 11', 'broker', 'signed 11'])
         report, repeated = self.run_case('interrupted')
         self.assertEqual(repeated, calls)
+        self.assertEqual(report['unknown_by_reason'], {'request began but recorded no log outcome': 1})
+
+    def test_a_killed_read_leaves_its_download_in_scratch_and_the_next_run_removes_it(self):
+        clean = str(self.root / 'clean-scanner')
+        self.assertEqual(self.invoke('interrupted', scanner=clean).returncode, -9)
+        download = Path((self.root / 'output-paths').read_text().split()[0])
+        self.assertEqual(download.parent.parent, self.root / 'scratch')
+        self.assertTrue(download.parent.exists())
+        self.run_case('interrupted', scanner=clean)
+        self.assertEqual(list(self.root.glob('scratch/*')), [])
+
+    def outside_tree(self):
+        """A directory outside scratch that holds a file, which no sweep of scratch may remove."""
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (outside / 'keep').write_text('kept')
+        return outside
+
+    def test_the_scratch_sweep_removes_a_link_as_a_link_and_never_what_it_points_to(self):
+        for place in ('scratch', 'inside'):
+            with self.subTest(link=place):
+                self.fresh_state()
+                outside = self.outside_tree()
+                scratch = self.root / 'scratch'
+                if place == 'scratch':
+                    scratch.symlink_to(outside, target_is_directory=True)
+                else:
+                    (scratch / 'actions-log-old').mkdir(parents=True)
+                    (scratch / 'actions-log-old' / 'log').write_text('left by a killed run')
+                    (scratch / 'directory').symlink_to(outside, target_is_directory=True)
+                    (scratch / 'file').symlink_to(outside / 'keep')
+                self.run_case('quiet', scanner=str(self.root / 'clean-scanner'))
+                self.assertEqual([(path.name, path.read_text()) for path in outside.iterdir()], [('keep', 'kept')])
+                self.assertFalse(scratch.is_symlink())
+                self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_the_scratch_sweep_leaves_a_directory_on_another_mount_with_all_it_holds(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        scratch = self.root / 'scratch'
+        (scratch / 'actions-log-old').mkdir(parents=True)
+        (scratch / 'actions-log-old' / 'log').write_text('left by a killed run')
+        (scratch / 'mounted' / 'deeper').mkdir(parents=True)
+        (scratch / 'mounted' / 'deeper' / 'keep').write_text('kept')
+        mounted = (scratch / 'mounted').stat().st_ino
+        real = getattr(collector, 'mount_id', lambda fd: None)
+
+        def mount_id(fd):
+            # A bind mount from the same file system has its source's device, so only its mount ID tells it apart.
+            return 'bind mount' if os.fstat(fd).st_ino == mounted else real(fd)
+
+        argv = ['actions_refusal_collector.py', *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        with mock.patch.dict(os.environ, self.environment('quiet')), mock.patch.object(sys, 'argv', argv), \
+                mock.patch.object(collector, 'mount_id', mount_id, create=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            collector.main()
+        self.assertEqual(sorted(str(path.relative_to(scratch)) for path in scratch.rglob('*')),
+                         ['mounted', 'mounted/deeper', 'mounted/deeper/keep'])
+
+    def test_the_scratch_sweep_leaves_a_bind_mount_with_all_it_holds(self):
+        # A bind mount needs a user and mount namespace. Where the sandbox gives none, the test above stands in.
+        unshare, mount = shutil.which('unshare'), shutil.which('mount')
+        if not unshare or not mount or subprocess.run([unshare, '-rm', 'true'], capture_output=True).returncode:
+            self.skipTest('no user and mount namespace for a bind mount')
+        outside = self.outside_tree()
+        mounted = self.root / 'scratch' / 'mounted'
+        mounted.mkdir(parents=True)
+        command = [unshare, '-rm', 'sh', '-c', '"$1" --bind "$2" "$3" && shift 3 && exec "$@"', 'sh', mount,
+                   str(outside), str(mounted), sys.executable, '-B', str(HERE / 'actions_refusal_collector.py'),
+                   *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        result = subprocess.run(command, env=os.environ | self.environment('quiet'), capture_output=True, text=True,
+                                timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([(path.name, path.read_text()) for path in outside.iterdir()], [('keep', 'kept')])
+
+    def test_a_terminated_run_exits_and_removes_its_download(self):
+        result = self.invoke('terminated', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(result.returncode, 143, result.stderr)
+        download = Path((self.root / 'output-paths').read_text().split()[0])
+        self.assertEqual(download.parent.parent, self.root / 'scratch')
+        self.assertFalse(download.parent.exists())
+
+    def test_a_second_stop_request_waits_with_the_first_and_keeps_the_lock(self):
+        result = self.invoke('terminated-twice', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertEqual((self.root / 'lock-after-stop').read_text(), 'held')
+        self.assertEqual(list(self.root.glob('scratch/*')), [])
+
+    def test_a_read_that_finished_before_a_stop_request_is_kept_and_the_next_run_sends_no_second_request(self):
+        clean = str(self.root / 'clean-scanner')
+        stopped = self.invoke('terminated-after-scan', scanner=clean)
+        self.assertEqual(stopped.returncode, 143, stopped.stderr)
+        report, calls = self.run_case('terminated-after-scan', scanner=clean)
+        # One log request for each job over both runs: the next run reuses job 12's finished read, and job 11's
+        # request, which the stop interrupted, stays unsettled, as after a kill.
+        self.assertEqual(calls, ['api 11', 'api 12', 'broker', 'scan', 'signed 12'])
+        scans = {scan['job_id']: scan for scan in report['repositories'][REPO]['job_log_scans']}
+        self.assertEqual((scans[12]['records'], scans[12]['scan_complete']), ([], True))
+        self.assertEqual([entry['matched_line'] for entry in report['repositories'][REPO]['refusals']],
+                         ['2026-12-30T00:59:51Z ' + REFUSAL])
         self.assertEqual(report['unknown_by_reason'], {'request began but recorded no log outcome': 1})
 
     def test_empty_state_directory_cannot_contact_broker(self):
