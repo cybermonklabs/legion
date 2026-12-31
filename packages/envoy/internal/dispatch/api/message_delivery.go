@@ -429,7 +429,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event := core.MessageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
+	event := core.MessageEvent(message, model.MessageAccepted, actor, model.MessageAcceptedEventPayload{
 		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
 		AcceptedAs: acceptedAsUserTurn, Target: core.MessageTarget(message.Target),
 	})
@@ -600,7 +600,7 @@ func finishPendingMessageDelivery(
 	}
 	frame, err := json.Marshal(model.DeliveryFrame{
 		Event: core.MessageEvent(
-			message, "message.created", message.Author, thread.Payload(message, model.ReferenceChanges{}),
+			message, model.MessageCreated, message.Author, thread.Payload(message, model.ReferenceChanges{}),
 		),
 		Delivery: model.FrameDelivery{Attempt: pending.attempt, Mode: pending.resolved.Delivery},
 	})
@@ -653,7 +653,7 @@ func (s *server) insertMessageDeliveryAttempt(
 func messageDeliveryReceipt(
 	message model.Message, actor model.Actor, attempt model.MessageDelivery, title string,
 ) model.Event {
-	return core.MessageEvent(message, "message.delivery", actor,
+	return core.MessageEvent(message, model.MessageDeliveryEvent, actor,
 		model.MessageDeliveryEventPayload{
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
 			SessionID: attempt.SessionID, Target: core.MessageTarget(message.Target), Title: title,
@@ -1148,7 +1148,7 @@ func (s *server) insertSessionReply(
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	event, err := s.AppendCausingEvent(ctx, tx, core.MessageEvent(reply, "message.answered", actor, payload), plan.node)
+	event, err := s.AppendCausingEvent(ctx, tx, core.MessageEvent(reply, model.MessageAnswered, actor, payload), plan.node)
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}

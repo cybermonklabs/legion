@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -3042,6 +3043,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	met := metrics.New()
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
+		requireNoLogText(t, map[string]string{"own logger": logs.String()})
 		if t.Failed() {
 			t.Logf("listener log:\n%s", logs.String())
 		}
@@ -3056,7 +3058,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		machineID:             "test-machine",
 		dedupeCache:           dedupeCache,
 		attemptCache:          attemptCache,
-		logger:                logging.NewWithWriter("test", logs),
+		logger:                logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)),
 		messagesReceived:      met.NewCounter("test_messages_received", "test"),
 		messagesDelivered:     met.NewCounter("test_messages_delivered", "test"),
 		messagesNAKed:         met.NewCounter("test_messages_naked", "test"),
@@ -3144,7 +3146,9 @@ func onItsTopic(t *testing.T, handler natsgo.MsgHandler) natsgo.MsgHandler {
 
 func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
 	t.Helper()
-	return wireRoleForwarder(cfg)
+	cfg = wireRoleForwarder(cfg)
+	t.Cleanup(func() { cfg.roleForwards.settled(t) })
+	return cfg
 }
 
 func (f *roleForwarder) settled(t *testing.T) {
@@ -3204,7 +3208,8 @@ func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {
 		Topic:          topic,
 		DedupeKey:      dedupeKey,
 		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "listener test notification",
+		PayloadSummary: "a summary of " + logTextWords,
+		Payload:        `{"text":"` + logTextWords + `"}`,
 		TraceID:        id.New(),
 	}
 }

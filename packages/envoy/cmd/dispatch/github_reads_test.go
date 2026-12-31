@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -139,7 +140,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		var missing []string
-		for _, read := range githubreads.Reads() {
+		for _, read := range githubreadstest.Reads() {
 			if read == githubreads.CIReconcile {
 				if entry := answer.reads[string(read)]; entry.State != "off" {
 					missing = append(missing, fmt.Sprintf("%s is %q, not off", read, entry.State))

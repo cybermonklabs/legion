@@ -32,6 +32,7 @@ type knownWrite struct {
 	registration SessionEntry
 	read         bool
 	record       KnownSession
+	admission    *Admission
 	scope        *KnownScope
 	moveSeen     bool
 	seen         func(held, now int64) (int64, bool)
@@ -264,10 +265,8 @@ func (s *KnownSessions) write(ctx context.Context, watcher *kvwatch.Watcher, ses
 		return kvchunk.Written{}, false, err
 	}
 	written, err := s.writeRecord(ctx, watcher, held.kv, held.epoch, sessionID, next, buf, held.unknown, held.layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-		if fault := s.registrationWriteFault.Load(); fault != nil && w.kind == knownRegistration {
-			if err := (*fault)(ctx, sessionID, value); err != nil {
-				return 0, err
-			}
+		if err := s.writeFault.met(ctx, w.admission, sessionID, value); err != nil {
+			return 0, err
 		}
 		if w.kind == knownInterest {
 			state, err := held.kv.ReadStreamState(ctx)
