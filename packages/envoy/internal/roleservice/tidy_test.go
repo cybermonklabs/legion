@@ -29,6 +29,7 @@ func TestALeaseEnds30DaysAfterItsHolderWentIfNoMailWaits(t *testing.T) {
 			s := newPassScene(t)
 			s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
 			s.world.Gone("ses_a", "p")
+			s.world.Pass(2 * time.Minute)
 			s.pass()
 			s.world.Pass(30 * day)
 			row.last(s)
