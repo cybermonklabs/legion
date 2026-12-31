@@ -16,6 +16,8 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -1009,7 +1011,7 @@ test("a page of older threads keeps every entry already drawn as the same object
   });
 
   expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4"]);
-  act(() => list.current.more?.());
+  await act(async () => list.current.more?.());
   expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
   expect(list.current.rows[0]).toBe(drawn[0]);
   expect(list.current.rows[1]).toBe(drawn[1]);
@@ -1187,7 +1189,7 @@ test("Retry after one failed read keeps the rows the other reads returned and th
     await waitFor(() => expect(list.current.partFailed).toBe(true));
     const askedHandoffs = lostHandoffs.mock.calls.length;
     lostHandoffs.mockReturnValue(handoffAnswer.promise);
-    act(() => list.current.retry());
+    act(() => void list.current.retry());
     await waitFor(() => expect(lostHandoffs.mock.calls.length).toBeGreaterThan(askedHandoffs));
     expect([list.current.pending, list.current.partFailed, list.current.retrying]).toEqual([
       false,
@@ -1237,7 +1239,7 @@ test("Retry after a lost read whose answer has older pages offers Show more and 
     });
     const asked = read.mock.calls.length;
 
-    act(() => list.current.retry());
+    act(() => void list.current.retry());
     await waitFor(() => expect(list.current.partFailed).toBe(false));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -2558,3 +2560,56 @@ test("with the issue's newest thread filtered out, Jump to latest takes the read
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(await rowDrawn("reply:shown-newest"));
 });
+
+for (const press of [
+  "with a connection",
+  "without a connection",
+  "twice without a connection, after a page that failed,",
+]) {
+  test(`Show more pressed ${press} hands the focus on once the last page is in`, async () => {
+    const failed = press.includes("failed");
+    const lastPage = { before: null, remaining: 0, threads: [commentThread("c-3", 3)] };
+    const next = spyOn(api, "listCommentThreads");
+    if (failed) next.mockRejectedValue(absent());
+    else next.mockResolvedValue(lastPage);
+    const client = seededClient({
+      comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
+      more: true,
+    });
+    try {
+      render(
+        <main>
+          <MemoryRouter initialEntries={["/issues/CORE-1/threads?threads=1"]}>
+            <QueryClientProvider client={client}>
+              <ThreadsTab
+                priorities={ISSUE}
+                issueKey={ISSUE.key}
+                record={undefined}
+                title={ISSUE.title}
+              />
+            </QueryClientProvider>
+          </MemoryRouter>
+        </main>
+      );
+      const user = userEvent.setup();
+      const more = await screen.findByRole("button", { name: "Show more" });
+      if (failed) {
+        await user.click(more);
+        await screen.findByText("Could not load more threads.");
+        next.mockReset().mockResolvedValue(lastPage);
+      }
+      if (press === "with a connection") {
+        act(() => more.focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await pressWithoutConnection(user, more, "Show more", failed ? 2 : 1);
+      }
+      await waitFor(() => expect(more).not.toBeInTheDocument());
+      expect(next).toHaveBeenCalledTimes(1);
+      await afterFrameAndTasks();
+      expect(document.activeElement?.closest("[data-inbox-row]")).toBe(await rowDrawn("reply:c-4"));
+    } finally {
+      next.mockRestore();
+    }
+  });
+}
