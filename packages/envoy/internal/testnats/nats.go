@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1359,6 +1360,7 @@ type logCapture struct {
 	jetStreamFrom, jetStreamTo time.Time
 	outOfRoom                  error
 	also                       io.Writer
+	controlViolations          int
 }
 
 const (
@@ -1370,6 +1372,7 @@ const (
 
 func (c *logCapture) write(level, format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
+	c.delayViolationForControl(line)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
@@ -1383,6 +1386,21 @@ func (c *logCapture) write(level, format string, args ...any) {
 		c.jetStreamTo = observeBegin()
 	case c.outOfRoom == nil && (strings.HasPrefix(line, jetStreamOutOfRoom) || strings.Contains(line, noRoomForAWrite)):
 		c.outOfRoom = memoryRoom(memoryRoot, math.MaxUint64)
+	}
+}
+
+func (c *logCapture) delayViolationForControl(line string) {
+	delay, err := time.ParseDuration(os.Getenv("TESTNATS_VIOLATION_LOG_DELAY"))
+	if err != nil || delay <= 0 || !strings.Contains(line, "Publish Violation") || !strings.Contains(line, os.Getenv("TESTNATS_VIOLATION_LOG_DELAY_MATCH")) {
+		return
+	}
+	after, _ := strconv.Atoi(os.Getenv("TESTNATS_VIOLATION_LOG_DELAY_AFTER"))
+	c.mu.Lock()
+	c.controlViolations++
+	seen := c.controlViolations
+	c.mu.Unlock()
+	if seen > after {
+		time.Sleep(delay)
 	}
 }
 
