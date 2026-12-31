@@ -2,6 +2,7 @@ package going
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 
 	"net/http"
@@ -176,8 +177,10 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const goingRunMissingWords = "run not found"
+
 func writeGoingRunNotFound(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.GoingRunNotFound, "run not found")
+	core.WriteError(w, r, apicode.GoingRunNotFound, goingRunMissingWords)
 }
 
 func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, model.Actor, bool) {
@@ -268,6 +271,27 @@ func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id s
 		s.WriteHandlerError(w, r, err)
 	}
 	return err == nil
+}
+
+// RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it.
+func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
+	missing := core.Errorf(apicode.GoingRunNotFound, "%s", goingRunMissingWords)
+	var started goingrun.Run
+	if json.Unmarshal(stored, &started) != nil || uuid.Validate(started.ID) != nil {
+		return missing
+	}
+	ctx, caller := r.Context(), s.RequestReader(r)
+	person, err := core.ActingPersonOf(ctx, s.Database(), caller, "")
+	if err != nil {
+		return err
+	}
+	person.Credential = caller.Credential
+	defer core.AuthTimeOf(ctx).Span()()
+	if _, err := goingrun.Read(ctx, s.Deps.Store.Pool, started.ID, person); errors.Is(err, pgx.ErrNoRows) {
+		return missing
+	} else {
+		return err
+	}
 }
 
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
