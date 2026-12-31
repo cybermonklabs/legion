@@ -12,7 +12,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
-import { HELD_KEYS_LINE, type HeldKeys } from "../shell/typing-hold";
+import { HELD_KEYS_LINE, type HeldKeys, keepHoldOverReload } from "../shell/typing-hold";
 
 export type TextIs = "coming back" | "there" | "closed" | "of a retired build";
 
@@ -43,7 +43,7 @@ export function HeldKeysLine({
   readonly text: TextIs;
 }): ReactNode {
   const tooltips = useTooltips();
-  const reload = usePersonReload();
+  const reload = usePersonReload(keepHoldOverReload);
   const line = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = line.current;

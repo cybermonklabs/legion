@@ -6,9 +6,11 @@ import {
   HELD_KEYS_LINE,
   heldKeysNow,
   holdKeysOfALostText,
+  keepHoldOverReload,
   leaveCursor,
   leftCursor,
   onHeldKeys,
+  onLeaving,
 } from "./typing-hold";
 
 async function settled(): Promise<void> {
@@ -42,6 +44,7 @@ afterEach(() => {
   stop();
   jest.useRealTimers();
   document.body.replaceChildren();
+  window.sessionStorage.clear();
   window.history.replaceState(null, "", "/");
 });
 
@@ -921,4 +924,91 @@ test("the cursor that was left in a document waits while the hold stands, for th
   press("m", { ctrlKey: true });
   press("Tab");
   expect(leftCursor(next)).toBeUndefined();
+});
+
+function loadAgain(address = "/"): void {
+  window.dispatchEvent(new Event("pagehide"));
+  stop();
+  document.body.replaceChildren();
+  window.history.replaceState(null, "", address);
+  stop = holdKeysOfALostText();
+}
+
+test("a reload of the page's own keeps the hold and the cursor's place, and the load after it does not", () => {
+  const root = editor();
+  root.focus();
+  const unhear = onLeaving(() =>
+    leaveCursor(root, () => ({ at: undefined, kept: { text: "here" } }))
+  );
+  keepHoldOverReload();
+  loadAgain();
+  unhear();
+  expect(press("a").prevented).toBe(true);
+  pointAt(document.body);
+  expect(
+    press("a").prevented,
+    "after a press on the ground of a page that has no document yet"
+  ).toBe(true);
+  expect(leftCursor(editor())).toEqual({ kept: { text: "here" } } as never);
+  loadAgain();
+  expect(press("a")).toEqual(free);
+});
+
+test("what a person types until the page goes for its reload keeps the hold, with the cursor's last place", () => {
+  const root = editor();
+  root.focus();
+  let at = 0;
+  const unhear = onLeaving(() => leaveCursor(root, () => ({ at: undefined, kept: { at } })));
+  keepHoldOverReload();
+  press("a");
+  at = 1;
+  loadAgain();
+  unhear();
+  expect(press("a").prevented).toBe(true);
+  expect(leftCursor(editor())).toEqual({ kept: { at: 1 } } as never);
+});
+
+test("a reload keeps the question whose answer box had the cursor", () => {
+  const root = editor('<section data-dispatch-ask-block="b-1"></section>');
+  field("textarea", root.querySelector("section") ?? root).focus();
+  keepHoldOverReload();
+  loadAgain();
+  press("a");
+  expect(heldKeysNow()?.question).toBe("b-1");
+});
+
+test("a reload keeps no hold for a person who had no cursor in a document, went on, or opened another page", () => {
+  editor();
+  field("input").focus();
+  keepHoldOverReload();
+  loadAgain();
+  expect(press("a"), "no cursor in a document").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  press("F5");
+  loadAgain();
+  expect(press("a"), "a reload by the person after one that did not come").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  jest.advanceTimersByTime(30_001);
+  loadAgain();
+  expect(press("a"), "long after a reload that did not come").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  pointAt(field("button"));
+  loadAgain();
+  expect(press("a"), "a press elsewhere before the page went").toEqual(free);
+
+  linkBox().address.focus();
+  keepHoldOverReload();
+  loadAgain();
+  expect(press("a"), "a field that belongs to no document").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain("/other");
+  expect(press("a"), "another page").toEqual(free);
 });

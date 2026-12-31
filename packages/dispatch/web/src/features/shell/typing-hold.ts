@@ -6,6 +6,8 @@ import { appKeymap, MODIFIER_KEYS, takesText } from "./keymap";
 export const DOCUMENT_PLACE = "data-document-place";
 export const HELD_KEYS_LINE = "data-held-keys";
 export const QUESTION = "data-dispatch-ask-block";
+const RELOAD_STORAGE_KEY = "dispatch.typing-hold";
+const RELOAD_COMES_WITHIN_MS = 30_000;
 
 const EDITOR = ".ProseMirror";
 const LINK_BOX = ".proof-link-box";
@@ -42,13 +44,23 @@ interface Typing {
   readonly question: string | undefined;
   readonly text: Element;
   readonly place: HTMLElement | undefined;
+  readonly reloaded?: true;
   cursor: LeftCursor | undefined;
   phase: Phase;
+}
+
+interface KeptHold {
+  readonly address: string;
+  readonly cursor: LeftCursor | undefined;
+  readonly document: string;
+  readonly question: string | undefined;
 }
 
 let typing: Typing | undefined;
 let heldKeys: HeldKeys | undefined;
 const listeners = new Set<() => void>();
+const leavers = new Set<() => void>();
+let ownReload: ReturnType<typeof setTimeout> | undefined;
 let lastPlace: HTMLElement | undefined;
 let pressing = false;
 const pages = new WeakMap<Element, Page>();
@@ -183,6 +195,7 @@ function onKey(event: KeyboardEvent): void {
   if (MODIFIER_KEYS[key]) return;
   const down = type === "keydown";
   const modified = altKey || ctrlKey || metaKey;
+  if (ownReload !== undefined && theBrowsersOwn(event)) forgetOwnReload();
   if (!held() || typing === undefined) {
     if (down) readTheKey(event, modified);
     return;
@@ -201,6 +214,11 @@ function onKey(event: KeyboardEvent): void {
   if (theBrowsersOwn(event)) return;
   event.preventDefault();
   if (down) showHeldKeys(typing);
+}
+
+function forgetOwnReload(): void {
+  clearTimeout(ownReload);
+  ownReload = undefined;
 }
 
 function onWritten({ target }: Event): void {
@@ -230,12 +248,13 @@ export function shownPlaceOf(artifactId: string): HTMLElement | undefined {
 
 function pressesTheLostText(
   place: HTMLElement,
+  reloaded: boolean,
   { clientX, clientY }: MouseEvent,
   target: Element
 ): boolean {
   if (target.closest(`[${HELD_KEYS_LINE}]`) !== null) return true;
   const now = place.isConnected ? place : shownPlaceOf(place.getAttribute(DOCUMENT_PLACE) ?? "");
-  if (now === undefined) return false;
+  if (now === undefined) return reloaded && target.closest(CONTROL) === null;
   const text = now.querySelector<HTMLElement>(EDITOR);
   if (now.contains(target)) {
     return text?.isContentEditable !== true && target.closest(CONTROL) === null;
@@ -253,9 +272,9 @@ function onPress(event: MouseEvent): void {
   const text = event.target.closest(EDITOR);
   if (text !== null) pages.set(text, pageNow());
   if (typing === undefined || (lost && modalOver(event.target) === "native")) return;
-  const { field, place } = typing;
+  const { field, place, reloaded } = typing;
   const stays = lost
-    ? place !== undefined && pressesTheLostText(place, event, event.target)
+    ? place !== undefined && pressesTheLostText(place, reloaded === true, event, event.target)
     : field.contains(event.target);
   if (!stays) setTyping(undefined);
 }
@@ -307,6 +326,61 @@ export function heldKeysNow(): HeldKeys | undefined {
   return heldKeys;
 }
 
+/** Hears that the page goes away for a reload of its own, while the cursor can still be read. */
+export function onLeaving(leave: () => void): () => void {
+  leavers.add(leave);
+  return () => {
+    leavers.delete(leave);
+  };
+}
+
+/** Says that the page reloads by itself now. The hold is kept as the page goes, not here: until the
+ *  server answers, the person types on in the old page. */
+export function keepHoldOverReload(): void {
+  forgetOwnReload();
+  ownReload = setTimeout(forgetOwnReload, RELOAD_COMES_WITHIN_MS);
+}
+
+function onPageHide(): void {
+  if (ownReload === undefined) return;
+  forgetOwnReload();
+  for (const leave of leavers) leave();
+  if (!typing?.document || !(held() || holdsCursor(typing))) return;
+  const kept: KeptHold = {
+    address: pageNow().address,
+    cursor: typing.cursor,
+    document: typing.document,
+    question: typing.question,
+  };
+  try {
+    window.sessionStorage.setItem(RELOAD_STORAGE_KEY, JSON.stringify(kept));
+  } catch {}
+}
+
+function takeHoldOverReload(): void {
+  let kept: KeptHold | null;
+  try {
+    kept = JSON.parse(window.sessionStorage.getItem(RELOAD_STORAGE_KEY) ?? "null");
+    window.sessionStorage.removeItem(RELOAD_STORAGE_KEY);
+  } catch {
+    return;
+  }
+  if (kept === null || kept.address !== pageNow().address) return;
+  const gone = document.createElement("div");
+  gone.setAttribute(DOCUMENT_PLACE, kept.document);
+  pages.set(gone, pageNow());
+  setTyping({
+    cursor: kept.cursor,
+    document: kept.document,
+    field: gone,
+    phase: "lost",
+    place: gone,
+    question: kept.question,
+    reloaded: true,
+    text: gone,
+  });
+}
+
 export function holdKeysOfALostText(): () => void {
   const listening = new AbortController();
   const capture = { capture: true, signal: listening.signal };
@@ -323,9 +397,12 @@ export function holdKeysOfALostText(): () => void {
   window.addEventListener("click", onPressEnd, capture);
   window.addEventListener("focusin", onFocus, capture);
   window.addEventListener("focusout", onFocusLost, capture);
+  window.addEventListener("pagehide", onPageHide, capture);
+  takeHoldOverReload();
   return () => {
     listening.abort();
     setTyping(undefined);
+    forgetOwnReload();
     lastPlace = undefined;
     pressing = false;
   };

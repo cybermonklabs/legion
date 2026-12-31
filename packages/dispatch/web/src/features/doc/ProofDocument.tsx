@@ -89,6 +89,7 @@ import {
   leaveCursor,
   leftCursor,
   onHeldKeys,
+  onLeaving,
 } from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -442,6 +443,7 @@ export function ProofDocument({
     if (construction === undefined) return;
     leaveCursor(construction.view.dom, (field) => cursorLeftIn(construction, field));
   }, []);
+  useEffect(() => onLeaving(leaveTheCursor), [leaveTheCursor]);
   const liveAccess = useCallback(
     (connection: DocumentConnection | undefined, closed: boolean) =>
       connection !== undefined && connection === refusedConnectionRef.current

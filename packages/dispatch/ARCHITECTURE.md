@@ -109,6 +109,8 @@ Each concern goes through one module (paths under `web/src/`):
   `ProofDocument` leaves the cursor's place with the hold before each change that takes the text away, and puts the cursor back once the text takes keys, but only while the hold stands, so a person who has gone elsewhere keeps the focus there (`features/doc/left-cursor.ts`).
   A hidden copy takes no cursor, and none comes back while a modal dialog is open, since the person may be writing in it.
   The page scrolls to the returned cursor only where the cursor was in view as it left, so that somebody who had scrolled away to read stays at what they read.
+  A reload that the page starts by itself, or that the line's own Reload starts, keeps the hold and the place in `sessionStorage` for the next load of the same address; that load takes them out, so no later one finds them.
+  They are written as the page goes and not as the reload is asked for, because the person types on in the old page until the server answers.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 

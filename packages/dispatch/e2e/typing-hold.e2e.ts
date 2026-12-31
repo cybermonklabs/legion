@@ -287,6 +287,7 @@ async function admitReadOnly(page: Page, transport: DocumentTransport): Promise<
 }
 
 const CAUSES: readonly {
+  readonly after?: (page: Page, opened: Opened) => Promise<void>;
   readonly line: string;
   readonly name: string;
   readonly come: (page: Page, opened: Opened) => Promise<void>;
@@ -319,6 +320,12 @@ const CAUSES: readonly {
     name: "it was admitted read-only",
   },
   {
+    after: async (page, { artifactId }) => {
+      await sql(`delete from server_processes where instance = '${olderProcess}'`);
+      await page.unroute("**/api/v1/dashboard/builds");
+      await heldLine(page).getByRole("button", { name: "Reload" }).click();
+      await typesOnInTheText(page, artifactId, "Last line. Typed.");
+    },
     come: async (page, { transport }) => {
       await page.route("**/api/v1/dashboard/builds", (route) =>
         route.fulfill({
@@ -342,7 +349,7 @@ const CAUSES: readonly {
   },
 ];
 
-for (const { come, line, name } of CAUSES) {
+for (const { after, come, line, name } of CAUSES) {
   // SLOW(>=2s): the document's connection ends, and most causes open a new one.
   test(`a sentence typed on into a document that takes no text, since ${name}, changes nothing`, async ({
     page,
@@ -358,6 +365,7 @@ for (const { come, line, name } of CAUSES) {
     await expect(heldLine(page).getByRole("button", { name: "Reload" })).toHaveCount(
       line === lineWords.retired ? 1 : 0
     );
+    await after?.(page, opened);
   });
 }
 
@@ -393,6 +401,43 @@ test("a key in the task in which the editor leaves the page changes nothing, and
     priority: null,
   });
   await typesOnInTheText(page, artifactId, SENTENCE.split("\n").at(-1) ?? "");
+});
+
+async function reloadByItself(page: Page): Promise<void> {
+  const loaded = page.waitForEvent("load");
+  await page.evaluate(() => window.__dispatchChunkFailed?.());
+  await loaded;
+}
+
+// SLOW(>=2s): the page loads five times, each time with its document.
+test("a reload that the page does by itself keeps the hold until the cursor is back, and none for another issue or a reload by the person", async ({
+  page,
+}) => {
+  const { artifactId, key, transport } = await openWithCaret(page);
+  const other = await createIssue({ project: "CORE", spec: SPEC, title: "The other issue" });
+  transport.hold();
+  await reloadByItself(page);
+  await expect(page.getByTestId("issue-header")).toBeVisible();
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+  await expectLine(page, lineWords.coming);
+  await transport.release();
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
+
+  transport.hold();
+  await reloadByItself(page);
+  await page.goto(`/issues/${other.key}/spec`);
+  await expect(page.getByTestId("issue-header")).toBeVisible();
+  await page.keyboard.press("2");
+  await expect.poll(() => issueValues(other.key)).toMatchObject({ priority: 2 });
+
+  await transport.release();
+  await placeCaret(page, "after", "Last line.");
+  transport.hold();
+  await reloadByItself(page);
+  await page.reload();
+  await expect(page.getByTestId("issue-header")).toBeVisible();
+  await page.keyboard.press("1");
+  await expect.poll(() => issueValues(other.key)).toMatchObject({ priority: 1 });
 });
 
 async function openRowSpec() {
@@ -1082,6 +1127,7 @@ test("a person who writes in the reply box beside a document goes on there while
 
 declare global {
   interface Window {
+    __dispatchChunkFailed?: () => void;
     __keysHeard?: { readonly hearer: number; readonly key?: string }[];
     __keysPressed?: KeyboardEvent[];
   }

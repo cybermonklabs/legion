@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When a page of Dispatch reloads by itself while a person types in a document, the keys pressed
+  after it act on nothing, and the cursor is back once the document has loaded.
+time: 2026-12-30T23:35:00Z
+custom:
+  Issue: INFRA-7437

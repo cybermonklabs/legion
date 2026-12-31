@@ -26,9 +26,10 @@ export function reloadAfterSave(stillNeeded: () => boolean = () => true): Promis
   });
 }
 
-export function reloadUnlessUnsaved(): Promise<boolean> {
+export function reloadUnlessUnsaved(beforeReload: () => void = () => {}): Promise<boolean> {
   return afterSave(() => {
     if (anyUnsavedInput()) return false;
+    beforeReload();
     window.location.reload();
     return true;
   });
@@ -37,16 +38,19 @@ export function reloadUnlessUnsaved(): Promise<boolean> {
 export const UNSAVED_HOLD_WORDS =
   "Some edits are not saved in this browser - copy them, then Reload";
 
-export function usePersonReload(): { held: boolean; press: () => void } {
+export function usePersonReload(beforeReload?: () => void): { held: boolean; press: () => void } {
   const [held, setHeld] = useState(false);
   return {
     held,
     press: () => {
       if (held) {
-        void reloadAfterSave();
+        void reloadAfterSave(() => {
+          beforeReload?.();
+          return true;
+        });
         return;
       }
-      void reloadUnlessUnsaved().then((reloaded) => {
+      void reloadUnlessUnsaved(beforeReload).then((reloaded) => {
         if (!reloaded) setHeld(true);
       });
     },
