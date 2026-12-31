@@ -425,12 +425,15 @@ func readablePost(viewer string, atCut bool) string {
 	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null`
 }
 
+// readableMessage judges a direct message by its parties of now, also at a cut: who may see an agent is no question of the
+// past. A case in place of the two conditions makes the planner read a whole index of issues.
 func readableMessage(viewer string, atCut bool) string {
 	project := "i.project_key"
 	if atCut {
 		project = "coalesce(i.project_key, current_issue.project_key)"
 	}
-	return `(m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)`
+	return `((m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)
+	  and (m.issue_key is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `))`
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
@@ -620,7 +623,8 @@ func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 // and at a cut alike (model.SessionAnswer.Targeted).
 // A session that a session_projects pair, a session_reached_projects pair, a credential it used
 // (agent_sessions) or the listener's stored list places in a private project viewer does not see
-// lists nothing, unless viewer is that session; one that none of them places there keeps its list.
+// lists nothing, unless viewer is that session; one that none of them places there keeps its list but
+// for the messages with no issue that viewer may not read (readableMessage).
 // A post on a file of such a session's conversation is left out of every other session's list by
 // the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
 // are of the same moment.
