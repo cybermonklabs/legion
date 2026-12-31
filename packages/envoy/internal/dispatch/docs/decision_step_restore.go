@@ -261,9 +261,6 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 	if err != nil {
 		return DecisionPass{}, err
 	}
-	if owed && dryRun {
-		return DecisionPass{}, ErrDryRunOwesBackfill
-	}
 	if owed {
 		if err := s.backfill(ctx); err != nil {
 			return DecisionPass{}, err
