@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -736,7 +736,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 	for _, marked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marked=%t", marked), func(t *testing.T) {
 			t.Parallel()
-			scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+			scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 			scene.routeToReader(t)
 			written := make([]model.Event, 5)
 			comments := make([]string, len(written))
