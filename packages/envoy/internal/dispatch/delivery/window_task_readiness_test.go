@@ -37,7 +37,9 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		if _, err := r.pool.Exec(ctx, `update pull_request_heads
 			set head_sha = $1, issue_key = $2, attribution_complete = true,
 			    event_at = now(), verified_repository_head_sha = $1,
-			    verified_head_repository = repo, verified_repository_event_at = now()
+			    verified_head_repository = repo, verified_repository_event_at = now(),
+			    verified_repository_pull_repository_id = pull_repository_id,
+			    verified_repository_pull_request_id = pull_request_id
 			where repo = $3 and number = $4`, head, issue, repository, number); err != nil {
 			t.Fatal(err)
 		}
@@ -388,7 +390,9 @@ func seedTaskReadinessPulls(t *testing.T, pulls []taskReadinessPushPull) (*Windo
 		if _, err := r.pool.Exec(ctx, `update pull_request_heads
 			set base_ref = $3, head_sha = $4, head_ref = coalesce(nullif($5, ''), head_ref),
 			    verified_repository_head_sha = $4, verified_head_repository = repo,
-			    verified_repository_event_at = now(), event_at = now()
+			    verified_repository_event_at = now(), event_at = now(),
+			    verified_repository_pull_repository_id = pull_repository_id,
+			    verified_repository_pull_request_id = pull_request_id
 			where repo = $1 and number = $2`, taskReadinessPushRepo, pull.number, pull.baseRef, head, pull.headRef); err != nil {
 			t.Fatal(err)
 		}

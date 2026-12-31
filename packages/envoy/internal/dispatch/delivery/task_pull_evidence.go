@@ -298,7 +298,9 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 		(state == "open" && pull.State == "open" && !pull.Merged && pull.Head.Ref == branch ||
 			state == "merged" && pull.State == "closed" && pull.Merged && pull.MergeCommitSHA != nil && *pull.MergeCommitSHA == merge) &&
 		pull.UpdatedAt != nil && !pull.UpdatedAt.Before(eventAt)
-	refused := !proved && (readErr == nil || invalidRepository || RepositoryUnreadable(readErr))
+	replaced := readErr == nil && pull.Number == row.Number && pull.Base.Repo.ID > 0 && pull.ID > 0 &&
+		(pull.Base.Repo.ID != repositoryID || pull.ID != pullID)
+	refused := invalidRepository || replaced
 	writeErr := duty.WriteFenced(store.WithoutBeforeCommit(ctx), r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if err := lockHeadWrite(ctx, tx, row.Repo, row.Number); err != nil {
 			return err

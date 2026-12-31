@@ -477,6 +477,58 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 	}
 }
 
+func TestPreparedPlacementRefusalNamesThePullAndCause(t *testing.T) {
+	for _, cause := range []string{"repository proof", "head changed", "pull identity"} {
+		t.Run(cause, func(t *testing.T) {
+			f := newPreparedPlacementFixture(t)
+			f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = "implementer"
+			f.Github.RejectRequests(t)
+			prepared := f.want
+			prepared.RepositoryID, prepared.PullID = apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+			f.queued["prepared_placement"] = prepared
+			f.importWorkflow(t, 1)
+			frozen := f.savedImport(t)
+			binding := f.binding(t)
+			path := "/runs/" + f.attempt + "/launches/1" + apitest.DurableReportBind
+			repository, head, repoID, pullID := apitest.PreparedFixtureRepo, preparedFixtureHead, prepared.RepositoryID, prepared.PullID
+			switch cause {
+			case "repository proof":
+				repository = "acme/fork"
+			case "head changed":
+				head = preparedMovedHead
+			case "pull identity":
+				pullID++
+			}
+			f.observePullWithIDs(t, repository, head, "open", &f.Issue.Key, true, repoID, pullID)
+			refused := f.Call(t, http.MethodPut, path, f.Daemon, binding)
+			apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+			_, reason := testserver.RefusalOf(t, refused)
+			pull := fmt.Sprintf("pull request #%d", preparedPlacementNumber)
+			if !strings.Contains(reason, pull) || !strings.Contains(reason, cause) {
+				t.Errorf("refusal %q must name %q and %q", reason, pull, cause)
+			}
+			f.launchCount(t, 0)
+			if f.savedImport(t) != frozen {
+				t.Fatal("refused confirmation changed the prepared import")
+			}
+
+			apitest.SeedExec(t, f.Database, "restore the current exact observation before repeating the request", `
+				update pull_request_heads set head_sha = $3, pull_repository_id = $4, pull_request_id = $5,
+					verified_head_repository = repo, verified_repository_head_sha = $3, verified_repository_event_at = event_at,
+					verified_repository_pull_repository_id = $4, verified_repository_pull_request_id = $5
+				where repo = $1 and number = $2`,
+				apitest.PreparedFixtureRepo, preparedPlacementNumber, preparedFixtureHead, prepared.RepositoryID, prepared.PullID)
+			binding.ReadinessRevision = f.LaunchRevision(t, f.attempt)
+			accepted := apitest.WantStatus(t, "confirm after Dispatch records the original pull",
+				f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
+			if got := apitest.DecodeBody[report.Confirmation](t, accepted); got.Placement == nil || *got.Placement != prepared {
+				t.Fatalf("launch placement = %+v, want %+v", got.Placement, prepared)
+			}
+			f.launchCount(t, 1)
+		})
+	}
+}
+
 func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 	repositoryID, pullID := apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
 	type identity struct{ repository, pull int64 }

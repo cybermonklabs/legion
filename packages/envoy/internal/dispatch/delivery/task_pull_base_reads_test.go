@@ -487,4 +487,34 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 			}
 		}
 	})
+	t.Run("reserve one proof and one checked read beside 199 unread pulls", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `
+			update pull_request_heads set attribution_rule = $3, task_base_refresh_after = 'infinity'
+			where repo = $1 and (number = $2 or number between 2001 and 2050)`,
+			deliveryRepo, missingBase, AttributionRuleVersion); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, base_ref, state)
+			select $1, n, lpad(to_hex(n), 40, '0'), 'main', 'merged'
+			from generate_series(3001, 3199) n`, deliveryRepo); err != nil {
+			t.Fatal(err)
+		}
+		for reading := range 2 {
+			at := now.Add(time.Duration(reading) * time.Minute)
+			offers, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, at, at.Add(-ReconcileInterval/2))
+			if err != nil || len(offers) != PullRequestHeadBatch {
+				t.Fatalf("pass %d gave %d offers, %v, want %d", reading, len(offers), err, PullRequestHeadBatch)
+			}
+			for i, offer := range offers[:198] {
+				if offer.Repo != deliveryRepo || offer.Number != 3001+i || offer.PullRequestID != 0 {
+					t.Fatalf("pass %d unread offer %d = %+v", reading, i, offer)
+				}
+			}
+			if head, proof := offers[198], offers[199]; head.Number != ordinary || head.PullRequestID != 0 ||
+				proof.Number != firstRecovery || proof.PullRequestID != 100000+firstRecovery || proof.taskBaseDue {
+				t.Fatalf("pass %d ends with %+v and %+v, want the higher priority %d and the proof for %d", reading, head, proof, ordinary, firstRecovery)
+			}
+		}
+	})
 }

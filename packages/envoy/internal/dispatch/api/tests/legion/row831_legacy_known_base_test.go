@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -255,6 +257,15 @@ func runLegacyPullReconcile(t *testing.T, rig testserver.TaskWorkflowRig) {
 }
 
 func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
+	for _, failure := range []string{"pull not found", "installation not found", "older original observation"} {
+		t.Run(failure, func(t *testing.T) {
+			checkLegacyKnownBaseRestoration(t, failure)
+		})
+	}
+}
+
+func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
+	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	ctx := t.Context()
 	const repo, number, revision = "acme/widgets", 831, apitest.TaskWorkflowHead
@@ -293,23 +304,57 @@ func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
 		if err != nil || h.RepositoryID != repoID || h.PullRequestID != pullID || h.Head != revision || h.State != "merged" {
 			t.Fatalf("exact original observation = %+v, err=%v", h, err)
 		}
+		var gotBase, gotMerge string
+		if err := rig.Database.Pool.QueryRow(ctx, `select base_ref, merge_commit_sha from pull_request_heads where repo = $1 and number = $2`,
+			repo, number).Scan(&gotBase, &gotMerge); err != nil || gotBase != head.BaseRef || gotMerge != merge {
+			t.Fatalf("original base=%q and merge=%q, want %q and %q: %v", gotBase, gotMerge, head.BaseRef, merge, err)
+		}
 		return h
 	}
 	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
 	var stage atomic.Int32
 	var reads [3]atomic.Int64
+	var installations [3]atomic.Int64
 	var restored atomic.Bool
 	payload := apitest.AfterMergePull(rig.Issue.Key, number, revision, head.HeadRef, head.BaseRef, merge, at.Format(time.RFC3339Nano))
 	payload["updated_at"] = at.Format(time.RFC3339Nano)
+	older := apitest.AfterMergePull(rig.Issue.Key, number, revision, head.HeadRef, head.BaseRef, merge, at.Format(time.RFC3339Nano))
+	older["updated_at"] = at.Add(-time.Second).Format(time.RFC3339Nano)
+	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+		installations[stage.Load()].Add(1)
+		if !restored.Load() && failure == "installation not found" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour",
+			"permissions": map[string]string{"pull_requests": "read"}})
+	})
+	provider := githubtest.Server(t, githubtest.Spec{Handle: rig.Github.Serve})
 	rig.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
 		reads[stage.Load()].Add(1)
 		if !restored.Load() {
-			w.WriteHeader(http.StatusNotFound)
+			switch failure {
+			case "pull not found":
+				w.WriteHeader(http.StatusNotFound)
+			case "older original observation":
+				core.WriteJSON(w, http.StatusOK, older)
+			default:
+				t.Error("a refused installation must prevent the pull read")
+				w.WriteHeader(http.StatusInternalServerError)
+			}
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, payload)
 	})
 	key := uuid.NewString()
+	runBackground := func(interval time.Duration) {
+		t.Helper()
+		client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.tour", PEM: apitest.FixtureAppPEM(t)}, provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runKnownBaseReconcilePassOn(t, rig, interval, client)
+	}
 	body := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{
 		Summary: "Completed the original pull", Commit: revision, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: repo, Number: number},
@@ -336,7 +381,7 @@ func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
 
 	stage.Store(1)
 	const interval = 200 * time.Millisecond
-	runKnownBaseReconcilePass(t, rig, interval)
+	runBackground(interval)
 	var marker string
 	var due *time.Time
 	if err := rig.Database.Pool.QueryRow(ctx, `
@@ -345,27 +390,32 @@ func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
 		from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&marker, &due); err != nil {
 		t.Fatal(err)
 	}
-	if h := readHead(); reads[1].Load() != 1 || h.InRepository != nil {
-		t.Fatalf("first background pass read %d times and left %+v, want one 404 and no proof", reads[1].Load(), h)
+	wantReads := int64(1)
+	if failure == "installation not found" {
+		wantReads = 0
 	}
-	t.Logf("background 404: original IDs=%d/%d head=%s base=%s merge=%s recheck=%s",
-		repoID, pullID, revision, head.BaseRef, merge, marker)
+	if h := readHead(); installations[1].Load() != 1 || reads[1].Load() != wantReads || h.InRepository != nil {
+		t.Fatalf("first pass installations=%d pull reads=%d proof=%v, want one installation, %d pull reads and no proof",
+			installations[1].Load(), reads[1].Load(), h.InRepository, wantReads)
+	}
+	t.Logf("background %s: original IDs=%d/%d head=%s base=%s merge=%s recheck=%s",
+		failure, repoID, pullID, revision, head.BaseRef, merge, marker)
 
 	accepted := submit()
-	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the same key using the recorded pair during the 404", accepted, http.StatusOK))
+	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the same key with the recorded pair before recovery", accepted, http.StatusOK))
 	if receipt.ID == "" || receipt.Status != report.Accepted || !receipt.Facts.SameAs(body.Facts) {
 		t.Fatalf("report with the recorded original pair = %+v, want one accepted receipt", receipt)
 	}
-	if count := countReceipts(); count != 1 || reads[1].Load() != 1 {
-		t.Fatalf("accepted report receipts=%d provider reads=%d, want one receipt and only the background read", count, reads[1].Load())
+	if count := countReceipts(); count != 1 || reads[1].Load() != wantReads {
+		t.Fatalf("accepted report receipts=%d pull reads=%d, want one receipt and %d background reads", count, reads[1].Load(), wantReads)
 	}
 	if h := readHead(); h.InRepository != nil {
 		t.Fatalf("the report replaced the missing repository proof: %+v", h)
 	}
-	t.Logf("same-key acceptance during the 404: HTTP %d; receipts=1; foreground reads=0", accepted.Code)
+	t.Logf("same-key acceptance before recovery: HTTP %d; receipts=1; foreground pull reads=0", accepted.Code)
 
 	if due == nil {
-		t.Errorf("404 scheduled recheck %s, want a finite time", marker)
+		t.Errorf("%s scheduled recheck %s, want a finite time", failure, marker)
 	} else if due.After(time.Now().Add(5 * time.Second)) {
 		t.Errorf("recheck %s exceeds the fixture's five-second bound", due)
 	} else {
@@ -374,10 +424,10 @@ func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
 
 	restored.Store(true)
 	stage.Store(2)
-	runKnownBaseReconcilePass(t, rig, time.Hour)
-	if h := readHead(); reads[2].Load() != 1 || h.InRepository == nil || !*h.InRepository {
-		t.Errorf("restarted background pass: restored-provider reads=%d proof=%v, want one read and exact own-repository proof",
-			reads[2].Load(), h.InRepository != nil && *h.InRepository)
+	runBackground(time.Hour)
+	if h := readHead(); installations[2].Load() != 1 || reads[2].Load() != 1 || h.InRepository == nil || !*h.InRepository {
+		t.Errorf("restarted pass installations=%d pull reads=%d proof=%v, want one installation, one pull read and exact proof",
+			installations[2].Load(), reads[2].Load(), h.InRepository != nil && *h.InRepository)
 	}
 	background := reads[2].Load()
 	recovery := apitest.WantStatus(t, "replay the original accepted report after proof recovery", submit(), http.StatusOK)
@@ -395,9 +445,14 @@ func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
 
 func runKnownBaseReconcilePass(t *testing.T, rig testserver.TaskWorkflowRig, interval time.Duration) {
 	t.Helper()
+	runKnownBaseReconcilePassOn(t, rig, interval, api.ServerDepsForTest(rig.Served).GitHub)
+}
+
+func runKnownBaseReconcilePassOn(t *testing.T, rig testserver.TaskWorkflowRig, interval time.Duration, client *githubapp.Client) {
+	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	deps := api.ServerDepsForTest(rig.Served)
-	reconcile := delivery.NewReconcile(rig.Database.Pool, deps.GitHub, deps.Events, deps.Attributor).TickEvery(interval).FirstPassAtStart()
+	reconcile := delivery.NewReconcile(rig.Database.Pool, client, deps.Events, deps.Attributor).TickEvery(interval).FirstPassAtStart()
 	leases := storetest.RawLeases(t, rig.Database.Pool)
 	stopped := make(chan struct{})
 	defer func() {

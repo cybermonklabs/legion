@@ -2076,8 +2076,8 @@ const PullRequestHeadBatch = 200
 // offers open rows before merged ones within that same bound: an open row's head decides a live
 // result and was stamped recently by its own events, so read-time order alone would leave it
 // behind the merged backlog.
-// Recovering repository proof for checked original task pulls and retained imported merges uses
-// the same bound after attribution and missing-base reads have been offered.
+// If repository proof is due, the rejudge budget makes room for one proof and one ordinary
+// checked row within the same batch limit. Any room the checked offers leave goes to unread rows.
 //
 // A row can refuse GitHub's answer: no write ends a merge, and none lays an older copy over a row.
 // For lateCopyLimit after the row's own event such an answer can be a late copy of the pull request,
@@ -2110,8 +2110,6 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		    or (state = 'merged' and checked_at is null))
 		order by repo, number
 		limit $2
-	), budget as (
-		select least($4::bigint, $2::bigint - (select count(*) from unread)) as capacity
 	), proof_due as (
 		select h.repo, h.number, false as task_base_due, true as merged,
 		       coalesce(h.task_repository_refresh_after, h.checked_at) as due_at,
@@ -2123,7 +2121,11 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		  and (h.task_repository_refresh_after is null or h.task_repository_refresh_after <= $3)
 	), reserved as (
 		select * from proof_due order by due_at, repo, number
-		limit (select (capacity > 1)::int from budget)
+		limit (least($2::bigint, $4::bigint) > 1)::int
+	), budget as (
+		select least($2::bigint, $4::bigint, greatest(
+			$2::bigint - (select count(*) from unread),
+			2 * (select count(*) from reserved))) as capacity
 	), due as (
 		select repo, number, false as task_base_due, state <> 'open' as merged, checked_at as due_at,
 		       (` + refusedOpenPullWithoutIdentity + `) is true as retry_identity,
@@ -2149,9 +2151,9 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		union all
 		select * from reserved
 	), offers as (
-		select repo, number, false as rejudged, false as task_base_due, false as merged,
-		       null::timestamptz as due_at, false as retry_identity, 0::bigint as proof_repository_id, 0::bigint as proof_pull_id
-		from unread
+		(select repo, number, false as rejudged, false as task_base_due, false as merged,
+		        null::timestamptz as due_at, false as retry_identity, 0::bigint as proof_repository_id, 0::bigint as proof_pull_id
+		 from unread order by repo, number limit ($2 - (select count(*) from rejudged)))
 		union all
 		select repo, number, true, task_base_due, merged, due_at, retry_identity, proof_repository_id, proof_pull_id
 		from rejudged
