@@ -141,6 +141,11 @@ kinds: {approvals: off, questions: shadow, code_owner_reviews: off, deployments:
           append: async (fields) => {
             throw new Error(`The ledger cannot complete ${fields.type} before the cut`);
           },
+          report: async () => ({
+            ownerDelivered: false,
+            pending: ["owner"],
+            errors: ["The cut prevented delivery"],
+          }),
         })
         .catch((error: unknown) => {
           cutFailure = error;
@@ -394,4 +399,55 @@ test("recovers a usable durable source receipt before a malformed receipt of the
     await expectDurableSourceRecovery(wake, "questions");
     expect(contents()).toBe(original);
   });
+});
+
+test("isolates a freshly captured malformed source observation", async () => {
+  await withReceiptConfig(async (config) => {
+    const wake = fixture(config);
+    const invalid = { ...valid, item: `${item}-invalid`, arrived: privateText };
+    const firstWake = await wake.execute(at, {
+      sources: [
+        {
+          ...scopedSources[0]!,
+          waiting: async () => ({ ok: true, count: 3, items: [invalid, offProject, valid] }),
+        },
+      ],
+    }).catch(() => undefined);
+    expect(firstWake?.work.map((work) => work.item)).toEqual([valid.item]);
+    expect(firstWake?.sources.questions).toMatchObject({ ok: false, count: 1 });
+    expect(wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable"))
+      .toMatchObject([{ kind: "questions", at }]);
+    const recovered = await wake.execute(next, { sources: scopedSources });
+    expect(recovered.work.map((work) => work.item)).toEqual([valid.item]);
+    expect(wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable"))
+      .toHaveLength(1);
+    expect(JSON.stringify(wake.records)).not.toContain(privateText);
+  });
+});
+
+test("isolates a malformed GitHub review event before discovering a saved sibling", async () => {
+  const wake = fixture();
+  const good = { ...valid, item: "https://github.com/example/project/pull/12" };
+  const bad = { ...valid, item: "https://github.com/example/project/pull/13", arrived: privateText };
+  wake.records.push({
+    type: "source_read",
+    kind: "code_owner_reviews",
+    id: "saved-review",
+    at,
+    observations: { path: "event", at, items: [good] },
+  });
+  const result = await wake.execute(next, {
+    githubDelivery: { repository: "example/project", number: 13, at: next, action: "review_requested" },
+    sources: [{
+      kind: "code_owner_reviews",
+      mode: () => "shadow",
+      waiting: async () => empty,
+      full: async () => empty,
+      readGitHubEvent: async () => bad,
+    }],
+  }).catch(() => undefined);
+  expect(result?.work.map((work) => work.item)).toEqual([good.item]);
+  expect(wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable"))
+    .toMatchObject([{ kind: "code_owner_reviews", at: next }]);
+  expect(JSON.stringify(wake.records)).not.toContain(privateText);
 });
