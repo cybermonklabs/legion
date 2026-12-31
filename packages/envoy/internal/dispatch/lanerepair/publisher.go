@@ -76,16 +76,16 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 	return r, err
 }
 
-// ReadInEpoch snapshots the copy stream and lets the caller claim a recovery after credentials
-// are ready and before its object request. It reports whether that request may have reached GitHub,
-// independent of token requests.
+// ReadInEpoch snapshots the copy stream and lets the caller claim a recovery, by the read's boundary
+// and start, after credentials are ready and before its object request. It reports whether that
+// request may have reached GitHub, independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
+	claim func(boundary uint64, readAt time.Time) (bool, error)) (Read, bool, error) {
 	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
 }
 
 func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
+	claim func(boundary uint64, readAt time.Time) (bool, error)) (Read, bool, error) {
 	reader := p.Readers[o.Kind]
 	if reader == nil {
 		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
@@ -114,7 +114,7 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	}
 	var attempt *githubreads.Attempt
 	if claim != nil {
-		claimed, err := claim(stream.LastSeq)
+		claimed, err := claim(r.Boundary, r.ReadAt)
 		if err != nil || !claimed {
 			return Read{}, false, err
 		}

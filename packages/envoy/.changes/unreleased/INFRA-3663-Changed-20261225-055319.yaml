@@ -33,17 +33,21 @@ body: |-
   until that copy is gone. A receipt matched to a stored status context without case withholds that status, and a
   status receipt is settled only by an answer holding a status of the context created at or after
   the `status_created_at` the receipt names, and for a status of that same second only by one with
-  an id at or above the receipt's. The loss repair reads the named context in one GraphQL query.
-  If the answer names a status of the same second, the receipt stays unanswered until an applied
-  delivery or answer with sufficient version evidence covers it. An id-less read
-  of a stored status's second replaces nothing, whatever position its read began at, and confirms
-  the stored status only where its copy boundary is at or past the context's last message and it
-  repeats the stored status's state, target and description; it never clears a body-omitted
-  marker, which dropped its status's id, and no status older than the stored one clears a marker.
+  an id at or above the receipt's, or by one with no id whose read began at least 30 minutes after
+  that second. The loss repair reads the named context in one GraphQL query, whose answer has no id,
+  no earlier than 30 minutes after the receipt's `status_created_at`, or at once where the record
+  holds a status of the context from a later second. An answer with no id from a read that began
+  that long after the second it names also replaces a stored status of that second, whatever its id,
+  and no delivery of that second replaces it. From an earlier read it replaces nothing of its own
+  second, and confirms the stored status only where its copy boundary is at or past the context's
+  last message and it repeats the stored status's state, target and description. An answer with no
+  id that names the stored status's second clears a body-omitted marker, which dropped its status's
+  time and id, only where its read began at least 30 minutes after the marker was stored. No status
+  older than the stored one clears a marker.
   A read the pass's request budget refuses before it is sent gives its claim back. Every sent
   read keeps its claim through its copy boundary, including when its answer leaves the receipt
-  unsettled. Another status version of that context within the boundary cannot cause a second
-  read. A delivery's row takes the status
+  unsettled. One read claims every receipt of that context within the boundary that is due. A
+  delivery's row takes the status
   version from whichever of its receipts names one, so a retry by this release fills what a
   listener of the release before could not. An answer applied before the row named a version proved
   nothing about it, so learning the version opens the debt again, to the loss scan as well, while the coverage an applied

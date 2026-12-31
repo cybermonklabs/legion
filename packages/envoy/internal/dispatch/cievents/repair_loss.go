@@ -140,7 +140,7 @@ type lossPosition struct {
 
 type lossReceipt struct {
 	receiptDebt
-	skippable bool
+	due, skippable bool
 }
 
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
@@ -190,7 +190,7 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 	return err
 }
 
-const rangeReceipts = `with page as materialized (
+var rangeReceipts = `with page as materialized (
 	select r.* from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $8
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
@@ -198,7 +198,9 @@ const rangeReceipts = `with page as materialized (
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
 )
 select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_epoch, p.raw_seq, p.delivery_guid,
-	coalesce(p.receipt_seq,0), p.status_created_at, p.status_id, not exists (select 1 from ci_receipt_uncovered u where
+	coalesce(p.receipt_seq,0), p.status_created_at, p.status_id,
+	` + dueReceipt("p", "$9") + `,
+	not exists (select 1 from ci_receipt_uncovered u where
 		(u.repo,u.head_sha,u.kind,u.object_id,u.context,u.attempt,u.stream_epoch,u.delivery_guid) =
 		(p.repo,p.head_sha,p.kind,p.object_id,p.context,p.attempt,p.stream_epoch,p.delivery_guid))
 	or exists (select 1 from ci_event_parked x where x.delivery = p.delivery_guid and x.kind = p.kind and x.reason in ('no_handler', 'lock_conflict'))
@@ -206,15 +208,16 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 		where prior.stream_epoch=p.stream_epoch and prior.raw_stream=p.raw_stream and prior.repo=p.repo and prior.kind=p.kind
 			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
 			and prior.context=p.context and prior.attempt=p.attempt
-			and (prior.status_created_at, coalesce(prior.status_id,0)) is not distinct from (p.status_created_at, coalesce(p.status_id,0))
+			and ` + claimCovers("prior", "p") + `
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
 from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
 func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
 	return collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
 		return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
-			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.statusCreated, &r.statusID, &r.skippable}
-	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream())
+			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.statusCreated, &r.statusID, &r.due, &r.skippable}
+	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream(),
+		s.now().Add(-sameSecondWait))
 }
 
 func (s *RepairStep) recoverLoss(ctx context.Context) error {
@@ -479,7 +482,7 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 				pass.processed = min(pass.processed, retryBefore)
 				return pass, err
 			}
-		} else if key := receiptObjectKey(r.object); !seen[key] {
+		} else if key := receiptObjectKey(r.object); r.due && !seen[key] {
 			if interiorThrough != 0 {
 				index := proofIndex[i]
 				if index < 0 {
@@ -526,7 +529,7 @@ func selectInteriorReceipts(page []lossReceipt, seen map[lanerepair.Object]bool,
 	for i, r := range page {
 		indexes[i] = -1
 		key := receiptObjectKey(r.object)
-		if r.skippable || seen[key] || r.rawSeq <= 0 || r.receiptSeq <= r.rawSeq || r.receiptSeq > through {
+		if r.skippable || !r.due || seen[key] || r.rawSeq <= 0 || r.receiptSeq <= r.rawSeq || r.receiptSeq > through {
 			continue
 		}
 		indexes[i] = count

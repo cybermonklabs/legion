@@ -343,6 +343,9 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	if held, answered := r.debts(); held != len(receipts) || answered != 0 {
 		t.Fatalf("retained broker receipts must be committed and initially unread: got %d/%d", held, answered)
 	}
+	if _, err := r.pool.Exec(t.Context(), `update ci_receipt_debts set received_at = received_at - interval '30 minutes' where kind = 'status'`); err != nil {
+		t.Fatal(err)
+	}
 	r.pass(r.stream().Now)
 	got := r.paths()
 	slices.Sort(got)

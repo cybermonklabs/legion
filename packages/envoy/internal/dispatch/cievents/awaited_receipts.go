@@ -15,7 +15,7 @@ const (
 	setAsideMost  = 100_000
 )
 
-const awaitedReceiptsQuery = `
+var awaitedReceiptsQuery = `
 with judged as materialized (
 	select r.ctid as row, r.received_at,
 		r.stream_epoch >= coalesce(p.stream_epoch, 0)
@@ -28,8 +28,7 @@ with judged as materialized (
 				where prior.stream_epoch = r.stream_epoch and prior.raw_stream = r.raw_stream and prior.repo = r.repo
 					and prior.kind = r.kind and (r.kind <> 'status' or prior.head_sha = r.head_sha)
 					and prior.object_id = r.object_id and prior.context = r.context and prior.attempt = r.attempt
-					and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id, 0))
-						is not distinct from (r.status_created_at, coalesce(r.status_id, 0)))
+					and ` + claimCovers("prior", "r") + `
 					and prior.claimed_through > 0 and prior.claimed_through >= r.raw_seq)
 		else
 			not exists (select 1 from ci_event_parked k where k.delivery = r.delivery_guid and k.kind = r.kind)

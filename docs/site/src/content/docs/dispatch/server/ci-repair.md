@@ -36,15 +36,24 @@ Before it reads, the repair checks the copies the stream retains up to the read'
 Where one of them is the receipt's own delivery, or more than 256 are there to check, the copy intake can still apply that copy, so the repair claims and reads nothing for the receipt in that pass, and reads it once its copy is gone.
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
 A receipt of a commit status names that status's `created_at` and GitHub id (`status_created_at`, `status_id`), and a read settles it only where its answer holds a status of that context, spelled as the receipt spells it, that GitHub created at or after that time: a read whose boundary reaches the receipt began after the listener took the delivery, but GitHub's list can still answer the status held before it.
-A status of the receipt's own second settles it only with an id at or above the receipt's.
+A status of the receipt's own second settles it only with an id at or above the receipt's, or, where the answer names no id, from a read that began at least 30 minutes after that second.
 The loss repair uses one GraphQL query for the named context.
-The answer contains the current status's creation time and lacks its numeric status ID, so it settles a versioned receipt only when that receipt names an earlier second.
-An id-less read of a stored status's second replaces nothing, whatever position its read began at, and confirms the stored status only where its read began at or after the context's last message and it gives the same state, description and target.
-Such a read never clears a body-omitted marker of its context, since the marker dropped its status's id and GitHub documents no order within one second: a read that names the stored status by its id as the context's newest, a newer status, or a later delivery clears it, and until then the stored status is not served.
+The answer contains the current status's creation time and lacks its numeric status ID, and GitHub documents no order of a context's statuses within one second.
+GitHub creates no status of a second once that second is over, so an answer whose read began at least 30 minutes after the second it names holds the last status of that second, and an answer from an earlier read may not.
+A late answer settles every receipt of its second within the read's copy boundary, and it replaces a stored status of that second that differs, whatever id the stored one has.
+No delivery of that second then replaces what the late answer stored or confirmed, since it can only be of the same status or an earlier one; a later read that names ids, as a backfill's does, still can.
+An early answer settles the receipts of earlier seconds alone, replaces no stored status of its own second, and confirms the stored status only where its read began at or after the context's last message and it gives the same state, description and target.
+So the repair reads the context of a status receipt no earlier than 30 minutes after the `created_at` that the receipt names, or after the receipt's own storing where it names none.
+It reads at once where the record holds a status of that context from a later second than the receipt's, since the answer then names a later second too.
+Until its read the receipt stays owed, and its loss range comes back to it.
+A body-omitted marker dropped its status's time and id, so GitHub's answer can name the stored status while it does not show the marker's newer one yet.
+So an id-less answer of the stored status's second clears a marker only where its read began at least 30 minutes after the marker was stored.
+A read that names the stored status by its id as the context's newest, a newer status, or a later delivery clears it at once, and until then the stored status is not served.
 No read or delivery of a status older than the stored one clears a marker.
 A read the pass's request budget refuses before it is sent gives its claim back and counts as no read.
-A sent read keeps its claim through its copy boundary, including when its answer leaves a receipt unsettled.
-Another version of the same context within that boundary cannot trigger another read.
+A read claims every receipt of its context within its copy boundary that is due, and a sent read keeps those claims, including when its answer leaves a receipt unsettled, so none of them triggers another read.
+A receipt that is not due yet is not claimed and gets a read of its own, and so does one that Dispatch applies after the read, unless it names a status that the read claimed.
+Two receipts that name no status each get a read of their own, since each is due at its own time; only a claim that an earlier release made covers both.
 An unsettled status receipt keeps the context incomplete until an applied answer or delivery settles it.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.

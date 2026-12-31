@@ -53,6 +53,13 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	}
 }
 
+func (s *RepairStep) now() time.Time {
+	if s.Publisher.Now != nil {
+		return s.Publisher.Now()
+	}
+	return time.Now()
+}
+
 func (s *RepairStep) readsPerPass() int {
 	if s.ReadsPerPass > 0 {
 		return s.ReadsPerPass

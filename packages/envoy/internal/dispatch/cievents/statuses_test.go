@@ -840,8 +840,8 @@ func TestAStatusReceiptSettlesOnlyOnAnAnswerHoldingItsStatus(t *testing.T) {
 
 // The loss repair reads one commit status through GitHub's GraphQL, whose StatusContext names the
 // context's current status and carries no numeric id (its only id is a node id), so the reader's
-// answer holds none. Such an answer settles no receipt of its own second, since GitHub documents no
-// order among the statuses of one second. The receipt settles on an answer that names the receipt's
+// answer holds none. Such an answer settles no receipt of its own second where its read began less
+// than sameSecondWait after it. The receipt settles before that on an answer that names the receipt's
 // status id as the newest of its second, which a statuses-only backfill can supply. An id-less
 // read of that second with another state does not replace the held status under its id.
 // Mutants: an id-less answer of the receipt's second settling it (fails); an answer with an id
@@ -922,8 +922,8 @@ func TestAStatusReceiptSettlesOnTheContextsCurrentStatusOnlyWithItsID(t *testing
 	}
 }
 
-// GitHub's GraphQL read of one context names no status id, and GitHub documents no order among a
-// context's statuses within one second, so an id-less answer of the held status's second replaces
+// An id-less answer of the held status's second from a read begun less than sameSecondWait after it
+// is not known to be the last status of that second (lastOfItsSecond), so it replaces
 // nothing, whatever boundary its read began at: the late answer of a read begun before the held
 // position, with another state, keeps the held status. Only an id-less answer begun at or after the
 // held position that repeats the held status's state, target and description confirms it.
@@ -971,6 +971,142 @@ func TestAnIDLessReadOfTheHeldSecondReplacesNothingWhateverItsBoundary(t *testin
 	if got := knownAt(); !got.Equal(stamp(80)) {
 		t.Errorf("control: an id-less repeat of the held failure begun at the held position left known_at at %s; want %s", got, stamp(80))
 	}
+}
+
+// An id-less answer whose read began at least sameSecondWait after the second it names holds the last
+// status of that second. It replaces a held status of the second that differs, also one with an id,
+// and a delivery of the second then replaces nothing, whatever its id, also where the answer only
+// repeated the held status. A read that names ids can still replace what it stored. An earlier answer
+// does none of this. An answer of the held second clears a marker of the context only from a read
+// begun that long after the marker was stored: the marker's status can be of a later second, which
+// GitHub's answer does not show yet.
+// Mutants: the late answer older than the held id (the success stays; fails); the second final only
+// where the answer stored a status anew (success 102 replaces failure 101; fails); the second final
+// for an early answer (its delivery replaces nothing; fails); the marker kept (fails); the marker
+// cleared by any answer that is late for the held second (its status is served; fails).
+func TestALateIDLessReadHoldsTheLastStatusOfItsSecond(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	second := stamp(50)
+	early, late := second.Add(sameSecondWait-time.Second), second.Add(sameSecondWait)
+	const sent, read = "delivery", "read"
+	type message struct {
+		by    string
+		state string
+		id    int64
+		at    time.Time
+	}
+	marker := message{by: "marker", at: second.Add(5 * time.Second)}
+	laterMarker := message{by: "marker", at: second.Add(time.Hour)}
+	for i, row := range []struct {
+		name     string
+		messages []message
+		state    string
+		id       int64
+	}{
+		{"a late answer replaces a held id", []message{{sent, "success", 101, time.Time{}}, {read, "failure", 0, late}}, "failure", 0},
+		{"no delivery replaces what it stored", []message{{sent, "success", 101, time.Time{}}, {read, "failure", 0, late},
+			{sent, "success", 101, time.Time{}}, {sent, "success", 103, time.Time{}}}, "failure", 0},
+		{"no delivery comes back over what it stored alone", []message{{read, "failure", 0, late}, {sent, "success", 101, time.Time{}}}, "failure", 0},
+		{"no delivery replaces what it confirmed", []message{{sent, "failure", 101, time.Time{}}, {read, "failure", 0, late},
+			{sent, "success", 102, time.Time{}}}, "failure", 101},
+		{"a later read with ids replaces it", []message{{sent, "success", 101, time.Time{}}, {read, "failure", 0, late},
+			{read, "success", 103, late.Add(time.Hour)}}, "success", 103},
+		{"an early answer replaces nothing", []message{{sent, "success", 101, time.Time{}}, {read, "failure", 0, early}}, "success", 101},
+		{"a delivery replaces what an early answer stored", []message{{read, "failure", 0, early}, {sent, "success", 102, time.Time{}}}, "success", 102},
+		{"a delivery replaces what an early answer confirmed", []message{{sent, "failure", 101, time.Time{}}, {read, "failure", 0, early},
+			{sent, "success", 102, time.Time{}}}, "success", 102},
+		{"a late answer clears the marker and replaces", []message{{sent, "success", 101, time.Time{}}, marker, {read, "failure", 0, early},
+			{read, "failure", 0, marker.at.Add(sameSecondWait)}}, "failure", 0},
+		{"a late answer clears the marker and confirms", []message{{sent, "success", 101, time.Time{}}, marker, {read, "success", 0, marker.at.Add(sameSecondWait)}}, "success", 101},
+		{"an early answer leaves the marker", []message{{sent, "success", 101, time.Time{}}, marker, {read, "success", 0, early}}, "", 0},
+		{"an answer of an old second leaves a marker that was just stored", []message{{sent, "success", 101, time.Time{}}, laterMarker,
+			{read, "success", 0, laterMarker.at.Add(sameSecondWait - time.Second)}}, "", 0},
+		{"an answer of an old second clears the marker after its wait", []message{{sent, "success", 101, time.Time{}}, laterMarker,
+			{read, "success", 0, laterMarker.at.Add(time.Minute)}, {read, "success", 0, laterMarker.at.Add(sameSecondWait)}}, "success", 101},
+		{"an answer of a later second clears the marker at once", []message{{sent, "success", 101, stamp(40)}, laterMarker,
+			{read, "failure", 0, laterMarker.at.Add(time.Minute)}}, "failure", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var seq sequence
+			sha := fmt.Sprintf("%040x", i+1)
+			for _, m := range row.messages {
+				status := testStatus{sha, "ci/x", m.state, m.id, second, botA}
+				if m.by == sent && !m.at.IsZero() {
+					status.created = m.at
+				}
+				switch m.by {
+				case sent:
+					applyEach(t, pool, status.delivery(t, seq.take()))
+				case read:
+					listed := status.rest()
+					if m.id == 0 {
+						listed.ID = nil
+					}
+					at := seq.take()
+					applyEach(t, pool, repairOf(t, contracts.RepairInput{
+						Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", Need: "5", HeadSHA: sha,
+						Reason: contracts.RepairBodyOmitted, Boundary: at - 1, BoundaryEpoch: testEpoch, ReadAt: m.at, Status: 200,
+						Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{listed}),
+					}, at))
+				default:
+					marked := statusMarker(t, sha, "ci/x", seq.take())
+					marked.PublishedAt = m.at
+					applyEach(t, pool, marked)
+				}
+			}
+			held := statusesOf(readHead(t, pool, testRepo, sha), "ci/x")
+			if row.state == "" {
+				if len(held) != 0 {
+					t.Fatalf("the context serves %+v, want its marker's gap alone", held)
+				}
+				return
+			}
+			if len(held) != 1 || held[0].State != cievidence.StatusState(row.state) || held[0].ID != row.id {
+				t.Fatalf("the context serves %+v, want %s with id %d", held, row.state, row.id)
+			}
+		})
+	}
+}
+
+// Success 101 of ci/x was created before a lane gap, so the gap holds it. An id-less read of five
+// minutes after it, begun after the gap, repeats it and frees the context at once. Its second stays
+// open: failure 102 of that second is delivered next, and the context reads failed. The gap holds the
+// failure in its turn, since no read has shown that it is the last status from before the gap.
+// Mutants: an early answer confirming nothing (the gap stays; fails); an early answer closing its
+// second (the success stays; fails).
+func TestAnEarlyAnswerFreesTheContextAndLeavesItsSecondOpen(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	second := stamp(50)
+	insertPullRequest(t, pool, 1, readerSHA, "open")
+	success := testStatus{readerSHA, "ci/x", "success", 101, second, botA}
+	applyEach(t, pool, success.delivery(t, 1))
+	insertLaneGap(t, pool, second.Add(time.Minute))
+	if gap, ok := readHead(t, pool, testRepo, readerSHA).Touched("ci/x"); !ok || gap.Reason != GapStatusBeforeLaneGap {
+		t.Fatalf("after the gap ci/x reads gap %+v (%t), want %s", gap, ok, GapStatusBeforeLaneGap)
+	}
+	listed := success.rest()
+	listed.ID = nil
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", Need: "12", HeadSHA: readerSHA,
+		Reason: contracts.RepairOverdue, Boundary: 4, BoundaryEpoch: testEpoch, ReadAt: second.Add(5 * time.Minute), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{listed}),
+	}, 5))
+	want := func(when, state string, id int64, reason string) {
+		t.Helper()
+		head := readHead(t, pool, testRepo, readerSHA)
+		held := statusesOf(head, "ci/x")
+		if gap, _ := head.Touched("ci/x"); gap.Reason != reason || len(held) != 1 || held[0].State != cievidence.StatusState(state) || held[0].ID != id {
+			t.Fatalf("%s ci/x reads gap %+v and statuses %+v, want %s with id %d and the gap %q", when, gap, held, state, id, reason)
+		}
+	}
+	want("after the early answer", "success", 101, "")
+	failure := testStatus{readerSHA, "ci/x", "failure", 102, second, botA}.delivery(t, 6)
+	failure.PublishedAt = second.Add(6 * time.Minute)
+	applyEach(t, pool, failure)
+	want("after failure 102 is delivered", "failure", 102, GapStatusBeforeLaneGap)
 }
 
 // A delivery's receipt row keeps the status version (its GitHub creation time and id) as soon as
@@ -1405,7 +1541,8 @@ func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
 // untouched; a later delivery, or an answer begun after the marker that holds the context's status,
 // clears the mark. GitHub's GraphQL read of one context gives no status id, and GitHub documents no
 // order of a context's statuses within one second, while the marker dropped its status's id: such an
-// answer at the held status's created_at, begun at the marker, never clears the marker, even where it
+// answer at the held status's created_at, begun less than sameSecondWait after the marker was
+// stored, does not clear the marker, even where it
 // repeats the held status's state, target and description, and keeps the held status either way; an
 // answer that names the held status by its id as the context's newest clears it.
 // Mutants: the marker dropped (the context reads whole; fails); an answer with no id ordered by id
@@ -1492,7 +1629,7 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 			statusesOf(head, "ci/legacy"), ok)
 	}
 	// The marker dropped its status's id, and GitHub documents no order of a context's statuses
-	// within one second: an id-less answer repeating the held status at its second cannot show that
+	// within one second: an early id-less answer repeating the held status at its second cannot show that
 	// the marker's status is not a newer one of that second, so it keeps the marker.
 	repeated := held.rest()
 	repeated.ID = nil
