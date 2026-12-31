@@ -457,7 +457,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 			_ = window.Refresh(t.Context())
 		}},
-		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.Pass)", "merge_window", func(t *testing.T) {
+		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.PassUnder)", "merge_window", func(t *testing.T) {
 			if _, err := database.Pool.Exec(t.Context(), `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
 				values ('acme/evaluated', 'main', $1, '{}', now(), now())`, strings.Repeat("c", 40)); err != nil {
@@ -471,7 +471,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 				},
 			}
-			evaluator.Pass(t.Context())
+			evaluator.PassUnder(t.Context(), database.Pool, 2*time.Second)
 		}},
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
 			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
