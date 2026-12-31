@@ -18,10 +18,12 @@ const KEYED_PUTS: readonly string[] = [
   "acceptCommentDelivery",
   "reportWorkflowRun",
   "retractResult",
+  "settleNode",
+  "writeNodeState",
 ] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST, PATCH, comment take, task report and retraction keyed, every POST and PATCH answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST, PATCH, comment take, task report, retraction and node state keyed, every POST and PATCH answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];

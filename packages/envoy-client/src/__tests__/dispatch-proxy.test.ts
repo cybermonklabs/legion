@@ -2409,6 +2409,12 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   writePersonWait: "api",
 };
 
+const SHARED_ROUTE_COMMANDS: Partial<Record<ClientMethod, string[]>> = {
+  applyConversationNodes: ["requirement", "check"],
+  writeNodeState: ["state", "settle"],
+  settleNode: ["state", "settle"],
+};
+
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
@@ -2439,7 +2445,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: call === "applyConversationNodes" ? ["requirement", "check"] : [command],
+      commands: SHARED_ROUTE_COMMANDS[call] ?? [command],
       methodNamed: true,
     });
   }
