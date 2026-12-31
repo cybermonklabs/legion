@@ -139,7 +139,7 @@ const changeBefore: Line = {
 const reviewBefore: Line = {
   about: OLDER,
   label: "Approval on spec.md",
-  request: createArtifactReviewRequest("artifact-1", { state: "approved" }),
+  request: createArtifactReviewRequest("artifact-1", { state: "approved", version: 3 }),
   subject: "review:artifact-1",
 };
 const requestBefore: Line = { ...approveBefore, subject: "approval:ask-a" };

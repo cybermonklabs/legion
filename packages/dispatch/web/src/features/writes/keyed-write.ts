@@ -146,6 +146,7 @@ const REFUSED_EVERY_TIME: ReadonlySet<string | undefined> = new Set([
   "INVALID_OP",
   "NOT_ANSWERER",
   "PROJECTS_REQUIRED",
+  "REVIEW_VERSION_MOVED",
   "SNOOZE_INPUT",
   "SPEC_FORM",
   "TOKEN_PROJECTS_INPUT",
@@ -303,11 +304,20 @@ function rowRetryNote(
   return repeatActsAgain === true ? undefined : retryNote(keyed, ending, made, words);
 }
 
-export function notConfirmedRowNote(row: RowWrite, ending: Error): string {
-  const { label, lastAnswer, made } = row;
+export function notConfirmedRowAnswer({
+  label,
+  lastAnswer,
+  made,
+}: Pick<RowWrite, "label" | "lastAnswer" | "made">): string {
   return sentences(
     notConfirmedRowText(label, made),
-    lastAnswer === undefined ? undefined : lastAnswerText(lastAnswer),
+    lastAnswer === undefined ? undefined : lastAnswerText(lastAnswer)
+  );
+}
+
+export function notConfirmedRowNote(row: RowWrite, ending: Error): string {
+  return sentences(
+    notConfirmedRowAnswer(row),
     retryCanHelp(ending) ? rowRetryNote(row, ending) : undefined
   );
 }

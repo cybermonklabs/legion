@@ -134,7 +134,7 @@ async function onKeptChip(
   const reviews = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
   const { key, kept } = await keptBeforeReload({
     label: "Approval on spec.md",
-    request: createArtifactReviewRequest(awaiting.id, { state: "approved" }),
+    request: createArtifactReviewRequest(awaiting.id, { state: "approved", version: 3 }),
     subject: `review:${awaiting.id}`,
   });
   const { client } = reloadWith(key, kept);
@@ -232,7 +232,7 @@ test.each([
     const before = await keptBeforeReload({
       about,
       label: "Approval on spec.md",
-      request: createArtifactReviewRequest(awaiting.id, { state: "approved" }),
+      request: createArtifactReviewRequest(awaiting.id, { state: "approved", version: 3 }),
       subject: `review:${awaiting.id}`,
     });
     let key = "";

@@ -14131,6 +14131,7 @@ describe("the approval mark", () => {
           <MarginProvider>
             <IssueHeader
               documentArtifact={spec}
+              documentPageVersion={undefined}
               isClosed={false}
               issue={issue}
               priorityWrite={idlePriorityWrite}

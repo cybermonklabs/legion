@@ -2400,7 +2400,7 @@ for (const moved of [false, true]) {
     const { key, kept } = await keptBeforeReload({
       about: `${doc.id}@3`,
       label: "Approval on Design notes",
-      request: createArtifactReviewRequest(doc.id, { state: "approved" }),
+      request: createArtifactReviewRequest(doc.id, { state: "approved", version: 3 }),
       subject: `review:${doc.id}`,
     });
     const retried = Promise.withResolvers<ArtifactReview>();
