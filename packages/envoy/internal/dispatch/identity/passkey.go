@@ -39,9 +39,11 @@ const PasskeyCeremonyTimeout = 5 * time.Minute
 const passkeyUserHandleBytes = 16
 
 // PasskeySignIns settles an invited member and writes their passkey in the same transaction.
-// app.Invitations implements it without making identity depend on the application layer.
+// app.Invitations implements it without making identity depend on the application layer. lock,
+// where it is not nil, runs inside the settlement once the person's row is locked and before any
+// write of their kind (access.PrepareInvitedMember); write runs after the settlement.
 type PasskeySignIns interface {
-	SignInPasskey(ctx context.Context, email string, write func(tx pgx.Tx) error) error
+	SignInPasskey(ctx context.Context, email string, lock func(context.Context, pgx.Tx) error, write func(tx pgx.Tx) error) error
 }
 
 // PasskeyCeremony is what a finish needs from its begin, carried in a signed cookie so another
@@ -277,7 +279,10 @@ func (p *Passkeys) FinishEnrollment(ctx context.Context, origin string, ceremony
 	var hash [32]byte
 	copy(hash[:], ceremony.LinkHash)
 	var generation int64
-	err = p.signIns.SignInPasskey(ctx, ceremony.Email, func(tx pgx.Tx) error {
+	// The settlement takes the link's row before it writes the person's kind and takes their
+	// sessions' lock, the order an access write that withdraws the link takes them in.
+	lockLink := func(ctx context.Context, tx pgx.Tx) error { return store.LockPasskeyLink(ctx, tx, hash) }
+	err = p.signIns.SignInPasskey(ctx, ceremony.Email, lockLink, func(tx pgx.Tx) error {
 		var err error
 		generation, err = p.store.EnrollTx(ctx, tx, hash, ceremony.Email, storedCredential(*credential, user.handle))
 		return err
@@ -352,7 +357,7 @@ func (p *Passkeys) FinishSignIn(ctx context.Context, origin string, ceremony Pas
 	if p.WorkspaceAddress(stored.Email) {
 		err = ErrWorkspaceAddress
 	} else {
-		err = p.signIns.SignInPasskey(ctx, stored.Email, func(tx pgx.Tx) error {
+		err = p.signIns.SignInPasskey(ctx, stored.Email, nil, func(tx pgx.Tx) error {
 			var err error
 			generation, err = p.store.SignInTx(ctx, tx, stored, count, credential.Flags.MsgpByte())
 			return err

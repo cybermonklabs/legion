@@ -565,7 +565,7 @@ func TestWorkspacePasskeyAddressesComeOnlyFromTheDomainRule(t *testing.T) {
 
 type passkeySignInsFunc func(context.Context, string, func(pgx.Tx) error) error
 
-func (f passkeySignInsFunc) SignInPasskey(ctx context.Context, email string, write func(pgx.Tx) error) error {
+func (f passkeySignInsFunc) SignInPasskey(ctx context.Context, email string, _ func(context.Context, pgx.Tx) error, write func(pgx.Tx) error) error {
 	return f(ctx, email, write)
 }
 

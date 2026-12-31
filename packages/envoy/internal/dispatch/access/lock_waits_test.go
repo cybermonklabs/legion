@@ -48,11 +48,11 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	invitedMember := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := PrepareInvitedMember(ctx, tx, member)
+		_, err := PrepareInvitedMember(ctx, tx, member, nil)
 		return err
 	}
 	newInvitedMember := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := PrepareInvitedMember(ctx, tx, newPerson)
+		_, err := PrepareInvitedMember(ctx, tx, newPerson, nil)
 		return err
 	}
 	sessionTie := func(ctx context.Context, tx pgx.Tx) error {
@@ -109,18 +109,19 @@ func (tx *signInBeforeTheRead) QueryRow(ctx context.Context, sql string, args ..
 }
 
 // TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList: carol, a full member listed on the
-// private project PRIV with an unused passkey link, enrolls her first passkey: PrepareInvitedMember,
-// then store.PgPasskeys.EnrollTx, in one transaction, as app.Invitations.SignInPasskey runs
-// identity.Passkeys.FinishEnrollment's write. After the enrollment reads the projects she sees as a
-// full member and before it takes their owner locks, her listing moves from PRIV to the private
-// project OTHER, whose owner lock the enrollment never takes. The enrollment then makes her
-// restricted and takes her sessions' lock (accessrule.RecordReachedProjects). While it holds that
-// lock, OTHER's owner takes her off OTHER's list as the route does (removeFromTheList), which
-// withdraws her unused link (withdrawUnlistedLinks) and queues behind the enrollment. Neither
-// answers a deadlock (SQLSTATE 40P01): the enrollment takes the link's row before her sessions'
-// lock, the order the removal takes them in. The removal commits, and the two leave one whole
-// outcome: the enrollment stored (an account, its passkey, the link used, carol restricted) or
-// refused (none of those, the link withdrawn, carol still full).
+// private project PRIV with an unused passkey link, enrolls her first passkey: PrepareInvitedMember
+// with the link's lock (store.LockPasskeyLink), then store.PgPasskeys.EnrollTx, in one transaction,
+// as app.Invitations.SignInPasskey runs identity.Passkeys.FinishEnrollment's lock and write. After
+// the enrollment reads the projects she sees as a full member and before it takes their owner
+// locks, her listing moves from PRIV to the private project OTHER, whose owner lock the enrollment
+// never takes. The enrollment then makes her restricted and takes her sessions' lock
+// (accessrule.RecordReachedProjects). While it holds that lock, OTHER's owner takes her off OTHER's
+// list as the route does (removeFromTheList), which withdraws her unused link
+// (withdrawUnlistedLinks) and queues behind the enrollment. Neither answers a deadlock (SQLSTATE
+// 40P01): the enrollment takes the link's row before her sessions' lock, the order the removal
+// takes them in. The removal commits, and the two leave one whole outcome: the enrollment stored
+// (an account, its passkey, the link used, carol restricted) or refused (none of those, the link
+// withdrawn, carol still full).
 func TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -166,7 +167,9 @@ func TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList(t *testing.T) {
 		},
 	}
 	enrolled := func() error {
-		listed, err := PrepareInvitedMember(ctx, steps, carol)
+		listed, err := PrepareInvitedMember(ctx, steps, carol, func(ctx context.Context, tx pgx.Tx) error {
+			return store.LockPasskeyLink(ctx, tx, link)
+		})
 		if err != nil {
 			return err
 		}

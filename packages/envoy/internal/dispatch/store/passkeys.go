@@ -167,15 +167,26 @@ func (p *PgPasskeys) Link(ctx context.Context, tokenHash [32]byte) (PasskeyLink,
 	return readPasskeyLink(ctx, p.pool, tokenHash)
 }
 
-// lockPasskeyLinkTx locks the hashed token's link row and then reads it. It takes the lock as a
-// lock wait (ExecLockWait): an access write that withdraws the email's unused links holds their
-// rows through its whole transaction, whose own lock waits wait past the role's default
-// statement_timeout. A token that no row holds is ErrInvitationUnknown, as for readPasskeyLink.
+// lockPasskeyLinkTx locks the hashed token's link row (LockPasskeyLink) and then reads it. A token
+// that no row holds is ErrInvitationUnknown, as for readPasskeyLink.
 func lockPasskeyLinkTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte) (PasskeyLink, error) {
-	if err := ExecLockWait(ctx, tx, `select 1 from passkey_links where token_sha256 = $1 for update`, tokenHash[:]); err != nil {
-		return PasskeyLink{}, fmt.Errorf("lock the passkey link: %w", err)
+	if err := LockPasskeyLink(ctx, tx, tokenHash); err != nil {
+		return PasskeyLink{}, err
 	}
 	return readPasskeyLink(ctx, tx, tokenHash)
+}
+
+// LockPasskeyLink takes the hashed token's link row for update, as a lock wait (ExecLockWait): an
+// access write that withdraws the email's unused links holds their rows through its whole
+// transaction, whose own lock waits wait past the role's default statement_timeout. A token that no
+// row holds locks nothing. An enrollment takes it in access.PrepareInvitedMember, before it writes
+// the person's kind and takes their sessions' lock, the order an access write takes a link row and
+// that lock in; EnrollTx takes it again, which waits for nothing.
+func LockPasskeyLink(ctx context.Context, tx pgx.Tx, tokenHash [32]byte) error {
+	if err := ExecLockWait(ctx, tx, `select 1 from passkey_links where token_sha256 = $1 for update`, tokenHash[:]); err != nil {
+		return fmt.Errorf("lock the passkey link: %w", err)
+	}
+	return nil
 }
 
 func readPasskeyLink(ctx context.Context, q Queryer, tokenHash [32]byte) (PasskeyLink, error) {

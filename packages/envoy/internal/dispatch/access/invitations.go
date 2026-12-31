@@ -36,7 +36,24 @@ func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 // past the role's default statement_timeout. Before it creates the row, it takes the address's
 // passkey lock (store.LockPasskeyAddress), so a second sign-in of a new person waits there past
 // that default, and not on the row the first created and holds.
-func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
+//
+// lock, where it is not nil, takes the caller's own locks once the person's row is locked and the
+// listing read, and before any write of the kind: an enrollment passes the lock of its link's row
+// (store.LockPasskeyLink). Making a full member restricted takes their sessions' lock
+// (accessrule.RecordReachedProjects), and an access write that withdraws the person's links
+// (withdrawUnlistedLinks) takes their link rows before that lock, so the enrollment takes its link
+// row before that lock too. The locks of an enrollment, in order: the address's passkey lock; for
+// a person with no passkey account, their machine-login approvals lock and the owner lock of each
+// project they see as a full member (lockRestrictedMemberWrite); their people row; the link's row
+// (lock); their sessions' lock, where a full member is made restricted; then, in EnrollTx, the
+// passkey account's row, the link's row again, and user_sessions. Each other writer takes the
+// locks it shares with this one in the same order: an access write takes owner locks, the
+// approvals lock and people rows, then the email's links lock, then link rows, then the sessions'
+// lock; a link's creation (store.MakeLinkTx) takes the links lock, then link rows; a passkey
+// confirmation, sweep or end (identity's passkey_confirmation.go) and the passkey deletion route
+// take the address's passkey lock first; and a provider sign-in (peoplestore's signIn) takes the
+// address's passkey lock, then people, user_sessions and browser_principals.
+func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock func(context.Context, pgx.Tx) error) (bool, error) {
 	login := model.CanonicalLogin(email)
 	if err := store.LockPasskeyAddress(ctx, tx, login); err != nil {
 		return false, err
@@ -77,6 +94,11 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, e
 	}
 	if !listed {
 		return false, nil
+	}
+	if lock != nil {
+		if err := lock(ctx, tx); err != nil {
+			return false, err
+		}
 	}
 	if isNew {
 		return true, store.AnnounceAccessChange(ctx, tx)

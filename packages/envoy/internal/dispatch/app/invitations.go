@@ -15,9 +15,11 @@ import (
 type Invitations struct{ Pool *store.Pool }
 
 // SignInPasskey settles the member and finishes the verified ceremony in the same transaction.
-func (i Invitations) SignInPasskey(ctx context.Context, email string, write func(tx pgx.Tx) error) error {
+// lock, where it is not nil, takes the ceremony's own locks inside the settlement
+// (access.PrepareInvitedMember), before any write of the person's kind.
+func (i Invitations) SignInPasskey(ctx context.Context, email string, lock func(context.Context, pgx.Tx) error, write func(tx pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, i.Pool, func(tx pgx.Tx) error {
-		listed, err := access.PrepareInvitedMember(ctx, tx, email)
+		listed, err := access.PrepareInvitedMember(ctx, tx, email, lock)
 		if err != nil {
 			var read *access.InvitationReadError
 			if errors.As(err, &read) {
