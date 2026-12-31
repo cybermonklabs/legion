@@ -1479,7 +1479,15 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 	}
 }
 
+// TestChildRunWithoutMergeReleasesParentOnVerifiedClose: the parent's delegate task binds an
+// existing child, whose work fails its review, returns, and passes in a replacement attempt. The
+// child's workflow holds each actual attempt once, with its one launch, session and receipt. The
+// parent's workflow holds no copy of them and starts no execution: its delegate slot, its Children
+// and the child's Parent name the same child and task, at the child's own status, and after the
+// child's verified close the delegate slot's result and the waiting task's input are that close.
+// Mutant: the parent's delegate slot shows a copy of the child (the open child it first bound).
 func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
+	t.Parallel()
 	closed := testserver.NewCloseRig(t, "VNMERGE")
 	tour := closed.RouteTour
 	child := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: closed.Issue}, Daemon: closed.Daemon}
@@ -1490,7 +1498,7 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
 	parent.SetPlan(t, delegate, apitest.GraphTask("wait", "delegate"))
-	child.SetPlan(t, apitest.GraphTask("work"))
+	child.SetPlan(t, apitest.GraphTask("work"), map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 	apitest.PublishGatedSteps(t, tour.Handler, closed.Project, []string{})
 	closed.Verification(t, apitest.CloseDocumentCheck)
 
@@ -1513,19 +1521,56 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 	assertWaiting()
 
 	team := uuid.NewString()
-	attempt := child.Take(t, "work", team)
-	worker := child.Worker(t, "session-child-without-merge")
-	binding := child.Confirm(t, attempt, team, worker)
-	apitest.WantStatus(t, "accept the child's report with no parts or pull request", child.Submit(t, attempt, binding, worker,
-		report.Facts{Summary: "Finished document work", Commit: apitest.MergeCommit, Body: "{}"}), http.StatusOK)
-	if pulls := testserver.ReadDependencyWorkflow(t, child).PullRequests; len(pulls) != 0 {
-		t.Fatalf("the document-only child has pull requests: %+v", pulls)
+	sessions, receipts := make(map[string]string), make(map[string]string)
+	run := func(attempt, session string, facts report.Facts) {
+		t.Helper()
+		worker := child.Worker(t, session)
+		receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the child's report with no parts or pull request",
+			child.Submit(t, attempt, child.Confirm(t, attempt, team, worker), worker, facts), http.StatusOK))
+		sessions[attempt], receipts[attempt] = session, receipt.ID
 	}
+	original := child.Take(t, "work", team)
+	run(original, "session-child-without-merge", report.Facts{Summary: "Finished document work", Commit: apitest.HeadCommit, Body: "{}"})
+	run(child.Take(t, "review", team), "session-child-reviewer", report.Facts{Summary: "Correct the document", Verdict: "fail", Commit: apitest.HeadCommit, Body: "{}"})
+	replacement := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, child).TaskWorkflow, "work").Attempt
+	if replacement == "" || replacement == original {
+		t.Fatalf("the failed review returned no replacement of %s: %q", original, replacement)
+	}
+	run(replacement, "session-child-replacement", report.Facts{Summary: "Corrected document work", Commit: apitest.MergeCommit, Body: "{}"})
+	run(child.Take(t, "review", team), "session-child-reviewer-again", report.Facts{Summary: "The correction passes", Verdict: "pass", Commit: apitest.MergeCommit, Body: "{}"})
+	identical := func(open bool) report.TaskSlot {
+		t.Helper()
+		parentView, childView := testserver.ReadDependencyWorkflow(t, parent), testserver.ReadDependencyWorkflow(t, child)
+		if len(childView.PullRequests) != 0 {
+			t.Fatalf("the document-only child has pull requests: %+v", childView.PullRequests)
+		}
+		slot := apitest.TaskSlotIn(t, *parentView.TaskWorkflow, "delegate")
+		bound := report.TaskChild{Issue: child.Issue.Key, Status: childView.WorkflowIssueFacts.Status, Open: childView.Open}
+		if childView.Open != open || slot.Child == nil || *slot.Child != bound || slot.Attempt != "" || (slot.DelegatedResult == nil) != open ||
+			!slices.Equal(parentView.Children, []report.WorkflowChildSnapshot{{TaskChild: bound, TaskKey: slot.Key, Labeled: childView.Labeled}}) ||
+			childView.Parent == nil || *childView.Parent != (report.WorkflowParentTask{Issue: parentIssue.Key, TaskKey: slot.Key}) || len(parentView.Attempts) != 0 {
+			t.Fatalf("the parent's view of %s (slot %+v, children %+v, attempts %+v) is not the child's own (%+v, parent %+v)",
+				child.Issue.Key, slot, parentView.Children, parentView.Attempts, bound, childView.Parent)
+		}
+		if len(childView.Attempts) != len(sessions) {
+			t.Fatalf("the child holds %d attempts, want one for each of its %d actual attempts: %+v", len(childView.Attempts), len(sessions), childView.Attempts)
+		}
+		for _, attempt := range childView.Attempts {
+			if len(attempt.Launches) != 1 || attempt.Launches[0].Session != sessions[attempt.ID] || attempt.Report == nil ||
+				attempt.Report.ID != receipts[attempt.ID] || attempt.Report.Session != sessions[attempt.ID] ||
+				attempt.ID == replacement && (attempt.Previous != original || !attempt.PassStands) {
+				t.Fatalf("the child's attempt is not the one that ran with its session and receipt: %+v", attempt)
+			}
+		}
+		return slot
+	}
+	identical(true)
 	testserver.WantCloseRefused(t, closed.Close(t, closed.Daemon, uuid.NewString(), closed.Revision(t)), apicode.CloseCheckPending, "d1")
 	assertWaiting()
 	closed.Record(t, "d1", "pass", apitest.MergeCommit)
 	closed.PassStands(t, "d1", model.PassStandsYes)
 	assertWaiting()
+	identical(true)
 
 	request := uuid.NewString()
 	testserver.WantClosed(t, closed.Close(t, closed.Daemon, request, closed.Revision(t)), core.CloseOutcomeClosedForTest)
@@ -1533,12 +1578,63 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 	if mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
 		t.Fatalf("child close mark = %+v, want verified close for request %s", mark, request)
 	}
+	var event string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `select id::text from events where issue_key = $1 and type = 'issue.closed'`, child.Issue.Key).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	result := identical(false).DelegatedResult
 	slot := waiter()
-	if !slot.Ready || len(slot.DependencyInputs) != 1 || slot.DependencyInputs[0].Issue != child.Issue.Key || slot.DependencyInputs[0].Evidence == "" {
-		t.Fatalf("after the verified close the parent did not receive its child's evidence: %+v", slot)
+	if *result != (report.TaskDependencyResult{Issue: child.Issue.Key, Evidence: event}) || !slot.Ready ||
+		!slices.Equal(slot.DependencyInputs, []report.TaskDependencyResult{*result}) {
+		t.Fatalf("after the verified close the parent's delegated result %+v and waiting task %+v are not the child's close %s", result, slot, event)
 	}
 	body := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
 	body["dependency_inputs"] = slot.DependencyInputs
 	apitest.WantStatus(t, "the verified close lets the parent take the waiting task",
 		parent.Call(t, http.MethodPost, "/tasks/wait/take", parent.Daemon, body), http.StatusOK)
+}
+
+// TestRemovingAChildViewKeepsItsAgreedCheckRequired: the parent's plan binds an existing child
+// whose agreed check d1 is pending, and the child's work is done. The parent then selects a plan
+// without that child view. The child's verified close is still refused while d1 is pending, and it
+// closes once d1 passes. Mutant: a child that no selected plan binds loses its pending checks.
+func TestRemovingAChildViewKeepsItsAgreedCheckRequired(t *testing.T) {
+	t.Parallel()
+	closed := testserver.NewCloseRig(t, "VCHVIEW")
+	tour := closed.RouteTour
+	child := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: closed.Issue}, Daemon: closed.Daemon}
+	parentIssue := tour.Issue(t)
+	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(parentIssue.Key), nil).As}
+	apitest.WantStatus(t, "attach the child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
+	delegate := apitest.GraphTask("delegate")
+	delegate["child_issue"] = child.Issue.Key
+	parent.SetPlan(t, delegate, apitest.GraphTask("other"))
+	child.SetPlan(t, apitest.GraphTask("work"))
+	apitest.PublishGatedSteps(t, tour.Handler, closed.Project, []string{})
+	closed.ApproveVerification(t, apitest.CloseDocumentCheck)
+	team := uuid.NewString()
+	attempt := child.Take(t, "work", team)
+	worker := child.Worker(t, "session-child-of-a-removed-view")
+	apitest.WantStatus(t, "accept the child's document work", child.Submit(t, attempt, child.Confirm(t, attempt, team, worker), worker,
+		report.Facts{Summary: "Finished document work", Commit: apitest.MergeCommit, Body: "{}"}), http.StatusOK)
+
+	apitest.WantStatus(t, "remove the child view", parent.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), parent.Daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": []map[string]any{apitest.GraphTask("other")},
+	}), http.StatusOK)
+	if view := testserver.ReadDependencyWorkflow(t, parent); len(view.Children) != 0 || slices.ContainsFunc(view.Tasks, func(slot workflowstore.TaskSlot) bool {
+		return slot.Child != nil
+	}) {
+		t.Fatalf("the parent still shows the removed child view: children %+v, tasks %+v", view.Children, view.Tasks)
+	}
+	testserver.WantCloseRefused(t, closed.Close(t, closed.Daemon, uuid.NewString(), closed.Revision(t)), apicode.CloseCheckPending, "d1")
+	if closed.Status(t) == "done" || closed.Events(t, "issue.closed") != 0 {
+		t.Fatal("the child closed with its agreed check pending after its view was removed")
+	}
+	closed.Record(t, "d1", "pass", apitest.MergeCommit)
+	closed.PassStands(t, "d1", model.PassStandsYes)
+	testserver.WantClosed(t, closed.Close(t, closed.Daemon, uuid.NewString(), closed.Revision(t)), core.CloseOutcomeClosedForTest)
+	if mark := closed.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+		t.Fatalf("the child's close mark = %+v, want a verified close on its agreed pass", mark)
+	}
 }
