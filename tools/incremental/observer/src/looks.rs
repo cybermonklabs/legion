@@ -118,7 +118,20 @@ pub mod tests {
     /// Looks that fail with an error that a test planted: what they ask for, the path and the error. Each test has paths of its own.
     static PLANTED: Mutex<Vec<(&str, Vec<u8>, i32)>> = Mutex::new(Vec::new());
 
+    /// What a test lets happen right before a look at a path, once.
+    type Meanwhile = (Vec<u8>, Box<dyn FnOnce() + Send>);
+    static MEANWHILE: Mutex<Vec<Meanwhile>> = Mutex::new(Vec::new());
+
+    pub fn meanwhile(path: &[u8], what: Box<dyn FnOnce() + Send>) {
+        MEANWHILE.lock().unwrap_or_else(|held| held.into_inner()).push((path.to_vec(), what));
+    }
+
     pub fn planted(what: &str, path: &[u8]) -> Option<i32> {
+        let comes = {
+            let mut all = MEANWHILE.lock().unwrap_or_else(|held| held.into_inner());
+            all.iter().position(|(at, _)| at == path).map(|number| all.remove(number).1)
+        };
+        comes.into_iter().for_each(|comes| comes());
         let all = PLANTED.lock().unwrap_or_else(|held| held.into_inner());
         all.iter().find(|(one, at, _)| *one == what && at == path).map(|(.., error)| *error)
     }

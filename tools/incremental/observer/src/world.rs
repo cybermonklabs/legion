@@ -3285,10 +3285,23 @@ impl World {
     /// The facts of a list of uses, and what of them moved while the work ran. `target` is the span whose list it is, and
     /// `results` what that unit was to make.
     fn facts(&self, items: &[Item], target: usize, results: &[PathBuf]) -> (Vec<Fact>, Vec<Gap>) {
+        let to_look_at = open_ones(&self.state().answers, items);
+        let mut now = look_again(&to_look_at);
         let state = &mut *self.state();
+        // The other units go on meanwhile. An answer about what one of them changes is closed before the kernel does it, with what was there
+        // until then. Where it only gives other rights or another time, the answer has another stamp by now.
+        for (place, was) in &to_look_at {
+            let had = &state.answers[*place];
+            if had.closed {
+                now.remove(place);
+            } else if let is = Open::of(had)
+                && is != *was
+            {
+                now.insert(*place, is.look());
+            }
+        }
         let results = self.results(results);
         let (mut facts, mut moved) = (Vec::with_capacity(items.len()), Vec::new());
-        let now = look_again(&state.answers, items);
         let listed: HashSet<Vec<u8>> = items
             .iter()
             .filter_map(|item| match item {
@@ -3899,31 +3912,61 @@ fn is_one_of(files: &[PathBuf]) -> impl Fn(&[u8]) -> bool {
     }
 }
 
-/// Looks again at each path of these that the work did not change itself: at the path itself, and at what is at its end. Where nobody
-/// asked for the end of a link, the link stands for it. A look waits for the disk or the kernel and not for this process, so many go
-/// side by side.
-fn look_again(answers: &[Answers], items: &[Item]) -> HashMap<usize, (There, There)> {
-    let place = |item: &Item| match item {
-        Item::Path(place, _) if !answers[*place].closed && answers[*place].right == 0 => Some(*place),
-        _ => None,
-    };
-    let mut places: Vec<usize> = items.iter().filter_map(place).collect();
-    places.sort_unstable();
-    places.dedup();
-    let look = |place: &usize| {
-        let had = &answers[*place];
-        let at = answer::stat(&had.path, false);
+/// An answer that is open, as it is before somebody looks at its path again ([`look_again`]).
+#[derive(PartialEq, Eq)]
+struct Open {
+    path: Vec<u8>,
+    has_end: bool,
+    stamp: Option<(Stamp, u32)>,
+    link_at: Option<(Stamp, bool)>,
+    may_move: bool,
+    is_restamped: bool,
+}
+
+impl Open {
+    fn of(had: &Answers) -> Self {
+        Self {
+            path: had.path.clone(),
+            has_end: had.has_end(),
+            stamp: had.stamp,
+            link_at: had.link_at,
+            may_move: had.may_move,
+            is_restamped: had.is_restamped,
+        }
+    }
+
+    /// What is at the end of the path, and what is at the path itself. Where nobody asked for the end of a link, the link stands for it.
+    fn look(&self) -> (There, There) {
+        let at = answer::stat(&self.path, false);
         // What is no link is at its own end.
-        let leads_on = at.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK) && had.has_end();
-        (*place, (if leads_on { answer::stat(&had.path, true) } else { at }, at))
-    };
-    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(places.len() / 256).min(8);
+        let leads_on = at.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK) && self.has_end;
+        (if leads_on { answer::stat(&self.path, true) } else { at }, at)
+    }
+}
+
+/// The answers of these that the work did not change itself, by their number.
+fn open_ones(answers: &[Answers], items: &[Item]) -> BTreeMap<usize, Open> {
+    let is_open = |had: &&Answers| !had.closed && had.right == 0;
+    let of = |place: &usize| Some(&answers[*place]).filter(is_open).map(|had| (*place, Open::of(had)));
+    let places = items.iter().filter_map(|item| match item {
+        Item::Path(place, _) => Some(place),
+        _ => None,
+    });
+    places.filter_map(of).collect()
+}
+
+/// Looks again at the path of each of these answers. A look waits for the disk or the kernel and not for this process, so many go
+/// on side by side.
+fn look_again(all: &BTreeMap<usize, Open>) -> HashMap<usize, (There, There)> {
+    let all: Vec<_> = all.iter().collect();
+    let look = |(place, one): &(&usize, &Open)| (**place, one.look());
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(all.len() / 256).min(8);
     if threads < 2 {
-        return places.iter().map(look).collect();
+        return all.iter().map(look).collect();
     }
     std::thread::scope(|scope| {
-        let parts = places.chunks(places.len().div_ceil(threads));
-        let look_at_all = |part: &[usize]| {
+        let parts = all.chunks(all.len().div_ceil(threads));
+        let look_at_all = |part: &[(&usize, &Open)]| {
             let listens = Listens::new();
             (part.iter().map(look).collect::<Vec<_>>(), listens.heard())
         };
@@ -4803,6 +4846,65 @@ mod tests {
                     seen.gaps
                 );
             }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The record of a unit is made while the others go on. What one of them changes right before the look at the end is no change by a
+    /// stranger, and the record has what was there before. What a stranger changes then is a gap.
+    #[test]
+    fn what_another_unit_changes_while_a_record_is_made_is_no_change_by_a_stranger() {
+        let root = std::env::temp_dir().join(format!("observer-meanwhile-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for (what, nr, args) in [
+            ("nothing", None, [0; 2]),
+            ("a stranger", None, [0; 2]),
+            ("a write", Some(SYS_open), [(O_WRONLY | O_TRUNC) as u64, 0]),
+            ("other rights", Some(SYS_chmod), [0o600, 0]),
+            ("it goes", Some(SYS_unlink), [0; 2]),
+        ] {
+            let file = root.join(what.replace(' ', "-"));
+            std::fs::write(&file, "before").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30)); // so that its stamp stands for it
+            let asked = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).unwrap();
+            let had = answer::file(asked.as_bytes(), &answer::stat(asked.as_bytes(), true));
+            let world = Arc::new(World::new(Settings::default(), &[], String::new()));
+            let call = |nr, more: [u64; 2]| Call {
+                tid: unsafe { gettid() },
+                nr: nr as i32,
+                arch: 0xc000_003e,
+                args: [asked.as_ptr() as u64, more[0], more[1], 0, 0, 0],
+            };
+            world.take(&call(SYS_open, [O_RDONLY as u64, 0]));
+            let (other, there, was_made) = (world.clone(), file.clone(), Arc::new(AtomicBool::new(false)));
+            let (made, changes) = (was_made.clone(), nr.map(|nr| call(nr, args)));
+            let change = move || {
+                let another_thread = || {
+                    if let Some(call) = changes {
+                        other.take(&Call { tid: unsafe { gettid() }, ..call });
+                    }
+                    match what {
+                        "nothing" => {}
+                        "other rights" => {
+                            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+                            std::fs::set_permissions(&there, mode).unwrap();
+                        }
+                        "it goes" => std::fs::remove_file(&there).unwrap(),
+                        _ => std::fs::write(&there, "after it").unwrap(),
+                    }
+                };
+                std::thread::scope(|scope| drop(scope.spawn(another_thread)));
+                made.store(true, SeqCst);
+            };
+            looks::tests::meanwhile(asked.as_bytes(), Box::new(change));
+            let seen = world.seen_of(None, &[], &[]);
+            assert!(was_made.load(SeqCst), "{what}: nobody looked at the file, so this shows nothing");
+            let is_moved = seen.gaps.iter().any(|gap| gap.contains("its content changed"));
+            assert_eq!(is_moved, what == "a stranger", "{what}: {:?}", seen.gaps);
+            let is_before = |(ask, got): &Fact| matches!(ask, Ask::File(_)) && *got == had;
+            let mut facts = seen.asked.iter().chain(seen.shared.iter().flat_map(|(_, facts)| facts));
+            assert!(what == "a stranger" || facts.any(is_before), "{what}: the record has not what the unit read");
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
