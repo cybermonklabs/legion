@@ -726,23 +726,24 @@ The three share one module, which pins their dependency versions, and one image;
   Dry-run, read-only and at-cut reads add no refresh writes.
 
 - A close of an issue with a merged pull request is decided twice by the same code when its checks decide it: over the live read, and over one captured view of the stored facts together with the basis that the write proposes.
-  A fold, a reasoned cancellation and a verified `POST /close` that its first read of the blockers refuses take no second decision.
-  The second decision reaches no server, database or request, and a fact its view lacks is a miss, so no close rests on an answer that Dispatch failed to store.
-  It takes from the live read only what cannot change, whether one commit holds another, and what a close never reads from the database: whether an exact branch carries a commit, the default branch and the check runs GitHub lists.
-  A refusal is also confirmed with the answers that the request holds and storage lacks; a pass never rests on them.
+  A fold, and a verified `POST /close` that its first read of the blockers refuses or cancels for its reason, take no second decision.
+  The second decision reaches no server, database or request, and a fact that its view should hold and lacks is a miss.
+  From the live read it takes whether one commit holds another where storage has no answer, since that cannot change.
+  What the checks of a close never read from the database comes from there too, such as the default branch and the listener's own CI records.
+  A refusal is also confirmed with the other answers that the request holds and storage lacks; a pass never rests on those.
   The verified POST asks for each exact branch again right before its transaction.
 
 - A closing transaction calls GitHub for nothing and writes no delivery evidence: the close fetches and stores what it lacks before the transaction.
-  It locks the advisory deploy keys of the programs its checks read, then the deployment's dependency lock and the issue tree that it changes, and last the owners of the issue and its parent.
-  None of these locks holds off a head write of another issue's pull request, so it reads each containing merge once more at its end.
+  It locks the advisory deploy keys of the programs its checks read, then the deployment's dependency lock and the issue tree that it changes, and then the owners of the issue, its parent and the issues that wait for it.
+  None of these locks holds off a head write for an issue whose owner the close does not lock, so it reads each containing merge once more after its other reads for the checks.
   The verified POST stores a change of the issue it closes only where a check needs it, and leaves each other change to the ordinary writer.
-  That write adds events to the issue, so it goes through only at the caller's `expected_revision`, and the close then asks for the revision that the write reached.
+  That write adds events to the issue, so the first one goes through only at the caller's `expected_revision`, each later one at the revision that the one before it reached, and the close then asks for the last of these.
   A close that is refused after it keeps what it stored.
   A status change of a group confirms every member before its first commit.
 
 - A close answers 503 `ISSUE_CHECKS_CHANGED` when, in each of its attempts, an input changed or the answers could not be confirmed against what is stored.
-  It leaves the issue open, and a retry reads everything again.
-  A status change that its checks refuse answers that refusal instead.
+  It leaves the issue open, and a retry reads the facts again.
+  A status change that its first read of the checks refuses, and that no later read lets pass, answers its last refusal instead.
   A dry run stores nothing and decides no check again over the stored facts, so it can answer 200 where the close answers 503.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
