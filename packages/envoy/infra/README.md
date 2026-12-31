@@ -8,11 +8,12 @@
 | <a name="the-aws-components"></a>`aws:NatsService` | NATS with JetStream on Amazon ECS Fargate, reachable through Cloud Map and Tailscale. |
 | `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
-| <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
-| <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
+| <a name="awssecretsbroker"></a>[`aws:SecretsBroker`](docs/aws-secrets-broker.md) | The secrets broker on Fargate, with Aurora PostgreSQL, nightly dumps, and optional Airlock and NATS authorization. |
+| <a name="awseventstore"></a>[`aws:EventStore`](docs/aws-event-store.md) | ClickHouse and its event reader on Amazon EC2, with retained disks, scheduled S3 backups, and optional replicas. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
 | <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
+| <a name="gcpsecretsbroker"></a>[`gcp:SecretsBroker`](docs/gcp-secrets-broker.md) | The secrets broker on GKE with a dedicated or existing Cloud SQL instance. |
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
@@ -35,6 +36,26 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
+
+### AWS role identity
+
+An AWS administrator enables outbound identity federation once in each account whose roles call Envoy or Dispatch.
+Use that account's administrator credentials to run `aws iam enable-outbound-web-identity-federation`.
+This is an account-wide setting. The Pulumi components leave it in place when you delete a stack.
+Read the issuer URL returned by the command or by `aws iam get-outbound-web-identity-federation-info`.
+
+Allow the calling role to use `sts:GetWebIdentityToken` at its regional Security Token Service endpoint.
+Use `RS256`, `AWSIdentity` subject mode, and the audience configured for that recipient.
+Each recipient matches the full, case-sensitive IAM role ARN, including its path.
+Use distinct audiences for the broker's HTTPS and NATS interfaces, the listener and Dispatch.
+
+| Recipient | Configured issuers and roles |
+| --- | --- |
+| Broker | `eksOidcIssuerUrl` accepts a comma-separated list of `name=https://issuer` entries for projected service accounts. Set `awsOidcIssuer` and `awsOidcAudience` for AWS. List role ARNs in `apiAccounts`, `apiAccountBindings` or `awsMachineRoles` for the operations each role needs. |
+| Listener | The `oidcIssuer` input (`ENVOY_OIDC_ISSUER`) accepts a comma-separated list of `name=https://issuer` entries. Set `awsOidcIssuer`, `awsOidcAudience` and `awsOidcRoles` for AWS. |
+| Dispatch | `DISPATCH_OIDC_ISSUER` accepts a comma-separated list of `name=https://issuer` entries. Set the AWS issuer and audience in `DISPATCH_OIDC_AWS_ISSUER` and `DISPATCH_OIDC_AWS_AUDIENCE`. List the AWS role ARN in the route's service account setting, such as `DISPATCH_ACCESS_ACCOUNTS` for project access. |
+
+[AWS outbound identity federation setup](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound_getting_started.html)
 
 ### The AWS provider for `aws:NatsService`
 

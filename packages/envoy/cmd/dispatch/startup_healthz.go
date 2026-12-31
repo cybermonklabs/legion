@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -118,7 +119,10 @@ func refuseContentSniffing(next http.Handler) http.Handler {
 
 type issuers struct {
 	signIn        *oidc.CodeFlow
-	serviceTokens *oidc.VerifierSet
+	serviceTokens interface {
+		Discover(context.Context) error
+		Discovered() bool
+	}
 }
 
 type gitHubReads struct {

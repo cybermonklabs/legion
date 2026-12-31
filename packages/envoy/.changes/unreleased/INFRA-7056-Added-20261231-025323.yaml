@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    Deploy the secrets broker on Google Kubernetes Engine with `envoy-infra:gcp:SecretsBroker`, including Workload Identity, TLS, private network rules, monitoring, Cloud SQL backups, and options to adopt existing resources. The Amazon broker supports a two-task rollout behind its load balancer, separate readiness and liveness checks, broker health and policy alarms, a NATS authorization callout, and an optional private Airlock proxy for Dispatch.
+    The broker, listener, and Dispatch can verify AWS Security Token Service role tokens alongside their configured OpenID Connect issuers. Each AWS recipient checks its own audience and grants access only to listed, full IAM role ARNs. Broker and Dispatch deployments can refresh their outbound role tokens in task-local files. The Go `agent-secrets` command supports explicit EC2 role identity for broker machine login.
+    The Amazon event store takes scheduled ClickHouse backups to S3 and can add a copy in another availability zone. Its ClickHouse and reader services have separate liveness checks. The primary keeps its existing disk and network interface across the upgrade.
+time: 2026-12-31T02:53:23Z
+custom:
+    Issue: INFRA-7056

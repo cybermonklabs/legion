@@ -1,0 +1,181 @@
+package aws
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ebs"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/eventstore"
+)
+
+type eventStoreMachine struct {
+	name   string
+	eni    *ec2.NetworkInterface
+	volume *ebs.Volume
+}
+
+func newEventStoreMachine(ctx *pulumi.Context, name, description string, subnet, zone, group pulumi.StringInput,
+	size int, tags pulumi.StringMap, child []pulumi.ResourceOption,
+) (eventStoreMachine, error) {
+	eni, err := ec2.NewNetworkInterface(ctx, name+"-eni", &ec2.NetworkInterfaceArgs{
+		SubnetId:       subnet,
+		SecurityGroups: pulumi.StringArray{group},
+		Description:    pulumi.String(description),
+		Tags:           tags,
+	}, child...)
+	if err != nil {
+		return eventStoreMachine{}, err
+	}
+	volume, err := ebs.NewVolume(ctx, name+"-data", &ebs.VolumeArgs{
+		AvailabilityZone: zone,
+		Size:             pulumi.Int(size),
+		Type:             pulumi.String("gp3"),
+		Encrypted:        pulumi.Bool(true),
+		Tags:             tags,
+	}, withOpts(child, pulumi.Protect(true), pulumi.RetainOnDelete(true))...)
+	if err != nil {
+		return eventStoreMachine{}, err
+	}
+	return eventStoreMachine{name, eni, volume}, nil
+}
+
+func (m eventStoreMachine) start(ctx *pulumi.Context, instanceType string, ami pulumi.StringInput, profile pulumi.StringPtrInput,
+	userData pulumi.StringOutput, ignoreAMI bool, tags pulumi.StringMap, child []pulumi.ResourceOption, waits []pulumi.Resource,
+) (*ec2.Instance, error) {
+	instanceOpts := withOpts(child, pulumi.DependsOn(waits), pulumi.DeleteBeforeReplace(true))
+	if ignoreAMI {
+		instanceOpts = append(instanceOpts, pulumi.IgnoreChanges([]string{"ami"}))
+	}
+	instance, err := ec2.NewInstance(ctx, m.name+"-instance", &ec2.InstanceArgs{
+		Ami:                ami,
+		InstanceType:       pulumi.String(instanceType),
+		IamInstanceProfile: profile,
+		PrimaryNetworkInterface: ec2.InstancePrimaryNetworkInterfaceArgs{
+			NetworkInterfaceId: m.eni.ID(), DeleteOnTermination: pulumi.Bool(false),
+		},
+		MetadataOptions: ec2.InstanceMetadataOptionsArgs{
+			HttpEndpoint: pulumi.String("enabled"), HttpTokens: pulumi.String("required"), HttpPutResponseHopLimit: pulumi.Int(1),
+		},
+		MaintenanceOptions: ec2.InstanceMaintenanceOptionsArgs{AutoRecovery: pulumi.String("default")},
+		RootBlockDevice: ec2.InstanceRootBlockDeviceArgs{
+			VolumeType: pulumi.String("gp3"), VolumeSize: pulumi.Int(eventStoreRootGb), Encrypted: pulumi.Bool(true),
+			DeleteOnTermination: pulumi.Bool(true), Tags: tags,
+		},
+		UserDataBase64:          userData,
+		UserDataReplaceOnChange: pulumi.Bool(true),
+		Tags:                    tags,
+	}, instanceOpts...)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ec2.NewVolumeAttachment(ctx, m.name+"-data-attachment", &ec2.VolumeAttachmentArgs{
+		DeviceName:                  pulumi.String(eventStoreDataDevice),
+		InstanceId:                  instance.ID(),
+		VolumeId:                    m.volume.ID(),
+		StopInstanceBeforeDetaching: pulumi.Bool(true),
+	}, withOpts(child, pulumi.DeleteBeforeReplace(true))...); err != nil {
+		return nil, err
+	}
+	return instance, nil
+}
+
+type eventStorePlacement struct {
+	subnet, zone pulumi.StringOutput
+}
+
+func eventStorePlacements(ctx *pulumi.Context, name string, args *EventStoreArgs, vpc pulumi.StringOutput, invoke pulumi.InvokeOption) []eventStorePlacement {
+	subnets := append([]pulumi.StringInput{args.SubnetId}, args.ReplicaSubnetIds...)
+	primaryZone := args.AvailabilityZone
+	if primaryZone == nil {
+		primaryZone = pulumi.String("")
+	}
+	inputs := []any{vpc, primaryZone}
+	for _, id := range subnets {
+		subnet := ec2.LookupSubnetOutput(ctx, ec2.LookupSubnetOutputArgs{Id: id}, invoke)
+		inputs = append(inputs, id, subnet.AvailabilityZone(), subnet.VpcId())
+	}
+	checked := pulumi.All(inputs...).ApplyT(func(v []any) ([]string, error) {
+		vpc, primaryZone := v[0].(string), v[1].(string)
+		zones := map[string]bool{}
+		var result []string
+		for i := 2; i < len(v); i += 3 {
+			id, zone, actualVPC := v[i].(string), v[i+1].(string), v[i+2].(string)
+			if actualVPC != vpc || zone == "" || zones[zone] {
+				return nil, fmt.Errorf("%s %s: %w", eventStoreType, name, core.InputErrorf("replicaSubnetIds",
+					"subnetId and replicaSubnetIds must be in vpcId and three distinct availability zones, got subnet %q in %q in zone %q", id, actualVPC, zone))
+			}
+			if i == 2 && primaryZone != "" && primaryZone != zone {
+				return nil, fmt.Errorf("%s %s: %w", eventStoreType, name, core.InputErrorf("availabilityZone",
+					"availabilityZone %q differs from subnetId's %q", primaryZone, zone))
+			}
+			zones[zone] = true
+			result = append(result, id, zone)
+		}
+		return result, nil
+	}).(pulumi.StringArrayOutput)
+	placements := make([]eventStorePlacement, len(subnets))
+	for i := range placements {
+		placements[i] = eventStorePlacement{checked.Index(pulumi.Int(i * 2)), checked.Index(pulumi.Int(i*2 + 1))}
+	}
+	return placements
+}
+
+type eventStoreEnsemble struct {
+	hosts   pulumi.StringArrayOutput
+	replica eventStorePlacement
+	waits   []pulumi.Resource
+}
+
+func newEventStoreEnsemble(ctx *pulumi.Context, name string, args *EventStoreArgs, vpc, clickHouseGroup pulumi.StringOutput,
+	ami pulumi.StringInput, s eventStoreSettings, tags pulumi.StringMap, child []pulumi.ResourceOption, invoke pulumi.InvokeOption,
+) (eventStoreEnsemble, error) {
+	placements := eventStorePlacements(ctx, name, args, vpc, invoke)
+	keeper, waits, err := newTaskSecurityGroup(ctx, name+"-keeper", "ClickHouse Keeper for "+name, vpc, taskIngress{}, tags, child)
+	if err != nil {
+		return eventStoreEnsemble{}, err
+	}
+	for _, rule := range []struct {
+		name                string
+		destination, source pulumi.StringOutput
+		port                int
+	}{
+		{"keeper-client", keeper, clickHouseGroup, eventstore.KeeperPort},
+		{"keeper-raft", keeper, keeper, eventstore.KeeperRaftPort},
+		{"interserver", clickHouseGroup, clickHouseGroup, eventstore.InterserverHTTPPort},
+	} {
+		r, err := newGroupRule(ctx, name+"-"+rule.name, "ingress", rule.destination, rule.source, rule.port, child)
+		if err != nil {
+			return eventStoreEnsemble{}, err
+		}
+		waits = append(waits, r)
+	}
+	var machines []eventStoreMachine
+	var addresses pulumi.StringArray
+	for i, placement := range placements {
+		machine, err := newEventStoreMachine(ctx, name+"-keeper-"+strconv.Itoa(i+1), "A ClickHouse Keeper member for "+name,
+			placement.subnet, placement.zone, keeper, eventStoreKeeperDiskGb, tags, child)
+		if err != nil {
+			return eventStoreEnsemble{}, err
+		}
+		machines = append(machines, machine)
+		addresses = append(addresses, machine.eni.PrivateIp)
+	}
+	hosts := addresses.ToStringArrayOutput()
+	ready := append([]pulumi.Resource{}, waits...)
+	for i, machine := range machines {
+		id := i + 1
+		userData := pulumi.All(machine.volume.ID(), hosts).ApplyT(func(v []any) (string, error) {
+			return keeperUserData(string(v[0].(pulumi.ID)), args.Image, id, v[1].([]string))
+		}).(pulumi.StringOutput)
+		instance, err := machine.start(ctx, s.instanceType, ami, nil, userData, args.AmiId == nil, tags, child, waits)
+		if err != nil {
+			return eventStoreEnsemble{}, err
+		}
+		ready = append(ready, instance)
+	}
+	return eventStoreEnsemble{hosts, placements[1], ready}, nil
+}

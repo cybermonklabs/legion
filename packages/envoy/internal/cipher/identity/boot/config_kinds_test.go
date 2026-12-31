@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -18,6 +19,7 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 		want    identity.Kind
 	}{
 		{"system:serviceaccount:example-ns:example-worker", kubernetes.Kind},
+		{"arn:aws:iam::111122223333:role/workloads/example", aws.Kind},
 		{"google:example-fleet@example-project.iam.gserviceaccount.com", google.Kind},
 	} {
 		got, err := config.ParseAccount("BROKER_API_ACCOUNTS", "listener="+c.account, c.account)
@@ -31,7 +33,7 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 			t.Errorf("ParseAccount(%s).Kind = %q, which boot.Kinds() %v does not hold", c.account, got.Kind, boot.Kinds())
 		}
 	}
-	const unknown = "arn:aws:iam::111122223333:role/example"
+	const unknown = "unknown:fixture"
 	got, err := config.ParseAccount("BROKER_API_ACCOUNTS", "listener="+unknown, unknown)
 	if err == nil {
 		t.Fatalf("ParseAccount(%s) = %+v, want a refusal", unknown, got)

@@ -5,13 +5,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
 
-func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (core.PrivacyStores, error) {
+func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged, awsConfigured bool) (core.PrivacyStores, error) {
 	var names, entries []string
 	for index, item := range strings.Split(raw, ",") {
 		item = strings.TrimSpace(item)
@@ -29,7 +30,7 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (
 	if len(entries) == 0 || !issuersJudged {
 		return nil, nil
 	}
-	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers)
+	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers, awsConfigured)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +45,7 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (
 	return stores, nil
 }
 
-func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer) ([]core.ServiceSubject, error) {
+func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer, awsConfigured bool) ([]core.ServiceSubject, error) {
 	if err := serviceSubjectShapes(setting, entries); err != nil {
 		return nil, err
 	}
@@ -53,6 +54,11 @@ func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssue
 	for _, text := range entries {
 		subject, issuer, names := strings.Cut(text, "=")
 		switch {
+		case strings.HasPrefix(subject, "arn:"):
+			if !awsConfigured || names || !awsoidc.ValidRoleARN(subject) {
+				return nil, fmt.Errorf("%s requires an exact IAM role ARN without an issuer name for callers of %s", setting, dispatchAWSIssuer)
+			}
+			issuer = dispatchAWSServiceIssuer
 		case names && !named:
 			return nil, fmt.Errorf("%s names the issuer of the entry %q, but DISPATCH_OIDC_ISSUER is unset or one bare issuer URL, which has no name: name its issuers as <name>=<issuer URL> entries, or name none here", setting, text)
 		case !names && named:

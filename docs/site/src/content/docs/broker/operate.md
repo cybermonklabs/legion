@@ -154,6 +154,13 @@ read it. After that it logs one line when it first answers a token of an issuer 
 `503 ISSUER_UNAVAILABLE`, and one line when an issuer it could not read, at its start or since,
 can be read again ([Health and logs](#health-and-logs)).
 
+On AWS, keep the named Kubernetes and other OpenID Connect issuers in `BROKER_K8S_OIDC_ISSUER`.
+Set `BROKER_AWS_OIDC_ISSUER` and `BROKER_AWS_OIDC_AUDIENCE` for Security Token Service role tokens.
+Add the exact IAM role ARN to `BROKER_API_ACCOUNTS` for an HTTP caller or bind it to a service
+in `BROKER_AWS_MACHINE_ROLES` for a machine exchange. A role that connects to NATS needs its own
+`BROKER_NATS_SERVICES` entry and a separate `BROKER_NATS_AWS_AUDIENCE`.
+Follow the [AWS broker installation guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/aws-secrets-broker.md).
+
 The token exchange takes the tokens of the issuers that `BROKER_EXCHANGE_K8S_ISSUER` names, by
 their names in `BROKER_K8S_OIDC_ISSUER` and separated by commas (`first,second`), for
 `BROKER_EXCHANGE_K8S_AUDIENCE`. It refuses a token of any other issuer with `400 invalid_request`.

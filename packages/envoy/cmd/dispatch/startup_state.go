@@ -108,7 +108,7 @@ type startupState struct {
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
 	decisionStep           *docs.DecisionStep
-	serviceTokens          *oidc.VerifierSet
+	serviceTokens          *dispatchServiceTokenVerifier
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient

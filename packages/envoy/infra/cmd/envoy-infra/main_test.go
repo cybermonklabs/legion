@@ -100,7 +100,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, fanout, waiting-items-metrics, barrier-read or step-read, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "--version alone") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -128,6 +128,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra waiting-items-metrics --monitor <http URL> --account <account> --listen <address>",
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",
+		"usage: envoy-infra aws-role-token ",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())

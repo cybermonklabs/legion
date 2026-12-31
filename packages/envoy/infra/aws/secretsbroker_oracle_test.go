@@ -198,6 +198,8 @@ func brokerChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Reg
 // If this test fails because it is brittle, delete it.
 func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 	want := readOracleRegistrationNames(t, "oracle/secrets-broker.registrations.json")
+	want = append(want, "agent-secrets-unservable-secrets", "agent-secrets-refusal-rate",
+		"agent-secrets-stale-policy", "agent-secrets-broker-unavailable")
 	for _, row := range []struct {
 		name   string
 		dryRun bool

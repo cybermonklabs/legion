@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "aws",
+    srcs = [
+        "aws.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/aws",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/awsoidc",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/podperson",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/oidc",
+    ],
+)

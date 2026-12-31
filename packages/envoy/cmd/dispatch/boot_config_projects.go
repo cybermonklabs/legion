@@ -52,17 +52,18 @@ func adminsSetting(env settingValues) ([]string, error) {
 
 func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudged bool, problems *settingProblems) bootConfig {
 	var err error
+	awsConfigured := boot.AWSServiceTokens.issuer != ""
 	// A missing or invalid issuer must not mask a list entry with no subject.
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
 	if issuersJudged {
-		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
+		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers, awsConfigured)
 	} else {
 		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
 	}
 	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
 	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
 	if issuersJudged {
-		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
+		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers, awsConfigured)
 	} else {
 		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
 	}
@@ -74,12 +75,12 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 		}
 	}
 	if issuersJudged {
-		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers)
+		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers, awsConfigured)
 	} else {
 		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
 	}
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
-	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
+	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged, awsConfigured)
 	problems.invalid(privacyStoresSetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)

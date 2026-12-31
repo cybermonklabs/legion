@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
@@ -1646,6 +1647,9 @@ func serviceLogins(identities boot.Settings, entries []serviceAccountEntry) (map
 }
 
 func cutIssuerNames(text string) (head, names string, ok bool) {
+	if _, account, ok := strings.Cut(text, "="); ok && awsoidc.ValidRoleARN(account) {
+		return text, "", true
+	}
 	fields := strings.SplitN(text, "=", 3)
 	switch {
 	case len(fields) < 3:
@@ -3470,7 +3474,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {
-			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own projected ServiceAccount token, which it presents to the listener")
+			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own identity token for the listener")
 		}
 	}
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
@@ -3480,7 +3484,7 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.EnvoyWakeURLs != nil && cfg.EnvoyWakeTokenFile == "" {
-		return Config{}, errors.New("BROKER_ENVOY_WAKE_NATS_URLS needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own projected ServiceAccount token for the hub's audience")
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_NATS_URLS needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own identity token for the hub's audience")
 	}
 	if cfg.EnvoyWakeURLs == nil && cfg.EnvoyWakeTokenFile != "" {
 		if cfg.EnvoyWakeURLs = cfg.NATS.URLs; cfg.EnvoyWakeURLs == nil {

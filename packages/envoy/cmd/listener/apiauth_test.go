@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -450,7 +451,7 @@ func TestResolveListenerOIDCConfig(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			issuer, audience, err := resolveListenerOIDCConfig(func(key string) string { return tc.env[key] })
+			issuers, audience, err := resolveListenerOIDCConfig(func(key string) string { return tc.env[key] })
 			if tc.wantMissing != "" {
 				if err == nil {
 					t.Fatalf("resolveListenerOIDCConfig(%v) error = nil, want one naming %s", tc.env, tc.wantMissing)
@@ -463,8 +464,12 @@ func TestResolveListenerOIDCConfig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveListenerOIDCConfig(%v) error = %v, want nil", tc.env, err)
 			}
-			if issuer != tc.wantIssuer || audience != tc.wantAudience {
-				t.Fatalf("resolveListenerOIDCConfig(%v) = (%q, %q), want (%q, %q)", tc.env, issuer, audience, tc.wantIssuer, tc.wantAudience)
+			var want []oidc.NamedIssuer
+			if tc.wantIssuer != "" {
+				want = []oidc.NamedIssuer{{URL: tc.wantIssuer}}
+			}
+			if !slices.Equal(issuers, want) || audience != tc.wantAudience {
+				t.Fatalf("resolveListenerOIDCConfig(%v) = (%v, %q), want (%v, %q)", tc.env, issuers, audience, want, tc.wantAudience)
 			}
 		})
 	}

@@ -65,6 +65,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && (args[0] == "barrier-read" || args[0] == "step-read") {
 		return barrierread.Command(ctx, args[0], args[1:], stdout, stderr, openStack)
 	}
+	if len(args) > 0 && args[0] == "aws-role-token" {
+		return runAWSRoleToken(ctx, args[1:], stderr)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -74,7 +77,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, fanout, waiting-items-metrics, barrier-read or step-read, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, fanout, waiting-items-metrics, barrier-read, step-read or aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -87,6 +90,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
 	waitingmetrics.Command(ctx, []string{"--help"}, stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
+	awsRoleTokenUsage(stderr)
 	if help {
 		return 0
 	}

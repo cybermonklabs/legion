@@ -73,20 +73,21 @@ type DispatchArgs struct {
 	Tailnet    *DispatchTailnetArgs    `pulumi:"tailnet,optional"`
 	PrivateDns *DispatchPrivateDnsArgs `pulumi:"privateDns,optional"`
 
-	AgentTokenSecretArn               pulumi.StringInput  `pulumi:"agentTokenSecretArn,optional"`
-	SigningKeySecretArn               pulumi.StringInput  `pulumi:"signingKeySecretArn,optional"`
-	GithubAppPemSecretArn             pulumi.StringInput  `pulumi:"githubAppPemSecretArn,optional"`
-	GithubAppClientId                 string              `pulumi:"githubAppClientId,optional"`
-	SignInClientSecretArn             pulumi.StringInput  `pulumi:"signInClientSecretArn,optional"`
-	SignIn                            *DispatchSignInArgs `pulumi:"signIn,optional"`
-	Broker                            *DispatchBrokerArgs `pulumi:"broker,optional"`
-	AlarmTopicArn                     pulumi.StringInput  `pulumi:"alarmTopicArn,optional"`
-	AlarmTopicEncryption              string              `pulumi:"alarmTopicEncryption,optional"`
-	RunningTaskAlarm                  *bool               `pulumi:"runningTaskAlarm,optional"`
-	BackupSchedule                    string              `pulumi:"backupSchedule,optional"`
-	BackupScheduleBoundaryDescription string              `pulumi:"backupScheduleBoundaryDescription,optional"`
-	TaskSecurityGroupDescription      string              `pulumi:"taskSecurityGroupDescription,optional"`
-	StartService                      *bool               `pulumi:"startService,optional"`
+	AgentTokenSecretArn               pulumi.StringInput   `pulumi:"agentTokenSecretArn,optional"`
+	SigningKeySecretArn               pulumi.StringInput   `pulumi:"signingKeySecretArn,optional"`
+	GithubAppPemSecretArn             pulumi.StringInput   `pulumi:"githubAppPemSecretArn,optional"`
+	GithubAppClientId                 string               `pulumi:"githubAppClientId,optional"`
+	SignInClientSecretArn             pulumi.StringInput   `pulumi:"signInClientSecretArn,optional"`
+	SignIn                            *DispatchSignInArgs  `pulumi:"signIn,optional"`
+	Broker                            *DispatchBrokerArgs  `pulumi:"broker,optional"`
+	Airlock                           *DispatchAirlockArgs `pulumi:"airlock,optional"`
+	AlarmTopicArn                     pulumi.StringInput   `pulumi:"alarmTopicArn,optional"`
+	AlarmTopicEncryption              string               `pulumi:"alarmTopicEncryption,optional"`
+	RunningTaskAlarm                  *bool                `pulumi:"runningTaskAlarm,optional"`
+	BackupSchedule                    string               `pulumi:"backupSchedule,optional"`
+	BackupScheduleBoundaryDescription string               `pulumi:"backupScheduleBoundaryDescription,optional"`
+	TaskSecurityGroupDescription      string               `pulumi:"taskSecurityGroupDescription,optional"`
+	StartService                      *bool                `pulumi:"startService,optional"`
 }
 
 type DispatchPeerArgs struct {
@@ -162,6 +163,15 @@ type DispatchBrokerArgs struct {
 }
 
 func (a *DispatchBrokerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchBroker") }
+
+type DispatchAirlockArgs struct {
+	BrokerUrl              pulumi.StringInput `pulumi:"brokerUrl"`
+	ProxyUrl               pulumi.StringInput `pulumi:"proxyUrl"`
+	CaCertificateSecretArn pulumi.StringInput `pulumi:"caCertificateSecretArn"`
+	Audience               string             `pulumi:"audience"`
+}
+
+func (a *DispatchAirlockArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchAirlock") }
 
 type DispatchEventStoreArgs struct {
 	Url                     pulumi.StringInput `pulumi:"url"`
@@ -390,6 +400,23 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if b := args.Broker; b != nil && !strings.HasPrefix(b.Url, "https://") {
 		return dispatchSettings{}, core.InputErrorf("broker.url", "broker.url %q is not an https URL", b.Url)
 	}
+	if a := args.Airlock; a != nil {
+		for _, field := range []struct {
+			name  string
+			value pulumi.StringInput
+		}{
+			{"airlock.brokerUrl", a.BrokerUrl},
+			{"airlock.proxyUrl", a.ProxyUrl},
+			{"airlock.caCertificateSecretArn", a.CaCertificateSecretArn},
+		} {
+			if field.value == nil {
+				return dispatchSettings{}, core.InputErrorf(field.name, "%s is required with airlock", field.name)
+			}
+		}
+		if strings.TrimSpace(a.Audience) == "" {
+			return dispatchSettings{}, core.InputErrorf("airlock.audience", "airlock.audience must name the broker's machine token audience")
+		}
+	}
 	if es := args.EventStore; es != nil {
 		for _, in := range []struct {
 			input string
@@ -488,6 +515,16 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		s.signInClientName = cmp.Or(args.SignIn.ClientName, s.base)
 	}
 	return s, nil
+}
+
+func dispatchAirlockOrigin(field, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		(u.EscapedPath() != "" && u.EscapedPath() != "/") || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		return "", core.InputErrorf(field, "%s must be an HTTPS origin without credentials, a path, a query, or a fragment", field)
+	}
+	return strings.TrimSuffix(raw, "/"), nil
 }
 
 func refuseEventStoreValues(storeURL, schemaUser string, readUser *string) error {

@@ -18,11 +18,14 @@ import (
 )
 
 const (
-	brokerCallerContainer = "broker-caller"
-	tailnetStateVolume    = "tsnet-state"
-	tailnetStateDir       = "/var/lib/tailscale"
-	brokerCallerTokenDir  = "/run/dispatch-broker-caller"
-	brokerCallerTokenFile = brokerCallerTokenDir + "/token"
+	brokerCallerContainer   = "broker-caller"
+	tailnetStateVolume      = "tsnet-state"
+	tailnetStateDir         = "/var/lib/tailscale"
+	brokerCallerTokenDir    = "/run/dispatch-broker-caller"
+	brokerCallerTokenFile   = brokerCallerTokenDir + "/token"
+	dispatchAirlockTokenDir = "/run/dispatch-airlock"
+	dispatchAirlockCAFile   = "/home/envoy/.config/legion/airlock/ca.pem"
+	dispatchAirlockCAEnv    = "DISPATCH_AIRLOCK_CA_PEM"
 )
 
 type dispatchTargetGroup struct {
@@ -61,6 +64,17 @@ func (b *dispatchBuild) newService() error {
 		if es.ReadUser != nil {
 			readArns = append(readArns, es.ReadPasswordSecretArn)
 		}
+	}
+	var airlockCertificate pulumi.StringInput
+	if a := args.Airlock; a != nil {
+		airlockCertificate = a.CaCertificateSecretArn.ToStringOutput().ApplyT(func(arn string) (string, error) {
+			if !brokerSecretARN(arn) {
+				const field = "airlock.caCertificateSecretArn"
+				return "", core.InputErrorf(field, "%s must be a full Secrets Manager ARN for the certificate bundle", field)
+			}
+			return arn, nil
+		}).(pulumi.StringOutput)
+		readArns = append(readArns, airlockCertificate)
 	}
 	read, err := b.inlinePolicy("execution-secrets-read", b.roles.execution, pulumi.All(readArns...).ApplyT(func(v []any) string {
 		arns := make([]string, len(v))
@@ -108,12 +122,20 @@ func (b *dispatchBuild) newService() error {
 		}
 	}
 
-	definitions := b.containerDefinitions(logs)
+	definitions := b.containerDefinitions(logs, airlockCertificate)
 	volumes := ecs.TaskDefinitionVolumeArray{}
 	if args.Broker != nil {
 		volumes = append(volumes, scratchVolumes(brokerCallerContainer)...)
 	}
 	waits := []pulumi.Resource{attachment, read}
+	if a := args.Airlock; a != nil {
+		mint, err := b.inlinePolicy("task-airlock-mint-token", b.roles.task, pulumi.String(awsRoleTokenPolicy(strings.TrimSpace(a.Audience))))
+		if err != nil {
+			return err
+		}
+		waits = append(waits, mint)
+		volumes = append(volumes, scratchVolumes(s.logical("airlock-token"))...)
+	}
 	if exec != nil {
 		waits = append(waits, exec)
 	}
@@ -220,7 +242,7 @@ func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRul
 	}, b.child...)
 }
 
-func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.StringOutput {
+func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup, airlockCertificate pulumi.StringInput) pulumi.StringOutput {
 	s, args := b.s, b.args
 	inputs := pulumi.StringMap{
 		"logGroup": logs.Name, "natsUrl": args.NatsUrl, "credentials": b.credentials.Arn,
@@ -237,6 +259,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 	}
 	if br := args.Broker; br != nil {
 		inputs["eksName"], inputs["eksEndpoint"], inputs["eksCa"] = br.EksClusterName, br.EksClusterEndpoint, br.EksClusterCaData
+	}
+	if a := args.Airlock; a != nil {
+		inputs["airlockBrokerUrl"], inputs["airlockProxyUrl"], inputs["airlockCertificate"] = a.BrokerUrl, a.ProxyUrl, airlockCertificate
 	}
 	if args.Tailnet != nil {
 		inputs["tailnetSecret"] = args.Tailnet.ClientSecretArn
@@ -329,12 +354,34 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		if reads {
 			secrets = append(secrets, secretFrom("DISPATCH_CLICKHOUSE_READ_PASSWORD", str("eventStoreReadPassword")))
 		}
+		start := dispatchConfigBootstrap
+		var airlockTokenContainer string
+		if args.Airlock != nil {
+			brokerURL, err := dispatchAirlockOrigin("airlock.brokerUrl", str("airlockBrokerUrl"))
+			if err != nil {
+				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
+			}
+			proxyURL, err := dispatchAirlockOrigin("airlock.proxyUrl", str("airlockProxyUrl"))
+			if err != nil {
+				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
+			}
+			airlockTokenContainer = s.logical("airlock-token")
+			env = append(env,
+				environment("DISPATCH_BROKER_URL", brokerURL),
+				environment("DISPATCH_BROKER_PROXY_URL", proxyURL),
+				environment("DISPATCH_BROKER_CA_FILE", dispatchAirlockCAFile),
+				environment("DISPATCH_BROKER_AWS_TOKEN_FILE", dispatchAirlockTokenDir+"/token"),
+			)
+			mounts = append(mounts, mountAt(airlockTokenContainer, dispatchAirlockTokenDir, true))
+			secrets = append(secrets, secretFrom(dispatchAirlockCAEnv, str("airlockCertificate")))
+			start = dispatchAirlockCABootstrap + start
+		}
 		containers := []core.Object{{
 			{Key: "name", Value: s.name},
 			{Key: "image", Value: args.Image},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{dispatchConfigBootstrap}},
+			{Key: "command", Value: []string{start}},
 			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: dispatchPort}, {Key: "protocol", Value: "tcp"}}}},
 			{Key: "environment", Value: env},
 			{Key: "mountPoints", Value: mounts},
@@ -346,6 +393,13 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
 		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
+		if a := args.Airlock; a != nil {
+			containers[0] = append(containers[0], core.Field{Key: "dependsOn", Value: []core.Object{{
+				{Key: "containerName", Value: airlockTokenContainer}, {Key: "condition", Value: "HEALTHY"},
+			}}})
+			containers = append(containers, awsRoleTokenSidecar(args.Image, region, group, airlockTokenContainer,
+				dispatchAirlockTokenDir, strings.TrimSpace(a.Audience)))
+		}
 		if br := args.Broker; br != nil {
 			containers = append(containers, core.Object{
 				{Key: "name", Value: brokerCallerContainer},

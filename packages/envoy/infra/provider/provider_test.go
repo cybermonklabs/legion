@@ -118,6 +118,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:gcp:Dispatch",
 		"envoy-infra:gcp:EventStore",
 		"envoy-infra:gcp:NatsHub",
+		"envoy-infra:gcp:SecretsBroker",
 		"envoy-infra:host:Listener",
 		"envoy-infra:index:CensusGate",
 	})
@@ -163,6 +164,20 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:nats:AuthCallout",
 		"envoy-infra:nats:Rules",
 	})
+}
+
+func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
+	s := servedSchema(t)
+	broker := s.Resources["envoy-infra:gcp:SecretsBroker"]
+	require.True(t, broker.IsComponent)
+	require.Equal(t, "string", broker.InputProperties["adopt"].AdditionalProperties.Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:SecretsBrokerDatabase", broker.InputProperties["database"].Ref)
+	require.False(t, s.Types["envoy-infra:gcp:SecretsBrokerDatabase"].Properties["network"].Plain)
+	require.False(t, s.Types["envoy-infra:gcp:SecretsBrokerSignIn"].Properties["secretVersion"].Plain)
+	airlock := s.Types["envoy-infra:gcp:SecretsBrokerAirlock"].Properties
+	require.True(t, airlock["caPrivateKey"].Secret)
+	require.False(t, airlock["caCertificate"].Secret)
+	require.Equal(t, "string", broker.Properties["caConfigMapName"].Type)
 }
 
 func TestSchemaServesTheListenerComponentWithASecretSeed(t *testing.T) {

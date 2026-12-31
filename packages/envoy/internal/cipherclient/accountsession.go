@@ -41,6 +41,7 @@ type AccountSessionConfig struct {
 	Log               *slog.Logger
 	PodToken          ProjectedToken
 	PodService        string
+	AWSToken          AWSTokenFile
 }
 
 type AccountSession struct {
@@ -78,13 +79,15 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		return nil, errors.New("cipherclient: an account session names no broker")
 	case !TrustedBrokerURL(cfg.Broker.Raw()):
 		return nil, errors.New("cipherclient: an account session's broker must be an https URL, or http on a loopback host")
+	case cfg.AWSToken.Path != "" && (cfg.PodToken.Path != "" || cfg.PodService != "" || cfg.Account != "" || cfg.IAMCredentialsURL != ""):
+		return nil, errors.New("cipherclient: an AWS token file must be the account session's only identity source")
 	case cfg.PodToken.Path != "" && (cfg.PodService == "" || cfg.Account != "" || cfg.Session != ""):
 		return nil, errors.New("cipherclient: a projected pod token requires a broker service and no Google account or session name")
 	case cfg.PodToken.Path == "" && cfg.PodService != "":
 		return nil, errors.New("cipherclient: a pod session needs a projected token file")
 	case cfg.PodService != "" && !record.ValidService(cfg.PodService):
 		return nil, ErrInvalidPodService
-	case cfg.PodService == "" && cfg.Account == "":
+	case cfg.PodService == "" && cfg.Account == "" && cfg.AWSToken.Path == "":
 		return nil, errors.New("cipherclient: an account session names no account")
 	case cfg.PodService == "" && cfg.Session == "":
 		return nil, errors.New("cipherclient: an account session names no session")
@@ -99,6 +102,8 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
 		}
+	}
+	if cfg.Account != "" {
 		access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource())
 	}
 	httpClient := cfg.HTTP
@@ -240,11 +245,14 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if s.cfg.PodService != "" {
 		return s.registerPod(ctx)
 	}
-	audience, err := s.audience(ctx)
-	if err != nil {
-		return nil, err
+	var identity Source = s.cfg.AWSToken
+	if s.cfg.AWSToken.Path == "" {
+		audience, err := s.audience(ctx)
+		if err != nil {
+			return nil, err
+		}
+		identity = accountIdentity{account: s.cfg.Account, audience: audience, iamURL: s.cfg.IAMCredentialsURL, http: s.http, access: s.access}
 	}
-	identity := accountIdentity{account: s.cfg.Account, audience: audience, iamURL: s.cfg.IAMCredentialsURL, http: s.http, access: s.access}
 	key, err := proof.NewKey()
 	if err != nil {
 		return nil, err
@@ -257,7 +265,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	}
 	token, err := trader.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("trade %s's identity token: %w", s.cfg.Account, err)
+		return nil, fmt.Errorf("trade %s: %w", identity.Describe(), err)
 	}
 	if token.CredentialID == "" {
 		return nil, errors.New("the broker took the identity token and named no launcher credential")
@@ -459,7 +467,7 @@ func Unanswered(err error) bool {
 		return httpoutage.Is(session.Status)
 	case errors.As(err, &identity):
 		return httpoutage.Is(identity.Status)
-	case errors.As(err, &unavailable):
+	case errors.As(err, &unavailable), errors.Is(err, errAWSIdentityNotReady):
 		return true
 	case errors.Is(err, context.Canceled), errors.As(err, &certificate):
 		return false

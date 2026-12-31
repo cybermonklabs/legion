@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,13 +53,29 @@ func logServiceTokens(boot bootConfig) {
 	for _, issuer := range boot.OIDCIssuers {
 		slog.Info("dispatch: verifying service-account tokens", "name", issuer.Name, "issuer", redact.URL(issuer.URL), "audience", boot.OIDCAudience)
 	}
+	if config := boot.AWSServiceTokens; config.issuer != "" {
+		slog.Info("dispatch: verifying AWS role tokens", "issuer", redact.URL(config.issuer), "audience", config.audience, "roles", len(config.roles))
+	}
 }
 
-func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.VerifierSet {
-	if len(boot.OIDCIssuers) == 0 {
+func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *dispatchServiceTokenVerifier {
+	config := boot.AWSServiceTokens
+	if len(boot.OIDCIssuers) == 0 && config.issuer == "" {
 		return nil
 	}
-	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcOptions(boot), options...)...)
+	options = append(oidcOptions(boot), options...)
+	verifiers := &dispatchServiceTokenVerifier{config: config}
+	if len(boot.OIDCIssuers) > 0 {
+		verifiers.projected = oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, options...)
+	}
+	if config.issuer != "" {
+		var err error
+		verifiers.aws, err = awsoidc.NewVerifier(config.issuer, config.audience, options...)
+		if err != nil {
+			panic("invalid AWS service issuer after configuration validation: " + err.Error())
+		}
+	}
+	return verifiers
 }
 
 func oidcOptions(boot bootConfig) []oidc.LazyOption {

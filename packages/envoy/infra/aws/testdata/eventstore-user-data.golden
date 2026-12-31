@@ -350,6 +350,157 @@ write_files:
         rm -f "$tmp"
         exit 1
       fi
+  - path: /etc/event-store/check-liveness
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+      unit=$1
+      port=$2
+      systemctl is-active --quiet "$unit" || exit 0
+      if ! curl --noproxy '*' --fail --silent --show-error --output /dev/null --max-time 5 \
+          --retry 2 --retry-all-errors --retry-delay 5 --retry-max-time 25 "http://127.0.0.1:$port/ping"; then
+          echo "Requesting restart of $unit after /ping failed" >&2
+          systemctl --no-block try-restart "$unit"
+      fi
+  - path: /etc/event-store/config.d/backup.xml
+    permissions: "0644"
+    content: |
+      <!--
+        The backups' endpoint: the one storage endpoint a query of this server signs with the server's
+        own credential, and only for a login whose profile allows it, which legion_backup's does.
+      -->
+      <clickhouse>
+          <s3>
+              <backups>
+                  <endpoint>https://example-event-archives.s3.example-region-1.amazonaws.com/events/</endpoint>
+                  <use_environment_credentials>true</use_environment_credentials>
+                  <use_insecure_imds_request>false</use_insecure_imds_request>
+              </backups>
+          </s3>
+      </clickhouse>
+  - path: /etc/event-store/standalone-restore.xml
+    permissions: "0644"
+    content: |
+      <!--
+        Legion's event store: one ClickHouse server, on the image's own config.xml with these overrides.
+        The logs go to the console alone: a log file would fill the container's own disk.
+      -->
+      <clickhouse>
+          <logger>
+              <level>information</level>
+              <console>1</console>
+              <log remove="1"/>
+              <errorlog remove="1"/>
+          </logger>
+          <path>/var/lib/clickhouse/</path>
+          <!-- Clients reach the HTTP and native ports; the MySQL and PostgreSQL ports are closed. -->
+          <listen_host>0.0.0.0</listen_host>
+          <http_port>8123</http_port>
+          <tcp_port>9000</tcp_port>
+          <mysql_port remove="1"/>
+          <postgresql_port remove="1"/>
+          <!--
+            The Replicated database engine refuses to run without an interserver port. The server is the
+            database's one replica, which fetches parts from no other, so it names itself by loopback, an
+            address that never changes.
+          -->
+          <interserver_http_port>9009</interserver_http_port>
+          <interserver_http_host>127.0.0.1</interserver_http_host>
+          <!--
+            ClickHouse Keeper inside the server, a one-node ensemble: Legion's tables are Replicated, its
+            database is a Replicated one, and its access statements run ON CLUSTER events, the cluster
+            of that database, which needs distributed_ddl.
+          -->
+          <keeper_server>
+              <tcp_port>9181</tcp_port>
+              <server_id>1</server_id>
+              <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+              <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+              <raft_configuration>
+                  <server>
+                      <id>1</id>
+                      <hostname>127.0.0.1</hostname>
+                      <port>9234</port>
+                  </server>
+              </raft_configuration>
+          </keeper_server>
+          <zookeeper>
+              <node>
+                  <host>127.0.0.1</host>
+                  <port>9181</port>
+              </node>
+          </zookeeper>
+          <distributed_ddl>
+              <path>/clickhouse/task_queue/ddl</path>
+          </distributed_ddl>
+          <macros>
+              <shard>01</shard>
+              <replica from_env="CLICKHOUSE_REPLICA"/>
+          </macros>
+          <!--
+            The roles and grants Legion's migrations make go to replicated storage, which Keeper holds,
+            so a replica added later has them; users.xml, with users.d, holds the logins.
+          -->
+          <user_directories replace="replace">
+              <replicated>
+                  <zookeeper_path>/clickhouse/access</zookeeper_path>
+              </replicated>
+              <users_xml>
+                  <path>users.xml</path>
+              </users_xml>
+          </user_directories>
+      </clickhouse>
+  - path: /etc/event-store/users.d/backup.xml
+    permissions: "0644"
+    content: |
+      <!--
+        The backup job's login. It may back up the database events and the roles Legion's
+        migrations made, which a restore needs beside the tables, and write under the backups' prefix
+        alone. Its profile lets its queries sign with the server's own credential, which ClickHouse
+        refuses a query by default.
+      -->
+      <clickhouse>
+          <profiles>
+              <legion_backup>
+                  <s3_allow_server_credentials_in_user_queries>1</s3_allow_server_credentials_in_user_queries>
+              </legion_backup>
+          </profiles>
+          <users>
+              <legion_backup>
+                  <no_password/>
+                  <networks>
+                      <ip>127.0.0.1</ip>
+                      <ip>::1</ip>
+                  </networks>
+                  <profile>legion_backup</profile>
+                  <quota>default</quota>
+                  <grants>
+                      <query>GRANT BACKUP ON events.*</query>
+                      <query>GRANT BACKUP ON system.roles</query>
+                      <query>GRANT WRITE ON S3(&#39;https://example-event-archives\.s3\.example-region-1\.amazonaws\.com/events/.*&#39;)</query>
+                  </grants>
+              </legion_backup>
+          </users>
+      </clickhouse>
+  - path: /etc/event-store/scripts/backup.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      name="$(date -u +%Y%m%dT%H%M%SZ).tar"
+
+      echo "BACKUP of events and system.roles to ${BACKUP_URL}${name}"
+      clickhouse client --config-file "$CLICKHOUSE_CONFIG" --host "$CLICKHOUSE_HOST" --port "$CLICKHOUSE_PORT" \
+        --query "BACKUP DATABASE events, TABLE system.roles TO S3('${BACKUP_URL}${name}')"
+  - path: /etc/event-store/scripts/backup-client.xml
+    permissions: "0644"
+    content: |
+      <config>
+          <user>legion_backup</user>
+          <password></password>
+      </config>
   - path: /etc/systemd/system/event-store-data.service
     permissions: "0644"
     content: |
@@ -378,8 +529,7 @@ write_files:
       [Service]
       ExecStartPre=-/usr/bin/docker rm -f clickhouse
       ExecStartPre=/usr/bin/mountpoint -q /var/lib/event-store
-      ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect event-store >/dev/null 2>&1 || /usr/bin/docker network create event-store'
-      ExecStart=/usr/bin/docker run --rm --name clickhouse --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=clickhouse --network event-store -p 8123:8123 -p 9000:9000 --ulimit nofile=262144:262144 -e CLICKHOUSE_REPLICA=example-store -e CLICKHOUSE_SKIP_USER_SETUP=1 -v /var/lib/event-store/clickhouse:/var/lib/clickhouse -v /etc/event-store/config.d:/etc/clickhouse-server/config.d:ro -v /etc/event-store/users.d:/etc/clickhouse-server/users.d:ro example.registry/clickhouse-server@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      ExecStart=/usr/bin/docker run --rm --name clickhouse --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=clickhouse --network host --ulimit nofile=262144:262144 -e CLICKHOUSE_REPLICA=example-store -e CLICKHOUSE_SKIP_USER_SETUP=1 -v /var/lib/event-store/clickhouse:/var/lib/clickhouse -v /etc/event-store/config.d:/etc/clickhouse-server/config.d:ro -v /etc/event-store/users.d:/etc/clickhouse-server/users.d:ro -v /etc/event-store/scripts:/etc/legion/event-store:ro example.registry/clickhouse-server@sha256:1111111111111111111111111111111111111111111111111111111111111111
       ExecStartPost=/bin/systemctl restart --no-block event-store-access-sync.service
       ExecStop=/usr/bin/docker stop -t 120 clickhouse
       TimeoutStopSec=150
@@ -399,7 +549,7 @@ write_files:
 
       [Service]
       ExecStartPre=-/usr/bin/docker rm -f event-store-access-sync
-      ExecStart=/usr/bin/docker run --rm --name event-store-access-sync --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=event-store-access-sync --network container:clickhouse -v /etc/event-store/scripts:/etc/legion/event-store:ro --entrypoint /bin/sh example.registry/clickhouse-server@sha256:1111111111111111111111111111111111111111111111111111111111111111 /etc/legion/event-store/access-sync.sh
+      ExecStart=/usr/bin/docker run --rm --name event-store-access-sync --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=event-store-access-sync --network host -v /etc/event-store/scripts:/etc/legion/event-store:ro --entrypoint /bin/sh example.registry/clickhouse-server@sha256:1111111111111111111111111111111111111111111111111111111111111111 /etc/legion/event-store/access-sync.sh
       ExecStop=/usr/bin/docker stop -t 10 event-store-access-sync
       Restart=always
       RestartSec=10
@@ -417,16 +567,87 @@ write_files:
 
       [Service]
       ExecStartPre=-/usr/bin/docker rm -f event-store-reader
+      ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect event-store >/dev/null 2>&1 || /usr/bin/docker network create event-store'
       ExecStartPre=/etc/event-store/fetch-reader-secrets arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/nats-seed-AbCdEf arn:example:example-store-connect-password example-region-1
-      ExecStart=/usr/bin/docker run --rm --name event-store-reader --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=event-store-reader --network event-store --user 10001:10001 --env-file /etc/event-store/reader.env --env-file /run/event-store/reader.env -v /run/event-store/nats-seed:/run/secrets/nats-seed:ro -v /etc/event-store/reader:/etc/legion/reader:ro example.registry/connect@sha256:2222222222222222222222222222222222222222222222222222222222222222 run /etc/legion/reader/redpanda-connect.yaml
+      ExecStart=/usr/bin/docker run --rm --name event-store-reader --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=event-store-reader --network event-store --add-host clickhouse:host-gateway -p 127.0.0.1:4195:4195 --user 10001:10001 --env-file /etc/event-store/reader.env --env-file /run/event-store/reader.env -v /run/event-store/nats-seed:/run/secrets/nats-seed:ro -v /etc/event-store/reader:/etc/legion/reader:ro example.registry/connect@sha256:2222222222222222222222222222222222222222222222222222222222222222 run /etc/legion/reader/redpanda-connect.yaml
       TimeoutStartSec=600
       ExecStop=/usr/bin/docker stop -t 40 event-store-reader
+      TimeoutStopSec=55
       Restart=always
       RestartSec=10
 
       [Install]
       WantedBy=multi-user.target
+  - path: /etc/systemd/system/event-store-backup.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Back up the ClickHouse event store to Amazon S3
+      After=clickhouse.service
+
+      [Service]
+      Type=oneshot
+      TimeoutStartSec=3h
+      ExecStart=/usr/bin/docker exec -e CLICKHOUSE_HOST=127.0.0.1 -e CLICKHOUSE_PORT=9000 -e CLICKHOUSE_CONFIG=/etc/legion/event-store/backup-client.xml -e BACKUP_URL=https://example-event-archives.s3.example-region-1.amazonaws.com/events/ clickhouse /bin/bash /etc/legion/event-store/backup.sh
+  - path: /etc/systemd/system/event-store-backup.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Run the ClickHouse event store backup daily
+
+      [Timer]
+      OnCalendar=*-*-* 03:25:00 UTC
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+  - path: /etc/systemd/system/event-store-liveness-clickhouse.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Check the liveness of clickhouse.service
+
+      [Service]
+      Type=oneshot
+      TimeoutStartSec=35
+      ExecStart=/etc/event-store/check-liveness clickhouse.service 8123
+  - path: /etc/systemd/system/event-store-liveness-clickhouse.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Check clickhouse.service every 30 seconds
+
+      [Timer]
+      OnBootSec=3min
+      OnUnitInactiveSec=30s
+      AccuracySec=1s
+
+      [Install]
+      WantedBy=timers.target
+  - path: /etc/systemd/system/event-store-liveness-event-store-reader.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Check the liveness of event-store-reader.service
+
+      [Service]
+      Type=oneshot
+      TimeoutStartSec=35
+      ExecStart=/etc/event-store/check-liveness event-store-reader.service 4195
+  - path: /etc/systemd/system/event-store-liveness-event-store-reader.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Check event-store-reader.service every 30 seconds
+
+      [Timer]
+      OnBootSec=3min
+      OnUnitInactiveSec=30s
+      AccuracySec=1s
+
+      [Install]
+      WantedBy=timers.target
 runcmd:
   - for try in 1 2 3 4 5; do dnf install -y docker diffutils e2fsprogs && break; sleep 60; done
   - systemctl daemon-reload
-  - systemctl enable --now --no-block docker.service event-store-data.service clickhouse.service event-store-access-sync.service event-store-reader.service
+  - systemctl enable --now --no-block docker.service event-store-data.service clickhouse.service event-store-access-sync.service event-store-reader.service event-store-backup.timer event-store-liveness-clickhouse.timer event-store-liveness-event-store-reader.timer

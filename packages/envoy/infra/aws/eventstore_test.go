@@ -46,6 +46,11 @@ func newStoreMocks() *pulumitest.Mocks {
 			return storeVolumeID, nil
 		case networkInterfaceType:
 			return "", resource.PropertyMap{"privateIp": resource.NewProperty(storeAddress)}
+		case "aws:s3/bucket:Bucket":
+			return "", resource.PropertyMap{
+				"arn":                      resource.NewProperty("arn:aws:s3:::example-event-archives"),
+				"bucketRegionalDomainName": resource.NewProperty("example-event-archives.s3.example-region-1.amazonaws.com"),
+			}
 		case logGroupType:
 			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name)}
 		case "aws:iam/instanceProfile:InstanceProfile":
@@ -153,7 +158,12 @@ func mustRunStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulum
 
 func storeCloudConfig(t *testing.T, children map[string]pulumitest.Registration) string {
 	t.Helper()
-	gzipped, err := base64.StdEncoding.DecodeString(inputsOf(t, children, "example-store-instance")["userDataBase64"].(string))
+	return storeCloudConfigFor(t, children, "example-store-instance")
+}
+
+func storeCloudConfigFor(t *testing.T, children map[string]pulumitest.Registration, name string) string {
+	t.Helper()
+	gzipped, err := base64.StdEncoding.DecodeString(inputsOf(t, children, name)["userDataBase64"].(string))
 	require.NoError(t, err)
 	r, err := gzip.NewReader(bytes.NewReader(gzipped))
 	require.NoError(t, err)
@@ -196,11 +206,22 @@ func TestEventStoreKeepsItsDataVolume(t *testing.T) {
 	require.Equal(t, map[string]any{
 		"availabilityZone": storeZone, "size": float64(100), "type": "gp3", "encrypted": true, "tags": tags("example-store"),
 	}, inputsOf(t, children, "example-store-data"))
+	var retained []string
 	for name, c := range children {
-		if name != "example-store-data" {
-			require.False(t, c.RPC.GetRetainOnDelete(), "%s is kept on delete", name)
+		if c.RPC.GetRetainOnDelete() {
+			retained = append(retained, name)
 		}
 	}
+	require.ElementsMatch(t, []string{
+		"example-store-data",
+		"example-store-backups",
+		"example-store-backups-encryption",
+		"example-store-backups-lifecycle",
+		"example-store-backups-ownership-controls",
+		"example-store-backups-policy",
+		"example-store-backups-public-access-block",
+		"example-store-backups-versioning",
+	}, retained)
 }
 
 func TestEventStoreReplacesItsInstanceAroundTheVolumeAndInterface(t *testing.T) {

@@ -500,9 +500,7 @@ seconds (a GKE pod's metadata server answers for the pod's own Google service ac
 projected Kubernetes token is not one of them: the broker's exchange mints no launcher credential
 for a Kubernetes identity, so no session could be registered under it, and a pod enrolls through
 its launcher or `agent-secrets enroll --pod` instead. A GitHub Actions run's token is not one of
-them either, for the same reason. On EC2 with no such credential file the machine source has
-nothing, since the broker takes no AWS identity itself: such a machine reaches the broker through a
-launcher's key directory, a sign-in or the helper.
+them either, for the same reason.
 
 The credential file may take its subject token from a file, a URL, AWS, an executable (with
 `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1`, as Google's libraries require) or an X.509
@@ -526,10 +524,14 @@ Which kind it is decides the token that mints the account's identity token with 
   federation's principal needs `iam.serviceAccounts.getOpenIdToken` on the account, which
   `roles/iam.workloadIdentityUser` carries, and the account needs no role on itself.
 
-`AGENT_SECRETS_MACHINE_IDENTITY` still names the one identity to trade (`metadata` or `pool`,
-with its own variables; `kubernetes` and `github-actions` are refused, exit 2, before anything is
-traded), and then
-nothing is detected. Because the cache sits below
+Set `AGENT_SECRETS_MACHINE_IDENTITY=aws` on an Amazon EC2 machine whose instance role is
+listed in the broker's `BROKER_AWS_MACHINE_ROLES`. Set `AGENT_SECRETS_MACHINE_AUDIENCE` to the
+broker's AWS exchange audience. The command uses the instance credentials and regional Security
+Token Service to obtain a signed role token. See [AWS role identity](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/infra#aws-role-identity).
+
+An explicit `AGENT_SECRETS_MACHINE_IDENTITY` selects `aws`, `metadata` or `pool` with its
+corresponding settings and skips identity detection. `kubernetes` and `github-actions` are
+refused before the command trades a token. Because the cache sits below
 the sign-in, a person who runs `agent-secrets login` acts as themselves from their next command
 on, while the machine's session stays for every process no person signed in for. A machine
 session a client before this one kept in the key directory, marked `machine-session`, is moved to
