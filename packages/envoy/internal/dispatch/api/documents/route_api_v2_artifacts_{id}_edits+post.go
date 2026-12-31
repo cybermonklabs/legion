@@ -18,10 +18,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"precondition holds the batch to the tokens " +
 			"the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, " +
 			"and appends artifact.version. Answers 200 " +
-			"with advice. 409 PRECONDITION_FAILED for a precondition the document no " +
+			"with advice, and with the indexes of its lost operations in lost_ops where a concurrent change is seen to have " +
+			"removed the edit only after its commit. 409 PRECONDITION_FAILED for a precondition the document no " +
 			"longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text " +
 			"a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several " +
-			"places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a " +
+			"places, 409 ISSUE_CLOSED, 409 ANSWERED_ASK_KEPT for a batch that is not a person's own and drops or " +
+			"retypes the block of an answered ask, 409 DOCUMENT_RETIRED for a retired document, 409 DECISIONS_ARE_NODES " +
+			"for an issue's retired decisions document, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a " +
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +

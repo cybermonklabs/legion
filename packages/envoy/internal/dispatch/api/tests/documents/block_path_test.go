@@ -50,7 +50,7 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 		t.Fatal("the comment anchor records no block")
 	}
 
-	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+*comment.Anchor.BlockID, nil, "alice")
+	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+*comment.Anchor.BlockID, nil, "alice")
 	if routed.Code != http.StatusOK {
 		t.Fatalf("block path: status=%d body=%s", routed.Code, routed.Body.String())
 	}
@@ -91,8 +91,8 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	if list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice"); strings.Contains(list.Body.String(), "anchor_block") {
 		t.Fatalf("the comment list carries anchor_block: %s", list.Body.String())
 	}
-	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/missing", nil, "alice")
-	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"TARGET_NOT_FOUND"`) {
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/missing", nil, "alice")
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"BLOCK_NOT_FOUND"`) {
 		t.Fatalf("unknown block: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 	floating := apitest.DecodeBody[struct {
@@ -269,24 +269,24 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 		name   string
 		err    error
 		status int
-		code   string
+		code   apicode.Code
 	}{
-		{"a room settlement's schema refusal failed", failedRoom(outsideSchema), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
-		{"a room failed by an error that wraps a closed issue's refusal", failedRoom(fmt.Errorf("ygo/websocket: inject refused: %w", docs.ErrIssueClosed)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
-		{"a room failed by an invalid operation's error", failedRoom(&docs.ErrInvalidOp{Field: "markdown", Reason: "a fragment the document cannot hold"}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
-		{"a room failed by a missing block's error", failedRoom(fmt.Errorf("place block: %w", pmdoc.ErrTargetNotFound)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
-		{"a room failed by another write's stale-epoch refusal at its COMMIT", failedRoom(&store.BeforeCommitError{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
-		{"a room failed by another write's isolation refusal at its COMMIT", failedRoom(&store.BeforeCommitError{Err: fmt.Errorf("%w: repeatable read", legion.ErrFenceIsolation)}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
-		{"a live tree outside the schema", outsideSchema, http.StatusInternalServerError, apicode.DocSchema.V1Name()},
-		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, apicode.InternalError.V1Name()},
+		{"a room settlement's schema refusal failed", failedRoom(outsideSchema), http.StatusServiceUnavailable, apicode.DocServiceUnavailable},
+		{"a room failed by an error that wraps a closed issue's refusal", failedRoom(fmt.Errorf("ygo/websocket: inject refused: %w", docs.ErrIssueClosed)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable},
+		{"a room failed by an invalid operation's error", failedRoom(&docs.ErrInvalidOp{Field: "markdown", Reason: "a fragment the document cannot hold"}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable},
+		{"a room failed by a missing block's error", failedRoom(fmt.Errorf("place block: %w", pmdoc.ErrTargetNotFound)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable},
+		{"a room failed by another write's stale-epoch refusal at its COMMIT", failedRoom(&store.BeforeCommitError{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable},
+		{"a room failed by another write's isolation refusal at its COMMIT", failedRoom(&store.BeforeCommitError{Err: fmt.Errorf("%w: repeatable read", legion.ErrFenceIsolation)}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable},
+		{"a live tree outside the schema", outsideSchema, http.StatusInternalServerError, apicode.DocSchemaInternal},
+		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, apicode.InternalError},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reader := testserver.ReadingServer(t, database, docs.NewPgVersioned(database), func(documents docs.API) docs.API {
 				return failingBlockPath{API: documents, err: test.err}
 			})
-			route := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+blockID, nil, "alice")
-			if route.Code != test.status || !strings.Contains(route.Body.String(), `"code":"`+test.code+`"`) {
-				t.Fatalf("block route: status=%d body=%s, want %d %s", route.Code, route.Body.String(), test.status, test.code)
+			route := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+blockID, nil, "alice")
+			if route.Code != test.status || !strings.Contains(route.Body.String(), `"code":"`+test.code.Name()+`"`) {
+				t.Fatalf("block route: status=%d body=%s, want %d %s", route.Code, route.Body.String(), test.status, test.code.Name())
 			}
 			for _, read := range []struct{ path, record string }{
 				{"/api/v1/comments/" + comment, "comment"},
@@ -300,8 +300,8 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 				if err := json.Unmarshal(apitest.DecodeBody[map[string]json.RawMessage](t, response)[read.record], &record); err != nil {
 					t.Fatalf("GET %s: decode %s: %v", read.path, read.record, err)
 				}
-				if string(record["anchor_block_error"]) != `"`+test.code+`"` {
-					t.Fatalf("GET %s: anchor_block_error=%s, want %q, the block route's code", read.path, record["anchor_block_error"], test.code)
+				if string(record["anchor_block_error"]) != `"`+test.code.V1Name()+`"` {
+					t.Fatalf("GET %s: anchor_block_error=%s, want %q, the /api/v1 name of the block route's code", read.path, record["anchor_block_error"], test.code.V1Name())
 				}
 			}
 		})

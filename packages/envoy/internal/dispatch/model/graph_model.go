@@ -67,12 +67,6 @@ type OutgoingReference struct {
 	Artifact *Artifact `json:"artifact,omitempty"`
 }
 
-// ArtifactReferences describes an artifact's outgoing and incoming reference edges.
-type ArtifactReferences struct {
-	Outgoing     []OutgoingReference `json:"outgoing"`
-	ReferencedBy []ReferencedBy      `json:"referenced_by"`
-}
-
 // GraphFrame is one frame of a run's stream as the run's interaction node holds it, one `frame`
 // value tuple (graphstore.FrameTuple): its sequence in the run, its name (contracts.GoingEvent*)
 // and its payload, the data the stream writes under that name.
@@ -140,14 +134,6 @@ type BlockLink struct {
 	To             GraphNode `json:"to"`
 	CreatedAt      time.Time `json:"created_at"`
 	CreatedVersion int       `json:"created_version"`
-}
-
-// BlockLinks is GET /api/v1/block-links: the two documents and the links from blocks of From to
-// blocks of To, newest first.
-type BlockLinks struct {
-	From  GraphNode   `json:"from"`
-	To    GraphNode   `json:"to"`
-	Links []BlockLink `json:"links"`
 }
 
 // DecisionKeep is one person's agreement with a decision: the decision's heading block, the sum
