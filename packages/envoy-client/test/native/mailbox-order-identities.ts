@@ -130,7 +130,7 @@ export class MailboxIdentities {
     }
   }
 
-  hears(copy: SessionCopyId, store = this.#store): Message {
+  hears(copy: SessionCopyId, store = this.#store, isPassed = false): Message {
     const message = this.#messages.get(copy.message_id) ?? {
       spots: [],
       highest: new Map<string, bigint>(),
@@ -140,7 +140,8 @@ export class MailboxIdentities {
     };
     this.#messages.set(copy.message_id, message);
     message.spots.push(copy);
-    for (const numbers of [message.highest, message.since]) raises(numbers, store, copy.seq);
+    if (!isPassed || message.at !== "finished")
+      for (const numbers of [message.highest, message.since]) raises(numbers, store, copy.seq);
     return message;
   }
 
@@ -251,15 +252,12 @@ export class MailboxIdentities {
     for (const [id, message] of this.#messages) {
       const isHostHandled = message.at === "finished" && message.handled !== undefined;
       const highest = message.highest.get(this.#store);
-      if (message.at === "in hand" || message.canBeForgotten || highest === undefined) continue;
+      if (message.at === "in hand" || highest === undefined) continue;
       if (highest > answered || highest > own) continue;
-      if (!isHostHandled) {
-        message.highest.delete(this.#store);
-        message.since.delete(this.#store);
-        continue;
-      }
-      message.canBeForgotten = true;
-      message.since.clear();
+      message.highest.delete(this.#store);
+      message.since.delete(this.#store);
+      if (!isHostHandled || message.canBeForgotten) continue;
+      message.canBeForgotten = message.highest.size === 0;
       for (const [seq, spot] of this.#here)
         if (spot.message_id === id && seq <= answered) this.#prefix.set(seq, spot);
     }

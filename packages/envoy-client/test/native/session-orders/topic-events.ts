@@ -126,7 +126,9 @@ function servesTooLarge(world: World, at: number): boolean {
   const { add, remove, saved } = request;
   const list = world.service.list(SESSION);
   const isOnList =
-    request.base?.log_id === list?.log_id && request.base?.list_seq === list?.list_seq;
+    request.base?.log_id === list?.log_id &&
+    request.base?.list_seq === list?.list_seq &&
+    request.base?.write === list?.write;
   if (!isOnList && ![add, remove, saved].some(({ length }) => length > 1)) return false;
   const isLonger = add.some((topic) => list?.topics.includes(topic) !== true);
   if (!isLonger && (remove.length === 0 || remove.length + saved.length === 1)) return false;

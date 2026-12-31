@@ -15,17 +15,18 @@ import { badPredecessor, ConfirmedLists, type ToldLosses } from "./service-order
 import { OwedMail } from "./service-order-mail";
 import { type PendingNumbers, PendingWrites } from "./service-order-pending";
 import {
+  counted,
   gapsIn,
   isBaseLost,
+  lastWrite,
   type Reader,
+  readAnew,
   readOn,
-  toldNumber,
   wentIn,
 } from "./service-order-reader";
 import type { Moment } from "./types";
 
 const NOTHING: ServiceAnswer = { gives: false, absent: false, waits: false };
-const KEEPS_WRITE_BACK = ["second-program", "checkpoint", "deny-topic", "allow-topic"];
 
 interface Checkpoint {
   readonly moment: Moment;
@@ -47,7 +48,7 @@ export class Order {
   moment = this.bench.service.moment();
   reader: Reader = { read: { log_id: "log-1", log_seq: 0n } };
   held = false;
-  isWritingBack = false;
+  readonly denied = new Set<string>();
   requests = 0;
 
   constructor(readonly mode: Mode) {
@@ -98,7 +99,12 @@ export class Order {
     this.lists.restored(event, saved.told);
     this.pending.restored(event, saved.pending);
     this.gaps.restored(event, saved.used, this.moment, this.bench.service.moment());
-    if (stores.includes("fanout")) this.reader = saved.reader;
+    this.reader = readAnew(
+      stores.includes("fanout") ? saved.reader : this.reader,
+      this.bench.service.moment(),
+      fresh.includes("fanout"),
+      this.bench.clock.now()
+    );
     return true;
   }
 
@@ -129,9 +135,11 @@ export class Order {
         break;
       case "deny-topic":
         service.topic(event.topic, { refused: "no_right" });
+        this.denied.add(event.topic);
         break;
       case "allow-topic":
         service.topic(event.topic);
+        this.denied.delete(event.topic);
         break;
       default:
         if (this.mode !== "fanout-events") return undefined;
@@ -155,11 +163,11 @@ export class Order {
     const caller = "program" in event ? this.callers[event.program] : undefined;
     const base = this.baseOf(event);
     const isWhole = event.kind === "list" && caller?.whole === true;
+    const given = caller?.program.lastNone.last_write;
     const isStarting = caller?.fresh === true;
     const at = this.bench.clock.now();
     const shown = this.lists.shown(before, this.reader, at);
     const lostBase = isBaseLost(before, base, at) ? base : undefined;
-    const isBaseTold = lostBase !== undefined && lostBase.list_seq <= toldNumber(before, at);
     const findings: ServiceOrderFinding[] = [];
     const find = (check: ServiceOrderFinding["check"], detail: string) =>
       findings.push({ check, detail });
@@ -176,11 +184,21 @@ export class Order {
     const list = event.kind === "restore" ? undefined : wentIn(before, after);
     if (list !== undefined && (list.log_seq <= floor || before.log.last < floor))
       find("write-floor", `list ${list.log_seq} went into ${after.log.id}, read through ${floor}`);
-    const known = gapsIn(before);
-    const told = event.kind === "restore" ? [] : [...gapsIn(after)].filter(([n]) => !known.has(n));
+    if (isWhole && answer.isStored && given !== lastWrite(before, now))
+      find("last-write", `a whole list went in that names ${given} as the session's last entry`);
+    const isBeat = event.kind === "heartbeat";
+    const follows = isBeat ? counted(after, now)?.list.topics : answer.follows;
+    const closed = follows?.filter((topic) => this.denied.has(topic)) ?? [];
+    if (closed.length > 0 && answer.gives)
+      find("closed-topic", `${closed.join(", ")} is said to be followed`);
+    const isTakingOff = isBeat && closed.length > 0;
+    const isWaitingForList = answer.waits && !answer.isFull && !isTakingOff;
+    const known = gapsIn(before, now);
+    const told =
+      event.kind === "restore" ? [] : [...gapsIn(after, now)].filter(([n]) => !known.has(n));
     if (
       event.kind !== "restore" &&
-      this.lists.answered(before, after, answer, shown, isBaseTold ? undefined : lostBase, now)
+      this.lists.answered(before, after, answer, shown, lostBase, now)
     )
       find("confirmed-loss", "a confirmed list was lost, and no gap and no answer says so");
     if (event.kind !== "restore") {
@@ -189,17 +207,23 @@ export class Order {
       const gapFault = this.gaps.observe(look);
       if (gapFault !== undefined) find("repeated-gap", gapFault);
       if (answer.isStored) this.gaps.listStored();
-      const pending = this.pending.observe({ event, before, after, reader, now, answer, lostBase });
+      const pending = this.pending.observe({
+        event,
+        before,
+        after,
+        reader,
+        now,
+        answer,
+        isWaitingForList,
+        lostBase,
+      });
       if (pending !== undefined) find("pending-floor", pending);
-      if (answer.gives && this.pending.numbers.floor === undefined) this.gaps.listGiven(look);
+      if (answer.gives) this.gaps.listGiven(look);
       const predecessor = badPredecessor(before, after);
       if (predecessor !== undefined) find("write-before", predecessor);
     }
-    if (this.isWritingBack && answer.absent && event.kind !== "heartbeat")
+    if (this.pending.denies(event, answer, isWaitingForList, list !== undefined))
       find("pending-absent", "no list is said to be there while one goes back into the log");
-    const isKept = "program" in event || KEEPS_WRITE_BACK.includes(event.kind);
-    if (list !== undefined || answer.gives || !isKept) this.isWritingBack = false;
-    else if (answer.waits && !isListCall(event)) this.isWritingBack = true;
     const copiedTo =
       event.kind === "restore" && event.stores.includes("mailboxes")
         ? (this.checkpoints.get(event.checkpoint)?.moment.mailboxes.last ?? 0n)
@@ -218,11 +242,10 @@ export class Order {
     if (answer.gives && this.mail.lost !== undefined)
       find("message-loss", `message ${this.mail.lost} has no copy, and no gap covers it`);
     if (!this.held) {
-      this.lists.read(after, this.reader, copiedTo);
+      this.lists.read(after, this.reader, copiedTo, now);
       this.reader = readOn(this.reader, after);
     }
-    if (answer.confirmed !== undefined)
-      this.lists.confirm(answer.confirmed, after, this.reader, now);
+    if (answer.confirmed !== undefined) this.lists.confirm(answer.confirmed);
     return { findings, invalid: false };
   }
 

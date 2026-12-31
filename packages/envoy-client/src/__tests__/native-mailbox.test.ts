@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionMailPage } from "@legion/contracts/envoy-native";
+import { gapIdOf, hexId } from "../../test/native/hex-id";
 import {
   answer,
   ask,
@@ -298,15 +299,15 @@ describe("the computed place", () => {
 });
 
 describe("gaps and the independent receipt check", () => {
-  test("GP1, GP3, GP5, GP6: the whole gap name matters, and unknown kinds survive unchanged", () => {
+  test("GP1, GP3, GP5, GP6: a receipt ends the gap that it names alone, and unknown kinds survive unchanged", () => {
     let state = saveGap(ready(), gap);
-    const joined = { ...gap, since: 9, kind: "future_loss" };
+    const joined = { ...gap, gap_id: hexId("joined"), since: 9, kind: "future_loss" };
     const next = take(askNow(state), mailPage([], spot(40), { gaps: [gap, joined] }));
     expect(next.gaps).toEqual([joined]);
-    expect(state.savedGaps).toEqual([gap]);
+    expect(state.savedGaps).toEqual([gapIdOf(gap)]);
     state = saveGap(state, joined);
     state = confirmed(state, spot(40), [gap]);
-    expect(state.savedGaps).toEqual([joined]);
+    expect(state.savedGaps).toEqual([gapIdOf(joined)]);
     expect(isSafe(state, [], new Map(), undefined)).toBe(true);
     expect(isSafe(cut(state), [], new Map(), undefined)).toBe(false);
   });
@@ -434,18 +435,19 @@ test("rule 4: a known retained spot beyond the reading is not safe for a receipt
   expect(isSafe(state, [], new Map(), spot(7))).toBe(false);
 });
 
-test("GP3: every field of a gap's whole name distinguishes it from a saved gap", () => {
+test("GP3.4: the id alone tells a gap from a saved one, whatever the page says of it", () => {
   const state = saveGap(ready(), gap);
-  for (const different of [
+  for (const same of [
+    gap,
     { ...gap, since: 11 },
     { ...gap, last_lost: 7n },
     { ...gap, kind: "future" },
-    { ...gap, session: "other" },
     { ...gap, mailbox_id: "m2" },
-  ]) {
-    const next = take(askNow(state), mailPage([], spot(40), { gaps: [different] }));
-    expect(next.gaps).toEqual([different]);
-  }
+    { ...gap, open_start: true as const },
+  ])
+    expect(take(askNow(state), mailPage([], spot(40), { gaps: [same] })).gaps).toEqual([]);
+  const again = { ...gap, gap_id: hexId("again") };
+  expect(take(askNow(state), mailPage([], spot(40), { gaps: [gap, again] })).gaps).toEqual([again]);
 });
 
 test("rule 3: a reading reset retains the numbers of dropped copies as reach", () => {
@@ -607,13 +609,14 @@ test("rule 4: a page from the place that brings an unhandled copy below the answ
   expect(place(state)).toEqual(spot(9));
 });
 
-test("GP3: the session that got the mail is a part of a gap's name", () => {
+test("GP3: two gaps of mail that went to other sessions are told apart", () => {
   const wentTo = { ...gap, kind: "went_to", to: "s2" };
   const state = saveGap(ready(), wentTo);
   const next = page(state, [], 40);
   expect(next.gaps).toEqual([]);
-  const other = take(askNow(state), mailPage([], spot(40), { gaps: [{ ...wentTo, to: "s3" }] }));
-  expect(other.gaps).toEqual([{ ...wentTo, to: "s3" }]);
+  const third = { ...wentTo, gap_id: hexId("s3"), to: "s3" };
+  const other = take(askNow(state), mailPage([], spot(40), { gaps: [third] }));
+  expect(other.gaps).toEqual([third]);
 });
 
 test("LV14: a live copy with a bad list number or kind is read and not refused, and a bad body goes on", () => {

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   answerTo,
@@ -176,7 +177,7 @@ test("HB8: movedAt is when the place last rose, and an answer without the own pl
     rig.answer("mail", page([], 1n, { gaps: [gap(now)] }));
     giveGap(rig, "handled");
     const count = rig.calls("receipt").length;
-    expect(currentReceipt(rig).gaps).toEqual([gap(now)]);
+    expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap(now))]);
     rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places }).advance(now + 500);
     expect(rig.calls("receipt")).toHaveLength(count);
     expect(status(rig.state)).toMatchObject({ movedAt: 100, answered: { seq: 1n } });

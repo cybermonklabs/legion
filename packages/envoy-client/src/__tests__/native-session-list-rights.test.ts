@@ -186,9 +186,12 @@ test("rights R12: mail that waits for the sign-in of an own start is told as sta
 });
 
 test("rights R14: a start whose whole list meets a list under other rights signs in first and stays a start", () => {
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: ["T"] };
   const rig = withOptions({ changes: [], isNew: false, savedList });
-  rig.event({ kind: "up", under: own }).run().answer("list", { status: "no_list" });
+  rig
+    .event({ kind: "up", under: own })
+    .run()
+    .answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: true } });
   rig.answer("list", changed(2n));
@@ -205,7 +208,7 @@ test("rights R14: a start whose whole list meets a list under other rights signs
 });
 
 test("rights R15: a running program whose whole list meets a list under other rights signs in on it with start", () => {
-  const rig = hear(running(), 9n).answer("list", { status: "no_list" });
+  const rig = hear(running(), 9n).answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   rig.answer("list", changed(9n));
   saveAll(rig);
@@ -245,7 +248,7 @@ test("rights R18: the end of a session names its list at once, although that lis
 
 for (const hasList of [false, true]) {
   test(`rights R19: once the follows are gone, a list under other rights tells each of its topics and is signed in on, with a saved list: ${hasList}`, () => {
-    const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+    const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: ["T"] };
     const rig = withOptions({ changes: [], isNew: false, ...(hasList ? { savedList } : {}) });
     rig.event({ kind: "up", under: own }).run();
     if (hasList) {
@@ -254,7 +257,7 @@ for (const hasList of [false, true]) {
       hear(rig, null, { log_id: "l2" });
       rig.advance(rig.now + 5_000);
     }
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     saveAll(rig);
     rig.event({ kind: "whole", words: "not-known" }).run();
     saveAll(rig);

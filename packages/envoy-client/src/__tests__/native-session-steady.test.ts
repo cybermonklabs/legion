@@ -52,6 +52,35 @@ test(
   PLAYS_MS
 );
 
+const BY_HEARTBEAT = "a removal by heartbeat";
+const IN_TURN = ["T and U in turn", "U and T in turn", "a new topic each time"];
+
+const REMOVALS: readonly Setup[] = [
+  ...["right", "a follow", BY_HEARTBEAT].flatMap((start) => [
+    {
+      list: [`stored, taken off ${start === BY_HEARTBEAT ? "U and T" : "T and U"} in turn`],
+      start: [start],
+    },
+    { list: ["stored, taken off a new topic each time"], start: [start] },
+  ]),
+  ...IN_TURN.slice(1).map((what) => ({
+    list: [`changed, taken off ${what}`],
+    start: [BY_HEARTBEAT],
+  })),
+  ...IN_TURN.map((what) => ({
+    list: [`changed, taken off ${what}`, "no_list to all but a sign-in, which is stored"],
+    start: ["right"],
+  })),
+];
+
+test(
+  "a list that only calls removals saved waits longer each time that its answer names another one",
+  () => {
+    expect(roundsOf(REMOVALS)).toEqual([]);
+  },
+  PLAYS_MS
+);
+
 for (const { name, setups, kinds } of KNOWN_ROUNDS) {
   test(
     `still a round: ${name}`,

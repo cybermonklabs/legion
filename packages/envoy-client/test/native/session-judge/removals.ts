@@ -1,7 +1,8 @@
 import type { SessionList } from "@legion/contracts/envoy-native";
+import type { AnswerGap } from "./answer-gaps";
 import { type Deferred, isDeferred } from "./deferral";
 import { ELSEWHERE, type Host, newestOf } from "./host";
-import type { ListAt, ListRequest, SessionNews } from "./types";
+import { isAt, type ListAt, type ListRequest, type SessionNews } from "./types";
 
 /** @internal What had come when a call or a heartbeat went out: the list answers that count, the saves of the host, the removals,
  * and the pages that have named a wait. */
@@ -190,6 +191,9 @@ export interface Expected extends ListAt {
   readonly later: readonly string[];
   /** @internal Its answer makes the library add the topics back that it lacks. */
   readonly isAddBack: boolean;
+  readonly gap?: AnswerGap;
+  /** @internal The topics that a save which waited when the answer came told as on again. */
+  readonly promised: readonly string[];
 }
 
 export function savedListFaults(
@@ -197,10 +201,12 @@ export function savedListFaults(
   { list }: SessionNews
 ): { readonly expected: readonly Expected[]; readonly faults: readonly string[] } {
   if (list === undefined) return { expected, faults: [] };
-  const isOfList = ({ logId, listSeq }: Expected) =>
-    logId === list.at.logId && listSeq === list.at.listSeq;
+  const isOfList = (one: Expected) => isAt(one, list.at);
   const at = expected.findIndex(
-    (one) => isOfList(one) && one.topics.join("\n") === list.topics.join("\n")
+    (one) =>
+      isOfList(one) &&
+      one.cameBy === list.at.cameBy &&
+      one.topics.join("\n") === list.topics.join("\n")
   );
   return {
     expected: at === -1 ? expected.filter((one) => !isOfList(one)) : expected.slice(at + 1),

@@ -1,5 +1,5 @@
 import type { NewsEntry, SessionNews, TopicChange } from "../../src/native/session-news";
-import { OWN, T, TOPICS } from "./list-order-service";
+import { FIRST_WRITE, OWN, T, TOPICS } from "./list-order-service";
 
 export const ELSEWHERE = "changed_elsewhere";
 
@@ -12,8 +12,8 @@ export interface Disk {
   readonly savedList?: SavedList;
 }
 
-export const movedOn = ({ takenOn }: SessionNews): readonly string[] =>
-  takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic);
+export const isEndOfMark = ({ gap, listAskIsOver }: SessionNews): boolean =>
+  listAskIsOver === true || gap?.followsSlept === true;
 
 export function takenOffByService({ takenOff }: SessionNews): readonly string[] {
   return takenOff.filter(({ reason }) => reason !== ELSEWHERE).map(({ topic }) => topic);
@@ -24,7 +24,11 @@ export class ListHost {
     changes: [],
     isNew: false,
     listWasAsked: false,
-    savedList: { topics: [T], leavesOut: [], at: { logId: "l1", listSeq: 2_000_010n } },
+    savedList: {
+      topics: [T],
+      leavesOut: [],
+      at: { logId: "l1", listSeq: 2_000_010n, write: FIRST_WRITE },
+    },
   };
   #follows = new Set<string>([T]);
   #queue: (NewsEntry | "whole")[] = [];
@@ -134,7 +138,7 @@ export class ListHost {
         : { savedList: without(list, news.followsGone ? list.topics : off) }),
       ...(news.list === undefined ? {} : { isNew: false }),
       ...(news.listWasAsked ? { listWasAsked: true } : {}),
-      ...(news.listAskIsOver ? { listWasAsked: false } : {}),
+      ...(isEndOfMark(news) ? { listWasAsked: false } : {}),
     };
     if (news.followsGone) this.#follows.clear();
     for (const { topic, kind } of done)

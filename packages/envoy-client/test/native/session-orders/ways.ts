@@ -1,6 +1,7 @@
 import type { HeartbeatFence, SessionRequest } from "../../../src/native/session";
 import type { Verb } from "../session-mail/types";
 import type { Kind } from "./open";
+import type { World } from "./world";
 
 export interface Link {
   readonly name: string;
@@ -38,6 +39,21 @@ export interface Unanswered {
 
 export const awaited = ({ verb, request }: SessionRequest): string =>
   verb === "refuse" ? `refuse ${request.seq}` : verb;
+
+/** @internal The calls without an answer once a refusal has one, which is enough for a message with several numbers. */
+export function withoutRepeats(
+  { copies, unanswered }: Pick<World, "copies" | "unanswered">,
+  { mailbox_id, seq }: { readonly mailbox_id: string; readonly seq: bigint }
+): World["unanswered"] {
+  const own = copies.filter(({ store }) => store === mailbox_id);
+  const refused = own.find((one) => one.seq === seq);
+  const others = new Set(
+    own.flatMap((one) =>
+      one.id !== undefined && one.id === refused?.id && one.seq !== seq ? [`refuse ${one.seq}`] : []
+    )
+  );
+  return new Map([...unanswered].filter(([name]) => !others.has(name)));
+}
 
 /** @internal Where the frame stands among those on their way: the newest request, or the oldest answer. */
 export function wayOf(

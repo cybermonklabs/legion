@@ -1,11 +1,10 @@
 import type { SessionRefuseReason } from "@legion/contracts/envoy-native";
-import type { Spot } from "./mailbox";
+import { type Mailbox, shownAt, type Unfinished } from "./mailbox";
 import type { SessionCopyReading } from "./read-session-copy";
 import { opened, type Pace, reconnect as reconnectPace } from "./session-waits";
 
 export interface Refusal extends Pace {
   readonly store: string;
-  readonly spot: Spot;
   readonly reason: SessionRefuseReason;
 }
 
@@ -27,7 +26,6 @@ export function remember(
   state: Refusals,
   id: string,
   store: string,
-  spot: Spot,
   reason: SessionRefuseReason,
   now: number
 ): Refusals {
@@ -39,23 +37,28 @@ export function remember(
   pending.set(id, {
     ...(closedUntil === undefined ? {} : opened({ closedUntil }, now)),
     store,
-    spot: { seq: spot.seq, log_seq: spot.log_seq, log_id: spot.log_id },
     reason,
   });
   reasons.set(id, reason);
   return { pending, reasons, closed };
 }
 
-export function seen(
-  state: Refusals,
-  id: string,
-  store: string,
-  spot: Spot,
-  now: number
-): Refusals {
+export function seen(state: Refusals, id: string, store: string, now: number): Refusals {
   const reason = state.reasons.get(id);
   if (reason === undefined || state.pending.has(id)) return state;
-  return remember(state, id, store, spot, reason, now);
+  return remember(state, id, store, reason, now);
+}
+
+export function numbered(
+  { pending }: Refusals,
+  mailbox: Mailbox
+): ReadonlyMap<string, Refusal & Unfinished> {
+  return new Map(
+    [...pending].flatMap(([id, refusal]) => {
+      const spot = shownAt(mailbox, id);
+      return spot === undefined ? [] : [[id, { ...refusal, spot }]];
+    })
+  );
 }
 
 export function answer(state: Refusals, id: string, store: string): Refusals {
@@ -84,8 +87,8 @@ export function close(state: Refusals, id: string, until: number): Refusals {
 export function paced(state: Refusals, change: (pace: Refusal, id: string) => Pace): Refusals {
   const pending = new Map<string, Refusal>();
   for (const [id, refusal] of state.pending) {
-    const { store, spot, reason } = refusal;
-    pending.set(id, { store, spot, reason, ...change(refusal, id) });
+    const { store, reason } = refusal;
+    pending.set(id, { store, reason, ...change(refusal, id) });
   }
   return { ...state, pending };
 }

@@ -1,4 +1,8 @@
-import type { SessionMailPage, SessionPlace } from "@legion/contracts/envoy-native";
+import type {
+  SessionMailPage,
+  SessionMailPageGap,
+  SessionPlace,
+} from "@legion/contracts/envoy-native";
 import { type Event, READ, RECEIPT } from "./mailbox-order-events";
 import { MailboxHost } from "./mailbox-order-host";
 import { OVER, UNSEEN } from "./mailbox-order-late";
@@ -113,6 +117,38 @@ class Forgetter extends MailboxLibrary {
   override recovers(): void {}
 }
 
+const looksOf = ({ gap_id: _id, ...gap }: SessionMailPageGap): string => JSON.stringify(gap);
+
+class Looker extends MailboxLibrary {
+  readonly #seen = new Map<string, string>();
+
+  override page(...args: Method<"page">): Page {
+    const page = super.page(...args);
+    const gaps = page.gaps.filter((gap) => {
+      const first = this.#seen.get(looksOf(gap)) ?? gap.gap_id;
+      this.#seen.set(looksOf(gap), first);
+      return first === gap.gap_id;
+    });
+    return { ...page, gaps };
+  }
+}
+
+class Describer extends MailboxLibrary {
+  readonly #saved = new Map<string, SessionMailPageGap>();
+
+  override saves(gap: SessionMailPageGap): void {
+    this.#saved.set(gap.gap_id, gap);
+    super.saves(gap);
+  }
+
+  override offers(...args: Method<"offers">): Offer | undefined {
+    const offer = super.offers(...args);
+    if (offer === undefined) return undefined;
+    const gaps = offer.receipt.gaps.map((gap) => this.#saved.get(gap.gap_id) ?? gap);
+    return { ...offer, receipt: { ...offer.receipt, gaps } };
+  }
+}
+
 class Hasty extends MailboxHost {
   override gives(): boolean {
     return super.gives(Number.MAX_SAFE_INTEGER);
@@ -213,6 +249,11 @@ export const CONTROLS: Readonly<Record<Statement, Control>> = {
     ...pages((page, { gaps }) => ({ ...page, gaps })),
     order: [...GAP, "the connection breaks", ...READ],
   },
+  gapNew: {
+    library: () => new Looker(),
+    order: [...GAP_SAVED, ...RECEIPT, "fan-out stores a gap", "a heartbeat is answered", ...READ],
+  },
+  gapName: { library: () => new Describer(), order: [...GAP_SAVED, "the receipt is asked"] },
   wait: {
     ...asks((demand) => demand, { now: Number.MAX_SAFE_INTEGER }),
     order: [
@@ -227,5 +268,9 @@ export const CONTROLS: Readonly<Record<Statement, Control>> = {
     library: () => new Believer(),
     order: [...ONE, "a message is stored", "a heartbeat is answered", ...IN_VAIN],
   },
-  rest: { ...pages((page) => ({ ...page, gaps: [] })), order: ["fan-out stores a gap"] },
+  rest: {
+    ...pages((page) => ({ ...page, gaps: [] })),
+    skips: new Set(["gapNew"]),
+    order: ["fan-out stores a gap"],
+  },
 };

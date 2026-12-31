@@ -1,8 +1,9 @@
 import type {
+  SessionGapId,
   SessionLiveCopy,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPage,
+  SessionMailPageGap,
   SessionMessageCopy,
 } from "@legion/contracts/envoy-native";
 import {
@@ -31,6 +32,7 @@ import {
   standingPlace,
   takePage,
 } from "../../src/native/mailbox";
+import { hexId } from "./hex-id";
 
 export const spot = (seq: number, log_seq = seq * 10, log_id = "l1"): Spot => ({
   seq: BigInt(seq),
@@ -54,7 +56,13 @@ export const copy = (seq: number, message_id = `m${seq}`, log_id = "l1"): Sessio
   body: "{}",
 });
 
-export const gap: SessionMailGap = { kind: "lost", session: "s", mailbox_id: "m1", since: 10 };
+export const gap: SessionMailPageGap = {
+  gap_id: hexId("gap"),
+  kind: "lost",
+  session: "s",
+  mailbox_id: "m1",
+  since: 10,
+};
 export const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, at) => copy(from + at));
 export const ids = (copies: readonly { readonly message_id?: string }[]) =>
@@ -84,7 +92,7 @@ export const live = (
 });
 export const gate = {
   now: 0,
-  firstList: { log_id: "l1", list_seq: 9n },
+  firstList: { log_id: "l1", list_seq: 9n, write: hexId("list") },
   isFree: true,
   isKnown: false,
   hasWaiting: false,
@@ -181,7 +189,7 @@ export const started = (...copies: readonly SessionMessageCopy[]): Mailbox =>
 export const confirmed = (
   state: Mailbox,
   place: Spot,
-  gaps: readonly SessionMailGap[] = [],
+  gaps: readonly SessionGapId[] = [],
   store = "m1"
 ): Mailbox => acknowledge(state, { mailbox_id: store, gaps }, place, 0);
 export const numberOf = (state: Mailbox, id: string): bigint | undefined =>
@@ -207,7 +215,7 @@ interface Receipt extends ReceiptCall {
 export class MailboxRun {
   now = 0;
   readonly given: string[] = [];
-  readonly told: SessionMailGap[] = [];
+  readonly told: SessionMailPageGap[] = [];
   #state: Mailbox = newMailbox("s");
   readonly #host = new Map<string, { readonly store: string; readonly spot: Spot }>();
   readonly #receipts = new Map<Receipt, Receipt>();
@@ -287,7 +295,7 @@ export class MailboxRun {
     this.#state = reread(this.#state);
   }
 
-  saves(gap: SessionMailGap): void {
+  saves(gap: SessionMailPageGap): void {
     this.#state = saveGap(this.#state, gap);
   }
 

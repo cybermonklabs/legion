@@ -281,6 +281,24 @@ envoy_bun_test(
 )
 
 envoy_bun_test_shares(
+    name = "bun_test_native_session_events",
+    size = "small",
+    srcs = _NATIVE_SESSION_ORDERS,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _NATIVE_SESSION_ORDERS],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    reads = _RUNTIME_READS,
+    script = None,
+    share_env = "LEGION_TEST_SESSION_SHARE",
+    shares = 4,
+    tags = [],
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test_shares(
     name = "bun_test_native_session_orders",
     size = "small",
     srcs = _NATIVE_SESSION_ORDERS,
@@ -294,7 +312,7 @@ envoy_bun_test_shares(
     reads = _RUNTIME_READS,
     script = None,
     share_env = "LEGION_TEST_SESSION_SHARE",
-    shares = 100,
+    shares = 200,
     tests = [":bun_test_native_session"],
     tmpdir_left_empty = True,
 )

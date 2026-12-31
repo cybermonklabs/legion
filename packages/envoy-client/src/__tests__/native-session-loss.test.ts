@@ -10,7 +10,7 @@ const at = (hour: number, minute = 0, second = 0) => ((hour * 60 + minute) * 60 
 const NAMED = { projects: ["ACME"], others: false };
 const foreign = (seq: bigint, lacks = NAMED) => ({ ...changed(seq), lacks });
 const ours = (seq: bigint, lacks = NAMED) => ({ ...changed(seq, under.context_id), lacks });
-const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [] };
+const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [] };
 
 function confirmedHost(): SessionRecord {
   const host = new SessionRecord({ changes: [], isNew: false, savedList });
@@ -53,7 +53,11 @@ test("FO26.1: a project that is back before its loss is heard is told once, and 
 test("FO26.2: the loss is told although the program that left the project out has ended", () => {
   const host = confirmedHost();
   const rig = signedInAt10(host);
-  hear(rig.advance(at(10, 30)), null).answer("list", { status: "no_list", lacks: NAMED });
+  hear(rig.advance(at(10, 30)), null).answer("list", {
+    status: "no_list",
+    last_write: null,
+    lacks: NAMED,
+  });
   host.saveAll(rig);
   expect(host.show()).toEqual([]);
   expect(host.options.savedList?.at.listSeq).toBe(2n);
@@ -65,7 +69,9 @@ test("FO26.2: the loss is told although the program that left the project out ha
 test("FO26.3: a loss that no_list names stays open until the program's own list is stored", () => {
   const host = new SessionRecord({ changes: [], isNew: false });
   host.confirmed = at(9);
-  const rig = host.start(at(10)).answer("list", { status: "no_list", lacks: NAMED });
+  const rig = host
+    .start(at(10))
+    .answer("list", { status: "no_list", last_write: null, lacks: NAMED });
   host.whole(rig, []);
   rig.answer("list", changed(3n));
   host.saveAll(rig);
@@ -147,7 +153,7 @@ test("FO26.9: without a saved list the loss is told and no topic is", () => {
 });
 
 test("FO26.13: a confirmation from before a move bounds the loss, although the list from there counts for nothing", () => {
-  const earlier = { at: { logId: "before-the-move", listSeq: 90n }, topics: [] };
+  const earlier = { at: { logId: "before-the-move", listSeq: 90n, write: list.write }, topics: [] };
   const host = new SessionRecord({ changes: [], isNew: false, savedList: earlier });
   host.confirmed = at(9);
   host.saveAll(host.start(at(10)).answer("list", ours(3n)));

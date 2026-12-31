@@ -279,7 +279,7 @@ test("rules 7 and 12: while the follow before it has no answer, the topic's two 
 });
 
 test("rule 12: a removal that answers only the newest follow of a topic ends no silence of the end before it", () => {
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [T] };
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [T] };
   const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
   saveAll(rig.answer("list", { ...STORED, list: { ...list, topics: [T] } }));
   wishes(rig, "c1", "unfollow").advance(2 * MINUTE);

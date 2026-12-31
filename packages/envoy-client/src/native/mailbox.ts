@@ -1,9 +1,9 @@
 import type {
   SessionCopyId,
+  SessionGapId,
   SessionListBase,
   SessionLiveCopy,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPage,
   SessionMailPageGap,
   SessionMailRequest,
@@ -13,7 +13,9 @@ import { pause } from "./wait";
 
 export type Spot = SessionPlace;
 /** @internal A number that is gone over: a copy, the end of a page behind its last visible copy, or a settled place. */
-export type Passed = SessionCopyId | (Spot & { readonly message_id?: undefined });
+export type Passed = (SessionCopyId | (Spot & { readonly message_id?: undefined })) & {
+  readonly isEarlier?: true;
+};
 
 interface Dropped {
   readonly id?: string;
@@ -50,8 +52,8 @@ export interface Mailbox {
     { readonly numbers: ReadonlyMap<string, bigint>; readonly completed?: "host" | "library" }
   >;
   readonly dropped: readonly Dropped[];
-  readonly savedGaps: readonly SessionMailGap[];
-  readonly confirmedGaps: readonly SessionMailGap[];
+  readonly savedGaps: readonly SessionGapId[];
+  readonly confirmedGaps: readonly SessionGapId[];
   readonly reach: bigint;
   readonly hasMore: boolean;
   readonly waits: readonly PageWait[];
@@ -87,9 +89,9 @@ export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
 
 export interface ReceiptCall {
   readonly mailbox_id: string;
-  readonly gaps: readonly SessionMailGap[];
+  readonly gaps: readonly SessionGapId[];
   readonly shown?: bigint;
-  readonly named?: readonly SessionMailGap[];
+  readonly named?: readonly string[];
 }
 
 export interface Unfinished {
@@ -422,7 +424,7 @@ export function pageShown<Receipt extends ReceiptCall>(
   page: SessionMailPage
 ): Receipt {
   const { session } = state;
-  const named = page.gaps.filter((gap) => receipt.gaps.some((one) => sameGap(one, gap)));
+  const named = page.gaps.map(({ gap_id }) => gap_id);
   const lower =
     read.after.has(session) || receipt.mailbox_id !== page.mailbox_id
       ? undefined
@@ -440,10 +442,15 @@ function shownPlace(page: SessionMailPage, session: string): bigint | undefined 
   return page.copies.reduce((lowest, { seq }) => (seq <= lowest ? seq - 1n : lowest), through);
 }
 
+export const isBelowRead = (
+  { after }: ReadCall,
+  { session, seq }: Pick<SessionCopyId, "session" | "seq">
+): boolean => seq <= (after.get(session) ?? -1n);
+
 export function takePage(
   state: Mailbox,
   after: ReadCall,
-  page: SessionMailPage,
+  answer: SessionMailPage,
   keep: ReadonlySet<string>,
   now: number,
   random: () => number
@@ -455,11 +462,16 @@ export function takePage(
   readonly isPastGaps?: boolean;
 } {
   if (!isReadHeard(state, after, now)) return { kind: "stale", state, gaps: [], copies: [] };
+  const page = { ...answer, copies: answer.copies.filter((copy) => !isBelowRead(after, copy)) };
   const ended = { ...giveUpRead(state, after), pages: state.pages + 1 };
   const through = page.through.get(state.session);
   const from = after.after.get(state.session);
+  const isFull = page.gaps_full === true;
   const isShort =
-    page.retry_after_ms === undefined && through !== undefined && through.seq < (after.reach ?? 0n);
+    !isFull &&
+    page.retry_after_ms === undefined &&
+    through !== undefined &&
+    through.seq < (after.reach ?? 0n);
   const goesOn = page.more || isShort;
   const isOfOther = after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id;
   if (
@@ -488,7 +500,7 @@ export function takePage(
   else if (through !== undefined) current = otherMailbox(ended, page.mailbox_id);
   if (current.store !== state.store) current = { ...current, storeFrom: after.moment };
   current = heldBack(renewGaps(current, page), after, page, now, random);
-  const hasMore = goesOn || page.retry_after_ms !== undefined;
+  const hasMore = goesOn || isFull || page.retry_after_ms !== undefined;
   if (through === undefined) {
     return {
       kind: "page",
@@ -528,9 +540,10 @@ export function takePage(
     reach: number.seq >= reach ? 0n : reach,
     passed: pass(
       from === undefined
-        ? current.passed.filter(
-            (one) => !isUnfinished(current, one) || keep.has(one.message_id ?? "")
-          )
+        ? current.passed.flatMap((one) => {
+            if (!isUnfinished(current, one)) return [one];
+            return keep.has(one.message_id ?? "") ? [{ ...one, isEarlier: true as const }] : [];
+          })
         : current.passed,
       page.copies,
       through
@@ -576,18 +589,11 @@ function pass(
 }
 
 function newGaps(state: Mailbox, page: SessionMailPage): readonly SessionMailPageGap[] {
-  return page.gaps.filter((gap) => !state.savedGaps.some((one) => sameGap(one, gap)));
+  return page.gaps.filter((gap) => !isAmong(state.savedGaps, gap));
 }
 
 function renewGaps(state: Mailbox, page: SessionMailPage): Mailbox {
-  const again = state.confirmedGaps.filter((gap) => page.gaps.some((one) => sameGap(one, gap)));
-  return {
-    ...state,
-    savedGaps: [
-      ...state.savedGaps,
-      ...again.filter((gap) => !state.savedGaps.some((one) => sameGap(one, gap))),
-    ],
-  };
+  return state.confirmedGaps.filter((gap) => isAmong(page.gaps, gap)).reduce(saveGap, state);
 }
 
 function heldBack(
@@ -628,6 +634,14 @@ export function isComplete(state: Mailbox, id: string): boolean {
 /** @internal Whether the present reading has gone over this message, so that only a new one brings it again. */
 export function hasPassed({ reading, passed }: Mailbox, id: string): boolean {
   return reading !== "none" && passed.some(({ message_id }) => message_id === id);
+}
+
+export function shownAt({ number, passed }: Mailbox, id: string): Spot | undefined {
+  const all = passed.filter((one) => one.message_id === id);
+  const shown =
+    all.filter(({ isEarlier }) => isEarlier !== true).at(-1) ??
+    all.filter(({ seq }) => seq <= number.seq).at(-1);
+  return shown === undefined ? undefined : spotOf(shown);
 }
 
 const isUnfinished = (state: Mailbox, { message_id }: Passed): boolean =>
@@ -699,21 +713,26 @@ export function isSafe(
   return true;
 }
 
-export function saveGap(state: Mailbox, { open_start, ...gap }: SessionMailPageGap): Mailbox {
-  return { ...state, savedGaps: [...state.savedGaps, gap] };
+const isAmong = (gaps: readonly SessionGapId[], { gap_id }: SessionGapId): boolean =>
+  gaps.some((gap) => gap.gap_id === gap_id);
+
+function withGap(gaps: readonly SessionGapId[], gap: SessionGapId): readonly SessionGapId[] {
+  return isAmong(gaps, gap) ? gaps : [...gaps, { session: gap.session, gap_id: gap.gap_id }];
 }
 
+export function saveGap(state: Mailbox, gap: SessionGapId): Mailbox {
+  return { ...state, savedGaps: withGap(state.savedGaps, gap) };
+}
+
+export const hasSavedGap = ({ savedGaps, confirmedGaps }: Mailbox, gap: SessionGapId): boolean =>
+  isAmong(savedGaps, gap) || isAmong(confirmedGaps, gap);
+
 function confirmGaps(state: Mailbox, receipt: ReceiptCall): Mailbox {
-  const confirmed = receipt.gaps.filter(
-    (gap) => !(receipt.named ?? []).some((one) => sameGap(one, gap))
-  );
+  const confirmed = receipt.gaps.filter(({ gap_id }) => receipt.named?.includes(gap_id) !== true);
   return {
     ...state,
-    savedGaps: state.savedGaps.filter((saved) => !confirmed.some((gap) => sameGap(saved, gap))),
-    confirmedGaps: [
-      ...state.confirmedGaps,
-      ...confirmed.filter((gap) => !state.confirmedGaps.some((one) => sameGap(one, gap))),
-    ],
+    savedGaps: state.savedGaps.filter((gap) => !isAmong(confirmed, gap)),
+    confirmedGaps: confirmed.reduce(withGap, state.confirmedGaps),
   };
 }
 
@@ -761,13 +780,6 @@ function retire(state: Mailbox, now: number): Mailbox {
     identities,
   };
 }
-
-export function gapKey(gap: SessionMailGap): string {
-  const { kind, session, mailbox_id, last_lost, since, to } = gap;
-  return JSON.stringify([kind, session, mailbox_id, last_lost?.toString(), since, to]);
-}
-
-const sameGap = (a: SessionMailGap, b: SessionMailGap): boolean => gapKey(a) === gapKey(b);
 
 function identity({ session, seq, log_seq, log_id, message_id }: SessionCopyId): SessionCopyId {
   return { session, seq, log_seq, log_id, message_id };

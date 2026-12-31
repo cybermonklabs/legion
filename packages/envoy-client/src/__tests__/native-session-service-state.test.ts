@@ -26,15 +26,15 @@ import { SessionService } from "../../test/native/session-mail/service";
 describe("a copy of the stand-in", () => {
   test("a copy goes its own way from a request that is still under way", async () => {
     const { service, clock, program, pass } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     service.plan("list", { request: { lateBy: 50 } });
-    program.send("list", program.listBody({ start: false, base: { log_id, list_seq }, add: [B] }));
+    program.send("list", program.listBody({ start: false, base, add: [B] }));
     await pass(20);
     const clock2 = new Timeline(clock.now());
     const copy = service.clone(clock2);
     expect(copy.text()).toBe(service.text());
     const other = new Program(service, clock, "program-2");
-    await other.stored({ base: { log_id, list_seq }, add: [C] });
+    await other.stored({ base, add: [C] });
     await pass(30);
     await clock2.runUntil(clock.now());
     expect(service.list(SESSION)?.topics).toEqual([A, C]);
@@ -94,11 +94,11 @@ describe("exact wire limits and state identity", () => {
 
   test("a maximum-length project does not make a one-copy page exceed the NATS limit", async () => {
     const { service, program } = bench();
-    await program.signIn();
+    const base = await program.signIn();
     const project = "ABCDEFGHIJ";
     service.store(SESSION, { id: digest(1), body: "x".repeat(999_998), project });
     const wider = new Program(service, program.clock, "program-2", rightsTo(project));
-    await wider.stored({ base: { log_id: "log-1", list_seq: 1n } });
+    await wider.stored({ base });
     const answer = await wider.ask("mail", wider.mailBody());
     expect(answer.length).toBeLessThanOrEqual(1_048_576);
     expect(decodeSessionMailAnswer(answer)).toMatchObject({ result: { copies: [{ seq: 1n }] } });

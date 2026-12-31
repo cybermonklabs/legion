@@ -110,8 +110,14 @@ const scratch = mkdtempSync(join(tmpdir(), "envoy-session-controls-"));
 let failures = 0;
 try {
   for (const control of chosen) {
+    const other = results.withoutOrder.find(({ id }) => id === idOf(control));
     try {
       const source = resolve(import.meta.dir, "../../..");
+      if (other !== undefined) {
+        plants(copyTree(source, join(scratch, "tree")), control);
+        console.log(`${control.name}\n  WITHOUT AN ORDER, found by the test "${other.test}"`);
+        continue;
+      }
       if (!isFound(source, join(scratch, "tree"), control, how === "order")) failures += 1;
     } catch (error) {
       failures += 1;

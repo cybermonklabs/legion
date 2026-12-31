@@ -1,3 +1,4 @@
+import { shownAt } from "../../../src/native/mailbox";
 import type { Session } from "../../../src/native/session";
 import { namingOf } from "../../../src/native/session-state";
 import { PUT_OFF_MS } from "../session-judge/facts";
@@ -178,6 +179,7 @@ export function sessionOf({ state, now }: World): unknown {
     lanes,
     elsewhere,
     past: _past,
+    confirming,
     ...rest
   } = state;
   const {
@@ -199,7 +201,7 @@ export function sessionOf({ state, now }: World): unknown {
     signInOut,
     newestList,
     under,
-    projects: _projects,
+    projects,
     ...topics
   } = follows;
   const {
@@ -217,6 +219,11 @@ export function sessionOf({ state, now }: World): unknown {
   } = mailbox;
   return [
     rest,
+    {
+      tries: Math.min(confirming.tries, 5),
+      newest: confirming.newest,
+      pace: confirming.pace && paceOf(confirming.pace, now),
+    },
     elsewhere
       .map(({ kind, store, tries, until }) => ({ kind, store, tries, until: notOver(until, now) }))
       .sort((a, b) => (`${a.kind} ${a.store}` < `${b.kind} ${b.store}` ? -1 : 1)),
@@ -225,6 +232,14 @@ export function sessionOf({ state, now }: World): unknown {
     gapDemand !== undefined,
     {
       ...topics,
+      projects: {
+        isUnsaved: projects.isUnsaved,
+        losses: projects.record.losses.map(({ project, until }) => [project, until !== undefined]),
+        notices: projects.notices.map(({ kind, ...word }) => [
+          kind,
+          "project" in word ? word.project : undefined,
+        ]),
+      },
       under: rightsOf(under, now),
       newestList: newestList?.id,
       isOpen: open !== undefined,
@@ -241,7 +256,7 @@ export function sessionOf({ state, now }: World): unknown {
         list,
         news.findIndex(({ id }) => id === notice),
       ]),
-      otherList: otherList && { listSeq: otherList.listSeq },
+      otherList: otherList && { listSeq: otherList.listSeq, write: otherList.write },
       debts: { start: debts.start !== undefined, rights: debts.rights !== undefined },
       isAsked: listAsk !== undefined,
       news: news.map(({ endsAsk, ...entry }) => ({
@@ -268,7 +283,7 @@ export function sessionOf({ state, now }: World): unknown {
     [...refusals.pending].map(([id, refusal]) => ({
       id,
       store: refusal.store,
-      spot: refusal.spot,
+      spot: shownAt(mailbox, id),
       reason: refusal.reason,
       pace: paceOf(refusal, now),
     })),

@@ -8,7 +8,7 @@ import type { SessionNews } from "../../test/native/session-judge/types";
 const list = (listSeq: bigint, ...topics: readonly string[]) => ({
   topics,
   leavesOut: [],
-  at: { logId: "log-1", listSeq },
+  at: { logId: "log-1", listSeq, write: `write-${listSeq}` },
 });
 const news = (parts: Partial<SessionNews>): SessionNews => ({
   answered: [],
@@ -125,11 +125,11 @@ test("a late list ends a removal only if it is newer than the newest list that n
   const sent = { answers: 0, saves: 0, removals: 0, waits: 0 };
   const names = (list_seq: bigint) => ({
     takenOff: new Map([["not_allowed", ["T"]]]),
-    at: { log_id: "log-1", list_seq },
+    at: { log_id: "log-1", list_seq, write: `write-${list_seq}` },
     sent,
   });
   const late = (list_seq: bigint, removals = 0, log_id = "log-1") => {
-    const from = { log_id, list_seq };
+    const from = { log_id, list_seq, write: `write-${list_seq}` };
     return {
       takenOff: new Map(),
       at: from,

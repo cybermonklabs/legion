@@ -126,9 +126,9 @@ for (const change of ["a new connection", "new rights"] as const)
 
 for (const first of ["older", "newer"] as const)
   test(`FO16: of two tries of a whole list that hear different lists the ${first} one's answer counts when it is the first, and a change of the host goes out after it`, () => {
-    const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+    const savedList = { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] };
     const host = new SessionRecord({ changes: [], isNew: false, savedList });
-    const rig = host.start().answer("list", { status: "no_list" });
+    const rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.saveAll(rig);
     const whole = rig.last("list");
     host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);

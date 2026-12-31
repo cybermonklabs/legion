@@ -1,5 +1,7 @@
+import { NOT_CONFIRMING } from "./confirming";
 import type { Facts, Had } from "./facts";
 import { NOT_OVERTAKEN } from "./overtaken";
+import { NOTHING_LACKING } from "./projects";
 import { NO_RECEIPTS } from "./receipts";
 import { NO_REFUSALS } from "./refusals";
 import { type Moment, NO_REMOVALS } from "./removals";
@@ -42,6 +44,7 @@ export const NOTHING: Facts = {
   startNeededAfter: undefined,
   firstList: undefined,
   noList: undefined,
+  lost: undefined,
   logHeard: undefined,
   holdsList: false,
   listResetThrough: 0,
@@ -57,6 +60,8 @@ export const NOTHING: Facts = {
   droppedThrough: 0,
   forgottenThrough: 0,
   gaps: new Map(),
+  fullGaps: new Set(),
+  fullOn: undefined,
   sent: new Map(),
   newestRead: 0,
   slept: { isLost: false, after: undefined, from: undefined, isShown: false, gaps: new Map() },
@@ -105,6 +110,9 @@ export const NOTHING: Facts = {
   toldOn: new Set(),
   deferred: new Map(),
   tooLarge: [],
+  confirming: NOT_CONFIRMING,
+  otherNamedAt: undefined,
+  lacking: NOTHING_LACKING,
   spots: new Set(),
 };
 

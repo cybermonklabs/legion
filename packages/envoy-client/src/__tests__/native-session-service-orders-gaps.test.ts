@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { A, at, bench, HOUR, lost, openLost, SESSION } from "../../test/native/session-mail/bench";
 
-/** @internal The table of `native-session-service-orders.test.ts`, for the gaps in a session's record. */
 const ORDERS = [
   {
     name: "a copy lost after a confirmed restore gap has a gap of its own",
@@ -10,7 +9,7 @@ const ORDERS = [
     events:
       "Restore the empty mailbox as mailbox-2; read and confirm its unnumbered gap. At the same time store message 1 at mailbox sequence 1/log-1 sequence 2, lose its live copy, then lose the stored copy and read again.",
     wants:
-      "The mailbox restore gap has since 72 hours before the restore without open_start; after confirming it, the lost copy has a separate gap naming mailbox-2 sequence 1 with since 72 hours before the gap and open_start true, no copies, and through sequence 1/log-1 sequence 2.",
+      "The mailbox restore gap has since 144 hours before the restore without open_start, since fan-out had never named a message; after confirming it, the lost copy has a separate gap naming mailbox-2 sequence 1 with since 72 hours before the gap and open_start true, no copies, and through sequence 1/log-1 sequence 2.",
     calls:
       "Part 3, gaps: Each loss is a gap of its own, also where an older one of the same mailbox is still open: a receipt ends the one that it names, and none is shown twice.",
     play: async () => {
@@ -18,7 +17,7 @@ const ORDERS = [
       await program.signIn();
       service.restore({ mailboxes: service.moment().mailboxes }, { mailboxes: "mailbox-2" });
       const { gaps } = await program.page();
-      expect(gaps).toEqual([lost(-72 * HOUR, undefined, "mailbox-2")]);
+      expect(gaps).toEqual([lost(-144 * HOUR, undefined, "mailbox-2")]);
       await program.receipt({ mailbox_id: "mailbox-2", gaps });
       service.planLive(program.connection, "lost");
       store(1);
@@ -46,12 +45,12 @@ const ORDERS = [
       const { service, program } = bench();
       await program.signIn();
       const noted = Array.from({ length: 33 }, () => service.noteGap(SESSION));
-      expect(new Set(service.gaps(SESSION).map(({ since }) => since)).size).toBe(32);
+      expect(new Set(service.gaps(SESSION).map(({ gap_id }) => gap_id)).size).toBe(32);
       const kept = noted[30];
       const thirtySecond = noted[31];
       if (kept === undefined || thirtySecond === undefined) throw new Error("missing noted gaps");
-      expect(noted[32]).toEqual(lost(-1));
-      const joined = [thirtySecond, lost(32)];
+      expect(noted[32]).toEqual(lost(0));
+      const joined = [thirtySecond, { ...lost(0), gap_id: "f".repeat(32) }];
       await program.page();
       await program.receipt({ gaps: joined });
       expect(service.gaps(SESSION)).toHaveLength(32);
@@ -120,7 +119,7 @@ const ORDERS = [
     play: async () => {
       const { service, program, pass } = bench();
       await program.signIn();
-      const base = { log_id: "log-1", list_seq: 1_000_002n };
+      const base = { log_id: "log-1", list_seq: 1_000_002n, write: "f".repeat(32) };
       expect(await program.list({ base })).toMatchObject({
         status: "changed",
         list: { list_seq: 1n },
@@ -128,8 +127,8 @@ const ORDERS = [
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       await program.list({ base });
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
-      await program.page();
-      await program.receipt({ gaps: [openLost(0)] });
+      const { gaps } = await program.page();
+      await program.receipt({ gaps });
       await pass(1);
       await program.list({ base });
       expect(service.gaps(SESSION)).toEqual([openLost(1)]);
@@ -148,11 +147,11 @@ const ORDERS = [
     play: async () => {
       const { service, program } = bench();
       const { records } = service.moment();
-      await program.signIn();
+      const base = await program.signIn();
       service.restore({ records }, { records: "records-2" });
       service.noteGap(SESSION);
       expect(await program.known()).toMatchObject({ gaps: true, replaces_wanted: true });
-      expect(await program.stored({ base: { log_id: "log-1", list_seq: 1n } })).toMatchObject({
+      expect(await program.stored({ base })).toMatchObject({
         list: { topics: [A] },
       });
       expect((await program.known()).replaces_wanted).toBe(false);

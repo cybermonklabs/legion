@@ -154,9 +154,12 @@ export class ListOrder {
     for (const topic of call.add) this.#call.adds.add(topic);
     const previous = this.#call.last;
     this.#judge.topics.tries(call);
-    const given = call.whole ? this.#judge.given : new Set<string>();
-    const carried = this.#judge.topics.wishes.carries(call, previous, given);
-    const sent: Sent = { call, at: this.#now, since: this.#call.since, given, ...carried };
+    const sent: Sent = {
+      call,
+      at: this.#now,
+      since: this.#call.since,
+      ...this.#judge.carries(call, previous),
+    };
     this.#call.last = sent;
     for (const one of this.#wire.tries) one.isReplaced ||= this.#judge.replaces(call, one.sent);
     this.#wire.tries.push({

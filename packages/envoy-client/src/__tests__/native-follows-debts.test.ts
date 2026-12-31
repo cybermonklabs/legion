@@ -20,6 +20,7 @@ import {
   takeAnswer,
   unfollow,
   wholeListAfterMark,
+  writeOf,
 } from "../../test/native/follows-bench";
 import {
   change,
@@ -121,7 +122,13 @@ test("a marked crash before host topics are durable asks again", () => {
 test("a question survives retired stored answers and a rights fence", () => {
   const first = send(newFollows({ changes: [], isNew: false }));
   const second = send(retryList(first.state));
-  let state = takeAnswer(second.state, first.call, { status: "no_list" }, 0, () => 0);
+  let state = takeAnswer(
+    second.state,
+    first.call,
+    { status: "no_list", last_write: null },
+    0,
+    () => 0
+  );
   state = saved(state);
   state = takeAnswer(state, second.call, stored(list(12)), 0, () => 0);
   state = signIn(state, "rights");
@@ -133,7 +140,10 @@ test("a question survives retired stored answers and a rights fence", () => {
 });
 
 test("the exact marker save gates list and host callback", () => {
-  const state = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+  const state = answer(newFollows({ changes: [], isNew: false }), {
+    status: "no_list",
+    last_write: null,
+  });
   expect(isHostAsked(state)).toBe(false);
   expect(nextList(state, 0)).toBeUndefined();
   expect(isHostAsked(saveNews(state, -1))).toBe(false);
@@ -149,7 +159,7 @@ test("the exact restoration save releases the gate despite a later unrelated sav
   const first = restoring.news[0];
   if (first === undefined) throw new Error("no restoration notice");
   const state = queueNews(restoring, {
-    list: { at: { logId: "l1", listSeq: 13n }, topics: [], leavesOut: [] },
+    list: { at: { logId: "l1", listSeq: 13n, write: writeOf(13) }, topics: [], leavesOut: [] },
   });
   expect(nextList(state, 0)).toBeUndefined();
   expect(nextList(saveNews(state, -1), 0)).toBeUndefined();
@@ -166,7 +176,7 @@ test("rights and reconnect cannot release an unsaved empty-list gate", () => {
 });
 
 test("the durable mark begins only at its save and ends only at completion save", () => {
-  let state = answer(remembered(), { status: "no_list" });
+  let state = answer(remembered(), { status: "no_list", last_write: null });
   expect(state.listWasAsked).toBe(false);
   state = saved(state);
   expect(state.listWasAsked).toBe(true);
@@ -252,7 +262,7 @@ test("a stored start pays only the generation its call carried", () => {
 });
 
 test("a recovery is open before its mark save succeeds", () => {
-  const state = answer(remembered(), { status: "no_list" });
+  const state = answer(remembered(), { status: "no_list", last_write: null });
   expect(isRecoveryOpen(state)).toBe(true);
   expect(state.listWasAsked).toBe(false);
   expect(isRecoveryOpen(saved(state))).toBe(true);
@@ -265,7 +275,14 @@ test("an older completion save cannot close the newer recovery", () => {
   const completion = state.news[0];
   if (completion === undefined) throw new Error("no completion save");
   const first = send(change(state, [follow("v", "V")]));
-  state = takeAnswer(first.state, first.call, { status: "no_list" }, 0, () => 0, completion.id);
+  state = takeAnswer(
+    first.state,
+    first.call,
+    { status: "no_list", last_write: null },
+    0,
+    () => 0,
+    completion.id
+  );
   state = saveNews(state, completion.id);
   expect(isRecoveryOpen(state)).toBe(true);
   expect(state.listWasAsked).toBe(false);
@@ -282,7 +299,7 @@ for (const request of ["wish", "query"] as const) {
     if (request === "query")
       state = heartbeat(state, state, knownMail({ log_id: "l1", list_seq: 12n }));
     state = answer(state, changed(list(8, ["T"], "l2")));
-    expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n });
+    expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n, write: writeOf(10) });
     expect(nextList(state, 0)).toMatchObject({
       start: true,
       base: { log_id: "l2", list_seq: 8n },
@@ -290,7 +307,7 @@ for (const request of ["wish", "query"] as const) {
       remove: [],
     });
     state = saved(answer(state, stored(list(9, ["T"], "l2"))));
-    expect(state.firstList).toEqual({ log_id: "l2", list_seq: 9n });
+    expect(state.firstList).toEqual({ log_id: "l2", list_seq: 9n, write: writeOf(9, "l2") });
     if (request === "wish")
       expect(nextList(state, 0)).toMatchObject({ start: false, remove: ["T"] });
     else expect(nextList(state, 0)).toBeUndefined();
@@ -306,14 +323,14 @@ test("LO2: another log with the very number of the own list is another list, so 
 
 test("stored under another log sets the first list without another sign-in", () => {
   const state = saved(answer(change(signed(), [marked]), stored(list(9, ["T"], "l2"))));
-  expect(state.firstList).toEqual({ log_id: "l2", list_seq: 9n });
+  expect(state.firstList).toEqual({ log_id: "l2", list_seq: 9n, write: writeOf(9, "l2") });
   expect(nextList(state, 0)).toBeUndefined();
 });
 
 test("a second no_list keeps the host payload without another question or marker", () => {
   let state = forgotten(newFollows({ changes: [], isNew: false }));
   state = wholeListAfterMark(state, [marked]);
-  state = answer(state, { status: "no_list" });
+  state = answer(state, { status: "no_list", last_write: null });
   expect(isHostAsked(state)).toBe(false);
   expect(state.news).toEqual([]);
   expect(nextList(state, 0)).toMatchObject({
@@ -370,7 +387,7 @@ describe("rules 7 and 13: the host is asked for its list only once it has saved 
     let state = newFollows({ changes: [follow("x1", "X")], isNew: false, listWasAsked: true });
     state = saved(answer(state, stored(list(21))));
     state = answer(state, stored(list(22, ["X"])));
-    state = answer(signIn(state, "log"), { status: "no_list" });
+    state = answer(signIn(state, "log"), { status: "no_list", last_write: null });
     expect(state.news.map(({ news }) => news.answered)).toEqual([["x1"]]);
     expect(isHostAsked(state)).toBe(false);
     expect(isHostAsked(saved(state))).toBe(true);
@@ -471,7 +488,7 @@ test("rule 7: list_too_large is no answer to take in for a call of one end alone
 });
 
 test("rule 10: a host that does not know its list hears once that its topics are gone", () => {
-  let state = answer(signIn(remembered(), "log"), { status: "no_list" });
+  let state = answer(signIn(remembered(), "log"), { status: "no_list", last_write: null });
   state = saved(wholeListAfterMark(state, "not-known"));
   state = answer(state, stored(list(12)));
   expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);

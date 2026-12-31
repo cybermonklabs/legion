@@ -12,6 +12,7 @@ import {
   takeAnswer,
   unfollow,
   wholeListAfterMark,
+  writeOf,
 } from "../../test/native/follows-bench";
 import { change } from "../native/follows";
 import { saveNews } from "../native/list-save";
@@ -73,7 +74,7 @@ describe("a wish and its own answer", () => {
   });
   test("FO17: later on a whole list stays a durable unanswered change across restart", () => {
     let state = wholeListAfterMark(
-      answer(newFollows({ changes: [], isNew: false }), { status: "no_list" }),
+      answer(newFollows({ changes: [], isNew: false }), { status: "no_list", last_write: null }),
       [follow("a", "A"), follow("b", "B")]
     );
     state = answer(state, {
@@ -83,7 +84,7 @@ describe("a wish and its own answer", () => {
       added: [],
       later: { topics: ["A"], retry_after_ms: 30000 },
     });
-    expect(state.firstList).toEqual({ log_id: "l1", list_seq: 11n });
+    expect(state.firstList).toEqual({ log_id: "l1", list_seq: 11n, write: writeOf(11) });
     expect(state.changes.get("A")?.id).toBe("a");
     const restart = newFollows({ changes: [follow("a", "A")], isNew: false });
     expect(nextList(restart, 0)).toMatchObject({ start: true, add: [] });
