@@ -91,7 +91,7 @@ func storeGuardedHistoryIn(t *testing.T, db *store.Store, invalid, complete bool
 	p := NewPgVersioned(db)
 	f := makeGuardedHistory(t, invalid)
 	appendUpdates(t, p, room, f.base)
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: f.update}); err != nil {
 		t.Fatal(err)
 	}
 	if complete {
@@ -260,7 +260,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: f.update}); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor)
@@ -759,7 +759,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			return mustGuardedState(t, kept, guarded)
 		}},
 		{"CheckStoredOrder", func(t *testing.T, p *PgVersioned, r string) []byte {
-			if _, err := p.AppendParkedUpdate(context.Background(), r, emptyUpdateV1); err != nil {
+			if _, err := p.AppendParkedUpdate(context.Background(), r, BrowserUpdate{Update: emptyUpdateV1}); err != nil {
 				t.Fatal(err)
 			}
 			report, e := CheckStoredOrder(context.Background(), p.pool(), r, time.Time{})
@@ -886,7 +886,7 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	if _, _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: mixed}); err != nil {
 		t.Fatal(err)
 	}
 	rows := storedRows(t, db, room)

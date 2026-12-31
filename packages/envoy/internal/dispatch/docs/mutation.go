@@ -1507,11 +1507,6 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 	return documentBlocks(tree)
 }
 
-func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
-	rendered, hasState, err := s.renderedRead(ctx, artifactID)
-	return rendered.markdown, rendered.offsets, hasState, err
-}
-
 func (s *Service) renderedRead(ctx context.Context, artifactID string) (rendered renderedDocument, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -1812,24 +1807,48 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks}, nil
 }
 
-func readsAs(stored string, declared int, markdown string) bool {
-	if pmdoc.AdmitDeclared(declared, stored) != nil {
+type versionReading struct {
+	versions.Stored
+	tried  bool
+	parsed bool
+}
+
+func (r *versionReading) readsAs(markdown string) bool {
+	r.tried = true
+	if r.Admit() != nil {
 		return false
 	}
-	again, rendered := renderAgain(stored)
+	again, parsed, rendered := renderAgain(r.Text)
+	r.parsed = parsed
 	return rendered && pmdoc.SameRendering(again, markdown)
 }
 
-func renderAgain(stored string) (string, bool) {
-	again, read, err := pmdoc.RenderingOf(stored)
-	if read {
+func (r *versionReading) holds(rendering string) bool {
+	return r.Text == rendering || pmdoc.OtherRenderer(r.RendererVersion) && pmdoc.MayHold(r.RendererVersion, r.Text, rendering) && r.readsAs(rendering)
+}
+
+func (r *versionReading) parses() bool {
+	if !r.tried {
+		_, err := r.Tree()
+		r.tried, r.parsed = true, err == nil
+	}
+	return r.parsed
+}
+
+func readsAs(stored string, declared int, markdown string) bool {
+	return (&versionReading{Stored: versions.Stored{Text: stored, SchemaVersion: declared}}).readsAs(markdown)
+}
+
+func renderAgain(stored string) (again string, parsed, rendered bool) {
+	again, parsed, err := pmdoc.RenderingOf(stored)
+	if parsed {
 		countDocumentRender(again)
 	}
-	return again, err == nil
+	return again, parsed, err == nil
 }
 
 func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {
-	return stored == rendering || pmdoc.OtherRenderer(stamp) && pmdoc.MayHold(stamp, stored, rendering) && readsAs(stored, declared, rendering)
+	return (&versionReading{Stored: versions.Stored{Text: stored, RendererVersion: stamp, SchemaVersion: declared}}).holds(rendering)
 }
 
 var versionTextRead = `

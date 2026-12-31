@@ -861,11 +861,11 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		}
 		markdown, blocks = stored, nil
 	default:
-		switch judgeLive(markdown, stored, stamp, declared, markedAt != nil && !owner.Removed) {
+		latest := &versionReading{Stored: versions.Stored{Number: version, Text: stored, RendererVersion: stamp, SchemaVersion: declared}}
+		switch judgeReading(markdown, latest, markedAt != nil && !owner.Removed) {
 		case liveIsAhead:
 			return false, true, nil
 		case liveIsStray:
-			latest := versions.Stored{Number: version, Text: stored, RendererVersion: stamp, SchemaVersion: declared}
 			unchanged, err := unchangedSinceOlderRendering(queued, tx, document.id, latest, cursor, rendered.loaded)
 			if err != nil {
 				return false, false, err
@@ -896,11 +896,11 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 	return true, false, nil
 }
 
-func unchangedSinceOlderRendering(ctx context.Context, tx pgx.Tx, artifactID string, latest versions.Stored, cursor int64, loaded DocumentStamp) (bool, error) {
+func unchangedSinceOlderRendering(ctx context.Context, tx pgx.Tx, artifactID string, latest *versionReading, cursor int64, loaded DocumentStamp) (bool, error) {
 	if latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion || loaded.Version == 0 || loaded.Version < cursor {
 		return false, nil
 	}
-	if _, err := latest.Tree(); err != nil {
+	if !latest.parses() {
 		return false, nil
 	}
 	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)

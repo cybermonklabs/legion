@@ -59,8 +59,12 @@ const (
 )
 
 func judgeLive(live, stored string, renderer *int, declared int, settling bool) liveText {
+	return judgeReading(live, &versionReading{Stored: versions.Stored{Text: stored, RendererVersion: renderer, SchemaVersion: declared}}, settling)
+}
+
+func judgeReading(live string, stored *versionReading, settling bool) liveText {
 	switch {
-	case live == stored, holdsRendering(stored, renderer, declared, live):
+	case stored.holds(live):
 		return liveIsLatest
 	case settling:
 		return liveIsAhead

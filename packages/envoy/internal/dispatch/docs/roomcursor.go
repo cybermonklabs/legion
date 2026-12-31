@@ -31,6 +31,8 @@ type roomInstance struct {
 	unstored   []*queuedClass
 	delivery   roomDelivery
 	resyncs    parkedResyncs
+
+	waitingRemovals *crdt.IDSet
 }
 
 type roomLoad struct {

@@ -531,6 +531,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, loaded.blocks, renderErr, schema)
 	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
+	instance.waitingRemovals = removalsWaitingIn(doc)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
@@ -648,21 +649,28 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	}
 	othersMeasured := instance.cursor.othersMeasured.Load()
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
+	var wrote bool
+	if held {
+		wrote, instance.waitingRemovals = wroteWhileWaiting(instance.waitingRemovals, logged.Parked, logged.Guarded)
+	}
 	if !published && !remote && held {
 		var entries []parkedBytes
 		var credit *UpdateCredit
-		if wroteWhileWaiting(logged.Parked, logged.Guarded) {
+		if wrote {
 			credit = s.unchangedCredit(room, logged.Origin, &instance.hold)
 		}
-		if len(logged.Parked) > 0 {
+		queue := func(part []byte, guarded bool) {
 			seq, admission := instance.queueParked(logged.Origin)
-			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission,
-				othersMeasured: othersMeasured, credit: credit})
+			entries = append(entries, parkedBytes{
+				update:   BrowserUpdate{Update: part, admission: admission, othersMeasured: othersMeasured, unmeasuredCredit: credit},
+				instance: instance, seq: seq, guarded: guarded, origin: logged.Origin,
+			})
+		}
+		if len(logged.Parked) > 0 {
+			queue(logged.Parked, false)
 		}
 		if len(logged.Guarded) > 0 {
-			seq, admission := instance.queueParked(logged.Origin)
-			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq,
-				othersMeasured: othersMeasured, credit: credit})
+			queue(logged.Guarded, true)
 		}
 		state := s.lockState(room)
 		state.parked = append(state.parked, entries...)
@@ -696,8 +704,12 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	class.durable = true
 	if contentChanged {
 		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, attributed)
+		class.unmeasuredCredit = class.credit
 	} else {
 		class.roomCredit = s.unchangedCredit(room, logged.Origin, &instance.hold)
+		if class.roomCredit != nil && wroteTextOrBlock(logged.Update) {
+			class.unmeasuredCredit = class.roomCredit
+		}
 	}
 	if !published && !remote {
 		class.instance = instance
@@ -778,6 +790,54 @@ func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *Upda
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	return &UpdateCredit{service: s, room: room, state: state, record: connectedCreditLocked(state), hold: hold}
+}
+
+func putsIn(update []byte, content ...crdt.ContentKind) bool {
+	probe := crdt.New(crdt.WithRefusedContent(func(any) []crdt.ContentKind { return content }))
+	return errors.Is(crdt.ApplyUpdateV1(probe, update, nil), crdt.ErrContentNotAllowed)
+}
+
+func wroteTextOrBlock(update []byte) bool {
+	return putsIn(update, crdt.ContentKindString, crdt.ContentKindType)
+}
+
+func wroteWhileWaiting(waiting *crdt.IDSet, parts ...[]byte) (wrote bool, waits *crdt.IDSet) {
+	var inserted, deleted uint64
+	for _, part := range parts {
+		if len(part) == 0 {
+			continue
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(part)
+		if err != nil {
+			wrote = true
+			continue
+		}
+		wrote = wrote || putsIn(part, crdt.ContentKindString, crdt.ContentKindType, crdt.ContentKindFormat)
+		inserted += unitsOf(ids.Inserts)
+		deleted += unitsOf(crdt.ExcludeIDSet(ids.Deletes, waiting))
+		waiting = crdt.MergeIDSets(waiting, ids.Deletes)
+	}
+	return wrote || deleted > inserted, waiting
+}
+
+func removalsWaitingIn(doc *crdt.Doc) *crdt.IDSet {
+	if doc.PendingStats().DeleteRanges == 0 {
+		return nil
+	}
+	ids, err := crdt.ContentIDsFromUpdateV1(crdt.EncodeStateAsUpdateV1(doc, doc.StateVector()))
+	if err != nil {
+		return nil
+	}
+	return ids.Deletes
+}
+
+func unitsOf(ids *crdt.IDSet) (units uint64) {
+	for _, client := range ids.Clients() {
+		for _, span := range ids.Ranges(client) {
+			units += span.Len
+		}
+	}
+	return units
 }
 
 func connectedCreditLocked(state *roomState) *inflightCredit {
