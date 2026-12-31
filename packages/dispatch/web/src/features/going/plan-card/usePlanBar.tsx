@@ -70,6 +70,7 @@ import {
   STOPPED,
   STOPPED_BEFORE_CHANGES,
   useRun,
+  useRunRead,
 } from "./useRun";
 
 export const DO_OPTION_ID = "search-option-do";
@@ -119,7 +120,13 @@ export interface BarHint {
 }
 
 export interface PlanBar {
-  readonly head: { readonly issue: string | undefined; readonly title: string } | undefined;
+  readonly head:
+    | {
+        readonly first: string | undefined;
+        readonly issue: string | undefined;
+        readonly title: string;
+      }
+    | undefined;
   readonly box:
     | {
         readonly hint: BarHint;
@@ -691,6 +698,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const mine =
     input.login === undefined ? NO_RUNS : stored.filter((run) => run.login === input.login);
   const id = shown?.id;
+  const firstTurn = shown?.earlier.find((one) => !runIsGone(one));
+  const firstRun = useRunRead(firstTurn).run;
   const turnKey = shown?.ticket.key;
   const following = useRef(false);
   const placedAt = useRef<number | undefined>(undefined);
@@ -1535,6 +1544,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   ));
   return {
     head: {
+      first:
+        firstTurn === undefined
+          ? undefined
+          : (facts.runs.get(firstTurn)?.said[0] ?? firstRun?.words ?? undefined),
       issue: shown.place.context.issue === "" ? undefined : shown.place.context.issue,
       title: asked,
     },
