@@ -122,6 +122,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		changed:  make(chan struct{}),
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
+		passed:   make(map[string]bool),
+		gotAt:    make(map[string]time.Time),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
@@ -165,6 +167,8 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	untaken      map[string]bool
+	passed       map[string]bool
+	gotAt        map[string]time.Time
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -190,6 +194,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.tell(telling) })
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
+	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
@@ -248,14 +253,19 @@ func (r *runner) tellReports(ctx context.Context) {
 			return
 		}
 		r.tellOnce(ctx)
+		r.telling.Lock()
+		r.passRefusalsOn(ctx)
+		r.telling.Unlock()
 	}
 }
 
 func (r *runner) owesReport() bool {
+	r.telling.Lock()
+	defer r.telling.Unlock()
 	requests, _ := r.savedRequests()
 	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		_, report := saved.request.(launcherwire.SavedReport)
-		return report && !saved.answered
+		_, wait := saved.request.(launcherwire.SavedWait)
+		return !wait && !saved.answered || r.unheard(saved)
 	})
 }
 
