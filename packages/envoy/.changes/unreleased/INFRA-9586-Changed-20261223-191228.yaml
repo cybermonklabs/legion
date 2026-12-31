@@ -34,12 +34,15 @@ body: |-
   `aws:Dispatch` set only with `ownReplyInbox`. Unset, the connection takes its replies under
   `_INBOX.`, where a session can publish, so the outbox sends one publish at a time and no fast batch,
   whatever `DISPATCH_OUTBOX_LANE_WINDOW` says: Dispatch logs one Warn line at startup, and `/healthz`
-  reports `outbox_one_at_a_time` true, as it does with a lane window of 1 or 2. A value that holds a wildcard, a space, a percent sign, a double
-  quote, a character that does not print, such as a control character or U+200B, or a byte that is not
-  UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses
-  startup, and `envoy-dispatch config check` and `migrate` refuse it too. With
-  `ownReplyInbox`, `aws:Dispatch` refuses a name that breaks any of these rules, since it then runs
-  Dispatch as the machine id of its name.
+  reports `outbox_one_at_a_time` true, as it does with a lane window of 1 or 2. Dispatch cuts white
+  space off both ends of the value. What is left refuses startup where it holds a wildcard, a space, a
+  percent sign, a double quote, a character that does not print, such as a control character or
+  U+200B, or a byte that is not UTF-8, or where its durable name `listener-<machine id>` is over
+  NATS's 255-byte limit or is `listener-ci-repairs`, which the CI repair reader owns; the server's
+  error line gives the reason. `envoy-dispatch config check` and `migrate` refuse it too, and name
+  the setting alone. With `ownReplyInbox`, `aws:Dispatch` refuses a name that breaks any of these
+  rules or has white space at an end, and gives the reason, since it then runs Dispatch as the
+  machine id of its name.
 
   One type of the bus, the reply path, holds that connection, its inbox and the subscription that
   hears the stream's answers. For each life of the connection, from a connect to the next
