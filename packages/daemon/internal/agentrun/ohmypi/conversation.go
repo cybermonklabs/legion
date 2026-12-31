@@ -99,14 +99,17 @@ func (o *OhMyPi) since(bound time.Duration) (work, error) {
 	return done, err
 }
 
-// Shows reads the conversation in the sessions database.
-func (o *OhMyPi) Shows(id string, sought agentrun.Sought) (bool, error) {
-	found := false
+// Shows reads the conversation in the sessions database. It does not read Seen, because Oh My Pi 18 writes a
+// message that came during a turn only when it asks the model with it.
+func (o *OhMyPi) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
+	var places []agentrun.Place
 	err := o.scan(id, marks, lookup, func(line row) bool {
-		found = line.is(sought)
-		return !found
+		if line.is(sought) {
+			places = append(places, agentrun.Place{Row: line.ID})
+		}
+		return true
 	})
-	return found, err
+	return places, err
 }
 
 // Place looks for the newest such message that the model still sees. After a compaction, the model sees the rows

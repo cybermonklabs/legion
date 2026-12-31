@@ -89,17 +89,22 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The sender names each message, and the journal has that name before the program gets the message, so a repeat gets the same answer and does not go in again, also after a restart.
   The launcher takes a message during a turn for each program: for a program that takes none itself, the answer comes when the turn is over.
   When no message can go in, the answer says why: no turn runs, a person's stop holds the message, or the message is a command of the program.
-  A message is saved when the program's own conversation on the disk shows it.
+  A message is saved when the program's own conversation on the disk shows it, and from then on its name never goes in again, however old it is.
+  Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so the launcher then starts a turn that points to the message.
   A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   A program also runs commands that its list does not name: such a message is saved when the conversation still does not show it a few looks after its turn completed.
-  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row.
-  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes or its sender sends it again while another turn runs.
+  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
+  A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
+  When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
+  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
+  Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
+  A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
-  The writer of each message is in a file beside the journal, under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
-  Where that file does not tell, the clients see no writer, and never a guessed one.
+  The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
+  Where that file does not tell, or another message could be the one in that row, the clients see no writer, and never a guessed one.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.

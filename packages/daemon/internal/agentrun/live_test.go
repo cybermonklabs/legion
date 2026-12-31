@@ -39,10 +39,11 @@ import (
 // scripts/e2e/agent-view.sh --case own-turns runs them.
 
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
-// most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, and of
-// a command after a person stopped the turn that started it. Such a stop also ends a subagent, and that
-// starts no turn. The result of a command comes from the launcher, and the one of a subagent from Codex,
-// which must run the second version of its subagents for that, also with a model that has the first by itself.
+// most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, of a
+// command while the model writes its last answer, and of a command after a person stopped the turn that started
+// it. Such a stop also ends a subagent, and that starts no turn. The result of a command comes from the
+// launcher, and the one of a subagent from Codex, which must run the second version of its subagents for that,
+// also with a model that has the first by itself.
 //
 // When Codex dies, alone or with the launcher, the agent is told once which jobs died with it and which
 // results it may not have.
@@ -67,7 +68,7 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, " + task}
 	secondTask := liveJob{"a second task of a subagent", "Call your tool followup_task once, for the subagent that you started last, " + task}
 	for model, cases := range map[string][]liveCase{
-		"gpt-5.4-nano": {{command, whileIdle}, {command, inLaterTurn}, {command, afterStop}},
+		"gpt-5.4-nano": {{command, whileIdle}, {command, inLastAnswer}, {command, inLaterTurn}, {command, afterStop}},
 		"gpt-6-luna":   {{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}},
 		"gpt-5.6-luna": {{subagent, whileIdle}}, // Codex's list of models gives it the first version.
 	} {
@@ -108,7 +109,7 @@ func (r *liveRun) diesAlone(t *testing.T) {
 	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
 		t.Fatalf("kill Codex below its adapter: %v", err)
 	}
-	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ")
+	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 25`")
 }
 
 // tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
@@ -132,10 +133,11 @@ func (r *liveRun) tellsOfTheDeath(t *testing.T, ends int, parts ...string) {
 }
 
 const (
-	whileIdle   = "while the agent is idle"
-	inLaterTurn = "in a later turn"
-	afterStop   = "after a stop"
-	byStop      = "by a stop"
+	whileIdle    = "while the agent is idle"
+	inLastAnswer = "while the model writes its last answer"
+	inLaterTurn  = "in a later turn"
+	afterStop    = "after a stop"
+	byStop       = "by a stop"
 )
 
 type liveJob struct{ name, ask string }
@@ -151,9 +153,14 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	before := len(r.daemon.ends())
 	// Nobody can know the job's output before it ends: the kernel makes it then.
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	command := "sleep 30; tee " + kept + " < /proc/sys/kernel/random/uuid"
+	seconds, then := "30", "Now end your turn at once."
+	if tc.ends == inLastAnswer {
+		seconds, then = "6", "Now call no further tool, and end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
+	}
+	command := "sleep " + seconds + "; tee " + kept + " < /proc/sys/kernel/random/uuid"
+	over := func() bool { return len(r.daemon.ends()) > before }
 	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, and do not ask for its output. When its output reaches you later, "+
-		"write exactly that output into the file %s with one shell command, and then end your turn. ", command, file)
+		"write exactly that output into the file %s with one call of exec_command with yield_time_ms 30000, and then end your turn. ", command, file)
 	runs := func() bool { return seen.command(command) || tc.job.name != "a command" && seen.subagent() }
 	if tc.ends == afterStop || tc.ends == byStop {
 		turn := r.liveTurn(t, ask+"Then call exec_command with the cmd `sleep 300` and with yield_time_ms 30000.")
@@ -163,13 +170,19 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 			launcherwire.DecodeStopAnswer).within(time.Minute)
 		t.Logf("the stop: %+v", answer)
 	} else {
-		r.liveTurn(t, ask+"Now end your turn at once.")
-		eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
+		r.liveTurn(t, ask+then)
+		if tc.ends == inLastAnswer {
+			eventually(t, 2*time.Minute, "the model did not start the job", func() bool { _, err := os.Stat(kept); return err == nil || over() })
+			if over() {
+				t.Fatal("the model did not write until the job ended")
+			}
+		}
+		eventually(t, 3*time.Minute, "the turn did not end", over)
 	}
 	turns, copies, quiet := 1, 0, 40*time.Second // The job would have ended by then.
 	if tc.ends != byStop {
 		turns, copies, quiet = 2, 1, 15*time.Second
-		if !runs() {
+		if tc.ends != inLastAnswer && !runs() {
 			t.Fatal("the model did not leave the job running when its turn ended")
 		}
 		if tc.ends == inLaterTurn {

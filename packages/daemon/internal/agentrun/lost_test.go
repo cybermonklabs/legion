@@ -20,6 +20,8 @@ const (
 	ran     = "\n\nThese background jobs of yours still ran then. Their results are not known, and a command among them may still run:\n"
 	done    = "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n"
 	advice  = "\n\nLook at what each job did before you start it again."
+	anew    = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+	livesOn = "while the launcher and its adapter live on"
 	promise = "Your background job One ended. Its result is still to come."
 )
 
@@ -34,6 +36,14 @@ func (r *rig) starts(names ...string) {
 	r.turn("m-start-"+names[0], "Start them.").next()
 	pass(time.Minute)
 	r.agent.Play = play
+}
+
+// afterDeath is the end of the message after this death. A launcher that starts again has no launch any more.
+func afterDeath(death string) string {
+	if death == livesOn {
+		return advice
+	}
+	return advice + anew
 }
 
 func wantTexts(t *testing.T, r *rig, want ...string) {
@@ -52,7 +62,7 @@ func TestTheJobsThatRanWhenTheProgramDiedAreToldOnce(t *testing.T) {
 			r.crash()
 			r.launch()
 		},
-		"while the launcher and its adapter live on": func(r *rig) {
+		livesOn: func(r *rig) {
 			r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
 		},
 	} {
@@ -65,7 +75,7 @@ func TestTheJobsThatRanWhenTheProgramDiedAreToldOnce(t *testing.T) {
 				wantHeld(t, r, "job:One", "job:Two")
 				dies(r)
 				pass(time.Hour)
-				wantTexts(t, r, "Start them.", began+ran+"\n- job One\n- job Two"+advice)
+				wantTexts(t, r, "Start them.", began+ran+"\n- job One\n- job Two"+afterDeath(name))
 				wantHeld(t, r)
 				r.dies()
 				pass(time.Hour)
@@ -87,7 +97,7 @@ func TestASecondDeathBeforeTheAgentReadsOfTheFirstBringsTheSameMessage(t *testin
 		r.agent.Play = nil
 		r.dies()
 		pass(time.Hour)
-		message := began + ran + "\n- job One" + advice
+		message := began + ran + "\n- job One" + advice + anew
 		if got := r.agent.Shown(r.opened); len(got) != 3 || got[0] != "Start them." || !strings.Contains(got[1], "was interrupted") || got[2] != message {
 			t.Fatalf("the conversation shows %q, want the message about the turn and then once %q", got, message)
 		}
@@ -110,7 +120,7 @@ func TestASecondDeathInTheTurnThatReadsOfTheFirstDoesNotTellItAgain(t *testing.T
 		r.agent.Play = nil
 		r.dies()
 		pass(time.Hour)
-		wantShown(t, r, began+ran+"\n- job One"+advice, 1)
+		wantShown(t, r, began+ran+"\n- job One"+advice+anew, 1)
 		wantHeld(t, r)
 	})
 }
@@ -245,7 +255,7 @@ func TestAResultThatOnlyTheProgramHadIsToldAsLostAfterADeath(t *testing.T) {
 	t.Parallel()
 	for name, dies := range map[string]func(*rig){
 		"with the launcher": (*rig).dies,
-		"while the launcher and its adapter live on": func(r *rig) {
+		livesOn: func(r *rig) {
 			r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
 		},
 	} {
@@ -280,7 +290,7 @@ func TestAResultThatOnlyTheProgramHadIsToldAsLostAfterADeath(t *testing.T) {
 					}
 					pass(time.Hour)
 					got := r.prompts()
-					if last := got[len(got)-1]; last != began+done+"\n- job One"+advice {
+					if last := got[len(got)-1]; last != began+done+"\n- job One"+afterDeath(name) {
 						t.Fatalf("the last prompt is %q, want that the result may be lost", last)
 					}
 					if said := len(got) - len(slices.DeleteFunc(slices.Clone(got), func(prompt string) bool { return prompt == promise })); idle && said != 1 || !idle && said != 0 {

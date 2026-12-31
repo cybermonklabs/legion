@@ -145,11 +145,11 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 				t.Fatalf("the run gave the runner no program: %v", err)
 			}
 			shown, err := program.Shows(conversation, agentrun.Sought{ID: "205cda59"})
-			if sessions != "" && (!shown || err != nil) {
-				t.Errorf("the message is shown: %t (%v), want true", shown, err)
+			if sessions != "" && (len(shown) != 1 || err != nil) {
+				t.Errorf("the message is shown at %+v (%v), want one place", shown, err)
 			}
 			if sessions == "" && err == nil {
-				t.Errorf("the launcher read the database by the URL that only the role can use: shown %t", shown)
+				t.Errorf("the launcher read the database by the URL that only the role can use: shown at %+v", shown)
 			}
 		})
 	}
