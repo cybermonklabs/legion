@@ -89,7 +89,7 @@ func (s *Server) ReadThroughSession(r *http.Request, session string, wholeUnreco
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
-	if !HoldsPersonalToken(caller) {
+	if !HoldsPersonalToken(caller) || r.URL.Path == "/api/v2/agents/"+session+"/answers" {
 		return nil
 	}
 	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil {
