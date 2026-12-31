@@ -39,7 +39,7 @@ func TestTheOwnerLockGateContractCatalogCheckRejectsOmittedDrops(t *testing.T) {
 func TestTheOwnerLockGateContractDrainBypassBreaksTheStagedOldBody(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
+	database := openMigratedTestStore(t, ownerLockGateContractPredecessor(t))
 	call := stageOwnerLockGateCall(t, database)
 	if err := database.MigrateThrough(ctx, ownerLockGateContractPredecessor(t)); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestTheOwnerLockGateContractHarnessDetectsTheFleetTableDeadlock(t *testing.
 	runner.locking.Timeout = 30 * time.Second
 	finished := make(chan error, 1)
 	go func() {
-		_, err := runner.applyMigrationOnce(ctx, runner.locking, migrations, migration)
+		_, err := runner.applyMigrationOnce(ctx, runner.locking, migrations, migration, nil)
 		finished <- err
 	}()
 	if err, early := awaitBlockedBy(t, database, reader.Conn().PgConn().PID(), pid, finished); early {

@@ -46,21 +46,21 @@ type Scope struct {
 }
 
 // IssueSegment is a row of events.issue_segment_figures: one issue's segments of one kind and
-// name, as its stored timeline holds them.
+// name, as its stored timeline holds them. A time that the store's answer does not give is nil.
 type IssueSegment struct {
-	Project    string    `json:"project"`
-	IssueKey   string    `json:"issue_key"`
-	IssueType  string    `json:"issue_type"`
-	Kind       string    `json:"kind"`
-	Segment    string    `json:"segment"`
-	Segments   uint64    `json:"segments"`
-	Minutes    float64   `json:"minutes"`
-	Open       uint8     `json:"open"`
-	ComputedAt time.Time `json:"computed_at"`
+	Project    string     `json:"project"`
+	IssueKey   string     `json:"issue_key"`
+	IssueType  string     `json:"issue_type"`
+	Kind       string     `json:"kind"`
+	Segment    string     `json:"segment"`
+	Segments   uint64     `json:"segments"`
+	Minutes    *float64   `json:"minutes"`
+	Open       uint8      `json:"open"`
+	ComputedAt *time.Time `json:"computed_at"`
 }
 
 // IssueStage is a row of events.issue_stage_figures: one issue's visits of one stage, as its
-// stored timeline holds them.
+// stored timeline holds them. A time that the store's answer does not give is nil.
 type IssueStage struct {
 	Project       string     `json:"project"`
 	IssueKey      string     `json:"issue_key"`
@@ -68,12 +68,12 @@ type IssueStage struct {
 	Stage         string     `json:"stage"`
 	Visits        uint64     `json:"visits"`
 	OpenVisits    uint64     `json:"open_visits"`
-	Minutes       float64    `json:"minutes"`
+	Minutes       *float64   `json:"minutes"`
 	SendBacks     uint64     `json:"send_backs"`
 	RepeatVisits  uint64     `json:"repeat_visits"`
-	RepeatMinutes float64    `json:"repeat_minutes"`
+	RepeatMinutes *float64   `json:"repeat_minutes"`
 	OpenSince     *time.Time `json:"open_since"`
-	ComputedAt    time.Time  `json:"computed_at"`
+	ComputedAt    *time.Time `json:"computed_at"`
 }
 
 // StageStat is a row of events.stage_stats: where the time of one issue type's issues went in the
@@ -176,7 +176,7 @@ func (r *Reader) IssueSegments(ctx context.Context, scope Scope, issues []string
 	segments := make([]IssueSegment, len(rows))
 	for i, row := range rows {
 		segments[i] = row.IssueSegment
-		segments[i].ComputedAt = row.ComputedAt.value()
+		segments[i].ComputedAt = row.ComputedAt.at
 	}
 	return segments, nil
 }
@@ -206,7 +206,7 @@ func (r *Reader) IssueStages(ctx context.Context, scope Scope, issues []string) 
 	for i, row := range rows {
 		stages[i] = row.IssueStage
 		stages[i].OpenSince = row.OpenSince.at
-		stages[i].ComputedAt = row.ComputedAt.value()
+		stages[i].ComputedAt = row.ComputedAt.at
 	}
 	return stages, nil
 }
@@ -309,9 +309,7 @@ func scopeClause(scope Scope) string {
 
 // viewerClause keeps the rows of the viewer's projects alone, the set access.VisibleProjectsSQL
 // computes, so a limited member's read finds no row of a project hidden from them. It is the one
-// place a statement filters by the viewer, and a variable so that a test's control can drop it;
-// package api's control of the board cuts its text out of each statement on the wire
-// (withoutViewerFilter), and fails where a statement holds none.
+// place a statement filters by the viewer, and a variable so that a test's control can drop it.
 var viewerClause = func(visible []string) string {
 	quoted := make([]string, len(visible))
 	for i, project := range visible {

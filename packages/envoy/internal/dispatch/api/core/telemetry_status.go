@@ -10,21 +10,36 @@ const (
 	TelemetryFailed        = "failed"
 )
 
-const telemetryNotConfiguredNote = "telemetry not configured"
+const (
+	telemetryNotConfiguredNote  = "telemetry not configured"
+	telemetryPrivateProjectNote = "This board shows no time per stage and no averages, because the project is private."
+	telemetryPrivateCardsNote   = "This board shows no time per stage for a card of a private project."
+)
 
 type TelemetryStatus struct {
 	State string  `json:"state" enum:"configured,not_configured,failed"`
 	Note  *string `json:"note"`
 }
 
+// TelemetryStatusOf is the status of a read that has no private project to leave out.
 func TelemetryStatusOf(reader *telemetry.Reader, err error) TelemetryStatus {
+	return telemetryStatusOf(reader, false, false, err)
+}
+
+func telemetryStatusOf(reader *telemetry.Reader, private, privateCards bool, err error) TelemetryStatus {
 	switch {
 	case reader == nil:
 		note := telemetryNotConfiguredNote
 		return TelemetryStatus{State: TelemetryNotConfigured, Note: &note}
+	case private:
+		note := telemetryPrivateProjectNote
+		return TelemetryStatus{State: TelemetryNotConfigured, Note: &note}
 	case err != nil:
 		note := "telemetry read failed: " + err.Error()
 		return TelemetryStatus{State: TelemetryFailed, Note: &note}
+	case privateCards:
+		note := telemetryPrivateCardsNote
+		return TelemetryStatus{State: TelemetryConfigured, Note: &note}
 	default:
 		return TelemetryStatus{State: TelemetryConfigured}
 	}

@@ -14,6 +14,7 @@ ALONE = [
 
 # keep
 REPORT = [
+    "TestAReportThatLosesAWriteNeverKeepsItsLastLineWithoutEveryKind",
     "TestARoundChoosesAndReadsItsCountsInOneSnapshot",
     "TestARoundCountsTheItemsOfEveryProjectAndNamesNone",
     "TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers",
@@ -38,6 +39,7 @@ go_library(
         "canary.go",
         "counts.go",
         "coverage.go",
+        "nohooks.go",
         "queue.go",
         "repair.go",
         "report.go",
@@ -58,6 +60,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
@@ -92,18 +95,22 @@ go_test(
         "held_fixture_test.go",
         "hold_renewal_test.go",
         "hold_test.go",
+        "key_fill_order_test.go",
         "limits_test.go",
         "lock_order_test.go",
         "lock_waits_test.go",
         "nothingtoembed_test.go",
         "pace_test.go",
         "queue_backoff_test.go",
+        "queue_hooks_test.go",
+        "queue_nohooks_test.go",
         "queue_test.go",
         "report_hooks_test.go",
         "report_test.go",
         "sqlstate_sites_test.go",
         "upkeep_recount_schedule_test.go",
         "vector_versions_test.go",
+        "wait_clock_test.go",
         "write_counts_test.go",
     ],
     args = [
@@ -127,6 +134,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/duty",

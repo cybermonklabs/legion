@@ -173,7 +173,7 @@ func (s *server) specOpenQuestions(
 	}
 	questions := make([]displaymodel.IssueAskRow, len(answer.Asks))
 	for index, read := range answer.Asks {
-		questions[index].Ask, questions[index].LastReply = read.Ask, read.LastReply
+		questions[index].Ask, questions[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&questions[index].ShapedAsk)
 	}
 	return questions, nil
@@ -322,8 +322,11 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read, err := writeDocumentRead(r.Context(), s.Deps.Store.Pool, model.CanonicalLogin(actor.ID), document.ID, *input.Version)
-	if err != nil {
+	var read model.DocumentRead
+	if err := pgx.BeginFunc(r.Context(), s.Deps.Store.Pool, func(tx pgx.Tx) (err error) {
+		read, err = writeDocumentRead(r.Context(), tx, model.CanonicalLogin(actor.ID), document.ID, *input.Version)
+		return err
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

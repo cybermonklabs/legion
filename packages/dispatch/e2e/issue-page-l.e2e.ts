@@ -71,6 +71,7 @@ import {
   composerKind,
   composerTarget,
   endPlace,
+  expectSentLanded,
   outlineEnd,
   panelEntry,
   placesHolding,
@@ -100,7 +101,7 @@ import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
 
-const LINE_AT_REST = 26;
+const LINE_AT_REST = 24;
 const LINE_AT_MOST = 150;
 
 const CONTROL_LEAST = 24;
@@ -310,6 +311,18 @@ function owedRing(page: Page, ring: RingClass): Promise<Ring> {
   }, ring);
 }
 
+async function expectSentDrawnUnder(
+  page: Page,
+  id: string,
+  parent: string | null,
+  what: string
+): Promise<void> {
+  await expectSentLanded(page, id);
+  await unfoldEveryBranch(page);
+  await openEveryDeeperBranch(page);
+  await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
+}
+
 // SLOW(>=2s): a thread four levels deep unfolded press by press, three writes from the box each
 // If this test fails because it is brittle, delete it.
 test("a reply is drawn under the entry it answers, and every node takes a reply @phone", async ({
@@ -366,20 +379,16 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
     }
     await expect(rowAct(await focusRow(page, seeded.openAsk), "answer")).toBeVisible();
 
-    const drawnUnder = async (id: string, parent: string | null, what: string) => {
-      await unfoldEveryBranch(page);
-      await openEveryDeeperBranch(page);
-      await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
-    };
-
     await replyFromRow(page, seeded.resolvedAsk, "A reply on the resolved question.");
-    await drawnUnder(
+    await expectSentDrawnUnder(
+      page,
       (await commentWithBody(seeded.key, undefined, "A reply on the resolved question.")).id,
       seeded.resolvedAsk,
       "the reply on the resolved ask is not drawn under it"
     );
     await replyFromRow(page, seeded.first, "A reply to the first answer.");
-    await drawnUnder(
+    await expectSentDrawnUnder(
+      page,
       (await commentWithBody(seeded.key, undefined, "A reply to the first answer.")).id,
       seeded.first,
       "the reply to a reply is not drawn under it"
@@ -388,7 +397,8 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
     const instead = composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue });
     await expect(instead, "the box still holds a target after the reply landed").toHaveCount(0);
     await sendFromComposer(page, "A comment on the issue from the composer.");
-    await drawnUnder(
+    await expectSentDrawnUnder(
+      page,
       (await commentWithBody(seeded.key, undefined, "A comment on the issue from the composer."))
         .id,
       null,
@@ -437,9 +447,12 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
     expect(reply, "Dispatch did not store the reply with the question's ask_id").toMatchObject({
       ask_id: seeded.resolvedAsk,
     });
-    await unfoldEveryBranch(page);
-    await openEveryDeeperBranch(page);
-    await expect.poll(() => parentOfRow(page, reply.id)).toBe(seeded.resolvedAsk);
+    await expectSentDrawnUnder(
+      page,
+      reply.id,
+      seeded.resolvedAsk,
+      "the reply on the resolved ask is not drawn under it"
+    );
     await expect(nodeRow(page, reply.id).first()).toContainText(
       "Still worth a word after it was resolved."
     );

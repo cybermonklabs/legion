@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -22,9 +25,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
 )
+
+func storeOpenOptions(boot bootConfig) []store.OpenOption {
+	opts := []store.OpenOption{store.WithIndexBuildBudget(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget))}
+	if boot.LargeTableBytes > 0 {
+		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
+	}
+	if boot.ExtraMigrations != "" {
+		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
+	}
+	if len(boot.RetiredIndexes) > 0 {
+		opts = append(opts, store.WithRetiredIndexes(boot.RetiredIndexes...))
+	}
+	return opts
+}
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
 	opts := make([]store.OpenOption, 0, 4+len(extra))
@@ -39,15 +57,16 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 }
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
-		store.WithIdleSessionEnded(idleSessionEnded))
+	database, err := openConfiguredStore(ctx, boot, append(storeOpenOptions(boot), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+		store.WithIdleSessionEnded(idleSessionEnded))...)
 	if err != nil {
 		return nil, err
 	}
+	database.FileSearch = boot.FileSearch
 	if boot.PoolBudget > 0 {
 		sizes := database.Pool.Sizes()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"shared", sizes.Shared, "rooms", sizes.Rooms, "document_checks", sizes.DocumentChecks, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
 	return database, nil
@@ -55,6 +74,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
+	advisorystore.Instrument(startup.met)
 	webDistDir, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {
 		slog.Error("dispatch: resolve web dist dir", "error", err)
@@ -73,6 +93,7 @@ func (startup *startupState) openDatabase() {
 		if database == nil {
 			startup.exitBoot()
 		}
+		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
 		go startup.gate.poll(ctx, database.Pool, release)
 		select {
 		case <-startup.gate.prerequisites:
@@ -89,10 +110,11 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: open database", "error", err)
 			startup.exit(1)
 		}
-		if err := database.MigrateForServing(ctx); err != nil {
+		if err := database.Migrate(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			startup.exit(1)
 		}
+		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
 	}
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
 		slog.Error("dispatch: raise event ids", "error", err)
@@ -106,7 +128,6 @@ func (startup *startupState) openDatabase() {
 	logSearchRanking(ranking)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
-		fmt.Fprintln(os.Stderr, err)
 		startup.exitBoot()
 	}
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
@@ -125,6 +146,7 @@ func (startup *startupState) openDatabase() {
 	}
 
 	applyStagedSetting(boot)
+	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
@@ -167,6 +189,7 @@ func (startup *startupState) openDatabase() {
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
+			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
@@ -208,6 +231,13 @@ func (startup *startupState) openDatabase() {
 	startup.decisionStep = decisionStep
 }
 
+func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig) {
+	runner.startJob(jobIndexBuildOverdueCheck, func() {
+		api.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery),
+			cmp.Or(boot.IndexBuildOverdue, api.IndexBuildOverdueAfter))
+	})
+}
+
 const textTreePartitionBootWindow = time.Minute
 
 const textTreePartitionBootPause = 250 * time.Millisecond
@@ -222,12 +252,8 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 		if err == nil || !retry || !time.Now().Before(deadline) {
 			return err
 		}
-		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
-		select {
-		case <-ctx.Done():
-			pause.Stop()
+		if clock.Real().Sleep(ctx, min(textTreePartitionBootPause, time.Until(deadline))) != nil {
 			return err
-		case <-pause.C:
 		}
 	}
 }
@@ -286,6 +312,14 @@ func explainMigrateError(err error) error {
 				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
 				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
 				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
+			err,
+		)
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.HasPrefix(s.PgError().Message, "must be owner of database "):
+		return fmt.Errorf(
+			"%w (a migration sets a default of this database (ALTER DATABASE ... SET), which needs the database owner's rights, and "+
+				"this database's own migration role is neither the owner nor a member of the owner's role with INHERIT; make the role "+
+				"the database's owner, or grant it the owner's role with INHERIT TRUE, before Dispatch boots - not something retrying "+
+				"the migration fixes)",
 			err,
 		)
 	}

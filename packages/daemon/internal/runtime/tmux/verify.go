@@ -3,12 +3,16 @@ package tmux
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var noServerStderr = regexp.MustCompile(`no server running|server exited unexpectedly|error connecting to .*\(No such file or directory\)`)
@@ -148,6 +152,85 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 		return verdict{reason: reasonNotAgent, observedPid: lookup.pid, detail: r.agents}, nil
 	}
 	return verdict{reason: reasonVerified}, nil
+}
+
+// VerifyTaskWorktree reads the live shim's directory before the daemon reuses its pane.
+func (r *Runtime) VerifyTaskWorktree(ctx context.Context, loc runtime.Locator, repo ghrepo.Repository, issue, name string) error {
+	root, err := workspace.Location(r.stateDir, repo, issue)
+	if err != nil {
+		return err
+	}
+	task, err := workspace.TaskLocation(root, name)
+	if err != nil {
+		return err
+	}
+	dir := task.Dir
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return err
+	}
+	v, err := r.verifyPane(ctx, pane, inc)
+	if err != nil {
+		return err
+	}
+	if !v.verified() {
+		return fmt.Errorf("cannot verify worktree %s: %s", dir, describeVerdict(pane, inc, v))
+	}
+	shim := inc
+	if r.pane != nil {
+		pid, uid, err := r.paneShim(inc)
+		if err != nil {
+			return err
+		}
+		if uid != r.pane.Account().UID {
+			return fmt.Errorf("pane %s has a worker shim with unexpected uid %d", pane, uid)
+		}
+		ticks, alive, err := r.startTicks(pid)
+		if err != nil || !alive {
+			return fmt.Errorf("cannot verify worker shim %d in pane %s: running=%t, error=%v", pid, pane, alive, err)
+		}
+		shim = incarnation{pid: pid, ticks: ticks}
+	}
+	match, err := r.matchesProcessDirectory(ctx, shim.pid, dir)
+	if err != nil {
+		return fmt.Errorf("read pane %s's working directory: %w", pane, err)
+	}
+	if !match {
+		return fmt.Errorf("pane %s's worker shim is outside task worktree %s", pane, dir)
+	}
+	for _, p := range []incarnation{shim, inc} {
+		ticks, alive, err := r.startTicks(p.pid)
+		if err != nil || !alive || ticks != p.ticks {
+			return fmt.Errorf("pane %s's process %d could not be reverified after reading its working directory: running=%t, error=%v", pane, p.pid, alive, err)
+		}
+	}
+	return workspace.CheckTaskWorktree(task)
+}
+
+func (r *Runtime) matchesProcessDirectory(ctx context.Context, pid int, dir string) (bool, error) {
+	cwd := fmt.Sprintf("/proc/%d/cwd", pid)
+	if r.pane == nil {
+		processDir, err := os.Stat(cwd)
+		if err != nil {
+			return false, err
+		}
+		expected, err := os.Stat(dir)
+		return err == nil && os.SameFile(processDir, expected), err
+	}
+	answer, err := paneuser.HostOne[paneuser.RunAnswer](ctx, r.pane.Switch(), paneuser.OpRun, paneuser.RunRequest{
+		Argv: []string{"/usr/bin/stat", "-Lc", "%d:%i", "--", cwd, dir}, Dir: dir,
+	})
+	if err != nil {
+		return false, err
+	}
+	if answer.Exit != 0 || answer.Error != "" {
+		return false, fmt.Errorf("stat exited %d: %s %s", answer.Exit, answer.Error, strings.TrimSpace(answer.Stderr))
+	}
+	files := strings.Fields(answer.Stdout)
+	if len(files) != 2 {
+		return false, fmt.Errorf("stat returned %q for two directories", answer.Stdout)
+	}
+	return files[0] == files[1], nil
 }
 
 func processGone(err error) bool {

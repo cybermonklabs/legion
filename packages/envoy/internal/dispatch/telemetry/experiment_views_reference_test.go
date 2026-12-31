@@ -69,7 +69,7 @@ func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T
 		return tabSeparatedUnescape.Replace(store.Query(t, telemetrytest.Admin, "SELECT create_table_query FROM system.tables WHERE database = 'events' AND name = '"+strings.TrimPrefix(view, "events.")+"'"))
 	}
 	parameterProblems := func(view, definition string) []string {
-		taken, problems := viewParameters(view, definition)
+		taken, problems := experimentViewParameters(view, definition)
 		listed := slices.SortedFunc(slices.Values(parameters[view]), byName)
 		return append(problems, experimentViewDifferences(view+" parameter", "the stand-in's declaration", listed, slices.SortedFunc(slices.Values(taken), byName))...)
 	}
@@ -407,7 +407,7 @@ func namesAndTypes(answer string) ([]experimentViewItem, error) {
 	return items, nil
 }
 
-func viewParameters(view, definition string) ([]experimentViewItem, []string) {
+func experimentViewParameters(view, definition string) ([]experimentViewItem, []string) {
 	kinds := map[string]string{}
 	var problems []string
 	for _, match := range experimentViewParameter.FindAllStringSubmatch(definition, -1) {

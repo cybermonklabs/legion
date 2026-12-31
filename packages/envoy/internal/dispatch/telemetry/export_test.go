@@ -1,12 +1,15 @@
 package telemetry
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"math/big"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // SchemaFiles is the embedded migration set, from which a control takes a view's statement as the
@@ -25,6 +28,12 @@ var ExperimentStatements = []string{
 	experimentMidpointStatement + "\nFORMAT JSONEachRow",
 	experimentTiesStatement + "\nFORMAT JSONEachRow",
 	experimentSumsStatement + "\nFORMAT JSONEachRow",
+}
+
+// Apply sends one migration's file and records its version, as the runner does for a version that
+// the store has not recorded (later_migrations_test.go).
+func Apply(ctx context.Context, client *Client, migration pgmigrate.Migration) error {
+	return apply(ctx, client.Exec, migration)
 }
 
 // SnapshotOf is the Snapshot that Run answers once client's store holds the boot's rows

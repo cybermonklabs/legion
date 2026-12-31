@@ -34,7 +34,6 @@
 ["TestALegionBoardsSnapshotAndDeltasLandOnItsGET"]	300
 ["TestALegionViewNamesItsProjectAndNothingElse"]	300
 ["TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames"]	300
-["TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt"]	300
 ["TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen"]	300
 ["TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer"]	300
 ["TestAMergedPullRequestReachesTheSubscriberAsOneDelta"]	300
@@ -54,7 +53,6 @@
 ["TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing"]	300
 ["TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing"]	300
 ["TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage"]	300
-["TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage"]	300
 ["TestAReconcilePassThatFindsNothingNewSendsNothing"]	300
 ["TestAReconnectCatchesUpWhatTheListenerMissed"]	300
 ["TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult"]	300
@@ -102,7 +100,6 @@
 ["TestAdvancesRelation"]	300
 ["TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites"]	300
 ["TestAdvancesToAGonePriorityReadAsNone"]	300
-["TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion"]	300
 ["TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved"]	300
 ["TestAnArchitectureSyncReachesEveryView"]	300
 ["TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen"]	300
