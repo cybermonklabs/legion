@@ -41,7 +41,7 @@ func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 }
 
 func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
-	if _, past := asof.CutFrom(ctx); past || CredentialProvesSession(caller) {
+	if CredentialProvesSession(caller) {
 		return nil
 	}
 	use := store.SessionUse{Session: session}
@@ -51,7 +51,7 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 	if caller.Credential != nil {
 		use.Projects = caller.Credential.Projects
 	}
-	return s.recordSessionUse(ctx, use)
+	return s.recordSessionUse(asof.WithoutCut(ctx), use)
 }
 
 func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
@@ -59,7 +59,7 @@ func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session str
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
-func (s *Server) actThroughSession(r *http.Request, caller model.Actor, session string) error {
+func (s *Server) ActThroughSession(r *http.Request, caller model.Actor, session string) error {
 	accesslog.NoteActingSession(r.Context(), session)
 	return s.recordNamedSession(r.Context(), caller, session)
 }
@@ -123,10 +123,13 @@ func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUs
 func (s *Server) writeSessionUseBounded(ctx context.Context, use store.SessionUse) (bool, error) {
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	tx, err := s.Begin(ctx)
 	settled := false
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err == nil {
-		settled, err = s.writeSessionUse(ctx, tx, use)
+		defer tx.Rollback(ctx)
+		if err = limitToTransactionBound(ctx, tx); err == nil {
+			settled, err = s.writeSessionUse(ctx, tx, use)
+		}
 	}
 	if stoppedBeforeCommit(ctx, err) {
 		return false, Errorf(apicode.TransactionTimeout,

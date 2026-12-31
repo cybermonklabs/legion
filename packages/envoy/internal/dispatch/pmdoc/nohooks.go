@@ -9,3 +9,5 @@ func createsImageLinks() bool { return false }
 func countBlockWork(int) {}
 
 func countReadBack(int) {}
+
+func afterSchemaRun() {}

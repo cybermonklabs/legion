@@ -118,11 +118,15 @@ func logOutsideTurns() {
 	}
 	var logged sync.Map
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
-		if seen.InTurn {
+		line := outsideTurnLine
+		switch {
+		case seen.InTurn:
 			return
+		case seen.Unchecked:
+			line = outsideFenceLine
 		}
-		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
-			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		if _, known := logged.LoadOrStore([2]string{line, seen.Opener}, true); !known {
+			slog.Info(line, "opener", seen.Opener, "what", seen.What)
 		}
 	})
 }

@@ -484,9 +484,12 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		readingClose = true
 		var verifiedRead *VerifiedCloseCheckRead
 		if readsChecks {
-			readCtx := requestCtx
-			if call.closeRetry != nil && call.closeRetry.ctx != nil {
-				readCtx = call.closeRetry.ctx
+			readCtx := schemaCtx
+			if call.Close != nil {
+				readCtx = requestCtx
+				if call.closeRetry.ctx != nil {
+					readCtx = call.closeRetry.ctx
+				}
 			}
 			var err error
 			if verifiedRead, err = s.readChecksOfClose(readCtx, &call, read, authorize); err != nil {

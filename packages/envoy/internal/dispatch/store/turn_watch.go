@@ -21,42 +21,53 @@ type turnWatch struct {
 }
 
 // TurnSighting is a transaction that waited for an owner's lock without the owner's turn, or for an
-// advisory lock or a row's lock while its opening ran, or, where InTurn, one that BeginInTurn opened
-// (WatchOwnerLocksForTest). Opener is the function that opened the transaction, as package path, a
-// dot and the function's name.
+// advisory lock or a row's lock while its opening ran, or, where InTurn, one that BeginInTurn opened,
+// or, where Unchecked, one that committed in a step that repeats (KeepPlaceForRepeat) and not through
+// CommitChecked (WatchOwnerLocksForTest). Opener is the function that opened the transaction, as
+// package path, a dot and the function's name.
 type TurnSighting struct {
-	Database string
-	Opener   string
-	What     string
-	InTurn   bool
+	Database  string
+	Opener    string
+	What      string
+	InTurn    bool
+	Unchecked bool
 }
 
 var watchedTurns atomic.Pointer[turnWatch]
 
 // WatchOwnerLocksForTest reports each transaction of this process that waits for an owner's lock
 // without the owner's turn (Pool.BeginInTurn), each that waits for an advisory lock or a row's lock
-// while its opening runs, and each that BeginInTurn opens. The last call's report is the one in
-// force.
+// while its opening runs, each that BeginInTurn opens, and each read-write one that a step that
+// repeats (KeepPlaceForRepeat) commits without a last check (CommitChecked). The last call's report is
+// the one in force.
 func WatchOwnerLocksForTest(report func(TurnSighting)) {
 	watchedTurns.Store(&turnWatch{report: report})
 }
 
 type watchedTx struct {
 	pgx.Tx
-	watch   *turnWatch
-	opener  string
-	test    bool
-	opening bool
+	watch     *turnWatch
+	opener    string
+	test      bool
+	opening   bool
+	unchecked func()
 }
 
-func watchOpened(tx pgx.Tx) pgx.Tx {
+func watchOpened(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) pgx.Tx {
 	watch := watchedTurns.Load()
 	if watch == nil {
 		return tx
 	}
 	opened := &watchedTx{Tx: tx, watch: watch}
-	opened.opener, opened.test = turnOpener()
+	opened.opener, opened.test = turnOpener(turnFrames)
 	watch.openers.Store(tx.Conn().PgConn(), opened)
+	if turnRepeatOf(ctx) == nil || options.AccessMode == pgx.ReadOnly {
+		return opened
+	}
+	if opener, test := turnOpener(stepFrames); !test {
+		database := tx.Conn().Config().Database
+		opened.unchecked = func() { watch.report(TurnSighting{Database: database, Opener: opener, Unchecked: true}) }
+	}
 	return opened
 }
 
@@ -71,6 +82,9 @@ func (t *watchedTx) forget() { t.watch.openers.CompareAndDelete(t.Conn().PgConn(
 
 func (t *watchedTx) Commit(ctx context.Context) error {
 	t.forget()
+	if t.unchecked != nil && ctx.Value(commitCheckKey{}) == nil {
+		t.unchecked()
+	}
 	return t.Tx.Commit(ctx)
 }
 
@@ -131,7 +145,7 @@ func watchInTurn(p *Pool) {
 	if watch == nil {
 		return
 	}
-	if opener, test := turnOpener(); !test {
+	if opener, test := turnOpener(turnFrames); !test {
 		watch.report(TurnSighting{Database: p.pool.Config().ConnConfig.Database, Opener: opener, InTurn: true})
 	}
 }
@@ -192,19 +206,20 @@ func (q *turnQueue) holds(t *turn, lock turnLock) bool {
 
 var (
 	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading|beginWith)$|internal/dispatch/api/core\.fencedInTurn$)`)
+	stepFrames  = regexp.MustCompile(turnFrames.String() + `|^internal/dispatch/duty\.`)
 	turnClosure = regexp.MustCompile(`(\.func\d+|\.gowrap\d+|\.\d+|-range\d+|-fm)+$`)
 )
 
 var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
 
-func turnOpener() (opener string, test bool) {
+func turnOpener(passed *regexp.Regexp) (opener string, test bool) {
 	callers := make([]uintptr, 64)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
 	for {
 		frame, more := frames.Next()
 		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
 		name = turnClosure.ReplaceAllString(name, "")
-		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
+		if test := turnTestCode.MatchString(frame.File); test || ours && !passed.MatchString(name) {
 			return name, test
 		}
 		if !more {

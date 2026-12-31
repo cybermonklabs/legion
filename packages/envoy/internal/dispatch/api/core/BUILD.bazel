@@ -21,6 +21,7 @@ exports_files(
 go_library(
     name = "core",
     srcs = [
+        "actor_origins.go",
         "agent_artifacts.go",
         "agent_pods.go",
         "agent_states_seen.go",
@@ -153,6 +154,7 @@ go_library(
         "events.go",
         "events_as_of.go",
         "fill_record_read.go",
+        "first_answer.go",
         "forward_merges.go",
         "gate_results.go",
         "gate_task_workflow.go",
@@ -185,6 +187,7 @@ go_library(
         "graph_reader.go",
         "handler_errors.go",
         "handoffs.go",
+        "held_answer.go",
         "hidden_rows.go",
         "history_filters.go",
         "id_prefix.go",
@@ -465,6 +468,7 @@ go_library(
         "v2_projects.go",
         "v2_refusals.go",
         "v2_threads.go",
+        "visible_sessions.go",
         "workflow_people.go",
         "workflow_people_asks.go",
         "workflow_reports.go",
