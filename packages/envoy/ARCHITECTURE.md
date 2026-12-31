@@ -2842,6 +2842,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a session acts on an old `full` for up to ten and a half minutes, and for up to an hour and ten minutes while Dispatch cannot be asked.
   Whoever takes the word straight from the check of such a token compares it himself.
   A token that names no person keeps its word until it expires.
+  A machine that writes with the key that a person, or a person's machine, enrolled for the session has the word of that person, though its token does not name them.
+  So a machine that writes with a person's enrolled key acts on the word of its trade until its token expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (900 seconds by default).
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
