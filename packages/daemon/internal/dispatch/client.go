@@ -503,6 +503,9 @@ func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]StepEnd, 
 	if response.Issue != key {
 		return nil, fmt.Errorf("read step ends of %s: Dispatch answered for %q", key, response.Issue)
 	}
+	if response.Tasks == nil {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no task list", key)
+	}
 	var ends []StepEnd
 	for _, task := range response.Tasks {
 		ends = append(ends, task.Steps...)

@@ -51,7 +51,7 @@ func TestDeliveredEndRecoveryCountsAnotherIssueWhenTheFirstTimesOut(t *testing.T
 	recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: reader, dispatchProject: r.cfg.Project, log: quietLogger(),
 		engine: workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)}
 	finished := make(chan error, 1)
-	go func() { finished <- recovery.recoverDeliveredLateCounts(t.Context()) }()
+	go func() { finished <- recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false) }()
 	blocked := testwait.Receive(t, "the first issue's step read to take the recovery deadline", reader.entered)
 	event, applied := eventProgressTitle(r, second.Issue, "Issue event reaches the daemon during timed-out end recovery")
 	if err := testwait.ReceiveWithin(t, 2*time.Second, "the second issue's event to apply", "the first issue's end read is still held", applied); err != nil {
@@ -82,6 +82,107 @@ func TestDeliveredEndRecoveryCountsAnotherIssueWhenTheFirstTimesOut(t *testing.T
 	}
 	if got := second.step(t, r); got.Answers == nil || !slices.Equal(*got.Answers, want) {
 		t.Fatalf("Dispatch after replay has %+v, want %v", got, want)
+	}
+}
+
+func TestDeliveredEndRecoveryCommitsWhileAnotherReadConsumesTheWindow(t *testing.T) {
+	t.Parallel()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 2, config.Project{}, func(r *ownerStepsRig) {
+		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+	})
+	slow := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "105d47c9-89ee-55be-8799-b8af898d4e20", "fixture/slow", 7)
+	healthy := seedDeliveredRecoveryCount(t, r, r.issues[1].key, "205d47c9-89ee-55be-8799-b8af898d4e20", "fixture/healthy", 3)
+	for _, count := range []deliveredRecoveryCount{slow, healthy} {
+		r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
+	}
+	reader := &deadlineStepEndReader{
+		HTTPClient: dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil)),
+		heldIssue:  slow.Issue,
+		entered:    make(chan context.Context, 1),
+	}
+	cfg := engineConfig(r.cfg, "", nil)
+	cfg.RecoverDeliveredEnds = true
+	recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: reader, dispatchProject: r.cfg.Project, log: quietLogger(),
+		engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
+	window, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- recovery.recoverDeliveredLateCounts(window, t.Context(), false) }()
+	held := testwait.Receive(t, "the unrelated step read to enter", reader.entered)
+	cutoff, _ := window.Deadline()
+	committedWhileHeld := testwait.Holds(time.Until(cutoff), 20*time.Millisecond, func() bool {
+		return held.Err() == nil && len(healthy.amendments(t, r)) == 1 && healthy.pending(t, r) == 0 && held.Err() == nil
+	})
+	err := testwait.ReceiveWithin(t, 5*time.Second, "the recovery pass to end", "the unrelated read consumes the whole recovery window", finished)
+	if !errors.Is(held.Err(), context.DeadlineExceeded) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), slow.Issue) {
+		t.Fatalf("held read ended with %v and recovery returned %v, want the deadline and the unread issue %s", held.Err(), err, slow.Issue)
+	}
+	if !committedWhileHeld {
+		t.Fatalf("recovery let %s's read consume the whole window before committing %s's verified amendment: %d pending rows, %d amendments",
+			slow.Issue, healthy.Issue, healthy.pending(t, r), len(healthy.amendments(t, r)))
+	}
+	healthy.requireAmendment(t, r, 3)
+	requireUnknownDeliveredEnd(t, r, slow)
+	t.Logf("%s's three-call correction committed while %s's read was open and survived the recovery cutoff", healthy.Issue, slow.Issue)
+}
+
+func TestDeliveredEndRecoveryWakesAtExpiryOnAQuietStartup(t *testing.T) {
+	t.Parallel()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{}, func(r *ownerStepsRig) {
+		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+	})
+	count := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "305d47c9-89ee-55be-8799-b8af898d4e20", "fixture/quiet-expiry", 5)
+	r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
+	responses := make(chan time.Time, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+count.Issue+"/steps" {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, count.Issue)
+		responses <- time.Now()
+	}))
+	t.Cleanup(server.Close)
+	var expires time.Time
+	err := r.st.Pool().QueryRow(t.Context(), `update step_late_counts
+		set kept_at = now() - make_interval(secs => $1 - 2)
+		where project = $2 and issue = $3 and id = $4 and agent = $5
+		returning kept_at + make_interval(secs => $1)`,
+		record.LateCountKept.Seconds(), count.Project, count.Issue, count.Record.ID, count.Record.Agent).Scan(&expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := engineConfig(r.cfg, "", nil)
+	cfg.RecoverDeliveredEnds = true
+	recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil),
+		dispatchProject: r.cfg.Project, log: quietLogger(), engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
+	window := time.Until(expires.Add(700 * time.Millisecond))
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		recovery.runDeliveredEndRecovery(t.Context(), window)
+	}()
+	if first := testwait.Receive(t, "the first successful empty step response", responses); !first.Before(expires) || count.pending(t, r) != 1 {
+		t.Fatalf("empty response at %s, expiry %s, pending rows %d, want a successful response while the row is fresh", first, expires, count.pending(t, r))
+	}
+	testwait.ReceiveWithin(t, 5*time.Second, "quiet startup recovery to finish", "no new count event is delivered", finished)
+	if pending := count.pending(t, r); pending != 0 || len(count.amendments(t, r)) != 0 {
+		t.Fatalf("the quiet recovery window ended after the pending row's expiry, leaving %d pending rows and %d amendments",
+			pending, len(count.amendments(t, r)))
+	}
+	var last time.Time
+	for len(responses) != 0 {
+		last = <-responses
+	}
+	if last.Before(expires) {
+		t.Fatalf("latest empty HTTP step list at %s, want a fresh response at or after expiry %s", last, expires)
+	}
+	t.Logf("a new empty HTTP step list at expiry settled %s with no new event or amendment", count.Record.ID)
+	if got := count.step(t, r); !originalDeliveredHTTPRecord(got, count) || got.Answers != nil {
+		t.Fatalf("original Dispatch step after expiry = %+v, want the original end and unknown calls", got)
 	}
 }
 
@@ -312,12 +413,12 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 			cfg.RecoverDeliveredEnds = true
 			recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: recoveryStepEndReply{client, answer}, dispatchProject: r.cfg.Project,
 				log: quietLogger(), engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
-			err = recovery.recoverDeliveredLateCounts(t.Context())
+			err = recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false)
 			if pending, amendments := count.pending(t, r), count.amendments(t, r); pending != 1 || len(amendments) != 0 {
 				t.Fatalf("first read left %d pending rows and %d amendments, want one exact pending count and no amendments (recovery returned %v)", pending, len(amendments), err)
 			}
 			recovery.dispatch = client
-			if err := recovery.recoverDeliveredLateCounts(t.Context()); err != nil {
+			if err := recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false); err != nil {
 				t.Fatal(err)
 			}
 			count.requireAmendment(t, r, 3)
@@ -332,4 +433,50 @@ type recoveryStepEndReply struct {
 
 func (r recoveryStepEndReply) IssueStepEnds(context.Context, string) ([]dispatch.StepEnd, error) {
 	return r.ends, nil
+}
+
+func TestDeliveredEndRecoveryRequiresACompleteStepList(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, tasks string }{
+		{name: "missing task list"},
+		{name: "null task list", tasks: `,"tasks":null`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			board := startScratchDispatchOn(t, scratchDispatchOptions{})
+			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{}, func(r *ownerStepsRig) {
+				r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+			})
+			count := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "905d47c9-89ee-55be-8799-b8af898d4e20", "fixture/incomplete-list", 3)
+			r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
+			tag, err := r.st.Pool().Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)
+				where project = $2 and issue = $3 and id = $4 and agent = $5`, record.LateCountKept.Seconds()+1,
+				count.Project, count.Issue, count.Record.ID, count.Record.Agent)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("age the exact pending row: %s, error %v", tag, err)
+			}
+			badList := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+count.Issue+"/steps" {
+					http.NotFound(w, req)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"issue":%q%s}`, count.Issue, tt.tasks)
+			}))
+			t.Cleanup(badList.Close)
+			cfg := engineConfig(r.cfg, "", nil)
+			cfg.RecoverDeliveredEnds = true
+			recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: dispatch.New(badList.URL, api.DaemonAPIVersion(), nil),
+				dispatchProject: r.cfg.Project, log: quietLogger(), engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
+			err = recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false)
+			if pending, amendments := count.pending(t, r), count.amendments(t, r); pending != 1 || len(amendments) != 0 || err == nil {
+				t.Fatalf("incomplete HTTP reply left %d pending rows and %d amendments, error %v; want a retry and one exact pending count", pending, len(amendments), err)
+			}
+			recovery.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
+			if err := recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			count.requireAmendment(t, r, 3)
+		})
+	}
 }

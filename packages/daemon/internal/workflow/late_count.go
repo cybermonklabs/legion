@@ -327,14 +327,15 @@ func (e *Engine) CountStoredFinals(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, count := range counts {
-		if err := e.settleCount(ctx, tx, count); err != nil {
+		if err := e.SettleLateCount(ctx, tx, count); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCount) error {
+// SettleLateCount counts the stored finals for an already locked pending row.
+func (e *Engine) SettleLateCount(ctx context.Context, tx pgx.Tx, count record.LateCount) error {
 	awaitedRead := count.AwaitRead != nil
 	recoveredStart := count.StartRead != nil
 	applyCommittedStart(&count)

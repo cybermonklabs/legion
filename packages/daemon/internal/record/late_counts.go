@@ -179,19 +179,27 @@ func (s *Postgres) LegacyLateCounts(ctx context.Context, tx pgx.Tx, project stri
 	return pgx.CollectRows(rows, pgx.RowTo[LateCount])
 }
 
+// LegacyStepEndResolution reports what the locked legacy row still needs.
+type LegacyStepEndResolution struct {
+	Resolved *LateCount
+	Pending  bool
+	Dropped  bool
+	Expiry   time.Time
+}
+
 // ResolveLegacyStepEnd installs a proven end, or drops an expired count after
 // Dispatch confirms its end is absent and the outbox still has no end.
-func (s *Postgres) ResolveLegacyStepEnd(ctx context.Context, tx pgx.Tx, old LateCount, end time.Time) (dropped, pending bool, err error) {
+func (s *Postgres) ResolveLegacyStepEnd(ctx context.Context, tx pgx.Tx, old LateCount, end time.Time) (LegacyStepEndResolution, error) {
 	var current LateCount
-	var expired bool
-	err = tx.QueryRow(ctx, `select count, `+lateCountKeptAt+` < now() - make_interval(secs => $5)
+	var secondsLeft float64
+	err := tx.QueryRow(ctx, `select count, extract(epoch from (`+lateCountKeptAt+` - now()))::float8 + $5
 		from step_late_counts where project = $1 and issue = $2 and id = $3 and agent = $4 for update`,
-		old.Project, old.Issue, old.Record.ID, old.Record.Agent, LateCountKept.Seconds()).Scan(&current, &expired)
+		old.Project, old.Issue, old.Record.ID, old.Record.Agent, LateCountKept.Seconds()).Scan(&current, &secondsLeft)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+		return LegacyStepEndResolution{}, nil
 	}
 	if err != nil {
-		return false, false, err
+		return LegacyStepEndResolution{}, err
 	}
 	write, was := current.Record, old.Record
 	if current.Project != old.Project || current.Issue != old.Issue ||
@@ -199,22 +207,24 @@ func (s *Postgres) ResolveLegacyStepEnd(ctx context.Context, tx pgx.Tx, old Late
 		write.ID != was.ID || write.Task != was.Task || write.Step != was.Step || write.Kind != was.Kind ||
 		write.Agent != was.Agent || write.Generation != was.Generation || write.Role != was.Role || write.Type != was.Type ||
 		!slices.Equal(current.Awaits, old.Awaits) {
-		return false, false, nil
+		return LegacyStepEndResolution{}, nil
 	}
 	if end.IsZero() {
 		var retained bool
 		end, retained, err = LegacyLateCountEnd(ctx, tx, current)
 		switch {
 		case err != nil:
-			return false, false, err
-		case !retained && expired:
-			return true, false, s.DropLateCount(ctx, tx, current.Record.ID)
+			return LegacyStepEndResolution{}, err
+		case !retained && secondsLeft <= 0:
+			return LegacyStepEndResolution{Dropped: true}, s.DropLateCount(ctx, tx, current.Record.ID)
+		case !retained:
+			return LegacyStepEndResolution{Pending: true, Expiry: time.Now().Add(time.Duration(secondsLeft * float64(time.Second)))}, nil
 		case end.IsZero():
-			return false, true, nil
+			return LegacyStepEndResolution{Pending: true}, nil
 		}
 	}
 	current.EndBoundary = end
-	return false, false, s.KeepLateCount(ctx, tx, current)
+	return LegacyStepEndResolution{Resolved: &current}, s.KeepLateCount(ctx, tx, current)
 }
 
 // KeepAwaitedEndRead preserves a covering authenticated read for the exact end that awaits it.

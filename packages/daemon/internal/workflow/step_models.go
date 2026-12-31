@@ -143,7 +143,7 @@ func (e *Engine) afterModelRead(ctx context.Context, ref record.StepRef, id stri
 					if err != nil || !found {
 						return err
 					}
-					return e.settleCount(ctx, tx, count)
+					return e.SettleLateCount(ctx, tx, count)
 				})
 				if err != nil {
 					e.log.Warn("workflow: a step's kept observations could not be counted", "step", id, "error", err)
