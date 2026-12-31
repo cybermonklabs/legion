@@ -395,6 +395,7 @@ routes.CompareAskInput actor.owner none
 routes.CompareAskInput actor.project none
 routes.CompareAskInput actor.proven none
 routes.CompareAskInput actor.service none
+routes.CompareAskInput after issue
 routes.CompareAskInput anchor.artifact none
 routes.CompareAskInput anchor.mark_id none
 routes.CompareAskInput anchor.occurrence none
@@ -407,6 +408,8 @@ routes.CompareAskInput options[].description none
 routes.CompareAskInput options[].id none
 routes.CompareAskInput options[].label none
 routes.CompareAskInput question none
+routes.CompareAskInput responds_to issue
+routes.CompareAskInput under issue
 routes.CompareAskInput urgency none
 api.constraintInput actor.act.agent none
 api.constraintInput actor.act.run none

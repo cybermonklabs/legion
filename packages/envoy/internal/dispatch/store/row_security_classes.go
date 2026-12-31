@@ -786,7 +786,7 @@ var RowSecurityClasses = RowSecurityList{
 	"legion_observations":          {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_reads":                 {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_settings":              {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
-	"ask_comparisons":              {Class: RowSecurityLink, Placed: "its writer: the project of the issue or the document that the question is for", Targets: from{copiedRowOf(rowOf("asks", "p.id = any(t.earlier)"))}, EachTarget: true, CopyChanges: []string{"earlier"}, Surface: "content", Activated: true},
+	"ask_comparisons":              {Class: RowSecurityLink, Placed: "its writer: the project of the issue or the document that the question is for", Targets: from{copiedRowOf(requiredRowOf("asks", "p.id = any(t.earlier)", "t.earlier <> '{}'"))}, EachTarget: true, CopyChanges: []string{"earlier"}, Surface: "content", Activated: true},
 	"near_copy_checks":             {Class: RowSecurityProject, Placed: "its writer: the project that the issue was to be made in, whose issues alone are candidates"},
 	"priority_members":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, GenericPlanStamp: true},
 	"project_access":               {Class: RowSecurityProject, Placed: projectsOwn},
