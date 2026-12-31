@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -361,5 +362,70 @@ func TestAnEndOfTheTreeAnIssueLeftEndsNothingOnceTheIssueIsBackInThatTree(t *tes
 	if c := machine.Claim(); c.RunsNothing() || c.Tree != lateEndOldTree || ends() != before {
 		t.Fatalf("the claim is %s in tree %s after %d stops or releases; want its run in tree %s, where its issue is again, going on and nothing ended",
 			c.State, c.Tree, ends()-before, lateEndOldTree)
+	}
+}
+
+// A stop decided on a claim's run in the tree its issue left, which comes while the claim's next run starts in the
+// issue's tree, answers without waiting for that start: the claim the machine publishes names the issue's tree from
+// before the start reaches the runtime, so nothing is left for the stop to end, and it does not wait for the machine
+// that the start holds until the start ends. The runtime holds the start here until the stop has answered or 5
+// seconds have passed.
+func TestAStaleStopDoesNotWaitForTheStartOfTheClaimsNextRunInTheIssuesTree(t *testing.T) {
+	t.Parallel()
+	for _, sender := range lateEndSenders()[:2] {
+		t.Run(sender.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := newLateEndRig(t, lateEndKey)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			r.rt.HoldResume(func() {
+				once.Do(func() { close(entered) })
+				<-release
+			})
+			if err := r.machine.Handle(ctx, supervise.RequestEnd{Claim: r.token, Reason: "the move ends the run", CutsTurn: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.machine.Retree(ctx, lateEndKey); err != nil {
+				t.Fatal(err)
+			}
+			ends := r.ends()
+			started := make(chan error, 1)
+			go func() {
+				started <- r.machine.Handle(context.WithoutCancel(ctx), supervise.RequestSpawn{Claim: r.token})
+			}()
+			select {
+			case <-entered:
+			case err := <-started:
+				close(release)
+				t.Fatalf("premise: the next run's start returned %v before it reached the runtime", err)
+			case <-time.After(10 * time.Second):
+				close(release)
+				t.Fatal("premise: the next run's start never reached the runtime")
+			}
+			answered := make(chan error, 1)
+			go func() { answered <- sender.stop(t, r) }()
+			var stopErr error
+			waited := false
+			select {
+			case stopErr = <-answered:
+			case <-time.After(5 * time.Second):
+				waited = true
+			}
+			close(release)
+			if err := <-started; err != nil {
+				t.Fatalf("the next run's start in tree %s: %v", lateEndKey, err)
+			}
+			if waited {
+				stopErr = <-answered
+				t.Errorf("the stop of the claim's run in tree %s waited for the start of its next run in tree %s, and answered %v only once the start ended",
+					lateEndOldTree, lateEndKey, stopErr)
+			}
+			c := r.machine.Claim()
+			if stopErr != nil || c.RunsNothing() || c.Tree != lateEndKey || r.ends() != ends {
+				t.Errorf("the stop answered %v; the claim is %s at generation %d in tree %s after %d more stops or releases; want the stop done and the next run running in tree %s, nothing ended",
+					stopErr, c.State, c.Generation, c.Tree, r.ends()-ends, lateEndKey)
+			}
+		})
 	}
 }
