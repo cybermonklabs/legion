@@ -257,7 +257,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.Deps.SpecForm.ApprovalDocuments(ctx, q, nil, stored.Approval, lead, state); err != nil {
+		if _, err := s.Deps.SpecForm.ApprovalDocuments(ctx, q, core.TermsUnheld(), stored.Approval, lead, state); err != nil {
 			return nil, err
 		}
 		if cited, err := judgeTaskSpecCitations(ctx, q, artifact); err != nil || cited != nil {

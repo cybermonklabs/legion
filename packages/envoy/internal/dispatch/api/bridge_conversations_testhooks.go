@@ -3,10 +3,12 @@
 package api
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -51,6 +53,8 @@ func AgentStreamReplayStateForTest(v *agentStreamReplay) replayAnswer { return v
 
 const AgentStreamRetryForTest = agentStreamRetry
 
+const AgentStreamSightTimeoutForTest = agentStreamSightTimeout
+
 var AnswerReplyForTest = answerReply
 
 func AttemptClaimClaimedAtForTest(v *attemptClaim) *time.Time { return &v.claimedAt }
@@ -68,15 +72,6 @@ type CommentListWarmPlanFieldsForTest struct {
 const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 
 func DeliveryTargetTitleForTest(v *deliveryTarget) string { return v.title }
-
-func EventStreamRelayServerForTest(v *core.EventStreamRelay) *server {
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(v.Server)
-}
 
 type HandoffRedirectFieldsForTest struct {
 	KeepForRole    string
@@ -244,7 +239,9 @@ var ServerSendResolvedDeliveryForTest = (*server).sendResolvedDelivery
 
 var ServerSendSystemFrameForTest = (*server).sendSystemFrame
 
-var ServerStartAgentSubscriptionForTest = (*server).startAgentSubscription
+func ServerStartAgentSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub, sessionID string) core.LiveSubscription {
+	return v.startAgentSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, sessionID)
+}
 
 var ServerWaitForAgentStopForTest = (*server).waitForAgentStop
 
