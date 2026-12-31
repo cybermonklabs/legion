@@ -807,7 +807,7 @@ filegroup(
         "e2e/workspace.ts",
         "scripts/dispatch-log-line.ts",
         "web/src/api/comment-pages.ts",
-        "web/src/api/list-pages.ts",
+        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -2186,9 +2186,7 @@ test_suite(
 e2e_population(
     name = "e2e_population",
     discovery = ["e2e_cross_build_roster"],
-    on_demand = {
-        "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
-    },
+    on_demand = {},
     specs = glob(["e2e/**/*.e2e.ts"]),
 )
 
@@ -2260,7 +2258,7 @@ e2e_import_closure(
         "package.json",
         "tsconfig.json",
         "web/src/api/comment-pages.ts",
-        "web/src/api/list-pages.ts",
+        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
     ],
     reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},

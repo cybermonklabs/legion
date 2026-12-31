@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -69,7 +70,7 @@ func (s *server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 			var supplied *model.Actor
 			if discarded {
 				var err error
-				supplied, err = repeatedUploadActor(r, media)
+				supplied, err = documents.RepeatedUploadActor(r, media)
 				if err != nil {
 					return false, err
 				}
