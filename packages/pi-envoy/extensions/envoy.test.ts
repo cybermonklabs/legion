@@ -10940,6 +10940,106 @@ describe("envoy OMP extension", () => {
     });
   });
 
+  test("a controller host restarted after writing a feed accepts its redelivery with no card and no turn", async () => {
+    const role = "legion-acme-controller";
+    const id = 804;
+    const text = 'ACME-804 "Work" was created.';
+    const bytes = Buffer.from(
+      JSON.stringify({
+        project: "ACME",
+        write: { event_type: "issue.created", event_id: 49, actor: { kind: "user", id: "alice" } },
+        changes: [{ kind: "created", issue: "ACME-804", title: "Work" }],
+        text,
+      })
+    );
+    const manifest = JSON.stringify({
+      event_id: `dispatch-${id}`,
+      source: "dispatch",
+      source_event_id: String(id),
+      topic: `notifications.role.${role}`,
+      dedupe_key: `dispatch-${id}`,
+      issued_at: 1,
+      payload_summary: "ACME controller feed",
+      payload: JSON.stringify({
+        issue_key: null,
+        id,
+        project: "ACME",
+        type: "controller.feed",
+        actor: { kind: "system", id: "controller-feed" },
+        created_at: "2026-11-30T04:00:00Z",
+        notify: true,
+        quiet: true,
+        payload: { project: "ACME", parts: { changes: 1, text_bytes: Buffer.byteLength(text) } },
+      }),
+    });
+    const written = {
+      type: "custom",
+      customType: "envoy-controller-feed-written",
+      data: {
+        session_id: "ses_delivery",
+        digest: createHash("sha256").update(manifest).digest("hex"),
+      },
+    };
+    const reads: number[] = [];
+    const { agent, context, fixture, sends } = await bootDirectSession(
+      "controller-feed-written-restart",
+      {
+        entries: [written],
+        dispatch: (url) => {
+          if (url.pathname === "/v1/roles/set") {
+            return response({
+              session_id: "ses_delivery",
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          if (url.pathname === `/v1/roles/${role}`) {
+            return response({ role, holder: "ses_delivery", last_seen: 1 });
+          }
+          if (url.pathname !== `/api/v2/controller-feeds/${id}/parts/0`) return undefined;
+          reads.push(0);
+          return response({ offset: 0, total_bytes: bytes.length, data: bytes.toString("base64") });
+        },
+      }
+    );
+    const turns: unknown[] = [];
+    const sendMessage = fixture.pi.sendMessage;
+    spyOn(fixture.pi, "sendMessage").mockImplementation((message, options) => {
+      sendMessage(message, options);
+      if (
+        typeof options === "object" &&
+        options !== null &&
+        "triggerTurn" in options &&
+        options.triggerTurn === true
+      ) {
+        turns.push(message.content);
+      }
+    });
+    const inbox = "_INBOX.controller-feed-written-restart";
+    const answers = () =>
+      natsState.published
+        .filter(({ subject }) => subject === inbox)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const accepted = "controller-feed-accepted:v1";
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    await claimEnvoyRole("ses_delivery", role, context);
+    agent.push(manifest, inbox, { "Envoy-Controller-Feed-Receipt": "1" });
+    await until("the restarted host to answer the written feed", () =>
+      answers().some((reply) => reply === "done" || reply === "nak")
+    );
+    await settle();
+    expect(answers()).not.toContain("nak");
+    expect(answers()).toContain(accepted);
+    expect(answers().indexOf(accepted)).toBeLessThan(answers().indexOf("done"));
+    expect(reads).toEqual([]);
+    expect(sends.filter(({ content }) => String(content).includes(`dispatch-${id}`))).toEqual([]);
+    expect(turns).toEqual([]);
+    expect(
+      fixture.entries.filter(({ customType }) => customType === "envoy-controller-feed-written")
+    ).toEqual([]);
+  });
+
   for (const controller of [true, false]) {
     test(
       controller
