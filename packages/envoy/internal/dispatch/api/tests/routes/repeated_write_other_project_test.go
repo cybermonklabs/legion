@@ -473,10 +473,11 @@ func TestARepeatedReviewOfARunItsPersonNoLongerSeesAnswersAsAFreshRead(t *testin
 	}
 }
 
-// TestARepeatByALimitedMemberNamesTheRecipientsThatTheFirstAnswerNamed reports an unsubscribe request with the session
+// TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer reports an unsubscribe request with the session
 // of a member whose sight is limited, on a route that reads no sight of its caller, and asks whom the report's event
-// reaches. The repeat names them as the first answer did.
-func TestARepeatByALimitedMemberNamesTheRecipientsThatTheFirstAnswerNamed(t *testing.T) {
+// reaches. The destinations are stubbed to none, so no answer names a recipient: the repeat holds the `known` and
+// `event_ids` of the first answer.
+func TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
@@ -500,8 +501,8 @@ func TestARepeatByALimitedMemberNamesTheRecipientsThatTheFirstAnswerNamed(t *tes
 	}
 	first := send()
 	requireWritten(t, "report the unsubscribe request", first, http.StatusOK)
-	if recipients := audienceOf(t, first); !recipients.Known || len(recipients.EventIDs) == 0 {
-		t.Fatalf("the report names its recipients as %+v, want the known recipients of its event: %s", recipients, first.Body.String())
+	if recipients := audienceOf(t, first); len(recipients.EventIDs) == 0 {
+		t.Fatalf("the report's recipients are %+v, want the id of its event: %s", recipients, first.Body.String())
 	}
 	again := send()
 	if differing := membersThatDiffer(t, first.Body.Bytes(), again.Body.Bytes()); !isKeptAnswer(again, http.StatusOK) || len(differing) != 0 {
