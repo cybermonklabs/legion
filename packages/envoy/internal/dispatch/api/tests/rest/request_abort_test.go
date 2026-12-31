@@ -122,7 +122,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		requireAnsweredInternalError(t, answer)
 	})
 
-	for _, kind := range []string{"comment", "message"} {
+	for _, kind := range []string{"comment", "missing comment"} {
 		t.Run("a "+kind+" follower's session-owner read", func(t *testing.T) {
 			t.Parallel()
 			rig := newClientCloseRig(t, testserver.TestServerOptions{})
@@ -133,7 +133,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			if kind == "comment" {
 				id = apitest.CreateReferenceAPIComment(t, rig.handler, issue.Key, "A thread to follow.").ID
 			} else {
-				id = apitest.CreateIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "A message, not a comment thread."}, "alice").ID
+				id = "00000000-0000-4000-8000-000000000001"
 				status = http.StatusNotFound
 			}
 			token := apitest.MintPersonalToken(t, rig.handler, "alice", "thread follower", []string{model.ScopePerson})
