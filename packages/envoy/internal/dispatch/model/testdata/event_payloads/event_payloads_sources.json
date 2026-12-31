@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 95,
     "production_recordings": 249,
-    "additional_recordings": 179,
-    "total_recordings": 428
+    "additional_recordings": 181,
+    "total_recordings": 430
   },
   "copied_recordings": [
     {
@@ -1808,6 +1808,21 @@
       "source_symbol": "Service.anchorRefreshEvent"
     },
     {
+      "file": "ask.anchor_refreshed-writer-cleared.json",
+      "event_type": "ask.anchor_refreshed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/asks/anchors.go",
+      "source_symbol": "Unsent.handRefresh",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "AskEventPayload"
+        }
+      ],
+      "notes": "ask.anchor_refreshed-writer.json after an edit deleted the block that held the quoted words: the anchor names no block, cleared_block_id names the one it lost, and orphaned_before says that the quote was not orphaned until then. The source path and symbol refer to source_commit.",
+      "source_commit": "be1e387d316"
+    },
+    {
       "file": "ask.anchor_refreshed-writer.json",
       "event_type": "ask.anchor_refreshed",
       "construction": "manually_constructed_from_writer",
@@ -2116,6 +2131,25 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/issue_event_fields.go",
       "source_symbol": "server.queueChildStatusEvent"
+    },
+    {
+      "file": "comment.anchor_refreshed-writer-cleared.json",
+      "event_type": "comment.anchor_refreshed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/docs/anchor_refresh.go",
+      "source_symbol": "changedAnchor.commentEvent",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/docs/anchor_refresh.go",
+          "symbol": "loadAnchorRefreshedCommentPayloads"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "CommentEventPayload"
+        }
+      ],
+      "notes": "comment.anchor_refreshed-writer.json after an edit deleted the block that held the quoted words: the anchor names no block, cleared_block_id names the one it lost, and orphaned_before says that the quote was not orphaned until then. This writer sets artifact_slug and project_key too. The source path and symbol refer to source_commit.",
+      "source_commit": "be1e387d316"
     },
     {
       "file": "comment.anchor_refreshed-writer-deliveries.json",
@@ -3119,7 +3153,7 @@
           "symbol": "TestNodeChangedEventPayloadGolden"
         }
       ],
-      "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, and an edited check with cut text, fields and serves. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, an edited check with cut text, fields and serves, and an ask a move gave a new place at the top of the tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
       "source_commit": "f38974e0a60"
     },
     {
@@ -3966,6 +4000,7 @@
       "files": [
         "ask.anchor_refreshed-11094.json",
         "ask.anchor_refreshed-writer-block.json",
+        "ask.anchor_refreshed-writer-cleared.json",
         "ask.anchor_refreshed-writer.json"
       ],
       "payload_members": [
@@ -3979,6 +4014,7 @@
         "author",
         "block_artifact",
         "block_id",
+        "cleared_block_id",
         "created_at",
         "edited_at",
         "id",
@@ -3987,6 +4023,7 @@
         "multiple",
         "opened_event_id",
         "options",
+        "orphaned_before",
         "question",
         "referenced_by_count",
         "revision",
@@ -4446,6 +4483,7 @@
         "comment.anchor_refreshed-125837.json",
         "comment.anchor_refreshed-322664.json",
         "comment.anchor_refreshed-624.json",
+        "comment.anchor_refreshed-writer-cleared.json",
         "comment.anchor_refreshed-writer-deliveries.json",
         "comment.anchor_refreshed-writer.json"
       ],
@@ -4458,6 +4496,7 @@
         "ask_id",
         "author",
         "body",
+        "cleared_block_id",
         "created_at",
         "deleted_at",
         "deleted_by",
@@ -4466,6 +4505,7 @@
         "id",
         "issue_key",
         "mentions",
+        "orphaned_before",
         "project_key",
         "reply_block",
         "reply_to",
@@ -6053,7 +6093,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 164,
+    "manually_constructed_from_writer": 166,
     "retired_shape": 5,
     "manually_constructed_from_struct": 10
   }

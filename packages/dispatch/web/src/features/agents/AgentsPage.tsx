@@ -44,6 +44,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
@@ -191,27 +192,6 @@ function AgentExchangeReply({
     <ReplyTurn
       at={reply.created_at}
       author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
-          }
-        >
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              taskComments={WHOLE_TEXT}
-              deleted={postDeletion(reply)}
-              markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
-              surface="agents-row-reply"
-              tree={reply.body_tree}
-              wholeText
-            />
-          </div>
-        </QuotableText>
-      }
       delivery={
         (reply.deliveries ?? []).length === 0
           ? undefined
@@ -250,7 +230,27 @@ function AgentExchangeReply({
       }
       replyDisabled={replyDisabled}
       turnID={`message:${reply.id}`}
-    />
+    >
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(reply) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+        }
+      >
+        <div className={textPrimaryOnCanvas}>
+          <PostBody
+            taskComments={WHOLE_TEXT}
+            deleted={postDeletion(reply)}
+            markdown={reply.body}
+            source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
+            surface="agents-row-reply"
+            tree={reply.body_tree}
+            wholeText
+          />
+        </div>
+      </QuotableText>
+    </ReplyTurn>
   );
 }
 
@@ -1854,10 +1854,7 @@ export function AgentsPage(): ReactNode {
       }
       ref={listRef}
     >
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Agents
-        </h1>
+      <PageHeader title="Agents">
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <span>Live Envoy sessions and their Dispatch activity.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents/broadcasts">
@@ -1867,7 +1864,7 @@ export function AgentsPage(): ReactNode {
             Machines
           </Link>
         </p>
-      </header>
+      </PageHeader>
       {refilling ? (
         <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
       ) : isError ? (
