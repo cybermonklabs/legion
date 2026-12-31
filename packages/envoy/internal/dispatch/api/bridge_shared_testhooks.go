@@ -759,6 +759,8 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
+func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
+
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
 func ServerDeploysRefusalForTest(v *server) *string { return &v.DeploysRefusal }
@@ -977,7 +979,9 @@ func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.Socke
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
-var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
+func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
+	return v.startEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)
+}
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
 	return &v.StatusChangeAfterStep

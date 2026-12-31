@@ -419,6 +419,7 @@ go_library(
         "thread_logins.go",
         "thread_pages.go",
         "transaction_deadline.go",
+        "transaction_schema.go",
         "undelivered_event.go",
         "under.go",
         "unguarded_replacements.go",
@@ -588,6 +589,7 @@ go_test(
         "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",
         "refusal_site_test.go",
+        "session_use_test.go",
         "write_recipients_test.go",
     ],
     embed = [":core"],
@@ -600,5 +602,6 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/logtest",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

@@ -222,9 +222,10 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
-	// SocketAccessClock is what the check of what open sockets may see runs on. Nil is
-	// clock.Real(), as a deployment leaves it; only a test sets another. It is not Clock, so a test
-	// that moves the server's clock from one timer to the next meets none of this check's.
+	// SocketAccessClock is what the check of what open sockets may see runs on, and the limit of
+	// an agent view's question whether its reader may see the agent. Nil is clock.Real(), as a
+	// deployment leaves it; only a test sets another. It is not Clock, so a test that moves the
+	// server's clock from one timer to the next meets none of the check's and cuts no question.
 	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
@@ -1735,7 +1736,7 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
-	return tx, nil
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
 // BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
@@ -1744,7 +1745,14 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	var fenced pgx.Tx
+	if _, err := pool.BeginInTurn(ctx, func(turn context.Context, tx pgx.Tx) error {
+		fenced = docs.FenceTransactionSchema(ctx, tx)
+		return opening(turn, fenced)
+	}); err != nil {
+		return nil, err
+	}
+	return fenced, nil
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose

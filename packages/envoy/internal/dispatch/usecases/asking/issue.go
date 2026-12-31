@@ -102,6 +102,13 @@ var errOpenAgain = errors.New("usecases: the issue opened again before its docum
 // page that had not heard of the close can have written a block in between. An issue that opened
 // again stays as it is.
 func (a *Asks) SweepClosed(ctx context.Context, issue ClosedIssue, who model.Actor) error {
+	_, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, a.sweepClosed(ctx, issue, who)
+	})
+	return err
+}
+
+func (a *Asks) sweepClosed(ctx context.Context, issue ClosedIssue, who model.Actor) error {
 	var closed bool
 	err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
 		closed, err = issue.Hold(ctx, tx)
