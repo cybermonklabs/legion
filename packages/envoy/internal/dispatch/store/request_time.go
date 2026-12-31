@@ -95,8 +95,10 @@ func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pg
 	return startTimed(ctx, 0)
 }
 
-func (requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
+func (requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	if span := timedSpanOf(ctx); span != nil {
-		span.timing.AddPoolWait(time.Since(span.started))
+		ended := time.Now()
+		span.timing.AddPoolWait(ended.Sub(span.started))
+		span.timing.EndFirstWait(span.started, ended, data.Err == nil)
 	}
 }

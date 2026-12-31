@@ -276,6 +276,8 @@ type Timing struct {
 	database    atomic.Int64
 	statements  atomic.Int64
 	poolWait    atomic.Int64
+	firstWait   atomic.Int64
+	connected   atomic.Int64
 	rosterWait  atomic.Int64
 	horizonWait atomic.Int64
 	githubCalls atomic.Int64
@@ -307,6 +309,28 @@ func (t *Timing) AddDatabase(spent time.Duration, statements int) {
 func (t *Timing) AddPoolWait(waited time.Duration) {
 	if t != nil {
 		t.poolWait.Add(int64(waited))
+	}
+}
+
+// EndFirstWait takes the end of a wait for a pooled connection into the request's first wait: the
+// longest that a wait of the request had lasted when the request got its first connection. A wait
+// that began after that connection adds nothing.
+func (t *Timing) EndFirstWait(began, ended time.Time, connected bool) {
+	if t == nil {
+		return
+	}
+	if connected {
+		t.connected.CompareAndSwap(0, ended.UnixNano())
+	}
+	until := ended.UnixNano()
+	if first := t.connected.Load(); first != 0 {
+		until = min(until, first)
+	}
+	for waited := until - began.UnixNano(); ; {
+		longest := t.firstWait.Load()
+		if waited <= longest || t.firstWait.CompareAndSwap(longest, waited) {
+			return
+		}
 	}
 }
 
@@ -1892,6 +1916,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldDatabaseMS, database.Milliseconds()),
 		slog.Int64(fieldDatabaseCalls, rec.timing.statements.Load()),
 		slog.Int64(fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds()),
+		slog.Int64("db_first_wait_ms", time.Duration(rec.timing.firstWait.Load()).Milliseconds()),
 		slog.Int64(fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds()),
 		slog.Int64(fieldHorizonWaitMS, time.Duration(rec.timing.horizonWait.Load()).Milliseconds()),
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
