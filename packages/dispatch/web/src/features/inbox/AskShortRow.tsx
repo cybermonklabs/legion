@@ -7,6 +7,7 @@ import { AskHandOn } from "../ask-body/AskHandOn";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { declineFailure } from "../ask-body/DeclineControl";
 import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
+import { keptOfVersions } from "../doc/form-refusals";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -39,7 +40,7 @@ import {
   shortRowMarks,
 } from "./ThreadShortRow";
 import { UnreadDot } from "./ThreadTitle";
-import { answerSubject } from "./useAskAnswerForm";
+import { answerSubject, formRefusalVersionsOf } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, handOnSubject } from "./useAskHandOn";
 import { AskSnoozeContext, snoozeSubject, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
@@ -87,7 +88,15 @@ export function AskShortRow({
   const clarification = clarifications.of(ask.id);
   const snoozeRefused = useHeldRefusalOf(snoozes, snoozeSubject(ask.id));
   const handOnRefused = useHeldRefusalOf(handOns, handOnSubject(ask.id));
-  const answerRefused = useHeldRefusalOf(answers, answerSubject(ask.id), approvalSubject(ask.id));
+  const versions = formRefusalVersionsOf(ask);
+  const answerRefused = keptOfVersions(
+    useHeldRefusalOf(answers, answerSubject(ask.id), approvalSubject(ask.id)),
+    versions
+  );
+  const answerFailed =
+    answer.error === null
+      ? undefined
+      : keptOfVersions({ about: answer.about, alert: false, refusal: answer.error }, versions);
   const clarificationRefused = useHeldRefusalOf(clarifications, clarificationSubject(ask.id));
   const keptNoteOf =
     answerRefused?.subject === approvalSubject(ask.id) ? keptApprovalNote : keptAnswerNote;
@@ -132,9 +141,8 @@ export function AskShortRow({
             held={answerRefused && { alert: answerRefused.alert, note: keptNoteOf(answerRefused) }}
             out={answer.isPending ? "Answering…" : undefined}
             refusal={
-              answer.error === null
-                ? undefined
-                : failureOf({ error: answer.error, method: answer.method }).message
+              answerFailed &&
+              failureOf({ error: answerFailed.refusal, method: answer.method }).message
             }
           />
           <RowWriteNote

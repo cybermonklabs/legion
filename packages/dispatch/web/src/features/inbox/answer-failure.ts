@@ -48,9 +48,10 @@ function cardReason(error: Error): string | undefined {
   }
 }
 
-function dispatchReason(error: Error): string | undefined {
+function dispatchReason(error: Error, asksChanges: boolean): string | undefined {
   if (isSpecFormRefusal(error)) {
-    return error.refusal === undefined ? error.message : `${error.refusal}\n${CARD_FORM_NEXT_STEP}`;
+    if (error.refusal === undefined) return error.message;
+    return asksChanges ? `${error.refusal}\n${CARD_FORM_NEXT_STEP}` : error.refusal;
   }
   if (!isCapExceeded(error)) return undefined;
   const tried = endedWithoutVerdict(error) ? "The last try" : "Your answer";
@@ -61,6 +62,7 @@ function dispatchReason(error: Error): string | undefined {
 }
 
 export function answerFailure(answer: {
+  readonly asksChanges?: boolean;
   readonly closed?: boolean;
   readonly error: Error;
   readonly method: WriteMethod | undefined;
@@ -72,7 +74,7 @@ export function answerFailure(answer: {
     "saved",
     failedWords(answer.error, "Could not save your answer."),
     cardReason(answer.error) ??
-      dispatchReason(answer.error) ??
+      dispatchReason(answer.error, answer.asksChanges ?? true) ??
       (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
   );
   return apiErrorCodeIn(answer.error, HELD_BY_THE_CARD)

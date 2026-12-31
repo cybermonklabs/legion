@@ -9,10 +9,11 @@ import { retryCanHelp } from "./keyed-write";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
 import {
   isLive,
-  newestRefused,
+  isRefused,
   type RefusedWrite,
   useWriteSelection,
   useWrites,
+  type Write,
 } from "./write-store";
 
 export type ListedWriteOptions<TList, D, K> = KeyedWriteKind<ListedPress<TList>, D, K> & {
@@ -43,6 +44,15 @@ export interface ListedWrite {
 function agentIn(request: WriteRequest | undefined): string | undefined {
   const agent = request?.path.split("/").at(-1);
   return agent === undefined ? undefined : decodeURIComponent(agent);
+}
+
+function newestRefused(rows: readonly Write[]): RefusedWrite | undefined {
+  return rows
+    .filter(isRefused)
+    .reduce<RefusedWrite | undefined>(
+      (newest, row) => (newest === undefined || row.joined > newest.joined ? row : newest),
+      undefined
+    );
 }
 
 export function useListedWrite<TList, D = null, K = D>({

@@ -1,5 +1,5 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
@@ -219,6 +219,7 @@ export function ApprovalRequestReview({
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
+  const [olderRefusal, setOlderRefusal] = useState<Error | null>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const keptNotice = useRef<HTMLDivElement>(null);
   const chipRead = approvalRefusalRead(artifact);
@@ -229,11 +230,14 @@ export function ApprovalRequestReview({
     made: APPROVAL_REQUEST_WORDS.made,
     request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], "")),
     about: (press) => press.at.versions,
+    versions,
     replacesRefused: () => true,
     scope: APPROVAL_SCOPE,
     subject: (press) => approvalSubject(press.ask.id),
     onError: (error, { ask: pressed, at }) => {
-      if (showFormRefusal(queryClient, requestRefusalKey(pressed.id), error, at)) return;
+      const shown = { key: formRefusalKey, versions };
+      if (showFormRefusal(queryClient, requestRefusalKey(pressed.id), error, at, shown)) return;
+      if (isSpecFormRefusal(error)) setOlderRefusal(error);
       if (!askEdited(error)) return;
       settlePress(at);
       invalidateRequestDocuments(queryClient, pressed.approval);
@@ -245,6 +249,7 @@ export function ApprovalRequestReview({
         key: formRefusalKey,
         row,
         surface: refusalSurface,
+        versions,
       });
       if (askEdited(error) && writes.once(row, "for its refusal")) {
         invalidateRequestDocuments(queryClient, ask.approval);
@@ -267,7 +272,7 @@ export function ApprovalRequestReview({
   const ownRefusal =
     approve.error !== null &&
     approve.variables?.ask.id === ask.id &&
-    !isSpecFormRefusal(approve.error)
+    (!isSpecFormRefusal(approve.error) || approve.error === olderRefusal)
       ? approve.error
       : undefined;
   const refusal = ownRefusal ?? (chipShowsFormRefusal ? undefined : formRefusal);

@@ -29,6 +29,11 @@ export function firstAnswerOrNoWords(body: unknown): boolean {
   return expected_answer_at === undefined || typeof text !== "string" || text.trim() === "";
 }
 
+export function answersThisQuestion(body: unknown, { edited_at }: Pick<Ask, "edited_at">): boolean {
+  const { expected_edited_at } = (body ?? {}) as { readonly expected_edited_at?: unknown };
+  return expected_edited_at === edited_at;
+}
+
 export function keptAnswerPick(body: unknown): AnswerPick | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const { selected } = body as { readonly selected?: unknown };
@@ -41,4 +46,15 @@ export function keptAnswerPick(body: unknown): AnswerPick | undefined {
     other: picked.length === 0 && text !== undefined && text !== "",
     selected: picked,
   };
+}
+
+export function standsAsSent(note: string, pick: AnswerPick, body: unknown): boolean {
+  if (note.trim() !== "" && note !== keptAnswerText(body)) return false;
+  if (!pick.other && pick.selected.length === 0) return true;
+  const sent = keptAnswerPick(body);
+  return (
+    sent !== undefined &&
+    sent.other === pick.other &&
+    sent.selected.join("\n") === pick.selected.join("\n")
+  );
 }

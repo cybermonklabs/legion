@@ -55,7 +55,7 @@ Each concern goes through one module (paths under `web/src/`):
   A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.
   `useSubjectWrites` gives such a place the row, with a Retry where `retryCanHelp` allows one; `useHeldDecline` reads the row of a decline, and `useHeldRefusalOf` the one that a row of the Inbox's list says.
   A place keeps for itself only which refusal it has read aloud, as `AskRetryRefusals` does for the Inbox, so a refusal is one alert and is not read again after a reload.
-  A new press that stands for the refused one takes its row away (`replacesRefused`), but never a row in doubt, and only where the words of the person stand somewhere else on the page: a request for changes and a changed answer keep their row, since the row alone holds the words.
+  A new press that stands for the refused one takes its row away (`replacesRefused`), but never a row in doubt, and only where the words of the person stand somewhere else on the page: a request for changes on a document and a changed answer keep their row, since the row alone holds the words, and a request for changes on a question does not, since its note is still in the box.
   The dialog of a decline is the exception to both: it keeps the refusal that it sent again, so its words stay while the Retry is out, and a new decline takes the place of a row in doubt too, since the dialog holds the note and a question is declined once.
   The findings on the form of The Spec stay on a card as long as the row still has that refusal (`form-refusals.ts`), and are an alert each time a card draws them.
   `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
@@ -67,13 +67,18 @@ Each concern goes through one module (paths under `web/src/`):
 
 - What a page does for a kept refusal: drawing only shows, and what belongs once is tied to the answer, with a mark in the row that it was done (`Writes.once`), since a page draws a row again at each visit and after each reload.
   The first card that draws the findings on the form of The Spec takes that mark and writes the note and the choice together (`takeFormFindings`), so what the person changes afterwards stays as they left it.
-  The same mark guards the new read of a question that was edited, and a mark of its own guards the choice that is filled from the answer that was sent.
+  The same mark guards the new read of a question after a refusal that says the question or its answer is another one now (`READ_AGAIN_REFUSALS`), and a mark of its own guards the choice that is filled from the answer that was sent.
   A new refusal of the row clears the first mark and keeps the second.
   The box of Request changes on a document takes no mark: it has the findings as its first text at each opening.
   The row also keeps which versions of the documents its press was about (`about`), written when the person presses and not again at a Retry, since a Retry under the same key can get the answer about the old versions.
   A card and that box take the findings only where the page shows those versions; a place that shows others says nothing of them, unless the person pressed its Retry there (`keptOfVersions`), and Pending changes says them in either case.
   A row without versions, which an older build kept, says its message and fills no box.
   Rows and drafts belong to one tab (`sessionStorage`), so two tabs that draw the same question have a row, a mark, a note and a choice each, and neither changes those of the other.
+- What a Retry of an old line may change when it is refused or stopped: that line, and what the page shows of the version that the line was sent for.
+  A note, a choice, an open change of an answer, the findings of the version on the page and the words about a newer line stay as they are, whichever place made the Retry.
+  So the findings of a line fill the note and the choice only while both stand as that line sent them (`standsAsSent`), and a line about a question that changed gives the notice of it only on a page that still shows the question as it was (`answersThisQuestion`).
+  A place that draws one line of several takes the one made last (`lastMadeOf`), not the one sent last, since a Retry sends an older one again.
+  A Retry that lands changes the page as any answer does.
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 

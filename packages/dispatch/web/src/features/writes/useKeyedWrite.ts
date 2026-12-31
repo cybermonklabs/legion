@@ -50,7 +50,8 @@ import type { WritePick } from "./write-groups";
 import {
   endingLeftOpen,
   isLive,
-  newestRefused,
+  isRefused,
+  lastMadeOf,
   plainWrite,
   type RefusedWrite,
   useWriteSelection,
@@ -172,10 +173,10 @@ export function keptRefusedRow(
   rows: readonly Write[],
   owns: (key: string) => boolean
 ): RefusedWrite | undefined {
-  return newestRefused(
+  return lastMadeOf(
     rows.filter(
-      (row) =>
-        row.status === "refused" &&
+      (row): row is RefusedWrite =>
+        isRefused(row) &&
         !row.claimed &&
         !owns(row.pressedKey) &&
         writes.requestOf(row.id) !== undefined
@@ -844,11 +845,11 @@ export function useSubjectWrites<TData>({
   }, [keptRow, tell]);
   const kept = useMemo<KeptSurfaceWrite | undefined>(() => {
     if (keptRow === undefined) return undefined;
-    const { id, refusal } = keptRow;
+    const { about, id, refusal } = keptRow;
     const keptRequest = writes.requestOf(id);
     if (keptRequest === undefined) return undefined;
     return {
-      about: writes.picked({ id })[0]?.about,
+      about,
       alert: id === aloudId,
       body: keptRequest.body,
       discard: () => {

@@ -1,7 +1,7 @@
 import {
   isLive,
-  newestOf,
-  newestRefused,
+  isRefused,
+  lastMadeOf,
   useWriteSelection,
   useWrites,
   type Write,
@@ -29,7 +29,9 @@ function noteOf(writes: Writes, row: Write): string {
 export function useHeldDecline(askId: string): HeldDecline | undefined {
   const writes = useWrites();
   const subject = declineSubject(askId);
-  const row = useWriteSelection(subject, [{ subject }], newestRefused);
+  const row = useWriteSelection(subject, [{ subject }], (rows) =>
+    lastMadeOf(rows.filter(isRefused))
+  );
   if (row === undefined) return undefined;
   return {
     discard: () => {
@@ -54,7 +56,7 @@ export function useDeclineOut(askId: string): DeclineOut | undefined {
   const writes = useWrites();
   const subject = declineSubject(askId);
   const row = useWriteSelection(`out:${subject}`, [{ subject }], (rows) =>
-    newestOf(rows.filter(isLive))
+    lastMadeOf(rows.filter(isLive))
   );
   return row === undefined ? undefined : { note: noteOf(writes, row) };
 }

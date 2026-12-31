@@ -2,6 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  type ApiError,
   api,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
@@ -423,7 +424,8 @@ export function ApprovalChip({
   const [requestChangesOpen, setRequestChangesOpen] = useState(false);
   const drawsActions =
     approval !== undefined && approval.state !== "draft" && variant === "header" && showActions;
-  const { key: formRefusalKey, versions: formRefusalVersions } = approvalRefusalRead(artifact);
+  const refusalsHere = approvalRefusalRead(artifact);
+  const { key: formRefusalKey, versions: formRefusalVersions } = refusalsHere;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
   const focusOwed = useFormRefusalFocusOwed(formRefusalKey);
   const refusalSurface = useRefusalSurface();
@@ -432,13 +434,17 @@ export function ApprovalChip({
   const submitGuard = useSubmitGuard();
   const tooltips = useTooltips();
   const page = usePageWords();
-  const drawn = useDrawn(true);
+  const drawnVersions = useDrawn(formRefusalVersions);
+  const [olderRefusal, setOlderRefusal] = useState<ApiError | null>(null);
 
   const review = useKeyedWrite({
     about: ({ at }: DocumentReview) => at?.versions,
     drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
-    inline: ({ input }, refusal) =>
-      drawn.current === true && input.state === "approved" && isSpecFormRefusal(refusal),
+    inline: ({ at, input }, refusal) =>
+      at?.versions !== undefined &&
+      at.versions === drawnVersions.current &&
+      input.state === "approved" &&
+      isSpecFormRefusal(refusal),
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
     made: REVIEW_WORDS.made,
@@ -450,13 +456,15 @@ export function ApprovalChip({
     target: () => undefined,
     onError: (error, { at, input, refusalKey }) => {
       if (input.state === "approved" && at !== undefined) {
-        showFormRefusal(queryClient, refusalKey, error, at);
+        const shown = showFormRefusal(queryClient, refusalKey, error, at, refusalsHere);
+        if (!shown && isSpecFormRefusal(error)) setOlderRefusal(error);
       }
       onReviewFailed?.();
     },
     onEndedElsewhere: ({ at, input, refusalKey }, refusal) => {
       if (input.state === "approved" && refusal !== undefined && at !== undefined) {
-        showFormRefusal(queryClient, refusalKey, refusal, { ...at, byReader: false });
+        const elsewhere = { ...at, byReader: false };
+        showFormRefusal(queryClient, refusalKey, refusal, elsewhere, refusalsHere);
       }
     },
     onKeptRefusal: (error, row) => {
@@ -466,6 +474,7 @@ export function ApprovalChip({
         key: formRefusalKey,
         row,
         surface: refusalSurface,
+        versions: formRefusalVersions,
       });
     },
     onKeptSuccess: (_result, write) => {
@@ -583,8 +592,9 @@ export function ApprovalChip({
     setRequestChangesOpen(true);
   });
 
+  const findings = formRefusal ?? (review.error === olderRefusal ? olderRefusal : null);
   const reviewNotice = (): ReactNode => {
-    if (formRefusal !== undefined) {
+    if (findings !== null) {
       return (
         <p
           className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
@@ -592,11 +602,11 @@ export function ApprovalChip({
         >
           {
             writeFailure(
-              { error: formRefusal, method: undefined },
+              { error: findings, method: undefined },
               REVIEW_WORDS.what,
               REVIEW_WORDS.made,
-              formRefusal.message,
-              formRefusal.message
+              findings.message,
+              findings.message
             ).message
           }
         </p>

@@ -17,6 +17,7 @@ interface FormRefusal {
   readonly error: ApiError;
   readonly press: FormRefusalPress;
   readonly row?: number;
+  readonly sent?: unknown;
   focusOwed: boolean;
   reasonOwed: boolean;
 }
@@ -176,7 +177,7 @@ export function settlePress(press: FormRefusalPress | undefined): void {
 
 export function setFormRefusal(
   key: string,
-  refusal: Pick<FormRefusal, "error" | "press" | "row"> | undefined
+  refusal: Pick<FormRefusal, "error" | "press" | "row" | "sent"> | undefined
 ): void {
   const before = refusals.get(key);
   if (refusal === undefined) {
@@ -197,10 +198,16 @@ export function showFormRefusal(
   client: QueryClient,
   key: string,
   error: Error,
-  press: FormRefusalPress
+  press: FormRefusalPress,
+  shown: ReturnType<typeof approvalRefusalRead>,
+  body?: unknown
 ): boolean {
   if (!isSpecFormRefusal(error)) return false;
-  setFormRefusal(key, { error, press, row: writesOf(client).refusedWith(error)?.id });
+  if (key === shown.key && press.versions !== shown.versions) return false;
+  const writes = writesOf(client);
+  const row = writes.refusedWith(error)?.id;
+  const sent = row === undefined ? body : writes.requestOf(row)?.body;
+  setFormRefusal(key, { error, press, row, sent });
   return true;
 }
 
@@ -210,21 +217,18 @@ export function showKeptRefusal({
   key,
   row,
   surface,
+  versions,
 }: {
   readonly client: QueryClient;
   readonly error: Error;
   readonly key: string;
   readonly row: number;
   readonly surface: number;
-}): FormRefusalPress {
-  const press = pressOfKeptRetry(
-    client,
-    row,
-    surface,
-    writesOf(client).picked({ id: row })[0]?.about
-  );
-  if (!showFormRefusal(client, key, error, press)) settlePress(press);
-  return press;
+  readonly versions: string | undefined;
+}): void {
+  const about = writesOf(client).picked({ id: row })[0]?.about;
+  const press = pressOfKeptRetry(client, row, surface, about);
+  if (!showFormRefusal(client, key, error, press, { key, versions })) settlePress(press);
 }
 
 export function useFormRefusal(key: string, versions: string | undefined): ApiError | undefined {
@@ -251,7 +255,7 @@ export function useFormRefusalFocusOwed(key: string): boolean {
   return useSyncExternalStore(subscribe, () => refusals.get(key)?.focusOwed === true);
 }
 
-export function keptOfVersions<K extends KeptSurfaceWrite>(
+export function keptOfVersions<K extends Pick<KeptSurfaceWrite, "about" | "alert" | "refusal">>(
   kept: K | undefined,
   versions: string | undefined
 ): K | undefined {
@@ -291,12 +295,16 @@ export function takeFormRefusalFocus(
   );
 }
 
-export function takeFormFindings(client: QueryClient, key: string): boolean {
+export function takeFormFindings(
+  client: QueryClient,
+  key: string
+): { readonly sent: unknown } | undefined {
   const refusal = refusals.get(key);
-  if (refusal?.row !== undefined) return writesOf(client).once(refusal.row, "for its refusal");
-  if (refusal === undefined || !refusal.reasonOwed) return false;
+  if (refusal === undefined) return undefined;
+  const { reasonOwed, row, sent } = refusal;
   refusal.reasonOwed = false;
-  return true;
+  const owed = row === undefined ? reasonOwed : writesOf(client).once(row, "for its refusal");
+  return owed ? { sent } : undefined;
 }
 
 function focusIsFreeFor(root: Element | null, press: FormRefusalPress): boolean {

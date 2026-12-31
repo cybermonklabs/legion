@@ -66,7 +66,14 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import type { WriteFailure } from "../writes/keyed-write";
 import { useWrites } from "../writes/write-store";
-import { answerAskInput, firstAnswerOrNoWords, keptAnswerPick, keptAnswerText } from "./answer-ask";
+import {
+  answerAskInput,
+  answersThisQuestion,
+  firstAnswerOrNoWords,
+  keptAnswerPick,
+  keptAnswerText,
+  standsAsSent,
+} from "./answer-ask";
 import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
   type AnswerPick,
@@ -131,6 +138,10 @@ const READ_AGAIN_REFUSALS: ReadonlySet<string | undefined> = new Set([
   "ASK_EDITED",
   "NOT_ANSWERER",
 ]);
+
+function asksToReadAgain(error: Error): error is ApiError {
+  return error instanceof ApiError && READ_AGAIN_REFUSALS.has(error.code);
+}
 
 function readerHandOff(at: FormRefusalPress): WritePress {
   return at.byReader ? (at.handOff ?? null) : null;
@@ -270,6 +281,7 @@ export function useAskAnswerForm({
   const justAnsweredByReader = useRef(false);
 
   const [askChanged, setAskChanged] = useState(false);
+  const [olderRefusal, setOlderRefusal] = useState<Error | null>(null);
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [backLanded, setBackLanded] = useState(false);
@@ -326,6 +338,10 @@ export function useAskAnswerForm({
     initialThread,
     initialThreadUpdatedAt,
   });
+  const threadAsk = threadQuery.data?.ask;
+  const displayedAsk =
+    threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
+  const versions = formRefusalVersionsOf(displayedAsk);
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];
   const drawnFor = (press: AskPress) => press.ask.id === ask.id;
@@ -349,27 +365,23 @@ export function useAskAnswerForm({
     recordChangeEnd(ask.id, press);
     markAnswerChange(ask.id, mark, false);
   };
-  const readAgainAfter = (
-    error: Error,
-    targetAsk: Ask,
-    press: WritePress,
-    first: () => boolean
-  ): void => {
-    if (!(error instanceof ApiError) || !READ_AGAIN_REFUSALS.has(error.code)) return;
-    const isCurrent = targetAsk.id === ask.id;
-    const edited = error.code === "ASK_EDITED";
-    if (edited && isCurrent) setAskChanged(true);
-    if (!first()) return;
-    void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
-    if (!isCurrent) return;
-    if (edited) {
+  const readAgain = (askId: string) => {
+    void queryClient.invalidateQueries({ queryKey: ["ask-thread", askId] });
+  };
+  const readAgainAfter = (error: Error, press: AnswerPress, focus: WritePress): void => {
+    if (!asksToReadAgain(error)) return;
+    settlePress(press.at);
+    readAgain(press.ask.id);
+    if (press.ask.id !== ask.id) return;
+    if (error.code === "ASK_EDITED") {
+      setAskChanged(true);
       setPick((current) => ({
         ...current,
         held: current.held || ownWords(words.read()).trim() !== "",
       }));
       return;
     }
-    endChange(press);
+    endChange(focus);
     replacing.current = undefined;
     setJustAnswered(null);
     setChanging(false);
@@ -379,15 +391,22 @@ export function useAskAnswerForm({
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.answer_done,
     about: (press) => press.at.versions,
+    versions,
     onKeptRefusal: (error, row) => {
-      const at = showKeptRefusal({
+      showKeptRefusal({
         client: queryClient,
         error,
         key: formRefusalKey,
         row,
         surface: refusalSurface,
+        versions,
       });
-      readAgainAfter(error, ask, readerHandOff(at), () => writes.once(row, "for its refusal"));
+      if (!asksToReadAgain(error)) return;
+      const sent = writes.requestOf(row)?.body;
+      if (error.code === "ASK_EDITED" && answersThisQuestion(sent, displayedAsk)) {
+        setAskChanged(true);
+      }
+      if (writes.once(row, "for its refusal")) readAgain(ask.id);
     },
     onKeptSuccess: (updatedAsk, write, body) => {
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about);
@@ -427,11 +446,11 @@ export function useAskAnswerForm({
     },
     onError: (error, press, _before, focus) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
-      if (showFormRefusal(queryClient, requestRefusalKey(press.ask.id), error, press.at)) return;
-      readAgainAfter(error, press.ask, focus, () => {
-        settlePress(press.at);
-        return true;
-      });
+      const key = requestRefusalKey(press.ask.id);
+      const shown = { key: formRefusalKey, versions };
+      if (showFormRefusal(queryClient, key, error, press.at, shown, press.input)) return;
+      if (isSpecFormRefusal(error)) setOlderRefusal(error);
+      readAgainAfter(error, press, focus);
     },
     onSettled: () => {
       submitGuard.release();
@@ -542,16 +561,16 @@ export function useAskAnswerForm({
     subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
   });
 
-  const threadAsk = threadQuery.data?.ask;
-  const displayedAsk =
-    threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
-  const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
+  const formRefusal = useFormRefusal(formRefusalKey, versions);
   useLayoutEffect(() => {
-    if (formRefusal === undefined || !takeFormFindings(queryClient, formRefusalKey)) return;
+    if (formRefusal === undefined) return;
+    const findings = takeFormFindings(queryClient, formRefusalKey);
+    if (findings === undefined) return;
+    if (findings.sent !== undefined && !standsAsSent(words.read(), pick, findings.sent)) return;
     const reason = formRefusal.changesReason ?? "";
     setAnswerText((note) => withRefusalReason(reason, note));
     setPick((current) => ({ ...current, held: false, selected: ["Request changes"] }));
-  }, [formRefusal, formRefusalKey, queryClient, setAnswerText, setPick]);
+  }, [formRefusal, formRefusalKey, pick, queryClient, setAnswerText, setPick, words]);
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
   const clarificationRefusal = useWordsFact(words, emptyDraftRefusal);
@@ -713,7 +732,7 @@ export function useAskAnswerForm({
       const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
         ask,
-        at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress()),
+        at: pressOn(refusalSurface, versions, formPlaceAtPress()),
         inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
@@ -832,14 +851,16 @@ export function useAskAnswerForm({
   const askedBack = useRef(false);
   askedBack.current = !shown.choice && backLanded;
   const pressFailure =
-    mutation.error === null || isSpecFormRefusal(mutation.error)
+    mutation.error === null ||
+    (isSpecFormRefusal(mutation.error) && mutation.error !== olderRefusal)
       ? null
       : answerFailure({
+          asksChanges: false,
           closed: completed !== null,
           error: mutation.error,
           method: mutation.method,
         });
-  const keptAnswer = keptOfVersions(mutation.kept, formRefusalVersionsOf(displayedAsk));
+  const keptAnswer = keptOfVersions(mutation.kept, versions);
   const retryKept = keptAnswer?.retry;
   const answerMutation =
     keptAnswer === undefined || retryKept === undefined
@@ -850,7 +871,7 @@ export function useAskAnswerForm({
             ...keptAnswer,
             retry: () => {
               keptRetryPress.current =
-                pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
+                pressOn(refusalSurface, versions, formPlaceAtPress(), {
                   id: keptAnswer.id,
                   queryClient,
                 }).handOff ?? null;
@@ -862,7 +883,13 @@ export function useAskAnswerForm({
   return {
     answerFailure:
       pressFailure ??
-      (formRefusal === undefined ? null : answerFailure({ error: formRefusal, method: undefined })),
+      (formRefusal === undefined
+        ? null
+        : answerFailure({
+            asksChanges: selected.includes("Request changes"),
+            error: formRefusal,
+            method: undefined,
+          })),
     answerFieldRef,
     answerOut,
     answerPlaceholder,

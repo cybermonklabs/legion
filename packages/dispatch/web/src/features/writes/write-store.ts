@@ -104,15 +104,15 @@ const FOR_ITS_REFUSAL: OnceAct = "for its refusal";
 
 export type RefusedWrite = Extract<Write, { readonly status: "refused" }>;
 
-export function newestOf<W extends Write>(rows: readonly W[]): W | undefined {
-  return rows.reduce<W | undefined>(
-    (newest, row) => (newest === undefined || row.joined > newest.joined ? row : newest),
-    undefined
-  );
+export function isRefused(row: Write): row is RefusedWrite {
+  return row.status === "refused";
 }
 
-export function newestRefused(rows: readonly Write[]): RefusedWrite | undefined {
-  return newestOf(rows.filter((row): row is RefusedWrite => row.status === "refused"));
+export function lastMadeOf<W extends Write>(rows: readonly W[]): W | undefined {
+  return rows.reduce<W | undefined>(
+    (last, row) => (last === undefined || row.id > last.id ? row : last),
+    undefined
+  );
 }
 
 function baseOf<D>(write: Write<D>): WriteBase<D> {

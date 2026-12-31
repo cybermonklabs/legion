@@ -61,6 +61,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   readonly subject?: (variables: TVariables) => string;
   readonly about?: (variables: TVariables) => string | undefined;
+  readonly versions?: string;
   readonly keepsRefusal?: boolean;
   readonly replacesRefused?: (refused: unknown) => boolean;
   readonly removesRow?: (variables: TVariables) => boolean;
@@ -157,6 +158,7 @@ export type OutstandingAnswerShown = Omit<
   OutstandingAnswerWrite<AskPress>,
   "mutate" | "reset" | "retry" | keyof SubjectWrites
 > & {
+  readonly about: string | undefined;
   readonly scope: string | undefined;
   readonly order: number | undefined;
 };
@@ -195,7 +197,10 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
   };
   const writes = useAskWrites(
     pressAsk,
-    outstandingAnswerWrite(queryClient, surfaceOf, ({ ask }) => drawn.has(ask.id)),
+    outstandingAnswerWrite(queryClient, surfaceOf, (press) => {
+      const { about, versions } = surfaceOf(press);
+      return drawn.has(press.ask.id) && about?.(press) === versions;
+    }),
     (askId) => drawn.has(askId)
   );
   const { forgetLanded } = writes;
@@ -219,16 +224,18 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
       of: (askId: string): OutstandingAnswerShown => {
         const entry = writes.newest.get(askId);
         const failure = entry?.state === "failed" ? entry.failure : undefined;
+        const maker = entry === undefined ? undefined : made.get(entry.press)?.current;
         return {
+          about: entry === undefined ? undefined : maker?.about?.(entry.press),
           error: failure ?? null,
           isError: failure !== undefined,
           isPending: entry?.state === "out",
           isSuccess: entry?.state === "landed",
           method:
             endedWithoutVerdict(failure) && entry !== undefined
-              ? made.get(entry.press)?.current.request(entry.press).method
+              ? maker?.request(entry.press).method
               : undefined,
-          scope: entry === undefined ? undefined : made.get(entry.press)?.current.scope,
+          scope: maker?.scope,
           order: entry?.order,
           submittedAt: entry?.at ?? 0,
           variables: entry?.press,
@@ -366,11 +373,15 @@ export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
   options: OutstandingAnswerWriteOptions<TData, TVariables>
 ): OutstandingAnswerWrite<TVariables> {
   const drawn = useDrawn(options.drawnFor);
+  const versions = useDrawn(options.versions);
   return useKeyedWrite({
     ...outstandingAnswerWrite(
       useQueryClient(),
       () => options,
-      (press) => drawn.current !== undefined && drawn.current === options.subject?.(press)
+      (press) =>
+        drawn.current !== undefined &&
+        drawn.current === options.subject?.(press) &&
+        versions.current === options.about?.(press)
     ),
     drawnFor: options.drawnFor,
     onKeptRefusal: options.onKeptRefusal,
@@ -401,7 +412,7 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
     inbox?.pressedBy(askId, surface) ?? false
   );
   if (inbox === undefined) return undefined;
-  const { scope, variables, ...shown } = inbox.of(askId);
+  const { about: _about, scope, variables, ...shown } = inbox.of(askId);
   return {
     ...shown,
     ...subject,

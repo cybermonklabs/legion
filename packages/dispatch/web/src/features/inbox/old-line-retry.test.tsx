@@ -1,0 +1,536 @@
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { keptBeforeReload, signedInClient } from "../../__tests__/reloaded-write";
+import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
+import {
+  ApiError,
+  answerAskRequest,
+  api,
+  createArtifactReviewRequest,
+  NetworkError,
+} from "../../api/client";
+import type { Artifact, AskRead, InboxRow } from "../../api/types";
+import { ApprovalChip } from "../doc/ApprovalChip";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { writesOf } from "../writes/write-store";
+import { ApprovalRequestReview } from "./ApprovalRequestReview";
+import { AskCard } from "./AskCard";
+import { answerAskInput } from "./answer-ask";
+import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
+import {
+  inboxIssue,
+  mockIssueReads,
+  renderInbox,
+  shortRow,
+  widenToReadingPane,
+} from "./inbox-page-fixture";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+installInboxApiMocks();
+
+const BEFORE = "2026-10-11T00:00:00Z";
+const NOW = "2026-10-12T00:00:00Z";
+const OLDER = "artifact-1@3";
+const document4 = { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 };
+
+const approval: InboxRow = inboxIssue("ask-a", "CORE-1", "Approve the plan?", {
+  approval: { ...document4, documents: [document4] },
+  edited_at: NOW,
+  kind: "approval",
+  options: [{ label: "Approve" }, { label: "Request changes" }],
+});
+const other: InboxRow = inboxIssue("ask-b", "CORE-2", "Which format?");
+const given = { at: NOW, selected: [], text: "Ship it on Tuesday.", user: "alice" };
+const answered: InboxRow = {
+  ...inboxIssue("ask-a", "CORE-1", "When does it ship?", { edited_at: NOW }),
+  answer: given,
+  state: "answered",
+};
+const artifact: Artifact = {
+  approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+  created_at: BEFORE,
+  created_by: { id: "alice", kind: "user" },
+  id: "artifact-1",
+  issue_key: "CORE-1",
+  kind: "doc",
+  name: "spec.md",
+  primary: false,
+  project: "CORE",
+  ref_key: "CORE-1/spec",
+  session_id: null,
+  slug: "spec",
+  versions: [],
+};
+
+const readOf = (ask: InboxRow): AskRead => ({
+  answers: [],
+  ask,
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+});
+
+const lost = () => new NetworkError("/", new TypeError("lost"));
+const never = () => new Promise<never>(() => {});
+const refusal = (status: number, code: string) => () =>
+  new ApiError(status, { code, error: `the older line was refused with ${code}` });
+const OLDER_FINDINGS = "Dispatch refused this approval, because the older version breaks the form.";
+const olderFindings = () =>
+  new ApiError(409, {
+    ...specFormRefusalBody,
+    changes_reason: OLDER_FINDINGS,
+    error: OLDER_FINDINGS,
+    refusal: OLDER_FINDINGS,
+  });
+
+const ENDS = {
+  ASK_ANSWER_CHANGED: refusal(409, "ASK_ANSWER_CHANGED"),
+  ASK_APPROVAL_REVIEW: refusal(409, "ASK_APPROVAL_REVIEW"),
+  ASK_EDITED: refusal(409, "ASK_EDITED"),
+  FORBIDDEN: refusal(403, "FORBIDDEN"),
+  NOT_ANSWERER: refusal(403, "NOT_ANSWERER"),
+  SPEC_FORM: olderFindings,
+  "a refusal before its key was read": refusedBeforeKey,
+  "a stop": lost,
+} as const;
+type End = keyof typeof ENDS;
+
+type Sent = Mock<(...args: never[]) => Promise<unknown>>;
+type Line = Parameters<typeof keptBeforeReload>[0];
+
+const approveBefore: Line = {
+  about: OLDER,
+  label: "Answer to “Approve the plan?”",
+  request: answerAskRequest(
+    "ask-a",
+    answerAskInput({ ...approval, edited_at: BEFORE }, ["Approve"], "")
+  ),
+  subject: "answer:ask-a",
+};
+const changeBefore: Line = {
+  label: "Answer to “When does it ship?”",
+  request: answerAskRequest(
+    "ask-a",
+    answerAskInput({ edited_at: BEFORE }, [], "Ship it on Friday.", { ...given, at: BEFORE })
+  ),
+  subject: "answer:ask-a",
+};
+const reviewBefore: Line = {
+  about: OLDER,
+  label: "Approval on spec.md",
+  request: createArtifactReviewRequest("artifact-1", { state: "approved" }),
+  subject: "review:artifact-1",
+};
+const requestBefore: Line = { ...approveBefore, subject: "approval:ask-a" };
+
+const answers = () => answerAskAnswers() as unknown as Sent;
+const reviews = () => answerArtifactReviews() as unknown as Sent;
+const pending = () => screen.getByTestId("pending-writes");
+const place = () => screen.getByTestId("place");
+const row = () => shortRow("ask-a");
+const button = (part: HTMLElement, name: string) => within(part).getByRole("button", { name });
+const press = async (part: HTMLElement, name: string) => {
+  await userEvent.setup().click(button(part, name));
+};
+
+interface Place {
+  readonly draw: (client: QueryClient) => { readonly unmount: () => void };
+  readonly line: Line;
+  readonly sent: () => Sent;
+  readonly shows: () => HTMLElement;
+}
+
+const onItsOwn = (drawn: () => ReactNode) => (client: QueryClient) =>
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <div data-testid="place">{drawn()}</div>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+const cardOf = (ask: InboxRow) => () => (
+  <AskCard ask={ask} getAskThread={async () => readOf(ask)} initialThread={readOf(ask)} />
+);
+
+const PLACES = {
+  "the card of a question": {
+    draw: onItsOwn(cardOf(approval)),
+    line: approveBefore,
+    sent: answers,
+    shows: place,
+  },
+  "the card of an answered question": {
+    draw: onItsOwn(cardOf(answered)),
+    line: changeBefore,
+    sent: answers,
+    shows: place,
+  },
+  "the chip beside a title": {
+    draw: onItsOwn(() => <ApprovalChip artifact={artifact} variant="header" />),
+    line: reviewBefore,
+    sent: reviews,
+    shows: place,
+  },
+  "the approval of several documents": {
+    draw: onItsOwn(() => (
+      <ApprovalRequestReview
+        artifact={artifact}
+        ask={approval}
+        documents={[{ document: document4, state: "awaiting" }]}
+        onAnswered={() => undefined}
+      />
+    )),
+    line: requestBefore,
+    sent: answers,
+    shows: place,
+  },
+  "the row in the Inbox": {
+    draw: (client) => renderInbox("/?item=ask-b", { beside: <PendingWritesIndicator />, client }),
+    line: approveBefore,
+    sent: answers,
+    shows: row,
+  },
+} as const satisfies Record<string, Place>;
+type PlaceName = keyof typeof PLACES;
+
+async function reloadedWith(lines: readonly Line[]): Promise<QueryClient> {
+  const kept: Awaited<ReturnType<typeof keptBeforeReload>>[] = [];
+  for (const line of lines) kept.push(await keptBeforeReload(line));
+  for (const [index, { key, kept: entry }] of kept.entries()) {
+    const pressedAt = Date.now() - KEPT_SEND_RESUME_MS - 10_000 + index;
+    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify({ ...entry, pressedAt }));
+  }
+  const client = signedInClient();
+  writesOf(client).resume("alice");
+  return client;
+}
+
+async function onPlace(
+  name: PlaceName,
+  lines: readonly Line[],
+  body: (sent: Sent, client: QueryClient) => Promise<void>
+): Promise<void> {
+  const { draw, sent: answer } = PLACES[name];
+  const width = widenToReadingPane();
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([approval, other]),
+    mockAskReads([name === "the card of an answered question" ? answered : approval, other]),
+    mockIssueReads(),
+  ];
+  const sent = answer().mockImplementation(never);
+  const client = await reloadedWith(lines);
+  const page = draw(client);
+  try {
+    if (lines.length > 0) await screen.findByTestId("pending-writes");
+    await waitFor(() => expect(PLACES[name].shows()).toBeInTheDocument());
+    await body(sent, client);
+  } finally {
+    page.unmount();
+    writesOf(client).clear();
+    width();
+    for (const mock of mocks) mock.mockRestore();
+  }
+}
+
+function shown(part: HTMLElement): unknown {
+  const copy = part.cloneNode(true) as HTMLElement;
+  for (const discard of within(copy).queryAllByRole("button", { name: "Discard" })) {
+    discard.parentElement?.remove();
+  }
+  return {
+    checked: [...part.querySelectorAll<HTMLInputElement>("input")].map(({ checked }) => checked),
+    fields: [...part.querySelectorAll("textarea")].map(({ value }) => value),
+    says: copy.textContent,
+  };
+}
+
+const linesOf = () => within(pending()).getAllByRole("listitem");
+
+async function sendAgain(
+  from: HTMLElement,
+  end: End,
+  sent: Sent,
+  client: QueryClient
+): Promise<void> {
+  sent.mockImplementation(() => Promise.reject(ENDS[end]()));
+  await onFakeClock(async () => {
+    const calls = sent.mock.calls.length;
+    await userOnFakeClock().click(button(from, "Retry"));
+    if (end === "a stop") await stopTheLateWrite(client);
+    else await tick(0);
+    expect(sent.mock.calls.length).toBeGreaterThan(calls);
+  });
+}
+
+async function typeOver(label: string, text: string): Promise<void> {
+  const user = userEvent.setup();
+  const field = within(place()).getByLabelText(label);
+  await user.clear(field);
+  await user.type(field, text);
+}
+
+const OWN_WORDS = "Only section 2, please.";
+
+const ownWords = async () => {
+  await userEvent.setup().click(within(place()).getByRole("radio", { name: "Request changes" }));
+  await typeOver("Reason (required)", OWN_WORDS);
+};
+const openChange = async () => {
+  await press(place(), "Change answer");
+  await typeOver("Your answer", "Ship it on Monday.");
+};
+const findings = (name: string) => async (sent: Sent) => {
+  sent.mockImplementation(() => Promise.reject(specFormRefusal()));
+  await press(place(), name);
+  await waitFor(() => expect(place().textContent).toContain(specFormRefusalBody.refusal));
+};
+const findingsOnCard = async (sent: Sent) => {
+  await findings("Answer")(sent);
+  await typeOver("Reason (required)", OWN_WORDS);
+};
+const asDrawn = async () => {};
+
+const NOW_SHOWN: readonly {
+  readonly at: PlaceName;
+  readonly from: readonly ("Pending changes" | "itself")[];
+  readonly now: string;
+  readonly show: (sent: Sent) => Promise<void>;
+}[] = [
+  {
+    at: "the card of a question",
+    from: ["Pending changes", "itself"],
+    now: "a note and a choice of the reader",
+    show: ownWords,
+  },
+  {
+    at: "the card of a question",
+    from: ["Pending changes"],
+    now: "the findings of this version, over a note of the reader",
+    show: findingsOnCard,
+  },
+  {
+    at: "the card of an answered question",
+    from: ["Pending changes", "itself"],
+    now: "an open change with a new text",
+    show: openChange,
+  },
+  {
+    at: "the chip beside a title",
+    from: ["Pending changes"],
+    now: "the findings of this version",
+    show: findings("Approve"),
+  },
+  {
+    at: "the approval of several documents",
+    from: ["Pending changes"],
+    now: "the findings of this version",
+    show: findings("Approve"),
+  },
+  {
+    at: "the row in the Inbox",
+    from: ["Pending changes"],
+    now: "no findings",
+    show: asDrawn,
+  },
+];
+
+const RETRIES = NOW_SHOWN.flatMap(({ at, from, now, show }) =>
+  from.flatMap((where) =>
+    (Object.keys(ENDS) as End[])
+      .filter((end) => end !== "SPEC_FORM" || at !== "the card of an answered question")
+      .map((end) => ({ at, end, now, show, where }))
+  )
+);
+
+test.each(RETRIES)(
+  "$at that shows $now stays as it is when a line about an older version is sent again from $where and ends with $end",
+  async ({ at, end, show, where }) => {
+    const { line, shows } = PLACES[at];
+    await onPlace(at, [line], async (sent, client) => {
+      await show(sent);
+      const before = shown(shows());
+      await sendAgain(where === "itself" ? shows() : pending(), end, sent, client);
+      if (at === "the row in the Inbox") {
+        expect(shows().textContent).not.toContain(OLDER_FINDINGS);
+      } else {
+        expect(shown(shows())).toEqual(before);
+      }
+      const said = end === "a stop" ? "it may have been" : ENDS[end]().message;
+      expect(pending().textContent).toContain(said);
+      if (where === "itself") {
+        expect(within(shows()).getByRole("alert").textContent).toContain(
+          end === "ASK_EDITED"
+            ? "because the question changed"
+            : end === "ASK_ANSWER_CHANGED"
+              ? "The answer changed since you opened it"
+              : end === "NOT_ANSWERER"
+                ? "Only the person who answered can change this answer."
+                : end === "ASK_APPROVAL_REVIEW"
+                  ? "An approval is a review"
+                  : said
+        );
+      }
+    });
+  }
+);
+
+test("the findings that the chip shows still open Request changes after an older version is sent again", async () => {
+  await onPlace("the chip beside a title", [reviewBefore], async (sent, client) => {
+    await findings("Approve")(sent);
+    await sendAgain(pending(), "SPEC_FORM", sent, client);
+    await press(place(), "Request changes");
+    const box = within(screen.getByRole("dialog", { name: "Request changes" })).getByRole(
+      "textbox"
+    );
+    expect(box).toHaveValue(specFormRefusalBody.changes_reason);
+  });
+});
+
+const NEWER_WORDS = "the newer line was refused";
+const newer = () => new ApiError(403, { code: "FORBIDDEN", error: NEWER_WORDS });
+
+test.each([
+  "the card of a question",
+  "the card of an answered question",
+  "the chip beside a title",
+  "the approval of several documents",
+  "the row in the Inbox",
+] as const)(
+  "%s keeps the words about the newer of two lines when the older one is sent again from Pending changes",
+  async (at) => {
+    const { line, shows } = PLACES[at];
+    await onPlace(at, [line, line], async (sent, client) => {
+      const [, last] = linesOf();
+      sent.mockImplementation(() => Promise.reject(newer()));
+      await press(last as HTMLElement, "Retry");
+      await waitFor(() => expect(shows().textContent).toContain(NEWER_WORDS));
+      const older = linesOf().find((line) => line.textContent?.includes(NEWER_WORDS) === false);
+      await sendAgain(older as HTMLElement, "FORBIDDEN", sent, client);
+      expect(pending().textContent).toContain("the older line was refused");
+      expect(shows().textContent).toContain(NEWER_WORDS);
+      expect(shows().textContent).not.toContain("the older line was refused");
+    });
+  }
+);
+
+const newVersion: InboxRow = {
+  ...approval,
+  approval: {
+    ...document4,
+    documents: [{ ...document4, requested_version: 5, version: 5 }],
+    requested_version: 5,
+    version: 5,
+  },
+};
+
+const PAGES = {
+  "the approval of several documents": (moved) => (
+    <ApprovalRequestReview
+      artifact={artifact}
+      ask={moved ? newVersion : approval}
+      documents={[{ document: { ...document4, version: moved ? 5 : 4 }, state: "awaiting" }]}
+      onAnswered={() => undefined}
+    />
+  ),
+  "the card of a question": (moved) => cardOf(moved ? newVersion : approval)(),
+  "the chip beside a title": (moved) => (
+    <ApprovalChip
+      artifact={{
+        ...artifact,
+        approval: { carries_version: null, latest_version: moved ? 5 : 4, state: "awaiting" },
+      }}
+      variant="header"
+    />
+  ),
+} as const satisfies Partial<Record<PlaceName, (moved: boolean) => ReactNode>>;
+
+const OWN_ROWS = (Object.keys(PAGES) as (keyof typeof PAGES)[]).flatMap((at) => [
+  { at, moves: true, press: "the first press" },
+  { at, moves: true, press: "a Retry there" },
+  { at, moves: false, press: "a Retry there" },
+]);
+
+test.each([
+  ...OWN_ROWS,
+  { at: "the chip beside a title", moves: true, press: "a Retry in Pending changes" },
+  { at: "the chip beside a title", moves: false, press: "a Retry in Pending changes" },
+] as const)(
+  "findings on an Approve of this page are said on $at after $press, and with a newer version there ($moves) fill nothing and stand in Pending changes",
+  async ({ at, moves, press: from }) => {
+    const sent = PLACES[at].sent();
+    const client = signedInClient();
+    const drawn = (moved: boolean) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+          <div data-testid="place">{PAGES[at](moved)}</div>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const page = render(drawn(false));
+    try {
+      await onFakeClock(async () => {
+        const user = userOnFakeClock();
+        const refused = Promise.withResolvers<never>();
+        sent.mockImplementation(
+          from === "the first press" ? () => refused.promise : () => Promise.reject(lost())
+        );
+        await tick(0);
+        const card = at === "the card of a question";
+        if (card) await user.click(within(place()).getByRole("radio", { name: "Approve" }));
+        await user.click(button(place(), card ? "Answer" : "Approve"));
+        if (from !== "the first press") await stopTheLateWrite(client);
+        if (moves) page.rerender(drawn(true));
+        await tick(0);
+
+        if (from === "the first press") {
+          await act(async () => refused.reject(specFormRefusal()));
+        } else {
+          sent.mockImplementation(() => Promise.reject(specFormRefusal()));
+          await user.click(button(from === "a Retry there" ? place() : pending(), "Retry"));
+        }
+        await tick(0);
+        const said = specFormRefusalBody.refusal;
+        if (moves && from === "a Retry in Pending changes") {
+          expect(place().textContent).not.toContain(said);
+        } else {
+          expect(within(place()).getByRole("alert").textContent).toContain(said);
+        }
+        if (moves) expect(pending().textContent).toContain(said);
+        else expect(screen.queryByTestId("pending-writes")).toBeNull();
+        if (card) {
+          expect(
+            within(place()).getByRole("radio", { name: moves ? "Approve" : "Request changes" })
+          ).toBeChecked();
+          expect(shown(place())).toMatchObject({
+            fields: [moves ? "" : specFormRefusalBody.changes_reason],
+          });
+        }
+      });
+    } finally {
+      page.unmount();
+      writesOf(client).clear();
+    }
+  }
+);

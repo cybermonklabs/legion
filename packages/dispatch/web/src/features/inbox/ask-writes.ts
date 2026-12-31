@@ -103,7 +103,6 @@ export function useAskWrites<TData, P, TContext = unknown>(
   const { mutate, owns, retryOf } = useKeyedWrite<TData, P, TContext>({
     ...options,
     onEndedElsewhere: (press, refusal) => {
-      options.onEndedElsewhere?.(press, refusal);
       if (refusal !== undefined) return decide(press, refusal);
       setNewest((current) => {
         const askId = askIdOf(press);
@@ -280,6 +279,7 @@ function useAskRetryRefusals(): AskRetryRefusals {
 }
 
 export interface HeldRefusal extends KeptEnding {
+  readonly about: string | undefined;
   readonly alert: boolean;
   readonly subject: string | undefined;
 }
@@ -302,6 +302,7 @@ export function useHeldRefusalOf(
   const request = row === undefined ? undefined : writes.requestOf(row.id);
   if (row === undefined || request === undefined) return undefined;
   return {
+    about: row.about,
     alert: held?.id === row.id && held.alert === "row",
     method: request.method,
     refusal: row.refusal,
