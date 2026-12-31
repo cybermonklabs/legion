@@ -94,7 +94,8 @@ const WAITS: Duration = Duration::from_secs(1);
 const WAITS_TO_ASK: Duration = Duration::from_secs(60);
 
 /// Records wait so many times as long as the plug-in took to vouch for the last ones ([`Plugin::vouch`]), so that asking takes
-/// a hundredth of the time at most.
+/// a hundredth of the time at most. The same goes for what is looked at for all units that ended, however few these are
+/// ([`Engine::finish_ended`]).
 const WAITS_TO_VOUCH: u32 = 100;
 
 /// Something that the plug-in read before this pass.
@@ -156,6 +157,8 @@ pub struct Engine<'a> {
     until_done: HashSet<String>,
     /// When the first of the others ended, or a line came for one, since [`Engine::finish_ended`] looked at them last.
     ended_since: Option<Instant>,
+    /// How long it took then to look at what is the same for all of them.
+    looked_in: Duration,
     pending: Vec<Record>,
     pending_since: Instant,
     /// When the first of the units that wait to be written was decided.
@@ -572,6 +575,7 @@ impl<'a> Engine<'a> {
             pending: Vec::new(),
             until_done: HashSet::new(),
             ended_since: None,
+            looked_in: Duration::ZERO,
             pending_since: Instant::now(),
             pending_at: None,
             vouched_in: Duration::ZERO,
@@ -4234,11 +4238,13 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         units.sort_unstable();
+        let began = Instant::now();
         let ran = self.take_ran(units)?;
         self.look_after(&ran)?;
         self.begin_again(ran.iter().map(|(ran, ..)| ran.unit.as_str()))?;
         let (ran, later): (Vec<Over>, Vec<Over>) =
             ran.into_iter().partition(|(ran, ..)| self.is_known_without_asking(&ran.unit));
+        self.looked_in = began.elapsed();
         for one in later {
             self.until_done.insert(one.0.unit.clone());
             self.ran.insert(one.0.unit.clone(), one);
@@ -4389,12 +4395,24 @@ impl<'a> Engine<'a> {
     /// When [`Engine::flush`] has to be called, so that no result waits for long. `None` where nothing waits, or where the
     /// plug-in has to be asked first and cannot be now.
     pub fn write_by(&self) -> Option<Instant> {
-        let asks = self.pending.iter().any(|record| record.standpoint.is_some());
-        let waits = if asks { WAITS_TO_ASK } else { WAITS }.max(self.vouched_in * WAITS_TO_VOUCH);
-        let by = self.pending_since + if self.pending.len() >= PENDING { Duration::ZERO } else { waits };
-        let by = (!self.pending.is_empty()).then_some(by);
-        let by = by.into_iter().chain(self.ended_since.map(|since| since + waits)).min();
-        by.filter(|_| !asks || self.can_ask())
+        let by = self.pending_since + if self.pending.len() >= PENDING { Duration::ZERO } else { self.waits() };
+        let by = (!self.pending.is_empty()).then_some(by).into_iter().chain(self.finish_by()).min();
+        by.filter(|_| !self.has_standpoint() || self.can_ask())
+    }
+
+    /// When the records of the units that ended in a request that is still open are to be made.
+    fn finish_by(&self) -> Option<Instant> {
+        Some(self.ended_since? + self.waits().max(self.looked_in * WAITS_TO_VOUCH))
+    }
+
+    /// How long records wait for others.
+    fn waits(&self) -> Duration {
+        if self.has_standpoint() { WAITS_TO_ASK } else { WAITS }.max(self.vouched_in * WAITS_TO_VOUCH)
+    }
+
+    /// Whether the plug-in is asked before the records that wait are written.
+    fn has_standpoint(&self) -> bool {
+        self.pending.iter().any(|record| record.standpoint.is_some())
     }
 
     /// Makes the record of a unit that ran. `changed` has the known questions of the plug-in that are not surely the same
@@ -4736,7 +4754,9 @@ impl<'a> Engine<'a> {
     /// Writes the records that wait. True where the plug-in was asked for the answers for all before that: what it said is
     /// from after all that ended by now.
     pub fn flush(&mut self) -> Result<bool> {
-        self.finish_ended()?;
+        if self.finish_by().is_some_and(|by| by <= Instant::now()) {
+            self.finish_ended()?;
+        }
         let mut records = std::mem::take(&mut self.pending);
         let added = if self.plugin.is_some() { self.add_for_all(&mut records) } else { Ok(false) };
         self.pending = records;

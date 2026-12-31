@@ -37,6 +37,14 @@ fn later() {
     sleep(Duration::from_millis(30));
 }
 
+/// Has the engine write what it can write now, once it is time for that.
+fn write(engine: &mut Engine) {
+    if let Some(by) = engine.write_by() {
+        sleep(by.saturating_duration_since(Instant::now()));
+    }
+    engine.flush().unwrap();
+}
+
 /// Whether the last record of a unit may be used. `None` where it has none.
 fn record(scratch: &Scratch, unit: &str) -> Option<bool> {
     scratch.store().records(unit).first().map(|record| record.complete == Complete::Yes)
@@ -94,13 +102,13 @@ fn a_unit_waits_for_the_lines_that_its_own_line_names() {
             let id = begin(&mut engine, &[unit("a"), unit("b"), unit("c")]);
             engine.hear(Event::Ran(ran)).unwrap();
             engine.hear(Event::Ran(done("b", Vec::new()))).unwrap();
-            engine.flush().unwrap();
+            write(&mut engine);
             assert_eq!((record(&scratch, "a"), record(&scratch, "b")), (None, Some(true)), "{what} is not there yet");
             let answer = World::new(scratch.path("")).answer(&file("in")).unwrap();
             let said = vec![Asked::Got(file("in"), answer)];
             let line = if is_shared { Event::Shared("process".to_owned(), said) } else { Event::Facts(said) };
             engine.hear(line).unwrap();
-            engine.flush().unwrap();
+            write(&mut engine);
             assert_eq!(record(&scratch, "a"), Some(true), "{what} is there");
             engine.hear(Event::Ran(done("c", Vec::new()))).unwrap();
             engine.hear(Event::Done(id)).unwrap();
@@ -148,7 +156,7 @@ fn a_unit_of_which_only_the_plug_in_knows_more_waits_until_its_request_is_done()
         let id = begin(&mut engine, &[unit("a"), unit("b")]);
         let before = asked.get();
         engine.hear(Event::Ran(done("a", vec![got(own("k", "v"), "1")]))).unwrap();
-        engine.flush().unwrap();
+        write(&mut engine);
         assert_eq!(asked.get(), before, "{what}: nothing is asked while the request is open");
         assert_eq!(record(&scratch, "a"), is_kept.then_some(true), "{what}");
         if is_changed {
@@ -178,7 +186,7 @@ fn a_unit_with_a_standpoint_waits_until_its_request_is_done() {
     let before = asked.get();
     engine.hear(Event::Ran(done("a", Vec::new()))).unwrap();
     assert!(engine.write_by().is_none(), "nothing can be done for it");
-    engine.flush().unwrap();
+    write(&mut engine);
     assert_eq!((asked.get(), record(&scratch, "a")), (before, None));
     engine.hear(Event::Ran(done("b", Vec::new()))).unwrap();
     engine.hear(Event::Done(id)).unwrap();
@@ -205,7 +213,7 @@ fn a_unit_that_looked_again_at_what_it_had_changed_waits_until_its_request_is_do
     };
     engine.hear(changes("a", &["x"])).unwrap();
     engine.hear(changes("c", &[])).unwrap();
-    engine.flush().unwrap();
+    write(&mut engine);
     assert_eq!((record(&scratch, "a"), record(&scratch, "c")), (None, Some(true)));
     engine.hear(changes("b", &[])).unwrap();
     engine.hear(Event::Done(id)).unwrap();
@@ -227,7 +235,7 @@ fn an_edit_after_an_early_record_counts_once_the_request_is_done() {
     engine.share_looks();
     let id = begin(&mut engine, &[unit("a")]);
     engine.hear(Event::Ran(run("a"))).unwrap();
-    engine.flush().unwrap();
+    write(&mut engine);
     assert_eq!(record(&scratch, "a"), Some(true));
     scratch.write("in", "2");
     engine.hear(Event::Done(id)).unwrap();
@@ -244,7 +252,7 @@ fn a_unit_with_an_early_record_ended_once_and_for_all() {
     begin(&mut engine, &[unit("a"), unit("b")]);
     let ended = || Event::Ran(done("a", Vec::new()));
     engine.hear(ended()).unwrap();
-    engine.flush().unwrap();
+    write(&mut engine);
     assert!(engine.hear(ended()).is_err());
     assert_eq!(engine.abandon().unwrap(), ["b"]);
     engine.close().unwrap();
