@@ -42,9 +42,9 @@ var (
 // A role's holder reads its mail from the listener today, and from the role service once the role's group has
 // moved. Both have to show the same text of one event, also where a project that it names is private.
 //
-// Three differences are allowed. The role service gives a role.undelivered that names no projects, which Dispatch
-// no longer writes. It shows a message whose projects cannot be read to nobody. While nobody can say which projects
-// are private, it may let a message wait that the listener judges.
+// Two differences are allowed. The role service shows a message whose projects cannot be read to nobody. While
+// nobody can say which projects are private, it keeps a message that the listener drops because nothing can be cut
+// out of it.
 //
 // A limited member sees no public project beside those of its token. So whatever is private, it reads what the
 // listener shows a session while each other project is private, one that nobody named among them.
@@ -121,9 +121,8 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 }
 
 func mayBeHeardOtherwise(name string, unreadable bool, listener, service heardOfEvent) bool {
-	return strings.HasPrefix(name, "recorded/role.undelivered") && listener.what != "gives" && service.what == "gives" ||
-		name == "made/a payload that is no object" && service.what == "keeps back" ||
-		unreadable && listener.what != "waits" && service.what == "waits"
+	return name == "made/a payload that is no object" && service.what == "keeps back" ||
+		unreadable && listener.what == "keeps back" && service.what == "waits"
 }
 
 func heardFromTheListener(relays *sessionRelays, data []byte) heardOfEvent {

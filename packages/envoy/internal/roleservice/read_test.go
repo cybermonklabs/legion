@@ -110,7 +110,8 @@ func TestAnEventIsCutForItsReader(t *testing.T) {
 }
 
 // An event of an older Dispatch does not say of which project a quoted reply is, nor where a result was recorded,
-// and no event says of which projects the references are that its list left out.
+// and no event says of which projects the references are that its list left out. A field in a form that nobody
+// writes can name any project.
 func TestWhatNamesNoProjectIsReadAsFarAsNoPrivateProjectIsHidden(t *testing.T) {
 	const (
 		quote      = `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`
@@ -121,8 +122,10 @@ func TestWhatNamesNoProjectIsReadAsFarAsNoPrivateProjectIsHidden(t *testing.T) {
 		noQuote    = `{"reply_block":{"node":"comment/7","text":""}}`
 		noResults  = `{"check":"b1","state":"passing","results":[],"roles":[]}`
 		noSession  = `{"step":"spec","session":""}`
+		badParent  = `{"parent":["SECRET-2"]}`
+		noParent   = `{"parent":null}`
 	)
-	whole, cut := []string{quote, references, results, step}, []string{noQuote, listed + `}`, noResults, noSession}
+	whole, cut := []string{quote, references, results, step, badParent}, []string{noQuote, listed + `}`, noResults, noSession, noParent}
 	hidden := map[string]rolelease.Answer{"SECRET": rolelease.No}
 	for _, row := range []struct {
 		what     string
@@ -134,7 +137,7 @@ func TestWhatNamesNoProjectIsReadAsFarAsNoPrivateProjectIsHidden(t *testing.T) {
 	}{
 		{what: "no project was ever private", names: []string{"ACME"}, want: whole},
 		{what: "a private project that the holder does not name", private: hidden, names: []string{"ACME"}, want: cut},
-		{what: "a private project that the holder names", private: hidden, names: []string{"ACME", "SECRET"}, want: []string{quote, references, noResults, noSession}},
+		{what: "a private project that the holder names", private: hidden, names: []string{"ACME", "SECRET"}, want: []string{quote, references, noResults, noSession, noParent}},
 		{what: "a project that is public again", private: map[string]rolelease.Answer{"SECRET": rolelease.Yes}, names: []string{"ACME"}, want: whole},
 		{what: "each project is public again", private: map[string]rolelease.Answer{"SECRET": rolelease.Yes, "OTHER": rolelease.Yes}, names: []string{"ACME"}, want: whole},
 		{what: "one of two projects is private", private: map[string]rolelease.Answer{"SECRET": rolelease.No, "OTHER": rolelease.Yes}, names: []string{"ACME"}, want: cut},
@@ -154,6 +157,7 @@ func TestWhatNamesNoProjectIsReadAsFarAsNoPrivateProjectIsHidden(t *testing.T) {
 			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "issue.updated", references))
 			s.send(dispatch, "m-3", eventIn(t, "m-3", "ACME-2", "check.state_changed", results))
 			s.send(dispatch, "m-4", eventIn(t, "m-4", "ACME-2", "step.recorded", step))
+			s.send(dispatch, "m-5", eventIn(t, "m-5", "ACME-2", "issue.updated", badParent))
 			if row.unlisted {
 				s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 					if call.Name == "Projects.Private" {
