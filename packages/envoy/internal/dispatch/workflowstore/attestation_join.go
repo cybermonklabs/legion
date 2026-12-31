@@ -203,14 +203,17 @@ func (w *TaskWorkflow) RecordJoinedLaunchBasis(ctx context.Context, tx pgx.Tx, a
 	return err
 }
 
-// JoinedCheckRepository selects the repository from the captured producers when the check
-// has no repository of its own and must cover distinct revisions in one repository.
+// JoinedCheckRepository uses the repository where the check's captured producers report
+// distinct revisions. An explicitly scoped check must cover a group in that repository.
 func (w *TaskWorkflow) JoinedCheckRepository(check *TaskAttempt, requested string) (string, bool) {
 	task := PlanTask(check.Definition)
 	source := strings.ToLower(w.TaskSourceRepository(task))
 	requested = strings.ToLower(requested)
-	if !needsAttestationJoin(task) || task.Repository != "" {
+	if !needsAttestationJoin(task) {
 		return cmp.Or(requested, source), true
+	}
+	if task.Repository != "" {
+		requested = cmp.Or(requested, source)
 	}
 	commits := make(map[string]map[string]bool)
 	for _, edge := range check.Inputs {
