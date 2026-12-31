@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { atV1 } from "./dispatch-routes";
 import { type PlanStep, parseSteps, STEP_WORD } from "./plan-refusal";
 import type { PlanTask } from "./plan-tasks";
 import { readRecordedPlans } from "./recorded-plans";
@@ -125,23 +126,24 @@ export function planWrites(evidence: OwnerWalkEvidence): number[] {
   const own = `/api/v1/issues/${evidence.planned}/artifacts`;
   const plan =
     evidence.planArtifact === undefined ? undefined : `/api/v1/artifacts/${evidence.planArtifact}`;
-  return evidence.proxy.flatMap((line, index) =>
-    line.method !== "GET" &&
-    line.method !== "HEAD" &&
-    line.status >= 200 &&
-    line.status < 300 &&
-    (line.path === own ||
-      line.path.startsWith(`${own}/`) ||
-      (plan !== undefined && (line.path === plan || line.path.startsWith(`${plan}/`))))
+  return evidence.proxy.flatMap((line, index) => {
+    const path = atV1(line.path);
+    return line.method !== "GET" &&
+      line.method !== "HEAD" &&
+      line.status >= 200 &&
+      line.status < 300 &&
+      (path === own ||
+        path.startsWith(`${own}/`) ||
+        (plan !== undefined && (path === plan || path.startsWith(`${plan}/`))))
       ? [index]
-      : []
-  );
+      : [];
+  });
 }
 
 function readRule(evidence: OwnerWalkEvidence): ClauseResult {
   const route = `/api/v1/projects/${evidence.world.plansProject}/plans`;
   const reads = evidence.proxy.flatMap((line, index) =>
-    line.method === "GET" && line.path === route && line.status >= 200 && line.status < 300
+    line.method === "GET" && atV1(line.path) === route && line.status >= 200 && line.status < 300
       ? [index]
       : []
   );

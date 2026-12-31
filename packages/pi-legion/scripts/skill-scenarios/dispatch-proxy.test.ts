@@ -8,6 +8,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
+import { z } from "zod";
 import { scoreControllerP0 } from "./controller-p0";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { clauseOf } from "./scored-run-fixtures";
@@ -186,6 +187,61 @@ test("a recording that is not JSON stops the proxy before it listens, naming it"
   expect(refused.stdout).not.toContain("listening on");
   expect(refused.stderr).toContain(recording.answerFile);
   expect(refused.stderr).toContain("is no JSON");
+});
+
+test("with --plans, the recorded plans are the answer at /api/v1 and, a page at a time, at /api/v2", async () => {
+  const dir = freshDir();
+  const recording = plantRecording(dir);
+  const asked: string[] = [];
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      asked.push(new URL(request.url).pathname);
+      return Response.json({ live: true });
+    },
+  });
+  const plans = (api: string) => `/api/${api}/projects/${RUN_PROJECT}/plans`;
+  try {
+    await withProxy(
+      dir,
+      upstream.url.origin,
+      ["--plans", recording.answerFile, RUN_PROJECT],
+      async (url, log) => {
+        const get = async (route: string) => (await fetch(`${url}${route}`)).json();
+        const { issues, project } = z
+          .object({ issues: z.array(z.unknown()), project: z.string() })
+          .parse(await get(plans("v1")));
+        expect([project, issues.length]).toEqual([RUN_PROJECT, 3]);
+        expect(await get(`${plans("v2")}?limit=2`)).toEqual({
+          items: issues.slice(0, 2),
+          total: 3,
+          limit: 2,
+          offset: 0,
+        });
+        expect(await get(`${plans("v2")}?limit=2&offset=2`)).toMatchObject({
+          items: issues.slice(2),
+          total: 3,
+        });
+        expect(await get(`${plans("v2")}?since=2026-01-01`)).toMatchObject({
+          status: 400,
+          code: "QUERY_KEY_UNKNOWN",
+        });
+        expect(asked).toEqual([]);
+        expect(await get("/api/v2/projects/OTHER/plans")).toEqual({ live: true });
+        expect(asked).toEqual(["/api/v2/projects/OTHER/plans"]);
+        expect(logged(log).map(({ path: route, status }) => [route, status])).toEqual([
+          [plans("v1"), 200],
+          [plans("v2"), 200],
+          [plans("v2"), 200],
+          [plans("v2"), 400],
+          ["/api/v2/projects/OTHER/plans", 200],
+        ]);
+      }
+    );
+  } finally {
+    await upstream.stop(true);
+  }
 });
 
 test("with --writes, logs write evidence without either bearer and forwards multipart and gzip unchanged", async () => {

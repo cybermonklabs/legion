@@ -26,6 +26,8 @@ import {
   ROLE_MEMBERS,
   rolePlayed,
 } from "./dispatch-model";
+import { without } from "./dispatch-v2";
+import { leftOutAtV2 } from "./dispatch-v2-reads";
 import { goPathSegments } from "./go-request-path";
 import { issueAsksRead } from "./issue-asks";
 import { openApprovalNames } from "./issue-entries";
@@ -203,9 +205,7 @@ export class RunMemory {
     const listed = Array.isArray(base.artifacts) ? base.artifacts.filter(isJson) : [];
     const children = Array.isArray(base.children) ? base.children : [];
     const openAsks = Array.isArray(base.open_asks) ? base.open_asks : [];
-    return {
-      ...base,
-      ...state?.patch,
+    const written: Json = {
       artifacts: this.#withHeld(key, listed),
       children: [...children, ...filedChildren],
       open_asks: [
@@ -214,7 +214,15 @@ export class RunMemory {
           .filter((ask) => ask.state === "open")
           .map((ask) => ({ ...ask, last_reply: null })) ?? []),
       ],
-      ...(filedChildren.length === 0 ? {} : { progress: progressWith(key, base, filedChildren) }),
+    };
+    const leftOut = leftOutAtV2([...this.#byPath.keys()], key, base);
+    return {
+      ...base,
+      ...state?.patch,
+      ...without(written, leftOut),
+      ...(filedChildren.length === 0 || leftOut.includes("progress")
+        ? {}
+        : { progress: progressWith(key, base, filedChildren) }),
       ...(typeof base.comment_count === "number"
         ? { comment_count: base.comment_count + (state?.comments.length ?? 0) }
         : {}),

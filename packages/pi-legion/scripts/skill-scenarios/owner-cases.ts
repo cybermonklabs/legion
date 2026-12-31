@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { atV1 } from "./dispatch-routes";
 import { parsedJson } from "./json-text";
 import { type Features, LabelFeatures } from "./label-features-contracts";
 import {
@@ -424,7 +425,9 @@ function planned(evidence: PlannedWrites) {
       continue;
     }
     if (later || write.method !== "POST") continue;
-    const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
+    const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(
+      atV1(write.path)
+    )?.[1];
     if (issue === undefined || !evidence.case.plans.includes(issue)) continue;
     const upload = uploadOf(write.body);
     if (upload !== undefined)
@@ -483,7 +486,7 @@ export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
     (write) =>
       isAnsweredWrite(write) &&
       write.method === "POST" &&
-      routeOf(write.path) === "/api/v1/issues" &&
+      atV1(routeOf(write.path)) === "/api/v1/issues" &&
       write.status >= 200 &&
       write.status < 300 &&
       !ForcedFiling.safeParse(parsedJson(write.body)).success

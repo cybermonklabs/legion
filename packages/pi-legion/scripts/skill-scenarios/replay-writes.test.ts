@@ -2,10 +2,12 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { answersOf, instance } from "@legion/envoy-client/test/route-answers";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { answerErrors, leastAnswerFor, routeOf } from "@legion/envoy-client/test/route-answers";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { blockSchemaRead, stagedBlockSchema } from "./block-schema";
+import { withV1Forms } from "./captured-v2";
 import { isRefusal } from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
@@ -16,6 +18,7 @@ import {
   type StandInFault,
 } from "./owner-cases-contracts";
 import type { AnsweredWorld } from "./replay-memory";
+import type { Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
 
@@ -34,11 +37,14 @@ const specToken = `sha256:${"a".repeat(64)}`;
 const encoder = new TextEncoder();
 
 function capturedIssue() {
-  const schema = answersOf("GET /api/v1/issues/{key}")[0]?.schema;
-  if (schema === undefined) throw new Error("Dispatch's document declares no issue read");
-  const least = z.record(z.string(), z.unknown()).parse(instance(schema, "least"));
+  const least = leastAnswerFor("GET", "/api/v2/issues/DEMO-21")?.body;
   return {
-    ...least,
+    ...z.record(z.string(), z.unknown()).parse(least),
+    children: null,
+    design_gates: null,
+    open_asks: null,
+    progress: { children: null, tasks: null },
+    referenced_by_count: null,
     key: "DEMO-21",
     number: 21,
     project: "DEMO",
@@ -486,6 +492,224 @@ const ListedBlocks = z.array(
     references: z.strictObject({ asks: z.number(), comments: z.number() }),
   })
 );
+
+async function recordedAtV2(reads: readonly CapturedRead[], routes: readonly string[]) {
+  const server = await dispatchReplayStandIn(fresh(), {
+    issueReadCounts: true,
+    reads,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    onFault: unexpectedFault,
+  });
+  try {
+    const recorded: CapturedRead[] = [];
+    for (const route of routes) {
+      const answer = await fetch(new URL(route, server.url));
+      expect({ route, status: answer.status }).toEqual({ route, status: 200 });
+      recorded.push(capturedAnswer(route, await answer.json()));
+    }
+    return withV1Forms(recorded);
+  } finally {
+    await server.stop(true);
+  }
+}
+
+test("the same writes are answered, stored and logged alike at /api/v1 and /api/v2, each in its own form", async () => {
+  const issue = { ...capturedIssue(), status: "todo", assignee: null };
+  const reads = capture.map((read) =>
+    read.path === "/api/v1/issues/DEMO-21" ? capturedAnswer(read.path, issue) : read
+  );
+  const errors: string[] = [];
+  const written = async (api: "v1" | "v2", reads: readonly CapturedRead[]) => {
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
+      reads,
+      withheld: [],
+      at,
+      session: "ses-owner",
+      writes: replay(reads, { at, filed: ["DEMO-30"] }),
+      onFault: unexpectedFault,
+    });
+    const answers: Json[] = [];
+    let comments: unknown;
+    const ask = async (method: string, path: string, input?: Json) => {
+      const route = `/api/${api}${path}`;
+      const answer = await fetch(new URL(route, server.url), {
+        method,
+        headers: { "content-type": "application/json", [IDEMPOTENCY_KEY_HEADER]: "key-1" },
+        ...(input === undefined ? {} : { body: JSON.stringify({ ...input, actor }) }),
+      });
+      const body = z.record(z.string(), z.unknown()).parse(await answer.json());
+      expect({ route, body, answered: answer.ok }).toEqual({ route, body, answered: true });
+      if (input !== undefined) expect(answer.headers.get(IDEMPOTENCY_KEY_HEADER)).toBe("key-1");
+      if (api === "v2") {
+        const declared = routeOf(method, route.split("?")[0] ?? "") ?? route;
+        for (const error of answerErrors(declared, answer.status, body))
+          errors.push(`${method} ${route} ${error}`);
+      }
+      answers.push(body);
+      return body;
+    };
+    const issueRoute = "/issues/DEMO-21";
+    try {
+      await ask("POST", `${issueRoute}/comments`, { body: "Noted." });
+      await ask("POST", `${issueRoute}/messages`, { body: "Sent." });
+      await ask("POST", `${issueRoute}/artifacts`, { name: "plan.md", content: "# Plan\n" });
+      await ask("POST", "/artifacts/art-21/edits", { ops: [reword], summary: "Reword." });
+      await ask("PATCH", issueRoute, { title: "Renamed" });
+      await ask(api === "v1" ? "POST" : "PUT", `${issueRoute}/claim`, {});
+      await ask("DELETE", `${issueRoute}/claim`, {});
+      await ask("POST", "/issues", { project: "DEMO", title: "A child", parent: "DEMO-21" });
+      await ask("POST", "/artifacts/art-21/approval-requests", { summary: "Reworded." });
+      await ask("GET", api === "v1" ? issueRoute : `${issueRoute}?include=children,open_asks`);
+      await ask("GET", "/artifacts/art-21");
+      await ask("POST", api === "v1" ? "/markdown/round-trip" : "/markdown-round-trips", {
+        markdown: "# Plan",
+      });
+      await ask("POST", api === "v1" ? "/markdown/file-round-trip" : "/markdown-file-round-trips", {
+        file: Buffer.from("# Plan").toString("base64"),
+      });
+      comments = await (
+        await fetch(new URL(`/api/${api}${issueRoute}/comments`, server.url))
+      ).json();
+    } finally {
+      await server.stop(true);
+    }
+    const log = (name: string) =>
+      readFileSync(join(directory, name), "utf8")
+        .trim()
+        .split("\n")
+        .map((line): Json => JSON.parse(line));
+    return {
+      answers,
+      comments,
+      writes: log("dispatch-writes.jsonl")
+        .map((line) => AnsweredWriteLine.parse(line))
+        .map(({ at: _at, method, path, ...line }) => ({
+          ...line,
+          request: `${method} ${path}`.replace("PUT ", "POST ").replace("/api/v2/", "/api/v1/"),
+          ...("storedText" in line && line.storedText !== undefined
+            ? { storedText: { ...line.storedText, artifact: "" } }
+            : {}),
+        })),
+      reads: log("dispatch-reads.jsonl").map(({ status, captured, from, approvalPaths }) => ({
+        status,
+        captured,
+        from,
+        approvalPaths,
+      })),
+    };
+  };
+  const v1 = await written("v1", reads);
+  const v2 = await written("v2", reads);
+  const recorded = await written(
+    "v2",
+    await recordedAtV2(reads, [
+      "/api/v2/issues/DEMO-21?include=children,open_asks,progress",
+      "/api/v2/issues/DEMO-21/comments",
+      "/api/v2/issues/DEMO-21/artifacts",
+      "/api/v2/artifacts/art-21?include=text",
+      "/api/v2/block-schema",
+    ])
+  );
+  expect(errors).toEqual([]);
+  expect(v1.comments).toMatchObject([{ body: "Noted." }]);
+  for (const run of [v2, recorded]) {
+    expect(run.comments).toMatchObject({
+      items: [{ body: "Noted." }],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    });
+    expect(run.writes).toEqual(v1.writes);
+    expect(run.reads).toEqual(v1.reads);
+    expect(run.answers[10]).toMatchObject({ latest_version: 2, version_count: 2 });
+    expect(run.answers.slice(11)).toEqual(v1.answers.slice(11));
+  }
+  expect(v2.reads[0]).toMatchObject({ from: "writes", approvalPaths: ["option-ids"] });
+  expect(v1.answers[2]?.artifact).toMatchObject({ versions: [{ number: 1 }] });
+  expect(v2.answers[2]?.artifact).toMatchObject({ name: "plan.md", latest_version: 1 });
+  expect(v2.answers[2]?.artifact).not.toHaveProperty("versions");
+  expect(v2.answers[8]?.ask).toMatchObject({ issue: { key: "DEMO-21", title: "Renamed" } });
+  for (const { answers } of [v1, v2, recorded]) {
+    expect(answers[9]).toMatchObject({
+      title: "Renamed",
+      claim: null,
+      children: [{ key: "DEMO-30" }],
+      open_asks: [{ kind: "approval" }],
+    });
+  }
+  expect(v1.answers[10]).toMatchObject({ versions: [{ number: 1 }, { number: 2 }] });
+});
+
+test("a child filed under an issue read at /api/v2 without its children is answered, and the issue names no part of them", async () => {
+  const issue = "/api/v2/issues/DEMO-21";
+  const reads = await recordedAtV2(capture, [`${issue}?include=open_asks`, "/api/v2/block-schema"]);
+  const writes = replay(reads, { at, filed: ["DEMO-30"] });
+  const child = { project: "DEMO", title: "A child", parent: "DEMO-21", actor };
+  expect((await send(writes, "POST", "/api/v2/issues", child)).status).toBe(201);
+  const { body } = served(writes, "/api/v1/issues/DEMO-21");
+  expect(body).toMatchObject({ key: "DEMO-21", open_asks: [] });
+  expect(body).not.toHaveProperty("children");
+  expect(body).not.toHaveProperty("progress");
+});
+
+test("a write /api/v2 refuses is refused in its form, and one the stand-in does not answer is told apart from it", async () => {
+  const writes = replay(capture, { at });
+  const issue = "/api/v2/issues/DEMO-21";
+  const file = encoder.encode("# Plan\n");
+  const sent = [
+    await send(writes, "POST", `${issue}/artifacts?name=plan.md`, file, "text/markdown"),
+    await send(writes, "POST", `${issue}/artifacts`, file, "text/markdown"),
+    await send(writes, "POST", `${issue}/claim`, { actor }),
+    await send(writes, "PATCH", issue, { title: " ", actor }),
+    await send(writes, "POST", "/api/v2/issues/DEMO-99/comments", { body: "Noted.", actor }),
+    await send(writes, "POST", `${issue}/asks`, { question: "Why?", actor }),
+    await send(writes, "PATCH", issue, { title: "Renamed", dry_run: true, actor }),
+  ];
+  expect(
+    sent.map(({ status, body, answered, captured, reason }) => [
+      status,
+      body.code,
+      answered,
+      captured,
+      reason,
+    ])
+  ).toEqual([
+    [400, "QUERY_KEY_UNKNOWN", true, true, undefined],
+    [415, "JSON_CONTENT_TYPE", true, true, undefined],
+    [404, "NO_ROUTE", true, true, undefined],
+    [400, "INVALID_ISSUE", true, true, undefined],
+    [
+      404,
+      "REBUILD_NOT_CAPTURED",
+      undefined,
+      false,
+      "the capture holds no read of DEMO-99, so the stand-in cannot answer its comment",
+    ],
+    [
+      403,
+      "REBUILD_WRITE_RECORDED",
+      false,
+      true,
+      `POST ${issue}/asks is not a write the stand-in answers`,
+    ],
+    [
+      403,
+      "REBUILD_WRITE_RECORDED",
+      false,
+      true,
+      "an issue update that gives dry_run is not answered",
+    ],
+  ]);
+  for (const { outcome, status, body } of sent) {
+    expect(outcome.response.headers.get("content-type")).toBe("application/problem+json");
+    expect(body).toMatchObject({ status, detail: body.error });
+  }
+  expect(writes.memory.read("/api/v1/issues/DEMO-21", new URLSearchParams())).toBeUndefined();
+});
 
 test("a read of a captured document's blocks whose text the case's parser refuses is not answered", () => {
   const url = "/api/v1/artifacts/art-21/blocks";

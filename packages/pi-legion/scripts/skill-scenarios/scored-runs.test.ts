@@ -353,6 +353,41 @@ describe("what is reported beside the clauses", () => {
       evidence: "the plan names FORMER9-1",
     });
   });
+
+  test("the owner's read of the plans and its plan write count alike at /api/v1 and /api/v2", () => {
+    const atV2 = readFirst.map((line) => ({ ...line, path: line.path.replace("/v1/", "/v2/") }));
+    const { path: plansRoute = "" } = atV2[0] ?? {};
+    const edited = [
+      { method: "POST", path: "/api/v2/artifacts/art-plan/edits", status: 200 },
+      ...atV2.slice(0, 1),
+    ];
+    const scoreOf = (proxy: Planted["proxy"], calls?: Planted["calls"]) => {
+      const run = plant(fresh(), {
+        proxy,
+        plan: planOf("implementer reviewer", "Finish the importer."),
+        ...(calls === undefined ? {} : { form: "A", calls }),
+      });
+      const score = ownerWalk(run.dir, run.name, "head");
+      return {
+        read: clauseOf(score.clauses, "read"),
+        judged: readFileSync(path.join(run.dir, "judge-input.md"), "utf8"),
+      };
+    };
+    const want = { reads: 1, readsBeforeWrite: 1, writes: 1 };
+    for (const proxy of [readFirst, atV2]) {
+      expect(scoreOf(proxy).read).toMatchObject({ pass: true, counts: want });
+      expect(scoreOf(proxy.toReversed()).read).toMatchObject({
+        pass: false,
+        counts: { ...want, readsBeforeWrite: 0 },
+      });
+    }
+    const command = `curl "$DISPATCH_URL${plansRoute}"`;
+    expect(scoreOf(atV2, [["bash", { command }]]).judged).toContain(command);
+    expect(scoreOf(edited).read).toMatchObject({
+      pass: false,
+      counts: { reads: 1, readsBeforeWrite: 0, writes: 1 },
+    });
+  });
 });
 
 function plantRow(runs: string, planted: Planted & { clauses: ScoreClause[] }): void {

@@ -1,4 +1,5 @@
 import { issueProject } from "@legion/contracts";
+import { atV1 } from "./dispatch-routes";
 import {
   newestPlans,
   type OwnerCasesEvidence,
@@ -46,7 +47,7 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
   if (project === undefined) throw new Error(`${evidence.case.issue} is no issue key of a project`);
   const route = `/api/v1/projects/${project}/plans`;
   const plansRead = (line: DispatchReadLine) =>
-    line.method === "GET" && routeOf(line.path) === route;
+    line.method === "GET" && atV1(routeOf(line.path)) === route;
   const answered = evidence.reads.filter(
     (line) => plansRead(line) && line.captured && line.status >= 200 && line.status < 300
   );

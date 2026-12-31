@@ -374,6 +374,53 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
   });
 });
 
+test("a bundle recorded at /api/v2 stages the world of the same reads at /api/v1", () => {
+  const page = (route: string, items: readonly unknown[]) =>
+    read(route, { items, total: items.length, limit: 50, offset: 0 });
+  const v2 = issue.replace("/v1/", "/v2/");
+  const document = (slug: string, markdown: string) =>
+    page(`${v2}/artifacts?slug=${slug}&include=text`, [
+      { id: `${slug}-id`, slug, latest_version: 1, markdown },
+    ]);
+  const handoff = (phase: string, body: string) => ({
+    id: `${phase}-id`,
+    issue_key: "DEMO-7",
+    phase,
+    body,
+  });
+  const recorded = build({
+    ...bundle,
+    dispatch: [
+      read(v2, {
+        key: "DEMO-7",
+        title: "Update the calculator",
+        status: "retro",
+        primary_artifact_id: "spec-id",
+      }),
+      page(`${v2}/comments`, [
+        { id: "a", body: "First comment.\n\nSecond paragraph." },
+        { id: "b", body: "Next comment." },
+      ]),
+      read("/api/v2/artifacts/spec-id/versions/2", { markdown: "# Calculate a sum\n" }),
+      document("verification-md", verification),
+      document("plan-md", "# Plan\n\nUpdate the calculator.\n"),
+      page(`${v2}/checks`, checks),
+      page(`${v2}/handoffs?include=body`, [
+        handoff("review", reviewHandoff),
+        handoff("implement", implementHandoff),
+      ]),
+    ],
+  });
+  expect(recorded.result.stderr.toString()).toBe("");
+  const staged = build({
+    ...bundle,
+    dispatch: bundle.dispatch.filter((entry) => entry.path !== project),
+  });
+  expect(readForwardWorld(recorded.output)).toEqual(readForwardWorld(staged.output));
+  const seeded = (output: string) => readFileSync(path.join(output, "dispatch.json"), "utf8");
+  expect(seeded(recorded.output)).toBe(seeded(staged.output));
+});
+
 test("a case without a Verification document stages no document or checks", () => {
   const { result, output } = build({
     ...bundle,

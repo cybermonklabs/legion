@@ -397,13 +397,24 @@ class FakeDispatch {
         (id) => json({ ask: this.asks.find((a) => a.id === id), replies: [] }),
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/blocks$/,
+        /^GET \/api\/v2\/artifacts\/([^/]+)$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          return json([
-            { id: "p-1", type: "paragraph" },
-            ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
-          ]);
+          const include = url.searchParams.get("include")?.split(",") ?? [];
+          if (!include.includes("text"))
+            return json({
+              id,
+              blocks: [
+                { id: "p-1", type: "paragraph" },
+                ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
+              ],
+            });
+          const parsed = storedText(artifact?.markdown ?? "");
+          return json({
+            id,
+            markdown: parsed.markdown,
+            ...(include.includes("blocks") && !this.omitBlocks ? { blocks: parsed.blocks } : {}),
+          });
         },
       ],
       [
@@ -446,10 +457,6 @@ class FakeDispatch {
         /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          if (url.searchParams.get("blocks") === "true" && !this.omitBlocks) {
-            const parsed = storedText(artifact?.markdown ?? "");
-            return json({ markdown: parsed.markdown, blocks: parsed.blocks });
-          }
           return json({ markdown: artifact?.markdown, version: artifact?.versions.length ?? null });
         },
       ],
@@ -486,20 +493,20 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/handoffs$/,
-        (issue) =>
-          json(
-            this.handoffs
-              .filter((h) => h.issue_key === issue)
-              .reverse()
-              .map(({ body: _body, ...summary }) => summary)
-          ),
-      ],
-      [
-        /^GET \/api\/v1\/handoffs\/([^/]+)$/,
-        (id) => {
-          const record = this.handoffs.find((h) => h.id === id);
-          return record === undefined ? json({ code: "HANDOFF_NOT_FOUND" }, 404) : json(record);
+        /^GET \/api\/v2\/issues\/([^/]+)\/handoffs$/,
+        (issue) => {
+          const held = this.handoffs.filter((h) => h.issue_key === issue).reverse();
+          const offset = Number(url.searchParams.get("offset"));
+          return json({
+            items: held
+              .slice(offset, offset + 1)
+              .map(({ body, ...summary }) =>
+                url.searchParams.get("include") === "body" ? { ...summary, body } : summary
+              ),
+            total: held.length,
+            limit: 1,
+            offset,
+          });
         },
       ],
       [
@@ -531,7 +538,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/results$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/results$/,
         (issue) => {
           const recorder = actor();
           const held =
