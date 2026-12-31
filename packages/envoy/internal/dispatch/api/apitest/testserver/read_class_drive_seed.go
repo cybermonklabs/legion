@@ -384,10 +384,12 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	for _, key := range []string{project, related} {
 		w.As(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
 	}
-	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": repo}, http.StatusOK)
-	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": ada}, http.StatusOK)
-	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/legion/arch", map[string]any{"branch": "main"}, http.StatusOK)
-	w.As(t, alice, http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/legion/arch/sync", nil, http.StatusOK)
+	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": repo}, http.StatusOK)
+	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_assignee": ada}, http.StatusOK)
+	PutSource(t, w.Rig.Handler, project, "legion/arch", "main")
+	if synced := SyncSource(t, w.Rig.Handler, project, "legion/arch"); synced.LastError != nil {
+		t.Fatalf("seed the architecture of %s: %s, want no last_error", project, *synced.LastError)
+	}
 
 	daemon := httptest.NewServer(http.NotFoundHandler())
 	testcleanup.Add(t, daemon.Close)

@@ -49,7 +49,7 @@ func readOnlyWalkTokens(t *testing.T, rig *testserver.BrokerTokenRig, caller *te
 	for index, name := range slices.Sorted(maps.Keys(answers)) {
 		token := fmt.Sprintf("a-read-only-token-walking-the-table-%d", index)
 		rig.Broker.Says(token, answers[name])
-		actor, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		actor, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		if err != nil || actor.Credential == nil || !actor.Credential.ReadOnly {
 			t.Fatalf("%s: Dispatch's actor is %+v (%v), want a read-only credential", name, actor, err)
 		}
@@ -270,7 +270,7 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 		}
 	}
 
-	minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "a writer", "scopes": []string{model.ScopePerson}})
+	minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "a writer", "scopes": []string{model.ScopePerson}})
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a personal token that writes: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -427,7 +427,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	marked := &testserver.MarkedStatements{}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: marked, IdentityCacheOff: true})
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -441,16 +441,16 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	issue := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created).Key
-	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "revoked"}, "alice")
+	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "revoked"}, "alice")
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint agent token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
 	revoked := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)
-	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revoked.ID, nil, "alice"); response.Code != http.StatusNoContent {
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+revoked.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	revokedReader := apitest.MintPersonalToken(t, handler, "alice", "revoked-reader", []string{model.ScopeRead, model.ScopePerson})
-	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the read-only agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	unknown, _ := access.NewAgentTokenForTest()
