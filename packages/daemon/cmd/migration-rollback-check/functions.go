@@ -114,11 +114,106 @@ func (c *catalog) move(keys []string, one bool, schema, routine string) {
 	}
 }
 
-// addedName is a column name that a candidate migration gives a table: a column it adds, or the new
-// name of a column it renames.
+// addedName is a column name that the candidate's migrations give a table, with the first of them
+// after which the table has it: a column they add, or the new name of a column they rename.
 type addedName struct {
 	migration int
 	column    column
+}
+
+// tableColumn is a column name of a table, by the identity of the table, which a rename keeps.
+type tableColumn struct {
+	table int
+	name  string
+}
+
+// columnCatalog holds the tables of the schema by name, each under an identity that a rename keeps,
+// and the names of their columns. A table that a statement names before the check has read its CREATE
+// TABLE gets an identity without columns.
+type columnCatalog struct {
+	tables  map[relation]int
+	columns map[tableColumn]bool
+	next    int
+}
+
+func (c *columnCatalog) table(r relation) int {
+	if id, ok := c.tables[r]; ok {
+		return id
+	}
+	c.next++
+	c.tables[r] = c.next
+	return c.next
+}
+
+// move gives the table of name from the name to.
+func (c *columnCatalog) move(from, to relation) {
+	id := c.table(from)
+	delete(c.tables, from)
+	c.tables[to] = id
+}
+
+// read applies a migration's CREATE TABLE, ADD COLUMN, DROP COLUMN, RENAME, SET SCHEMA and DROP TABLE
+// statements to the catalog, and returns the identities of the tables it creates.
+func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
+	var created []int
+	for _, statement := range tree.GetStmts() {
+		stmt := statement.GetStmt()
+		alter, rename, move, drop := stmt.GetAlterTableStmt(), stmt.GetRenameStmt(), stmt.GetAlterObjectSchemaStmt(), stmt.GetDropStmt()
+		switch {
+		case stmt.GetCreateStmt() != nil:
+			c.next++
+			c.tables[tableOf(stmt.GetCreateStmt().GetRelation())] = c.next
+			created = append(created, c.next)
+			for _, element := range stmt.GetCreateStmt().GetTableElts() {
+				if def := element.GetColumnDef(); def != nil {
+					c.columns[tableColumn{c.next, def.GetColname()}] = true
+				}
+			}
+		case alter != nil && alter.GetObjtype() != pgquery.ObjectType_OBJECT_TYPE:
+			id := c.table(tableOf(alter.GetRelation()))
+			for _, command := range alter.GetCmds() {
+				cmd := command.GetAlterTableCmd()
+				switch def := cmd.GetDef().GetColumnDef(); {
+				case cmd.GetSubtype() == pgquery.AlterTableType_AT_AddColumn && def != nil:
+					c.columns[tableColumn{id, def.GetColname()}] = true
+				case cmd.GetSubtype() == pgquery.AlterTableType_AT_DropColumn:
+					delete(c.columns, tableColumn{id, cmd.GetName()})
+				}
+			}
+		case rename != nil && rename.GetRenameType() == pgquery.ObjectType_OBJECT_COLUMN:
+			id := c.table(tableOf(rename.GetRelation()))
+			delete(c.columns, tableColumn{id, rename.GetSubname()})
+			c.columns[tableColumn{id, rename.GetNewname()}] = true
+		case rename != nil && (rename.GetRenameType() == pgquery.ObjectType_OBJECT_TABLE || rename.GetRenameType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE):
+			from := tableOf(rename.GetRelation())
+			c.move(from, relation{schema: from.schema, table: rename.GetNewname()})
+		case move != nil && (move.GetObjectType() == pgquery.ObjectType_OBJECT_TABLE || move.GetObjectType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE):
+			from := tableOf(move.GetRelation())
+			c.move(from, relation{schema: move.GetNewschema(), table: from.table})
+		case drop != nil && drop.GetRemoveType() == pgquery.ObjectType_OBJECT_TABLE:
+			for _, object := range drop.GetObjects() {
+				schema, table := qualifiedName(object.GetList().GetItems())
+				delete(c.tables, relation{schema: schema, table: table})
+			}
+		}
+	}
+	return created
+}
+
+// added returns the columns of the catalog that base lacks, of tables that created does not hold,
+// under their tables' names now.
+func (c *columnCatalog) added(base map[tableColumn]bool, created map[int]bool) map[tableColumn]column {
+	names := map[int]relation{}
+	for r, id := range c.tables {
+		names[id] = r
+	}
+	added := map[tableColumn]column{}
+	for key := range c.columns {
+		if r, ok := names[key.table]; ok && !base[key] && !created[key.table] {
+			added[key] = column{relation: r, name: key.name}
+		}
+	}
+	return added
 }
 
 // functionNameChanges returns, for each candidate migration in sqls, in version order, with its path in
@@ -126,11 +221,12 @@ type addedName struct {
 // a function of the schema after it writes without a table name where PostgreSQL then reads them
 // differently. PostgreSQL commits each migration on its own, so a previous release can run a function
 // between two of them. The schema's functions are those that the previous release's migrations create
-// and do not drop, as the candidate's migrations through that one then change them. A refusal comes
+// and do not drop, as the candidate's migrations through that one then change them. A column name is
+// one that a table has after that migration, under the table's name then, and not after the previous
+// release's migrations, of a table that the candidate's migrations do not create. A refusal comes
 // once, in the first migration after which the schema holds both the column and the function's body.
 func functionNameChanges(previous string, paths, sqls []string) ([][]columnChange, error) {
 	parsed := make([]*pgquery.ParseResult, len(sqls))
-	added := make([][]column, len(sqls))
 	adds := false
 	for i, sql := range sqls {
 		tree, err := pgquery.Parse(sql)
@@ -140,9 +236,8 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 		parsed[i] = tree
 		for _, statement := range tree.GetStmts() {
-			added[i] = append(added[i], addedNames(statement.GetStmt())...)
+			adds = adds || len(addedNames(statement.GetStmt())) > 0
 		}
-		adds = adds || len(added[i]) > 0
 	}
 	changes := make([][]columnChange, len(sqls))
 	if !adds {
@@ -153,25 +248,37 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		return nil, fmt.Errorf("read the previous release's migrations at %s: %w", previous, err)
 	}
 	functions := &catalog{functions: map[string]*schemaFunction{}}
+	tables := &columnCatalog{tables: map[relation]int{}, columns: map[tableColumn]bool{}}
 	for _, name := range migrationOrder(slices.Collect(maps.Keys(files))) {
 		tree, err := pgquery.Parse(files[name])
 		if err != nil {
 			return nil, fmt.Errorf("parse the previous release's migration %s: %w", name, err)
 		}
 		functions.read(tree, files[name])
+		tables.read(tree)
 	}
+	base := maps.Clone(tables.columns)
 	type pair struct {
 		function *schemaFunction
 		column   column
 	}
 	refused := map[pair]bool{}
-	var columns []addedName
+	first := map[tableColumn]int{}
+	created := map[int]bool{}
 	for i, tree := range parsed {
 		if tree != nil {
 			functions.read(tree, sqls[i])
+			for _, id := range tables.read(tree) {
+				created[id] = true
+			}
 		}
-		for _, c := range added[i] {
-			columns = append(columns, addedName{migration: i, column: c})
+		added := tables.added(base, created)
+		var columns []addedName
+		for _, key := range slices.SortedFunc(maps.Keys(added), func(a, b tableColumn) int { return strings.Compare(added[a].String(), added[b].String()) }) {
+			if _, ok := first[key]; !ok {
+				first[key] = i
+			}
+			columns = append(columns, addedName{migration: first[key], column: added[key]})
 		}
 		keys := slices.Sorted(maps.Keys(functions.functions))
 		for _, a := range columns {
