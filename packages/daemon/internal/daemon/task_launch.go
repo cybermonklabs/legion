@@ -1471,12 +1471,19 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 				launch.BindingID != "" && previous.BindingID == launch.BindingID &&
 				taskSessionOwnsLaunch(c, previous, attempt.TeamRun)
 		}
-		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
+		return live != nil && (live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey ||
+			issueOwnPlace(*live, snapshot.Issue) && issueOwnPlace(want, snapshot.Issue)) &&
 			strings.EqualFold(live.Repository, repository)
 	}
 	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
-		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue &&
-		(c.WorkingRepository != nil || repository == "")
+		issueOwnPlace(want, snapshot.Issue) && (c.WorkingRepository != nil || repository == "")
+}
+
+// issueOwnPlace answers whether a placement names its issue's own working copy. Dispatch keys a task
+// it places in the issue workspace by the issue; the import keys a run of the release before by the
+// issue's branch, which is where that run worked (legacyTaskWorkflow.placement). Both are the one copy.
+func issueOwnPlace(place report.Placement, issue string) bool {
+	return place.Workspace == "issue" && (place.PlaceKey == issue || place.PlaceKey == claim.IssueBranch(issue))
 }
 
 // issueSessionNeverPlaced answers whether a live session that no task launch holds runs where its

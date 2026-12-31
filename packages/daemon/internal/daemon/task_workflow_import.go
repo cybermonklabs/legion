@@ -567,7 +567,11 @@ func (s legacyTaskWorkflow) placement(issue string, task legacyTaskDefinition, r
 		place.Workspace = "worktree"
 	}
 	if place.PlaceKey == "" {
-		place.PlaceKey = importedTaskKey(task.WorkflowTask)
+		// The release before kept no branch of a task's own: a run with none worked its issue's own copy,
+		// on the issue's branch. That branch is the key Dispatch holds an imported issue launch to
+		// (workflowstore.TaskWorkflow.validateContinuingLaunch), and the key issueOwnPlace reads as the
+		// issue's copy when the run's session comes back.
+		place.PlaceKey = claim.IssueBranch(issue)
 	}
 	return place
 }
