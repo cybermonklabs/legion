@@ -387,7 +387,7 @@ func TestTheReadLimitsVerdictNamesEachRouteAtTheFloor(t *testing.T) {
 	}
 	_, mix, _ := strings.Cut(out, "\nMix: ")
 	mix, _, _ = strings.Cut(mix, "\n")
-	for _, want := range []string{"2.555556 requests/s", "1.555556 at ten times", "1 route at 1 request/s"} {
+	for _, want := range []string{"2.555556 requests/s", "1.555556 at ten times", "1 route block at 1 request/s"} {
 		if !strings.Contains(mix, want) {
 			t.Errorf("Mix line lacks %q: %s", want, mix)
 		}

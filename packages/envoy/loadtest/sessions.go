@@ -275,11 +275,11 @@ func (r *registrar) follower(ofTopic func(topic string) (id string, ok bool)) (i
 
 func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) error {
 	for _, kind := range []struct {
-		name, route string
-		ofTopic     func(topic string) (id string, ok bool)
+		name, route, template string
+		ofTopic               func(topic string) (id string, ok bool)
 	}{
-		{"issue", issueSubscribersRoute, issueOfTopic},
-		{"document", documentSubscribersRoute, st.routeSeed().documentOfTopic},
+		{"issue", issueSubscribersRoute, "/api/v1" + issueSubscribersRoute, issueOfTopic},
+		{"document", documentSubscribersRoute, "/api/v2" + documentSubscribersRoute + "?limit=200", st.routeSeed().documentOfTopic},
 	} {
 		if !st.reads(kind.route) {
 			continue
@@ -289,10 +289,9 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 			st.lg.Printf("subscriber check: not made, no session registered the topic of a seeded %s", kind.name)
 			continue
 		}
-		template := "/api/v1" + kind.route
-		path := verdictHole.ReplaceAllLiteralString(template, id)
+		path := verdictHole.ReplaceAllLiteralString(kind.template, id)
 		res := a.callRetry(ctx, http.MethodGet, path, who{}, nil)
-		if reportedSubscriberRefusal(template, "reported", res) {
+		if reportedSubscriberRefusal(kind.template, "reported", res) {
 			st.lg.Printf("subscriber check: not made, GET %s answered %d %s: Dispatch could not ask the listener", path, res.status, res.code)
 			continue
 		}
@@ -303,7 +302,13 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 			SessionID string `json:"session_id"`
 		}
 		var subscribers []subscriber
-		if err := json.Unmarshal(res.body, &subscribers); err != nil {
+		var err error
+		if strings.HasPrefix(kind.template, "/api/v2/") {
+			subscribers, _, err = pageItems[subscriber](res.body)
+		} else {
+			err = json.Unmarshal(res.body, &subscribers)
+		}
+		if err != nil {
 			return fmt.Errorf("subscriber check: GET %s: %w", path, err)
 		}
 		if !slices.Contains(subscribers, subscriber{session}) {
