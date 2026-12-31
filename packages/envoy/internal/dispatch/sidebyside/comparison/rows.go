@@ -91,7 +91,8 @@ func (c *Context) RowDifferences(pairings []*Pairing) []Difference {
 }
 
 // ByWrite compares every single write of the tables whose last states are alike: such a write differs only
-// in what its own transaction replaced later. ended are the pairings of the last states.
+// in what its own transaction replaced later. It leaves out batchedTables, whose rows a later transaction can
+// replace too. ended are the pairings of the last states.
 func (c *Context) ByWrite(shapes map[string]Table, ended []*Pairing, left, right []Change) []Difference {
 	c.quiet = true
 	defer func() { c.quiet = false }()
@@ -100,7 +101,7 @@ func (c *Context) ByWrite(shapes map[string]Table, ended []*Pairing, left, right
 		parted[p.table] = p.parted
 	}
 	var found []Difference
-	writes := slices.DeleteFunc(c.PairRows(shapes, left, right), func(p *Pairing) bool { return parted[p.table] })
+	writes := slices.DeleteFunc(c.PairRows(shapes, left, right), func(p *Pairing) bool { return parted[p.table] || batchedTables[p.table] })
 	for _, one := range c.RowDifferences(writes) {
 		one.Passing = true
 		found = append(found, one)

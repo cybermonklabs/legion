@@ -696,10 +696,12 @@ func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue api
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
 	testserver.AwaitSettled(t, tour.Database, plan.ID)
-	tour.Set(t, sidebyside.State{Evicted: plan.ID})
 	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
 		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
 	}, inserted)
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
+	storeInOneUpdate(t, tour.Database, plan.ID)
+	tour.Set(t, sidebyside.State{Evicted: plan.ID})
 	suggestion := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{
 		"body": "Add this step.", "anchor": map[string]string{"artifact": plan.Slug, "mark_id": mark},
 		"suggestion": map[string]string{"replace_with": inserted},
