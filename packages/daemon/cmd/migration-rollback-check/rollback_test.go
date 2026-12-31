@@ -467,9 +467,12 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			fmt.Sprintf("%s lost commit replies, C proved committed (read-committed and watched-committed) and U unresolved (unread less watched-committed and watched-aborted): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
 				record, replies[0], replies[1], replies[2], replies[3])
 	}
-	lostDiffer := func(untouched, migrated [2]int, untouchedLines, migratedLines []string) string {
+	// lostDiffer is the refusal for lost commit replies whose ranges do not meet. Each side is {C, U, the
+	// range's last number}; the case writes the last number out, so the helper does not compute C + U
+	// with the check's formula.
+	lostDiffer := func(untouched, migrated [3]int, untouchedLines, migratedLines []string) string {
 		message := fmt.Sprintf("%s lost commit replies differ after the candidate migrations: C %d and U %d on the untouched schema allow %d to %d committed, C %d and U %d on the candidate-migrated schema allow %d to %d committed",
-			record, untouched[0], untouched[1], untouched[0], untouched[0]+untouched[1], migrated[0], migrated[1], migrated[0], migrated[0]+migrated[1])
+			record, untouched[0], untouched[1], untouched[0], untouched[2], migrated[0], migrated[1], migrated[0], migrated[2])
 		for _, line := range slices.Sorted(slices.Values(untouchedLines)) {
 			message += "\non the untouched schema: " + line
 		}
@@ -489,11 +492,14 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const lostOld = "2026/12/31 05:46:25 " + lost + ` transaction=6943 hooks=1 error="conn closed" status_error="read the status of transaction 6943: closed pool"`
 	const lostNew = "2026/12/31 01:16:30 " + lost + ` transaction=277488 hooks=1 error="conn closed" status_error="read the status of transaction 277488: failed to connect to ` +
 		"`user=postgres database=legion_store_test_128b79f6c045a6cf`" + `: 127.34.122.105:60780 (127.34.122.105): failed to receive message"`
+	const readOld = "2026/12/31 05:46:25 " + read + ` transaction=6943 error="conn closed"`
+	const readOldAgain = "2026/12/31 05:46:26 " + read + ` transaction=6944 error="conn closed"`
 	const readNew = "2026/12/31 01:16:30 " + read + ` transaction=277489 error="conn closed"`
 	const slowOld = "2026/12/31 05:46:26 " + lost + ` transaction=6944 hooks=1 error="conn closed" status_error="transaction 6944 is still in progress: context deadline exceeded"`
 	const slowNew = "2026/12/31 01:16:32 " + lost + ` transaction=277490 hooks=1 error="conn closed" status_error="transaction 277490 is still in progress: context deadline exceeded"`
 	const landedOld = "2026/12/31 05:46:28 " + landed + " transaction=6943 hooks=1"
 	const closedOld = "2026/12/31 05:46:28 " + closed + " transaction=6943 hooks=1"
+	const closedNew = "2026/12/31 01:16:31 " + closed + " transaction=277488 hooks=1"
 	recordsDiffer := func(untouched, migrated []string) string {
 		message := record + " store logger records differ after the candidate migrations"
 		for _, line := range slices.Sorted(slices.Values(untouched)) {
@@ -889,7 +895,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			notCovered: []string{test},
 			baseline:   run(false, measured("18.93s", captured, lostOld, landedOld)),
 			migrated:   run(true, measured("8.82s", captured, lostNew, "2026/12/31 01:16:31 "+dropped+" transaction=277488 hooks=1")),
-			wantError: lostDiffer([2]int{1, 0}, [2]int{0, 0}, []string{lostOld, landedOld},
+			wantError: lostDiffer([3]int{1, 0, 1}, [3]int{0, 0, 0}, []string{lostOld, landedOld},
 				[]string{lostNew, "2026/12/31 01:16:31 " + dropped + " transaction=277488 hooks=1"}),
 			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{1, 0, 0, 0}, [2]int{}, [2]int{1, 1}, [2]int{1, 0}, [2]int{0, 1}),
 		},
@@ -915,6 +921,21 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 1, 1, 0}, [2]int{0, 1}, [2]int{1, 0}, [2]int{}, [2]int{}, [2]int{1, 0}),
 		},
 		{
+			name:       "a commit the store read on one schema, against a pool that closed before the store read the outcome on the other",
+			baseline:   run(false, measured("18.93s", captured, readOld)),
+			migrated:   run(true, measured("8.82s", captured, lostNew, closedNew)),
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{1, 0, 0, 1}, [2]int{1, 0}, [2]int{0, 1}, [2]int{}, [2]int{}, [2]int{0, 1}),
+		},
+		{
+			name:       "two commits the store read on one schema, against one reply it could not read on the other",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, readOld, readOldAgain)),
+			migrated:   run(true, measured("8.82s", captured, lostNew)),
+			wantError:  lostDiffer([3]int{2, 0, 2}, [3]int{0, 1, 1}, []string{readOld, readOldAgain}, []string{lostNew}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{2, 0, 0, 1}, [2]int{2, 0}, [2]int{0, 1}),
+		},
+		{
 			name:       "a lost commit reply whose watcher wrote nothing before the test process ended, on one schema only",
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, lostNew)),
@@ -926,7 +947,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			notCovered: []string{test},
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, readNew)),
-			wantError:  lostDiffer([2]int{0, 0}, [2]int{1, 0}, nil, []string{readNew}),
+			wantError:  lostDiffer([3]int{0, 0, 0}, [3]int{1, 0, 1}, nil, []string{readNew}),
 			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 0, 1, 0}, [2]int{0, 1}),
 		},
 		{
