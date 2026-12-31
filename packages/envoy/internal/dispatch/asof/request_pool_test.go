@@ -129,6 +129,39 @@ func TestARequestReadsThePastAsItsReader(t *testing.T) {
 	}
 }
 
+// PUB-9 has no issue. The policy shows a reader an absent issue and a hidden one alike, so the shadow keeps such a
+// key only where nothing is hidden from the reader.
+func TestALinkAtACutNamesNoBlockerThatItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPastIssues(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select issue_key, 2, 'issue.updated', actor, payload || '{"blocked_by": ["PRIV-1", "PUB-2", "PUB-9"]}', false, '2026-11-02T00:00:00Z'
+		from events where issue_key = 'PUB-1'`); err != nil {
+		t.Fatal(err)
+	}
+	request := storetest.Request(t, database).Pool
+	past := asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z"))
+	every := []string{"PRIV-1", "PUB-2", "PUB-9"}
+	read := func(who string, ctx context.Context, want []string) {
+		t.Helper()
+		var got []string
+		if err := request.QueryRow(ctx, `select array_agg(target_key order by target_key) from issue_links where issue_key = 'PUB-1'`).
+			Scan(&got); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s reads the blockers %v at the cut (%v), want %v", who, got, err, want)
+		}
+	}
+	outsider := store.WithViewer(past, store.Viewer{Person: "reader@example.com", Sees: []string{"PUB"}, Open: true})
+	read("an outsider", outsider, []string{"PUB-2"})
+	read("a limited member", store.WithViewer(past, store.Viewer{Person: "limited@example.com", Sees: []string{"PUB"}}), []string{"PUB-2"})
+	read("a member", store.WithViewer(past, store.Viewer{Person: "member@example.com", Sees: []string{"PRIV", "PUB"}, Open: true}), every)
+	read("the server's own work", store.WithSystemWork(past), every)
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public'`); err != nil {
+		t.Fatal(err)
+	}
+	read("the outsider with everything public", outsider, every)
+}
+
 // The store finds the role and the reader of a request's transaction inside the transaction that the
 // decorator wrapped.
 func TestATransactionAtACutKeepsItsReaderAndItsOwnerReads(t *testing.T) {

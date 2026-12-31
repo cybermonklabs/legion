@@ -80,7 +80,9 @@ func (p RowSecurityPolicy) createSQL(relation string) string {
 	return sql + ";\n"
 }
 
-const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
+// FullMemberOfEveryProject is true of a request whose reader sees every project whole. Only a request's
+// roles and the owner of its functions may run it.
+const FullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
 
 // goingEvidenceConditions are what a row of a run's evidence needs beside its keys, since it copies words of other rows:
 // a request reads it once its targets are known, or as a full member of every project, and a read-only login reads it
@@ -94,7 +96,7 @@ func goingEvidenceConditions(name string) (complete, limited string, found bool)
 		return "", "", false
 	}
 	complete = `("target_project_keys" is not null and array_position("target_project_keys", null) is null
-		and "target_owner_required" is not null and "target_parties" is not null) or ` + fullMemberOfEveryProject
+		and "target_owner_required" is not null and "target_parties" is not null) or ` + FullMemberOfEveryProject
 	limited = `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
 		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
 			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
@@ -188,7 +190,7 @@ func searchRecordPolicies(table string) []RowSecurityPolicy {
 	}
 	return []RowSecurityPolicy{
 		{Name: "dispatch_search_opened_hits_read", Command: "SELECT", Permissive: true, Roles: []string{RequestRole}, Using: read},
-		{Name: "dispatch_search_opened_hits_insert", Command: "INSERT", Permissive: true, Roles: []string{RequestRole}, WithCheck: `exists (select from public.search_records r where r.id = search_id) and (maker_key = 'person:' || (select public.dispatch_viewer_person()) or maker_key = 'session:' || (select public.dispatch_viewer_session()) or maker_key = 'deployment' and (select public.dispatch_viewer_person()) is null or maker_key is null and ` + fullMemberOfEveryProject + `)`},
+		{Name: "dispatch_search_opened_hits_insert", Command: "INSERT", Permissive: true, Roles: []string{RequestRole}, WithCheck: `exists (select from public.search_records r where r.id = search_id) and (maker_key = 'person:' || (select public.dispatch_viewer_person()) or maker_key = 'session:' || (select public.dispatch_viewer_session()) or maker_key = 'deployment' and (select public.dispatch_viewer_person()) is null or maker_key is null and ` + FullMemberOfEveryProject + `)`},
 		{Name: "dispatch_search_opened_hits_others", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: notARequest, WithCheck: notARequest},
 		openRolePolicy,
 	}
