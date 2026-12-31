@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { Page } from "@playwright/test";
 
@@ -110,48 +112,77 @@ function harContent(body: Buffer, mimeType: string) {
     : { encoding: "base64", mimeType, size: body.length, text: body.toString("base64") };
 }
 
+const QUIET_MS = 1_500;
+const LONGEST_SETTLE_MS = 15_000;
+const SETTLE_READ_MS = 50;
+
+export interface CapturedReads {
+  readonly har: Har;
+  capture(page: Pick<Page, "route">): Promise<void>;
+  settled(): Promise<void>;
+}
+
 /**
  * Records a row's answers while it runs against the real harness. A request `capturable` takes is
  * sent on, its answer kept in memory, and the page answered with it; every other request goes to
  * the server and is kept nowhere, so a token's mint and a `/api/v2` write reach no file, raw or
  * written. Playwright's own HAR recording filters on the URL alone and writes each request it
- * takes to a raw file before `normalise` reads it.
+ * takes to a raw file before `normalise` reads it. `settled` waits for the requests a row leaves
+ * out as it ends, such as the reads of the page its last click opened: a replay makes them too.
  */
-export async function captureReads(
-  page: Pick<Page, "route">,
-  har: Har = { log: { entries: [], version: "1.2" } }
-): Promise<Har> {
-  await page.route(REPLAYED_ROUTES, async (route) => {
-    const request = route.request();
-    if (!capturable(request.method(), request.url())) {
-      return route.continue().catch(() => undefined);
+export function capturedReads(quietMs = QUIET_MS): CapturedReads {
+  const har: Har = { log: { entries: [], version: "1.2" } };
+  let unanswered = 0;
+  let changedAt = performance.now();
+  const count = (by: 1 | -1) => {
+    unanswered += by;
+    changedAt = performance.now();
+  };
+  const settled = async () => {
+    const end = performance.now() + LONGEST_SETTLE_MS;
+    for (;;) {
+      const now = performance.now();
+      const quietAt = changedAt + quietMs;
+      if (now >= end || (unanswered === 0 && now >= quietAt)) return;
+      await sleep(Math.min(SETTLE_READ_MS, end - now));
     }
-    try {
-      const response = await route.fetch();
-      const body = await response.body();
-      const posted = request.postDataBuffer();
-      const postType = (await request.headerValue("content-type")) ?? "";
-      har.log.entries.push({
-        request: {
-          headers: await request.headersArray(),
-          method: request.method(),
-          url: request.url(),
-          ...(posted === null ? {} : { postData: harContent(posted, postType) }),
-        },
-        response: {
-          content: harContent(body, response.headers()["content-type"] ?? ""),
-          headers: response.headersArray(),
-          status: response.status(),
-          statusText: response.statusText(),
-        },
-      });
-      await route.fulfill({ body, response });
-    } catch {
-      // The row ended, or the server dropped the request: the page sees it fail.
-      await route.abort().catch(() => undefined);
-    }
-  });
-  return har;
+  };
+  const capture = async (page: Pick<Page, "route">) => {
+    await page.route(REPLAYED_ROUTES, async (route) => {
+      const request = route.request();
+      if (!capturable(request.method(), request.url())) {
+        return route.continue().catch(() => undefined);
+      }
+      count(1);
+      try {
+        const response = await route.fetch();
+        const body = await response.body();
+        const posted = request.postDataBuffer();
+        const postType = (await request.headerValue("content-type")) ?? "";
+        har.log.entries.push({
+          request: {
+            headers: await request.headersArray(),
+            method: request.method(),
+            url: request.url(),
+            ...(posted === null ? {} : { postData: harContent(posted, postType) }),
+          },
+          response: {
+            content: harContent(body, response.headers()["content-type"] ?? ""),
+            headers: response.headersArray(),
+            status: response.status(),
+            statusText: response.statusText(),
+          },
+        });
+        await route.fulfill({ body, response });
+      } catch {
+        // The row ended, or the server dropped the request: the page sees it fail.
+        await route.abort().catch(() => undefined);
+      } finally {
+        count(-1);
+      }
+    });
+  };
+  return { har, capture, settled };
 }
 
 function withoutFields<T extends Record<string, unknown>>(

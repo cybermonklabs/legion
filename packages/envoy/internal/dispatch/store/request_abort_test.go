@@ -961,7 +961,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 // a cancel that it raises as it logs the statement's duration (log_min_duration_statement), a failure
 // of its own, the end of the session or of the connection. The request's client leaves at that moment.
 // Commit answers nil, and the pool keeps the connection wherever it stands. After the tag ROLLBACK the
-// same error stays, since nothing is stored.
+// same error stays, since nothing is stored. The transaction rolls back to a savepoint first, as a
+// lock wait on a connection that has not prepared it does.
 //
 // Control: noteCommitStored that notes nothing, and each stored row answers its error.
 func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
@@ -1005,6 +1006,12 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 					return err
 				}
 				defer func() { _ = tx.Rollback(context.Background()) }()
+				fault.Arm(commitfaulttest.ErrorAfter, "insert into answered_commit_probe")
+				for _, statement := range []string{`savepoint probe`, `rollback to savepoint probe`} {
+					if _, err := tx.Exec(ctx, statement); err != nil {
+						return err
+					}
+				}
 				if err := tx.QueryRow(ctx, `insert into answered_commit_probe values ($1) returning pg_backend_pid()`, row.name).Scan(&backend); err != nil {
 					return err
 				}
@@ -1013,7 +1020,6 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 						return errors.New("a division by zero left the transaction usable")
 					}
 				}
-				fault.Arm(commitfaulttest.ErrorAfter, "")
 				return tx.Commit(ctx)
 			})
 			testwait.Receive(t, "PostgreSQL to answer the COMMIT", answered)
@@ -1041,6 +1047,32 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAConnectionTheAbortKeepsLosesTheAbortsDeadline(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	pool := abortPool(t, database, func(config *pgxpool.Config) { config.MaxConns = 1 })
+	warmConnections(t, pool.pool, 1)
+	const marker = "abort before a statement longer than its bound"
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		_, err := pool.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+		return err
+	})
+	backend := awaitRunning(t, database.Pool, marker, false, 1, request)[0]
+	request.End()
+	if err := request.Answer(t, "the aborted sleep"); !cancelRequested(err) {
+		t.Fatalf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
+	}
+	var next uint32
+	longer := AbortedStatementBound + 500*time.Millisecond
+	if err := pool.pool.QueryRow(context.Background(), `select pg_backend_pid() from pg_sleep($1)`, longer.Seconds()).Scan(&next); err != nil {
+		t.Fatalf("the next statement on the kept connection, %s long, answered %v, want its result", longer, err)
+	}
+	if next != backend {
+		t.Fatalf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
+	}
+	requireDropped(t, pool, "requests", droppedKept)
 }
 
 func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config, route func(*aborttest.CancelProxy) func(*pgxpool.Config), marker string) {

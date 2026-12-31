@@ -37,6 +37,7 @@ import {
   createDeliveryCoordinator,
   createStoreHold,
   createStoreSilence,
+  retryPauseMs,
   type StoreHold,
   type StoreHoldOptions,
 } from "@legion/envoy-client/host/record-delivery"
@@ -108,7 +109,6 @@ import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
 import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
 import type { UserTurnState } from "./user-turn-state"
 
-const STORE_RETRY_MS = 250
 const ROW_POLL_FIRST_MS = 50
 const ROW_POLL_MS = 1_000
 const OUTAGE_LINE_MS = 60_000
@@ -377,12 +377,12 @@ export function createClaudeRecordRuntime(
   let rowWake = Promise.withResolvers<void>()
   let outageLine: { readonly reason: string; readonly at: number } | undefined
 
-  const outageWait = async (reason: string): Promise<void> => {
+  const outageWait = async (reason: string, tries = 0): Promise<void> => {
     if (outageLine?.reason !== reason || now() - outageLine.at >= OUTAGE_LINE_MS) {
       outageLine = { reason, at: now() }
       options.log?.(`durable delivery waits for this session's records — ${reason}`)
     }
-    await delay(options.storeRetryMs ?? STORE_RETRY_MS, undefined, { signal })
+    await delay(retryPauseMs(tries, options.storeRetryMs), undefined, { signal })
   }
 
   const silence = createStoreSilence(now)
@@ -472,7 +472,7 @@ export function createClaudeRecordRuntime(
     retrying: AbortSignal = signal,
     isHeld = false,
   ): Promise<DurableEffect | undefined> => {
-    for (;;) {
+    for (let tries = 0; ; tries += 1) {
       const row = await taggedRow(
         () =>
           isHeld
@@ -483,7 +483,7 @@ export function createClaudeRecordRuntime(
       if (row === undefined) return undefined
       const effect = await ask(() => records.confirmRow(binding, row))
       if (effect.kind === "found") return effect.value
-      await untilAborted(outageWait("the found row left the transcript"), retrying)
+      await untilAborted(outageWait("the found row left the transcript", tries), retrying)
     }
   }
 
