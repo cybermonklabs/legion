@@ -610,11 +610,17 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
 				t.Parallel()
+				started := time.Now()
 				run := newKeptRun(t, seed, steps)
+				ready := time.Now()
 				run.unreadEnds = true
 				run.drive()
+				driven := time.Now()
 				run.quiesce()
+				quiet := time.Now()
 				run.held()
+				t.Logf("kept phases: start=%s setup=%s drive=%s quiesce=%s assert=%s",
+					started.Format(time.RFC3339Nano), ready.Sub(started), driven.Sub(ready), quiet.Sub(driven), time.Since(quiet))
 				run.report()
 				mu.Lock()
 				defer mu.Unlock()
@@ -693,7 +699,9 @@ func keptPropertyEnv(t *testing.T, name string, fallback int) int {
 func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	t.Helper()
 	ctx := context.Background()
+	started := time.Now()
 	pool := isolatedOutboxPool(t)
+	t.Logf("kept phases: database start=%s duration=%s", started.Format(time.RFC3339Nano), time.Since(started))
 	base := record.NewStore()
 	records := &keptForgetStore{Store: base}
 	closeLog := &keptLog{}
