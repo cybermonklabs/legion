@@ -56,6 +56,10 @@ _HELD_CHILD_START = [
     "TestAHeldChildStartsOnceAcrossARepeatedTodoAndARestart",
 ]
 
+_STOPPED_HELPER_BOUND = [
+    "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK +
     _KEPT_PROPERTY +
@@ -64,7 +68,8 @@ PART_TESTS = (
     _WORKER_STREAM_TLS +
     _STATE_EVENT_WIRE +
     _TASK_LAUNCH_ROLES +
-    _HELD_CHILD_START
+    _HELD_CHILD_START +
+    _STOPPED_HELPER_BOUND
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -227,6 +232,23 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_stopped_helper_bound_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_STOPPED_HELPER_BOUND),
+        ],
+        deadline = 60,
+        images = [],
+        services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(
