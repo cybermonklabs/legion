@@ -256,18 +256,21 @@ def load_begins(
     notes."""
     global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
-    _hooks.install(own)
-    _hooks.put_back()
-    load_is_over()
-    _load = load = _Load(root, until, own, counts)
-    _missed.clear()
+    unwatched = None
     if library is not None and scratch is not None:
         try:
             _held = _held or _library.loaded(library)
         except OSError as error:
-            _missed[f"nobody watched the C code of the load: {error}"] = None
-        else:
-            load.scratch = scratch
+            unwatched = f"nobody watched the C code of the load: {error}"
+    _hooks.install(own, None if _held is None else _held.add_hook)
+    _hooks.put_back()
+    load_is_over()
+    _load = load = _Load(root, until, own, counts)
+    _missed.clear()
+    if unwatched is not None:
+        _missed[unwatched] = None
+    elif library is not None and scratch is not None:
+        load.scratch = scratch
     load_goes_on()
 
 

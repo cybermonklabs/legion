@@ -61,6 +61,7 @@ class Library:
     def __init__(self, held: ctypes.CDLL) -> None:
         import ctypes
 
+        self._held = held
         self._begin, self._end = held.watch_begin, held.watch_end
         self._begin.argtypes, self._begin.restype = [ctypes.c_char_p], ctypes.c_int
         self._end.argtypes, self._end.restype = [], None
@@ -82,6 +83,14 @@ class Library:
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
         self._look = told_look(held)
+
+    def add_hook(self, hook: Callable[..., None], events: tuple[str, ...]) -> bool:
+        """Python calls this hook for these events alone from now on, as `sys.addaudithook` has it
+        called for each one. False where that can't be."""
+        import ctypes
+
+        kind = ctypes.PYFUNCTYPE(ctypes.c_int, ctypes.py_object, ctypes.py_object)
+        return kind(("watch_hook", self._held))(hook, events) == 0
 
     def begin(self, directory: str, places: Places) -> str:
         """Notes from now on, in a new file in this directory. Not each file system can hold one

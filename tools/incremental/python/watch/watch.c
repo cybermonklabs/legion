@@ -661,6 +661,9 @@ static struct {
     const void *kinds[4];  // of values that have no code of Python
     void *(*call)(void *, void *const *, size_t, void *);
     ssize_t (*size_of)(void *);
+    void (*hold)(void *);
+    void *(*interpreter)(void), *(*thread)(void);
+    void (*no_tracing)(void *), (*tracing)(void *);  // since Python 3.11
 } of_python;
 
 static void find_python(void) {
@@ -684,6 +687,40 @@ static void find_python(void) {
     for (int i = 0; i < 4; i++) of_python.kinds[i] = dlsym(RTLD_DEFAULT, kinds[i]);
     of_python.size_of = (__typeof__(of_python.size_of))dlsym(RTLD_DEFAULT, "PyTuple_Size");
     of_python.call = (__typeof__(of_python.call))dlsym(RTLD_DEFAULT, "PyObject_Vectorcall");
+    of_python.hold = (__typeof__(of_python.hold))dlsym(RTLD_DEFAULT, "Py_IncRef");
+    of_python.interpreter = (__typeof__(of_python.interpreter))dlsym(RTLD_DEFAULT, "PyInterpreterState_Get");
+    of_python.thread = (__typeof__(of_python.thread))dlsym(RTLD_DEFAULT, "PyThreadState_Get");
+    of_python.no_tracing = (__typeof__(of_python.no_tracing))dlsym(RTLD_DEFAULT, "PyThreadState_EnterTracing");
+    of_python.tracing = (__typeof__(of_python.tracing))dlsym(RTLD_DEFAULT, "PyThreadState_LeaveTracing");
+}
+
+// The watch's hook in Python, and the events that it does something for. A hook in Python is called for each event, and
+// `id`, `compile` and each look at the code of a function are events too: more than a hundred times as many.
+static struct {
+    void *hook, *interpreter, *names[64];
+    const char *events[64];
+    ssize_t count;
+    uint64_t begins[16];  // a bit for the first two letters of each
+} telling;
+
+static unsigned begin_of(const char *event) {
+    return *event ? (unsigned)(event[0] & 31) << 5 | (event[1] & 31) : 0;
+}
+
+static int tell_python(const char *event, void *args, void *data) {
+    (void)data;
+    unsigned begin = begin_of(event);
+    if (!(telling.begins[begin >> 6] >> (begin & 63) & 1)) return 0;
+    ssize_t at = 0;
+    while (at < telling.count && strcmp(event, telling.events[at])) at++;
+    if (at == telling.count || !telling.hook || of_python.interpreter() != telling.interpreter) return 0;
+    void *hook = telling.hook, *given[] = {telling.names[at], args}, *thread = of_python.thread();
+    of_python.no_tracing(thread);  // as Python does it for a hook of its own
+    void *answer = of_python.call(hook, given, 2, NULL);
+    of_python.tracing(thread);
+    if (!answer) return -1;
+    python.drop(answer);
+    return 0;
 }
 
 // The hook, and where the interpreter's code is: in the process of a stage always, in a started program where it is Python.
@@ -3313,6 +3350,27 @@ OUT void watch_note(char kind, const char *text) {
 
 /// How many looks came here in the process of a stage: whether those of Python itself do.
 OUT uint64_t watch_looks(void) { return atomic_load(&looks); }
+
+/// From now on this function of Python is called for these events, a tuple of their names, with the name and the values, as
+/// `sys.addaudithook` calls one for each event. Whoever calls this holds the lock of Python. 0, or -1 where this Python has not
+/// what it needs for that.
+OUT int watch_hook(void *hook, void *events) {
+    ssize_t count = python.item && of_python.size_of ? of_python.size_of(events) : 0;
+    if (count <= 0 || count > 64 || telling.count || !of_python.add_hook || !of_python.call || !of_python.hold ||
+        !of_python.interpreter || !of_python.thread || !of_python.no_tracing || !of_python.tracing)
+        return -1;
+    for (ssize_t i = 0; i < count; i++) {
+        telling.names[i] = python.item(events, i);
+        if (!(telling.events[i] = python.text(telling.names[i], NULL))) return -1;
+        unsigned begin = begin_of(telling.events[i]);
+        telling.begins[begin >> 6] |= (uint64_t)1 << (begin & 63);
+    }
+    of_python.hold(hook), of_python.hold(events);
+    telling.interpreter = of_python.interpreter(), telling.count = count, telling.hook = hook;
+    if (!of_python.add_hook(tell_python, NULL)) return 0;
+    telling.hook = NULL;
+    return -1;
+}
 
 static int is_plain(void *value, const void *entry) {
     const void *kind = ((void *const *)value)[1], *const *plain = of_python.kinds;

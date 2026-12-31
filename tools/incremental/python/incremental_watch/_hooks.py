@@ -223,9 +223,13 @@ _BESIDE_A_DATABASE = "-wal", "-journal"
 KEEPS_COUNT = "resource_tracker import main"  # in the command of such a process
 
 
-def install(host: tuple[str, ...]) -> None:
+def install(
+    host: tuple[str, ...],
+    add_hook: Callable[[Callable[..., None], tuple[str, ...]], bool] | None = None,
+) -> None:
     """Puts everything in its place, once in a process. `host` is where the host's own code lies:
-    what that asks is not told."""
+    what that asks is not told. `add_hook` can have the hook called for some events alone, where
+    Python calls one for each: `id` and each look at the code of a function are some too."""
     global own, _libraries, _is_installed
     own = host
     installed = os.path.dirname(__file__), sys.prefix, sys.base_prefix, "/usr"
@@ -233,7 +237,8 @@ def install(host: tuple[str, ...]) -> None:
     if _is_installed:
         return
     _is_installed = True
-    sys.addaudithook(_hear)
+    if add_hook is None or not add_hook(_hear, tuple(_HEARD)):
+        sys.addaudithook(_hear)
     for name in _LOOKS:
         _put_before(name)
     _put_before_open()

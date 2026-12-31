@@ -365,3 +365,122 @@ for is_first in (True, False):
         [sys.executable, "-c", ends], capture_output=True, text=True, cwd=tmp_path, env=env
     )
     assert (done.returncode, done.stderr) == (0, "")
+
+
+# The hook of the watch, which the library calls for some events alone, or Python for each.
+
+HOOK = """
+import os, sys, threading
+import incremental_watch as watch
+from incremental_watch import _hooks
+
+told, hear, refuses = [], _hooks._hear, set()
+def stands_in(event, given):
+    told.append(event)
+    if event in refuses:
+        raise PermissionError(event)
+    hear(event, given)
+_hooks._hear = stands_in
+watch.install(own=[], library=sys.argv[1] or None)
+told.clear()
+def some(): pass
+"""
+
+
+def by_hook(of: str, library: str, where: pathlib.Path) -> str:
+    (where / "words.txt").write_text("one")
+    asked = [sys.executable, "-c", HOOK + textwrap.dedent(of), library]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run(asked, cwd=where, env=env, capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stderr) == (0, ""), done.stderr
+    return done.stdout.rstrip("\n")
+
+
+by_whom = pytest.mark.parametrize("by_library", [True, False], ids=["by the library", "by Python"])
+
+
+@by_whom
+def test_the_hook_is_called_for_what_it_does_something_for(
+    by_library: bool, library: str, tmp_path: pathlib.Path
+) -> None:
+    """`id` and a look at the code of a function are events too, and most of all that there are."""
+    uses = """
+    id(some), some.__code__, compile("1", "one", "eval"), sys._getframe(), open("words.txt").close()
+    os.mkdir("made"), os.rmdir("made")
+    print(*told)
+    """
+    told = by_hook(uses, library if by_library else "", tmp_path).split()
+    others = {"builtins.id", "object.__getattr__", "compile"}
+    assert set(told) & others == (set() if by_library else others)
+    assert [one for one in told if one not in others and one != "sys._getframe"] == [
+        *("open", "os.mkdir", "os.rmdir")
+    ]
+    assert "sys._getframe" in told
+
+
+@by_whom
+def test_what_the_hook_raises_comes_to_who_asked(
+    by_library: bool, library: str, tmp_path: pathlib.Path
+) -> None:
+    uses = """
+    refuses.add("open")
+    try:
+        open("words.txt")
+    except PermissionError as error:
+        refuses.clear()
+        print(error, open("words.txt").read())
+    """
+    assert by_hook(uses, library if by_library else "", tmp_path) == "open one"
+
+
+@by_whom
+def test_nobody_traces_the_hook(by_library: bool, library: str, tmp_path: pathlib.Path) -> None:
+    """Coverage, a debugger and a profiler see the code of the project alone."""
+    uses = """
+    seen = []
+    def sees(frame, event, given):
+        seen.append(frame.f_code.co_filename)
+        return sees
+    def opens(): open("words.txt").close()
+    opens()
+    for put in sys.settrace, sys.setprofile:
+        put(sees)
+        opens()
+        put(None)
+    print({os.path.basename(one) for one in seen} - {"<string>", "<frozen codecs>"})
+    """
+    assert by_hook(uses, library if by_library else "", tmp_path) == "set()"
+
+
+@by_whom
+def test_another_interpreter_of_the_process_does_not_call_the_hook(
+    by_library: bool, library: str, tmp_path: pathlib.Path
+) -> None:
+    """It has objects of its own, and the hook is one of the first interpreter."""
+    uses = """
+    try: import _interpreters as other
+    except ImportError: import _xxsubinterpreters as other
+    one = other.create()
+    (getattr(other, "exec", None) or other.run_string)(one, "for _ in range(1000): open('words.txt').close()")
+    other.destroy(one)
+    print(told.count("open"), open("words.txt").read())
+    """
+    assert by_hook(uses, library if by_library else "", tmp_path) == "0 one"
+
+
+@by_whom
+def test_what_is_used_as_python_ends_is_no_crash(
+    by_library: bool, library: str, tmp_path: pathlib.Path
+) -> None:
+    uses = """
+    class Late:
+        opens = staticmethod(open)
+        def __del__(self): self.opens("words.txt").close()
+    late, sys.modules["late"] = Late(), Late()
+    def goes_on():
+        while True: open("words.txt").close()
+    threading.Thread(target=goes_on, daemon=True).start()
+    print("whole")
+    """
+    for _ in range(5):
+        assert by_hook(uses, library if by_library else "", tmp_path) == "whole"

@@ -813,7 +813,11 @@ def install(own: Iterable[str], keep: str | None = None, library: str | None = N
     stage starts. In `keep` it keeps what it learned about a program or another library."""
     global _held, _keep, _knows_forks, _library_path
     _held, _keep, _library_path = None, keep, library
-    _hooks.install(tuple(os.path.join(path, "") for path in own))
+    # Where the library can't be loaded, each stage says why (`_hear_c_code`).
+    with contextlib.suppress(OSError):
+        _load_library()
+    own = tuple(os.path.join(path, "") for path in own)
+    _hooks.install(own, None if _held is None else _held.add_hook)
     if not _knows_forks:
         os.register_at_fork(before=_before_a_fork, after_in_child=_in_a_fork)
         atexit.register(_ends)
@@ -829,20 +833,23 @@ def _ends() -> None:
     _kept = Kept(_hooks.is_of_project)
 
 
+def _load_library() -> _library.Library | None:
+    global _held
+    if _held is None and _library_path is not None:
+        held = _library.loaded(_library_path)
+        if _keep is not None:
+            held.keep(_keep)
+        _held = held
+    return _held
+
+
 def _hear_c_code() -> None:
-    """The library notes from now on, and says why where it can't. Loaded only here, it is no cost
-    of a process that runs no stage."""
-    global _held, _notes, _why_deaf
+    """The library notes from now on, and says why where it can't."""
+    global _notes, _why_deaf
     _notes, _why_deaf = None, _library.NO_LIBRARY
-    if _library_path is None:
-        return
     try:
-        if _held is None:
-            held = _library.loaded(_library_path)
-            if _keep is not None:
-                held.keep(_keep)
-            _held = held
-        _notes = _library.Notes(_held.begin(_scratch, _places))
+        if (held := _load_library()) is not None:
+            _notes = _library.Notes(held.begin(_scratch, _places))
     except OSError as error:
         _why_deaf = str(error)
 
@@ -1094,7 +1101,7 @@ def pause() -> None:
         if _running is not None:
             _running.ended = time.time_ns()
     _hooks.listener = None
-    if _held is not None:
+    if _held is not None and _notes is not None:  # else another watch may still hear this process
         _held.end()
 
 
