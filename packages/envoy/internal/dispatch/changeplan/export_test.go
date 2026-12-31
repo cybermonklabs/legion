@@ -1,0 +1,46 @@
+package changeplan
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+)
+
+type AskedForTest struct {
+	Argument, Question string
+	Fillable           bool
+}
+
+func QuestionsForTest(catalogue goingapi.Catalogue, operation goingapi.Operation) []AskedForTest {
+	f := &filler{ctx: context.Background(), catalogue: catalogue, operation: operation, path: map[string]string{}, query: map[string]string{},
+		body: map[string]any{}, issues: map[string]*Issue{}, found: map[string]*finding{}}
+	f.byOps()
+	fields := f.fillable(f.fields())
+	slots := f.pathSlots()
+	for _, field := range fields {
+		if field.kind == fillRecord {
+			slots = append(slots, f.memberSlot(field))
+		}
+	}
+	var asked []AskedForTest
+	for _, s := range slots {
+		asked = append(asked, AskedForTest{Argument: s.id, Question: f.slotAsk(s), Fillable: true})
+		if len(f.listsOf(s)) == 0 {
+			continue
+		}
+		f.found[s.id] = &finding{noun: s.noun, read: true, parents: []string{"DEMO-7"}}
+		asked = append(asked, AskedForTest{Argument: s.id, Question: f.slotAsk(s), Fillable: true})
+		f.found[s.id].entries = []entry{{id: "x-1", called: "the spec", shownAs: "the spec of DEMO-7"}, {id: "x-2", called: "the plan", shownAs: "the plan of DEMO-7"}}
+		asked = append(asked, AskedForTest{Argument: s.id, Question: f.slotAsk(s), Fillable: true})
+		delete(f.found, s.id)
+	}
+	for _, field := range fields {
+		if field.kind == fillRecord || !field.required && field.kind == fillOther {
+			continue
+		}
+		asked = append(asked, AskedForTest{Argument: field.key(), Question: f.fieldAsk(field), Fillable: field.kind != fillOther})
+	}
+	return asked
+}
+
+const CannotFillForTest = cannotFill
