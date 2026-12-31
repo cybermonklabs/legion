@@ -190,14 +190,7 @@ export function createRecordedUserTurns<Effort>(
       const key = attemptKey(identity)
       const words = wordsKey(identity)
       const takenAt = key === undefined ? undefined : view.attempts.get(key)?.payload.acceptedAt
-      const hasRow = words !== undefined && view.personAttributions.has(words)
-      const sinceTakenMs = takenAt === undefined ? 0 : runtime.now() - takenAt
-      const waitsOnlyForTurn =
-        sinceTakenMs >= COMMAND_START_LIMIT_MS &&
-        !inPane &&
-        !hasRow &&
-        (await mod.isUnread(delivery.id))
-      const waitedMs = waitsOnlyForTurn ? 0 : sinceTakenMs
+      const waitedMs = takenAt === undefined ? 0 : runtime.now() - takenAt
       const silentSince = runtime.now()
       const isLate = (): boolean =>
         waitedMs + runtime.silentMs(silentSince) >= COMMAND_START_LIMIT_MS
@@ -257,7 +250,7 @@ export function createRecordedUserTurns<Effort>(
           if (!shown.body.startsWith("/") && (inPane || isLate())) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
-          losesRow = hasRow
+          losesRow = words !== undefined && view.personAttributions.has(words)
         }
       }
       if (turn === undefined) {
