@@ -14,12 +14,11 @@ import (
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
-// of each apiRoute the table mounts for it, before applyApprovePolicy stamps the approve-only
-// admission and applyDelegationPolicy the delegation grant, to the field routeFromPolicy builds
-// from the route's Policy: a gate fact the Policy does not carry would be lost to every route built
-// from one. It holds each fact a route file's declaration states to the field the table mounts too,
-// so v1Route cannot leave one out. Each field of apiRoute is either compared or excluded by name, so
-// a field added later fails here until it is one or the other.
+// of each apiRoute the table mounts for it to the field routeFromPolicy builds from the route's
+// Policy: a gate fact the Policy does not carry would be lost to every route built from one. It
+// holds each fact a route file's declaration states to the field the table mounts too, so v1Route
+// cannot leave one out. Each field of apiRoute is either compared or excluded by name, so a field
+// added later fails here until it is one or the other.
 func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
@@ -33,6 +32,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true, "OwnerRules": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
+		"ApproveOnly": true, "ApproveStates": true, "ApproveApprovalAsks": true, "Delegation": true, "DelegationState": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
 		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
 	}
@@ -45,11 +45,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"RefuseKey":              "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
-		"ApproveOnly":            "stamped by applyApprovePolicy",
-		"ApproveStates":          "stamped by applyApprovePolicy",
-		"ApproveApprovalAsks":    "stamped by applyApprovePolicy",
-		"Delegation":             "stamped by applyDelegationPolicy",
-		"DelegationState":        "stamped by applyDelegationPolicy",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
