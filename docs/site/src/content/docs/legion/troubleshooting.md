@@ -1729,11 +1729,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   defaults), often because the registration's answer never reached it. The daemon resumes the same
   session one generation later and counts a launch failure; after `launch_failure_limit` of them
   the claim fails. The line carries `claim`, and `launchFailure` with `limit`, the launch failure
-  this retirement counts and the limit it counts toward. A daemon-launched controller whose Envoy
-  role claim the listener keeps answering `503` at its start lands here, and its waits are in the
-  Oh My Pi log of its session; a controller whose Oh My Pi session changed is refused when it
-  registers the new session (`SameAgentRefusal`, `409`), exits, and is relaunched on its recorded
-  session.
+  this retirement counts and the limit it counts toward. A daemon-launched controller that cannot
+  claim its Envoy role for that long at its start, because the listener is not reached, does not
+  answer or answers `503`, or because its session has no relay subject, lands here, and its waits
+  are in the Oh My Pi log of its session; a controller whose Oh My Pi session changed is refused
+  when it registers the new session (`SameAgentRefusal`, `409`), exits, and is relaunched on its
+  recorded session.
   While the tree's cleanup is reserved (the tree is closing), the retirement waits: the process is
   kept, nothing is counted, and the deadline is tried again at the probe interval
   (`probe_interval_seconds`, 30 seconds at the default). Each try logs **`supervise: timer`** at
@@ -1745,6 +1746,19 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `supervise: timer` with `timer=turn`: only a prompt that started no turn and got no answer is
   counted, since a prompt the agent refused or ran no turn for is an answer and charges nothing.
   Nothing to do: the lines stop once the tree has closed.
+- **`claim of Envoy role <claim> did not land at attempt <n>; claiming it again in 30000 ms: …`** (or
+  `was answered 503 at attempt <n>`), every 30 seconds in a worker's own log, means the worker is up
+  and works on its task, but holds no Envoy role, so messages to its role do not reach it.
+  The daemon counts nothing and does not relaunch it.
+  The end of the line gives the reason.
+  Where the listener is not reached, does not answer or answers `503`, repair the listener.
+  A `503` with the code `handover_unrecorded` is the exception to "holds no Envoy role": the claim
+  stands, and only the handover of the role is not recorded yet. The next try records it.
+  Where the session holds no relay subject, the line says why it could not be opened: repair what it
+  names, such as the worker's NATS connection or its credential.
+  The worker tries again at most 30 seconds after each failed try, so it needs no restart.
+  If the lines go on after that, stop the claim and start it again with `legion claims stop --claim
+  <claim>` and `legion claims retry --claim <claim>`, which keeps its conversation.
 - **`supervise: the agent answered, so its run of silent prompt failures ends`** (INFO) means an
   answer reset the count of silent prompt failures; the retirements stay counted until a turn
   starts, the pending task is delivered (a turn took it), or a production check look's report is
