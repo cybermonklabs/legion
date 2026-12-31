@@ -1923,6 +1923,7 @@ linters:
             - "!**/internal/dispatch/api/apitest/checkstest/*.go"
             - "!**/internal/dispatch/api/apitest/documentstest/*.go"
             - "!**/internal/dispatch/api/apitest/resttest/*.go"
+            - "!**/internal/dispatch/api/apitest/routestest/*.go"
             - "!**/internal/dispatch/api/apitest/testserver/*.go"
             - "!**/internal/dispatch/api/checks/*.go"
             - "!**/internal/dispatch/api/conversations/*.go"

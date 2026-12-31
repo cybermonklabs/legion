@@ -18,22 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-func witnessedTour(t *testing.T) *testserver.RouteTour {
-	t.Helper()
-	return witnessed(t, testserver.NewRouteTourServing(t, apptest.RegisterModules))
-}
-
-func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
-	t.Helper()
-	apitest.InstallDependencyWitness(t, tour.Database)
-	return tour
-}
 
 const tourWalkGroups = 2
 
@@ -86,7 +76,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
-			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
+			tour := routestest.Witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
 			contract := testserver.NewTourContract(t)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
@@ -110,7 +100,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
-			tour := witnessedTour(t).Walking(table)
+			tour := routestest.WitnessedTour(t).Walking(table)
 			testserver.EnsureRelayBeside(t, tour.Database)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
@@ -157,7 +147,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := routestest.WitnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -198,7 +188,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := routestest.WitnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
@@ -238,7 +228,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
+		tour := routestest.WitnessedTour(t)
 		sent := map[string]bool{}
 		for _, step := range testserver.TourSteps() {
 			for _, missing := range step.Missing {
@@ -275,7 +265,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := routestest.WitnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
@@ -296,7 +286,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := routestest.WitnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
@@ -339,7 +329,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := routestest.WitnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		held := 0
 		for _, step := range steps {

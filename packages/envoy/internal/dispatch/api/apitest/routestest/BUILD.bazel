@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "routestest",
+    testonly = True,  # keep
+    srcs = [
+        "as_of_token.go",
+        "doc.go",
+        "routes_v2_tour_hooks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/routestest",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/apptest",
+    ],
+)
