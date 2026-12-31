@@ -45,6 +45,32 @@ export function deletedByThePageItself(transport: DocumentTransport): string[] {
   });
 }
 
+/** Of two texts written into one empty paragraph, Yjs puts the one of the lower client first, and the
+ * page moves its own words only when they stand second. An init script, so it uses no import. */
+export function givePageHighYjsClient(): void {
+  const random = crypto.getRandomValues.bind(crypto);
+  crypto.getRandomValues = (array) => {
+    random(array);
+    if (array instanceof Uint32Array && array.length === 1) array[0] = (array[0] ?? 0) | 0xfff00000;
+    return array;
+  };
+}
+
+export function timesInTheRoomAfterEachMessage(
+  transport: DocumentTransport,
+  words: string
+): number[] {
+  const room = new Y.Doc();
+  return [...transport.serverFrames(), ...transport.clientFrames()]
+    .filter(carries)
+    .sort((one, other) => one.index - other.index)
+    .flatMap(({ from, update }) => {
+      if (update !== undefined) Y.applyUpdate(room, update);
+      if (from === "server") return [];
+      return [room.getXmlFragment("prosemirror").toString().split(words).length - 1];
+    });
+}
+
 function itemsOf({ update }: DocumentFrame): Y.Item[] {
   if (update === undefined) return [];
   return Y.decodeUpdate(update).structs.filter((struct) => struct instanceof Y.Item);

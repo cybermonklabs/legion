@@ -81,7 +81,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..c9635eb276f4c8e0b1fa3b4f57b6b100
       * View is ready to listen to changes. Register observers.
       * @param {any} prosemirrorView
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273c8df454b 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..99c84ccb3a140cf68c3907cb9f7648ff232dbc8d 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -444,6 +444,22 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.doc.off('afterAllTransactions', this.afterAllTransactions);
    }
  }
+@@ -827,11 +1014,11 @@ const createNodeFromYElement = (
+       // other.
+       const nextytext = /** @type {Y.ContentType} */ (type._item.right?.content)?.type;
+       if (nextytext instanceof Y__namespace.Text && !nextytext._item.deleted && nextytext._item.id.client === nextytext.doc.clientID) {
+-        type.applyDelta([
+-          { retain: type.length },
+-          ...nextytext.toDelta()
+-        ]);
+         nextytext.doc.transact(tr => {
++          type.applyDelta([
++            { retain: type.length },
++            ...nextytext.toDelta()
++          ]);
+           nextytext._item.delete(tr);
+         });
+       }
 @@ -1037,8 +1224,8 @@ const equalYTextPText = (ytext, ptexts) => {
        object__namespace.keys(d.attributes || {}).length === ptexts[i].marks.length &&
        object__namespace.every(d.attributes, (attr, yattrname) => {
@@ -653,7 +669,7 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d5e53a390 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..4db1c46a02e7807f228a50ce5cece375619de0fc 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
@@ -1016,6 +1032,22 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.doc.off('afterAllTransactions', this.afterAllTransactions)
    }
  }
+@@ -753,11 +940,11 @@ export const createNodeFromYElement = (
+       // other.
+       const nextytext = /** @type {Y.ContentType} */ (type._item.right?.content)?.type
+       if (nextytext instanceof Y.Text && !nextytext._item.deleted && nextytext._item.id.client === nextytext.doc.clientID) {
+-        type.applyDelta([
+-          { retain: type.length },
+-          ...nextytext.toDelta()
+-        ])
+         nextytext.doc.transact(tr => {
++          type.applyDelta([
++            { retain: type.length },
++            ...nextytext.toDelta()
++          ])
+           nextytext._item.delete(tr)
+         })
+       }
 @@ -963,8 +1150,8 @@ const equalYTextPText = (ytext, ptexts) => {
        object.keys(d.attributes || {}).length === ptexts[i].marks.length &&
        object.every(d.attributes, (attr, yattrname) => {

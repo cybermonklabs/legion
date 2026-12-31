@@ -8,6 +8,8 @@ import {
   AGENTS_LAST_LINE,
   carries,
   deletedByThePageItself,
+  givePageHighYjsClient,
+  timesInTheRoomAfterEachMessage,
 } from "./document-pieces";
 import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
 import { storedRows } from "./kept-edits";
@@ -156,6 +158,7 @@ for (const { name, typed } of [
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      await page.addInitScript(givePageHighYjsClient);
       const transport = await documentTransport(page);
       await page.goto(`/issues/${issue.key}/spec`);
       await expect(documentEditor(page)).toBeVisible();
@@ -191,7 +194,13 @@ for (const { name, typed } of [
       const stored = async () => (await getArtifactText(document)).markdown;
       await expect.poll(stored).toContain(added);
       expect((await stored()).replace(added, "")).toBe(before.markdown);
-      expect(deletedByThePageItself(transport)).toEqual([]);
+      const writer = transport.clientFrames().find(carries)?.clocks[0]?.client;
+      expect(
+        deletedByThePageItself(transport).filter((item) => !item.startsWith(`${writer}:`)),
+        "what the page deleted of others' words"
+      ).toEqual([]);
+      const times = timesInTheRoomAfterEachMessage(transport, added.trim());
+      expect(Math.max(...times), "the words in the room after each message of the page").toBe(1);
     } finally {
       await context.close();
     }
