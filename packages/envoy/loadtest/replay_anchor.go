@@ -201,7 +201,7 @@ var atxHeading = regexp.MustCompile(`^#{1,6} `)
 
 func sectionStarts(text string) []int {
 	starts := []int{0}
-	code := dispatchtext.CodeBlockLines(text)
+	code, _ := dispatchtext.CodeBlockLines(text)
 	directive, pos, prevBlank := 0, 0, true
 	for i, line := range strings.Split(text, "\n") {
 		s := strings.TrimSpace(line)

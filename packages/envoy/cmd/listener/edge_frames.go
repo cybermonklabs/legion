@@ -74,6 +74,7 @@ type frameVerdict struct {
 	judgedBy      string
 	failure       *frameprojects.Failure
 	source        *sourceJudgment
+	unnamedRole   bool
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
