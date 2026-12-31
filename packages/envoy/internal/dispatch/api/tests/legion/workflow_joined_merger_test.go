@@ -383,6 +383,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}),
 				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			deps.ConflictWorker = h.Evaluator.Worker
+			deps.ForwardMergeManualResults = true
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
 			token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), ownerName, repositoryName)
 			if err != nil {
