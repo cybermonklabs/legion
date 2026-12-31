@@ -38,7 +38,7 @@
 -- release asks for any more.
 --
 -- Run it with every daemon of the database stopped, in one grouped transaction with each way back printed
--- before it ("The ways back a rollback runs", docs/kubernetes/the-ways-back-a-rollback-runs.md), as the
+-- before it, as the
 -- header of 20261228153509_issue_stopped_by says: a refusal then puts back what those ways back changed.
 --
 -- begin;
