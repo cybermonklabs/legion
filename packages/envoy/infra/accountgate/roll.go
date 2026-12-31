@@ -58,16 +58,18 @@ func (g gate) settled(ctx context.Context) (hub *appsv1.StatefulSet, err error) 
 	return hub, err
 }
 
-func passedOf(hub *appsv1.StatefulSet) Passed {
-	return Passed{UID: string(hub.UID), Generation: hub.Generation}
+func (g gate) passed(hub *appsv1.StatefulSet) Passed {
+	passed := Passed{UID: string(hub.UID), Generation: hub.Generation}
+	if g.request.Stores != nil {
+		passed.Stores = *g.request.Stores
+	}
+	return passed
 }
 
 type server struct {
-	name             string
-	held, away, gets bool
+	name                  string
+	held, gets, onlyIfDue bool
 }
-
-func (s server) returns() bool { return s.away && s.gets }
 
 func (g gate) lacking(ctx context.Context, hub *appsv1.StatefulSet) ([]server, error) {
 	var lacking []server
@@ -77,8 +79,10 @@ func (g gate) lacking(ctx context.Context, hub *appsv1.StatefulSet) ([]server, e
 		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("the pod %s/%s: %w", hub.Namespace, name, kubeclient.WithoutAddress(err))
 		}
-		if err != nil || pod.Labels[appsv1.ControllerRevisionHashLabelKey] != hub.Status.UpdateRevision {
-			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition, away: err != nil, gets: getsTemplate(hub, i)})
+		away, gets := err != nil, getsTemplate(hub, i)
+		has := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision
+		if !has || !gets {
+			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition, gets: gets, onlyIfDue: has || away && gets})
 		}
 	}
 	return lacking, nil
@@ -129,12 +133,12 @@ func (l look) stuck() []server {
 	return slices.DeleteFunc(slices.Clone(l.free), func(s server) bool { return s.gets })
 }
 
-func (g gate) rolled(ctx context.Context) (*appsv1.StatefulSet, error) {
+func (g gate) rolled(ctx context.Context) (hub *appsv1.StatefulSet, held bool, err error) {
 	bounded, cancel := g.clock.WithTimeoutCause(ctx, rollBound, errRollBound)
 	defer cancel()
 	var last look
 	said := false
-	err := g.until(bounded, func() (bool, error) {
+	err = g.until(bounded, func() (bool, error) {
 		now, err := g.look(bounded)
 		if err != nil {
 			return false, err
@@ -147,23 +151,23 @@ func (g gate) rolled(ctx context.Context) (*appsv1.StatefulSet, error) {
 		return !now.waits(), nil
 	})
 	if errors.Is(err, errRollBound) {
-		return nil, fmt.Errorf("%s: %w: %s", g.name(), err, namesOf(last.free))
+		return nil, false, fmt.Errorf("%s: %w: %s", g.name(), err, namesOf(last.free))
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(last.free) > 0 {
-		return nil, fmt.Errorf("%s: %s lack its pod template, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(last.stuck()), topology.LackingServers)
+		return nil, false, fmt.Errorf("%s: %s lack its pod template, or would lose it in a restart, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(last.stuck()), topology.LackingServers)
 	}
 	if len(last.lacking) == 0 {
-		return last.hub, nil
+		return last.hub, false, nil
 	}
 	by := "The stack's setting of the roll"
 	if slices.ContainsFunc(last.lacking, func(s server) bool { return !s.held }) {
 		by = "An entry of the ConfigMap " + topology.LackingServers
 	}
-	g.say(fmt.Sprintf("%s holds these servers, which lack the pod template of %s: %s. So no accounts were compared, and the key "+natsproof.LayoutKey+" is gone until a later deploy finds the template on each server.", by, g.name(), namesOf(last.lacking)))
-	return nil, nil
+	g.say(fmt.Sprintf("%s holds these servers, which lack the pod template of %s, or would lose it in a restart: %s. So no accounts were compared, and the key "+natsproof.LayoutKey+" is gone until a later deploy finds the template on each server.", by, g.name(), namesOf(last.lacking)))
+	return nil, true, nil
 }
 
 func namesOf(servers []server) string {

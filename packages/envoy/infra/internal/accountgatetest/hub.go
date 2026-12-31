@@ -74,11 +74,14 @@ const Accounts = `  EXAMPLE_A {
   }
 `
 
-// Hub is a hub that runs. Each of its servers has one client, whose name holds a project and a machine.
+// Hub is a hub that runs. Each of its servers has one client, whose name holds a project and a machine. A
+// client whose connection a reload closes stays away: nats-server reads what a client said in its CONNECT
+// with no lock while it reloads, and another server can reload just then. BeforeJob runs as the
+// comparison's Job, before its command, and can print what the Job prints.
 type Hub struct {
 	*Kube
 	Limit     time.Duration
-	BeforeJob func()
+	BeforeJob func(job *batchv1.Job, output io.Writer)
 
 	t       testing.TB
 	seed    string
@@ -104,7 +107,7 @@ func Start(t testing.TB) *Hub {
 	h.kubelet = func(ctx context.Context, job *batchv1.Job, output io.Writer) int {
 		h.jobs++
 		if h.BeforeJob != nil {
-			h.BeforeJob()
+			h.BeforeJob(job, output)
 		}
 		require.Equal(t, JobNamespace, job.Namespace)
 		require.Equal(t, JobPodLabels, job.Spec.Template.Labels)
@@ -212,7 +215,7 @@ func (h *Hub) start(i int, name, text string, peers []string) {
 		name, net.JoinHostPort(h.hosts[i], "-1"), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
 	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
 	h.members = append(h.members, m)
-	client, err := nats.Connect(m.server.ClientURL(), testnats.SeedOption(h.t, h.seed), nats.Name("example.project-7.machine-9"), nats.MaxReconnects(0))
+	client, err := nats.Connect(m.server.ClientURL(), testnats.SeedOption(h.t, h.seed), nats.Name("example.project-7.machine-9"), nats.NoReconnect())
 	require.NoError(h.t, err)
 	h.t.Cleanup(client.Close)
 }
@@ -230,7 +233,7 @@ func (h *Hub) options(m *member, text string) *natsserver.Options {
 func (h *Hub) Give(server int, text string) {
 	h.t.Helper()
 	m := h.members[server]
-	require.NoError(h.t, m.server.ReloadOptions(h.options(m, text)))
+	require.NoError(h.t, testnats.ReloadOptions(h.t, m.server, h.options(m, text)))
 }
 
 // Stop ends one server, whose pod stays.

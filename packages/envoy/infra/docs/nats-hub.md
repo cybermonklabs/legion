@@ -2385,13 +2385,18 @@ It compares where one of these holds, and else reads some objects and changes no
 
 - The Job that makes the stores is not there, has not succeeded or shows another hash.
 
+- `storesJob` is not the one of the last pass.
+  A deploy that was killed can leave the Job of before, and the way back to it is a change.
+
 Where none of these holds, a server that has no pod for a moment and comes back with the same template changes nothing: the update passes and leaves both keys.
-A server that came back with an older template, or would come back with one, counts as one that lacks the template (below).
+A server that came back with an older template, or has no pod and would come back with one, counts as one that lacks the template (below).
+Where one of them holds, so does a server that has the template and would lose it in a restart, as one below a `partition` does until the roll has ended.
 
 The comparison is one Job, `envoy-accounts-compare`, that runs `envoy-infra accounts-compare`.
 It reads each server's monitoring port, 8222, and signs in to no server.
 A server that still runs and that the StatefulSet does not declare fails it.
-The Job finds one at the addresses of `serviceName` and among the peers that each declared server names.
+So does a second server under the name of a declared one, such as one that still runs on a lost node after its pod was deleted by force.
+The Job finds them at the addresses of `serviceName` and among the peers that each declared server names.
 After a pass, the deploy writes the key `layout`.
 A failed run leaves no key and no state, so the next deploy compares again.
 
@@ -2408,6 +2413,7 @@ So a hub whose StatefulSet has the annotation `pulumi.com/skipAwait` still gets 
 **The hub component takes the keys `layout` and `apart` away before it writes the StatefulSet.**
 So neither stands from the first server that a change can reach until a comparison has passed, also where a deploy is cut off.
 The component does this with a Pulumi resource hook.
+The hook reads `kubeconfig`, so on every hub that input has to hold the text of the file, and not its path.
 A Pulumi CLI without resource hooks fails the update before the write.
 So does an account that may not `get` the ConfigMap, on a hub without accounts too, and one that may not `update` it while a key stands.
 
@@ -2480,7 +2486,7 @@ For this the component reads `<name>-config` in each preview and each update whi
 While `auth.conf` is still there, it reads the StatefulSet and `envoy-deny-proofs` too.
 So the account that runs the preview needs `get` on `<name>-config` for as long as the setting is on, and on the other two until the text is gone.
 A preview that does not know the `kubeconfig` yet reads none of them, and then only the update refuses for what they show.
-While the setting is on, `kubeconfig` has to hold the text of the file: Pulumi's Kubernetes provider also takes a path, and this read does not.
+`kubeconfig` has to hold the text of the file, as on every hub: Pulumi's Kubernetes provider also takes a path, and this read does not.
 Change the file in another deploy: otherwise the account also needs `get` on the ConfigMap of the file before, whose name nobody knows in advance.
 
 Once the text is gone, no later deploy asks for the key, so leave the setting on.

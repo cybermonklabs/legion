@@ -110,6 +110,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The hook does not run where Pulumi writes nothing, and its failure stops the write.
   The gate's state is the StatefulSet's UID and generation at the last pass, not a hash of the template, because a template that comes back after another one is a new generation, and a server can still run what was between.
   The Job that makes the stores shows by an annotation of its pod template what it was told to make, which cannot change in place, so the gate needs no record of its own to know that this work was done.
+  Its state holds the Job of the last pass all the same: a deploy that was killed before it replaced that Job leaves the one of before, which has succeeded, and the way back to it is a change.
   A roll that a setting holds passes without a comparison, since a deploy that failed there could not bring the change that ends the hold; the absent proof keeps the stores closed.
 
 - The census reads writer holds through the broker, not its database.

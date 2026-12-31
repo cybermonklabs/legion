@@ -3,12 +3,13 @@
 # must fail: TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -247,8 +247,5 @@
- 	if ended, _ := endOf(job); ended.Type != batchv1.JobComplete {
+@@ -242,9 +242,6 @@
+ 	if ended, _ := kubeclient.EndOf(job); ended.Type != batchv1.JobComplete {
  		return name + " has not succeeded", nil
  	}
 -	if job.Spec.Template.Annotations[StoresHashAnnotation] != stores.Hash {
 -		return name + " changes in this deploy", nil
 -	}
- 	return "", nil
- }
+ 	if last.Stores != stores {
+ 		return name + " is not the one of the last comparison that passed in a deploy", nil
+ 	}

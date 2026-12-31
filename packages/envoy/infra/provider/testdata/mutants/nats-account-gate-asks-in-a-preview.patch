@@ -11,4 +11,4 @@
 +	if preview && false {
  		return state, nil
  	}
- 	passed, err := accountgate.Gate(ctx, inputs.Kubeconfig, requestOf(inputs),
+ 	before := accountgate.Passed{UID: last.PassedUID, Generation: int64(last.PassedGeneration)}

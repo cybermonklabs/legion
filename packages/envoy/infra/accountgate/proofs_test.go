@@ -25,23 +25,26 @@ import (
 // ConfigMap that is not there holds no proof. A refusal names the ConfigMap and the rights that it needs.
 func TestAccountGateCompareWithdrawsBothProofsOfAHub(t *testing.T) {
 	t.Parallel()
-	s := newStack(t)
-	s.SetProof(natsproof.LayoutKey, "example")
-	s.SetProof(natsproof.ApartKey, "example")
-	s.withdraw()
-	require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+	kube := accountgatetest.NewKube(t)
+	withdraw := func() error {
+		return accountgate.Withdraw(testwait.Context(t), kube.Kubeconfig, accountgatetest.Namespace, clock.Real())
+	}
+	standing := map[string]string{natsproof.LayoutKey: "example", natsproof.ApartKey: "example", "other": "kept"}
+	kube.SetProofs(accountgatetest.Namespace, standing)
+	require.NoError(t, withdraw())
+	require.Equal(t, map[string]string{"other": "kept"}, kube.Proofs(accountgatetest.Namespace))
 
+	kube.SetProofs(accountgatetest.Namespace, standing)
 	for _, method := range []string{"GET", "PUT"} {
-		s.SetProof(natsproof.LayoutKey, "example")
-		s.Refuse(method, "configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap, http.StatusForbidden)
-		err := accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, clock.Real())
+		kube.Refuse(method, "configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap, http.StatusForbidden)
+		err := withdraw()
 		require.ErrorContains(t, err, accountgatetest.Namespace+"/"+natsproof.ProofsConfigMap)
 		require.ErrorContains(t, err, "get and update")
-		s.Refuse(method, "configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap, 0)
+		kube.Refuse(method, "configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap, 0)
 	}
-	s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
-	s.withdraw()
-	require.Nil(t, s.Proofs(accountgatetest.Namespace))
+	kube.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
+	require.NoError(t, withdraw())
+	require.Nil(t, kube.Proofs(accountgatetest.Namespace))
 }
 
 // Another program that writes the ConfigMap at the same time does not keep the proofs there.

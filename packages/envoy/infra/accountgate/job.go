@@ -76,7 +76,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	defer cancel()
 	jobs := g.client.BatchV1().Jobs(g.request.Job.Namespace)
 	remove := func(ctx context.Context, job *batchv1.Job) error {
-		err := jobs.Delete(ctx, JobName, metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(job.UID)), PropagationPolicy: new(metav1.DeletePropagationForeground)})
+		err := kubeclient.DeleteJob(ctx, g.client, job.Namespace, job.Name, job.UID)
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 			return nil
 		}
@@ -115,7 +115,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 		if now.UID != job.UID {
 			return false, errors.New("another deploy replaced it")
 		}
-		ended, done = endOf(now)
+		ended, done = kubeclient.EndOf(now)
 		return done, nil
 	})
 	if err != nil {
@@ -132,34 +132,27 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result", at, ended.Type, ended.Reason)))
 }
 
-func endOf(job *batchv1.Job) (ended batchv1.JobCondition, done bool) {
-	for _, condition := range job.Status.Conditions {
-		if (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) && condition.Status == corev1.ConditionTrue {
-			return condition, true
-		}
-	}
-	return batchv1.JobCondition{}, false
-}
-
 func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
-	pods := g.client.CoreV1().Pods(job.Namespace)
-	held, err := pods.List(ctx, metav1.ListOptions{LabelSelector: batchv1.ControllerUidLabel + "=" + string(job.UID)})
+	pods, err := kubeclient.PodsOf(ctx, g.client, job)
 	if err != nil {
 		return "", kubeclient.WithoutAddress(err)
 	}
-	for _, pod := range held.Items {
-		if !metav1.IsControlledBy(&pod, job) {
-			continue
-		}
-		log, err := pods.GetLogs(pod.Name, &corev1.PodLogOptions{}).Stream(ctx)
-		if err != nil {
-			return "", kubeclient.WithoutAddress(err)
-		}
-		defer func() { _ = log.Close() }()
-		text, err := io.ReadAll(io.LimitReader(log, logBound))
-		return string(text), kubeclient.WithoutAddress(err)
+	if len(pods) == 0 {
+		return "", nil
 	}
-	return "", nil
+	if len(pods) > 1 {
+		return "", errors.New("the Job has more than one pod")
+	}
+	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{}).Stream(ctx)
+	if err != nil {
+		return "", kubeclient.WithoutAddress(err)
+	}
+	defer func() { _ = log.Close() }()
+	text, err := io.ReadAll(io.LimitReader(log, logBound+1))
+	if err == nil && len(text) > logBound {
+		err = fmt.Errorf("it is longer than %d bytes", logBound)
+	}
+	return string(text), kubeclient.WithoutAddress(err)
 }
 
 func (g gate) until(ctx context.Context, done func() (bool, error)) error {

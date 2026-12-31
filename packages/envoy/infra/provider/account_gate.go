@@ -48,7 +48,7 @@ type AccountGateInputs struct {
 	StoresJob         *AccountGateStoresJob `pulumi:"storesJob,optional"`
 }
 
-// AccountGateState is the inputs and the hub's StatefulSet as the last comparison that passed saw it.
+// AccountGateState is the inputs of the last update that passed, and the hub's StatefulSet as its comparison saw it.
 type AccountGateState struct {
 	AccountGateInputs
 	PassedUID        string `pulumi:"passedUid,optional"`
@@ -111,8 +111,11 @@ func askAccountGate(ctx context.Context, inputs AccountGateInputs, last AccountG
 	if preview {
 		return state, nil
 	}
-	passed, err := accountgate.Gate(ctx, inputs.Kubeconfig, requestOf(inputs),
-		accountgate.Passed{UID: last.PassedUID, Generation: int64(last.PassedGeneration)}, clock.Real(), p.GetLogger(ctx).Info)
+	before := accountgate.Passed{UID: last.PassedUID, Generation: int64(last.PassedGeneration)}
+	if stores := requestOf(last.AccountGateInputs).Stores; stores != nil {
+		before.Stores = *stores
+	}
+	passed, err := accountgate.Gate(ctx, inputs.Kubeconfig, requestOf(inputs), before, clock.Real(), p.GetLogger(ctx).Info)
 	if err != nil {
 		return AccountGateState{}, err
 	}

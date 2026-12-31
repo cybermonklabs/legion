@@ -58,19 +58,19 @@ func Withdraw(ctx context.Context, kubeconfig, namespace string, now clock.Clock
 	}
 	bounded, cancel := now.WithTimeoutCause(ctx, withdrawBound, errWithdrawBound)
 	defer cancel()
-	err = withdraw(bounded, proofs{client.CoreV1().ConfigMaps(namespace)})
-	if apierrors.IsNotFound(err) {
+	if err = withdraw(bounded, proofs{client.CoreV1().ConfigMaps(namespace)}); err == nil {
 		return nil
 	}
-	if cause := context.Cause(bounded); err != nil && cause != nil {
+	if cause := context.Cause(bounded); cause != nil {
 		err = cause
 	}
-	if err != nil {
-		return fmt.Errorf("take the proofs of the hub's accounts out of the ConfigMap %s/%s, for which the account of this deploy needs get and update on it: %w", namespace, natsproof.ProofsConfigMap, err)
-	}
-	return nil
+	return fmt.Errorf("take the proofs of the hub's accounts out of the ConfigMap %s/%s, for which the account of this deploy needs get and update on it: %w", namespace, natsproof.ProofsConfigMap, err)
 }
 
 func withdraw(ctx context.Context, held proofs) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Withdraw(ctx, held) })
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Withdraw(ctx, held) })
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }

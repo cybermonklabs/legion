@@ -21,8 +21,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/scheme"
 
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/natsproof"
 )
 
@@ -281,9 +281,7 @@ func (k *Kube) log(out http.ResponseWriter, at string) {
 		k.fail(out, http.StatusNotFound, at+" is not here")
 		return
 	}
-	if _, err := io.WriteString(out, k.logs[pod.OwnerReferences[0].UID]); err != nil {
-		k.t.Error(err)
-	}
+	_, _ = io.WriteString(out, k.logs[pod.OwnerReferences[0].UID])
 }
 
 func (k *Kube) update(out http.ResponseWriter, r *http.Request, held *corev1.ConfigMap) {
@@ -327,10 +325,7 @@ func (k *Kube) remove(out http.ResponseWriter, r *http.Request, held object) {
 }
 
 func (k *Kube) decode(out http.ResponseWriter, r *http.Request, into runtime.Object) bool {
-	raw, err := io.ReadAll(r.Body)
-	if err == nil {
-		_, _, err = scheme.Codecs.UniversalDeserializer().Decode(raw, nil, into)
-	}
+	err := censusfixturetest.DecodeObject(r, into)
 	if err != nil {
 		k.t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
 		k.fail(out, http.StatusBadRequest, "the body")

@@ -11,10 +11,12 @@
  
  	"github.com/sjawhar/envoy/clock"
  	"github.com/sjawhar/envoy/infra/internal/kubeclient"
-@@ -72,5 +71,5 @@
+@@ -68,7 +67,7 @@
  }
  
  func withdraw(ctx context.Context, held proofs) error {
--	return retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Withdraw(ctx, held) })
-+	return natsproof.Withdraw(ctx, held)
- }
+-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Withdraw(ctx, held) })
++	err := natsproof.Withdraw(ctx, held)
+ 	if apierrors.IsNotFound(err) {
+ 		return nil
+ 	}

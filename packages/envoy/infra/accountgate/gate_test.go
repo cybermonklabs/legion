@@ -93,7 +93,7 @@ func (s *stack) requireRefused(text string, words ...string) {
 }
 
 func (s *stack) storesJob(hash string, ended batchv1.JobConditionType) {
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "example-stores", Namespace: accountgatetest.Namespace}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: s.stores.Name, Namespace: s.stores.Namespace}}
 	job.Spec.Template.Annotations = map[string]string{accountgate.StoresHashAnnotation: hash}
 	if ended != "" {
 		job.Status.Conditions = []batchv1.JobCondition{{Type: ended, Status: corev1.ConditionTrue}}
@@ -158,7 +158,9 @@ func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing
 	s.requireNothing(text)
 }
 
-// A deploy compares where the Job that makes stores is not there, has not succeeded, or changes.
+// A deploy compares where the Job that makes stores is not there, has not succeeded, or changes. A deploy that
+// was killed before it replaced that Job leaves the one of before, which has succeeded: the same deploy again
+// is a change then, and so is the way back.
 func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -175,10 +177,20 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	s.requireNothing(text)
 	s.stores.Hash = "second"
 	s.requireCompared(text)
+	s.requireCompared(text)
 	s.storesJob("second", batchv1.JobComplete)
+	s.requireNothing(text)
+	s.stores.Hash = "third"
+	s.requireCompared(text)
+	s.stores.Hash = "second"
+	s.requireCompared(text)
+	s.requireNothing(text)
+	s.stores.Name = "example-other-stores"
+	s.storesJob("second", batchv1.JobComplete)
+	s.requireCompared(text)
 	s.requireNothing(text)
 	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
-	s.Refuse("GET", "jobs", accountgatetest.Namespace, "example-stores", 403)
-	require.ErrorContains(t, s.gate(text, 0), "example-stores")
+	s.Refuse("GET", "jobs", accountgatetest.Namespace, s.stores.Name, 403)
+	require.ErrorContains(t, s.gate(text, 0), s.stores.Name)
 }

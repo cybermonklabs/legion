@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "accountgatetest",
+    testonly = True,
     srcs = [
         "hub.go",
         "kube.go",
@@ -11,6 +12,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/hubfile",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
@@ -28,6 +30,5 @@ go_library(
         "@io_k8s_apimachinery//pkg/runtime",
         "@io_k8s_apimachinery//pkg/types",
         "@io_k8s_client_go//kubernetes",
-        "@io_k8s_client_go//kubernetes/scheme",
     ],
 )

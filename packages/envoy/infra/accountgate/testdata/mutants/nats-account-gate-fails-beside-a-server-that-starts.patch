@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareWaitsForTheServersThatNothingHolds
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -140,7 +140,7 @@
+@@ -148,7 +148,7 @@
  			g.say(fmt.Sprintf("The deploy waits, ten minutes at most, until these servers have the pod template of %s: %s.", g.name(), namesOf(now.free)))
  		}
  		last = now
@@ -11,4 +11,4 @@
 +		return true, nil
  	})
  	if errors.Is(err, errRollBound) {
- 		return nil, fmt.Errorf("%s: %w: %s", g.name(), err, namesOf(last.free))
+ 		return nil, false, fmt.Errorf("%s: %w: %s", g.name(), err, namesOf(last.free))

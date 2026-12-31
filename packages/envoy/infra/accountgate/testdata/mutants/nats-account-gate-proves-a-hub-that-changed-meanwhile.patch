@@ -3,11 +3,11 @@
 # must fail: TestAccountGateCompareRunsOneJobOfItsOwn
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -218,7 +218,7 @@
+@@ -213,7 +213,7 @@
  	if err != nil {
  		return err
  	}
--	if passedOf(after) != now {
+-	if !now.sees(after) {
 +	if after == nil {
  		return fmt.Errorf("%s changed while its servers were compared", g.name())
  	}
