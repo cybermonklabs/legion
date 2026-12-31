@@ -95,7 +95,7 @@ Move in this order, so that each program finds what it uses:
    A listener that ran before the auth service's upgrade gets there when it signs in to NATS again, within 15 minutes, or at once after a restart.
    An edge listener never gets there, and neither does the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`): the auth service gives them no such right.
    Without that setting, the listener beside Dispatch asks its hub for the role service's sends all the same, and the hub and the listener each log the refusal at ERROR.
-   So whoever takes the setting away gives that user's grant `envoy.roles.v1.pass.send` in the same change.
+   So the setting stays on that listener: Dispatch's NATS user is not to take hand-overs, and no grant is widened for it.
    The listeners write the presence records by which this service judges whether a role's holder is alive.
    A listener gets that right from the auth service at its next sign-in, and one with a static user once its hub has reloaded the new rules.
    Until then each registration and each stop waits up to 400 ms for its write, and the NATS server logs each write that it refuses.
@@ -308,6 +308,7 @@ A send whose subject names no caller counts as `caller_kind="unknown"`, `error`,
 `delivered` and `stored` have an empty reason.
 The service sets the reason where it decides the send, so it says more than the `reason` in the caller's answer.
 The log line of a send has the same `caller_kind`, `outcome` and `reason`, and the listener's log line has the same `publication_id`.
+One line has none: a listener that answers `role_pass_unavailable` has not proven who sent the hand-over, so it repeats nothing from it.
 
 | `outcome`, `reason` | Meaning | What an operator does |
 | --- | --- | --- |
@@ -318,7 +319,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `unavailable`, `unreadable_answer` | A listener's answer, a refusal among them, is one that this release cannot read or pass on. | Compare the releases of the two. |
 | `unavailable`, `stores_unavailable` | The service could not read or write what the send needs, the role moves, or its clock and the stores' are more than 10 seconds apart. | Read the warning or the error of the same time in this service's log, and check NATS. The callers repeat the send under the same id. |
 | `unavailable`, `sender_rate_limited` | One sender spent its limit, here or at the listener. | Find the `caller` in the log. The service itself needs nothing. |
-| `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, it takes no role send now because its NATS connection was replaced or asks for no credential, NATS did not answer it, or the stream is full and refused to keep a message of Dispatch. | Read which in the listener's log line: its `outcome` is `role_pass_busy`, `listener_stopping`, `role_pass_unavailable`, `bus_unavailable` or `stream_full`. A few at a listener's restart are normal. |
+| `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, it takes no role send now because its NATS connection was replaced or asks for no credential, NATS did not answer it, the stream does not store the role's kept lane, or it is full and refused to keep a message of Dispatch. | Read which in the listener's log line: its `outcome` is `role_pass_busy`, `listener_stopping`, `role_pass_unavailable`, `bus_unavailable`, `subject_not_deployed` or `stream_full`. A `role_pass_unavailable` line has no `publication_id`: find it by its time. A few at a listener's restart are normal. |
 | `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, the listener kept the message and could not tell whether the role's new holder has it, or the stream knows the message and no copy of it can be read. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
 | `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. `listener role send ended behind an older message that is kept for its role` names the event that is in the way (`older_event_id`, `older_sequence`) and its age: read the listeners' `kept role drain` lines for that role. `listener role send ended because it could not read its role's kept messages` has NATS's error: check JetStream. |
 | `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |

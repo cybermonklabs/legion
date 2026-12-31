@@ -122,6 +122,10 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 				if !row.dispatch {
 					overhead, headerBytes = storedOverhead, storedHeaderBytes
 				}
+				if row.dispatch && row.relayed && row.role != "" {
+					overhead = storedOverhead
+					headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: stored.Header.Values(natsgo.MsgIdHdr)}})
+				}
 				storedMore = storedOverhead - overhead
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
 					t.Fatal("the stored calibration has no Nats-Msg-Id")

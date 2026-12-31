@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"sync"
 	"testing"
@@ -211,5 +212,42 @@ func TestAStoppedHandOverSubscriptionIsNotRestoredByARecoveryThatStillRuns(t *te
 	}
 	if !rig.pass.await(testwait.Context(t)) {
 		t.Fatal("shutdown did not finish once the hand-overs received before the stop were answered")
+	}
+}
+
+func TestAStopDuringAnInstallationThatFailsLeavesNoSubscriptionForTheNextConnection(t *testing.T) {
+	t.Parallel()
+	restored := make(chan *natsgo.Conn, 4)
+	rig := newPassLifetimeRig(t, io.Discard, func(client *bus.Client) {
+		client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+			restored <- conn
+			return nil
+		})
+	})
+	client := rig.deps.client
+	ended, stopped := client.Connection(), make(chan struct{})
+	stop := sync.OnceFunc(func() {
+		rig.pass.drain()
+		ended.Close()
+		close(stopped)
+	})
+	t.Cleanup(client.BeforeCoreSubscriptionForTest(stop))
+	if err := ended.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the listener: %v", err)
+	}
+	testwait.Receive(t, "the stop and the end of the connection while the replacement is being installed", stopped)
+	for next := ended; next == ended; {
+		next = testwait.Receive(t, "the recovery to restore its subscriptions on the next connection", restored)
+	}
+	if err := client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the listener's subscriptions: %v", err)
+	}
+	late := encodedPass(t, passOf(t, passSession(passSender, "INFRA"),
+		passEnvelope(passRole, "agent", passSender, "late-"+id.New(), "sent after the stop")))
+	if answer, err := rig.asRoleService(t, rig.guardedURL).ask(testwait.Context(t), late); !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("a hand-over after the stop was answered %+v (%v), want no listener to take it", answer, err)
+	}
+	if !rig.pass.await(testwait.Context(t)) {
+		t.Fatal("the stop did not end")
 	}
 }
