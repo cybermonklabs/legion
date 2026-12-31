@@ -183,11 +183,16 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 // queued before s that fails on the client, such as one that answers pgx.ErrNoRows, does not keep
 // s from being read, as it does not keep the registry's own takes (advisorystore.Batch.Send), and
 // SendBatch answers the first failure, s's own where s failed first; the answer's Err is then s's
-// own. Behind a failure of the server's in its part, and where SendBatch does not read it, s did
-// not run, and the answer's Err is advisorystore.ErrNotRun. A wait runs under the
-// statement_timeout in force, which the caller sets around it (QueueStatementTimeout, or a lift and
-// its restore). Where SendBatch's context ends before s answers, in s's part or an earlier one, the
-// registry counts s as cancelled.
+// own. The registry sends one probe statement of its own right before s, in the same round trip,
+// whose answer tells whether Postgres ran s (advisorystore.Batch.QueueKeys): behind a failure of the
+// server's in its part, and where SendBatch does not send it, s did not run and the answer's Err is
+// advisorystore.ErrNotRun; behind a callback whose read failed on the client in pgx's default mode,
+// s ran unread and the answer's Err is advisorystore.ErrNotRead, so the transaction must roll back.
+// A wait, and the probe before it, run under the statement_timeout in force, which the caller sets
+// around it (QueueStatementTimeout, or a lift and its restore); where that bound ends during the
+// probe, the answer's Err is advisorystore.ErrNotRun and SendBatch answers the SQLSTATE 57014.
+// Where SendBatch's context ends before s answers, in s's part or an earlier one, the registry
+// counts s as cancelled.
 func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAnswer {
 	return b.locks.QueueKeys(&b.batch, s)
 }

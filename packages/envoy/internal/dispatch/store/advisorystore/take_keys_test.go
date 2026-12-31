@@ -355,11 +355,12 @@ func TestTwoKeysThatShareANumberAreBothAnswered(t *testing.T) {
 // A wait for keys locks them in the order of their numbers, exclusive before shared on equal
 // numbers, as Postgres shows while it waits. Three issues' owner keys, given from the highest number
 // down, wait behind another transaction's hold of the lowest holding nothing, so no key was taken
-// before it. So do the owner keys of two issues, two artifacts and two projects, whose numbers
-// interleave the three rows, in one wait, and three repositories' default-branch keys, waited for
-// shared behind an exclusive hold. One owner key, given shared and then exclusive, waits behind
-// another transaction's shared hold for its exclusive lock holding no shared lock, so the exclusive
-// lock comes first. Once the hold ends, each wait lists and is granted its keys in that order.
+// before it. So do, in one wait, the owner keys of two issues, two artifacts and two projects, of
+// which no two neighbours in number order are of one row, so a wait that sorted each row apart
+// would take them in another order; and three repositories' default-branch keys, waited for shared
+// behind an exclusive hold. One owner key, given shared and then exclusive, waits behind another
+// transaction's shared hold for its exclusive lock holding no shared lock, so the exclusive lock
+// comes first. Once the hold ends, each wait lists and is granted its keys in that order.
 func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -378,6 +379,15 @@ func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 				"issue:MIX-1", "issue:MIX-2", "artifact:00000000-0000-4000-8000-000000000071",
 				"artifact:00000000-0000-4000-8000-000000000072", "project:MIX", "project:MIX-2",
 			}).Keys())
+			rows := make([]string, len(keys))
+			for i, key := range keys {
+				rows[i] = key.Row().Name
+			}
+			for i := 1; i < len(rows); i++ {
+				if rows[i] == rows[i-1] {
+					r.t.Fatalf("in the order of their numbers the owner keys are of the rows %q, two neighbours of one row, so a wait that sorted each row apart could take them in this order too", rows)
+				}
+			}
 			r.holdLock(holder, OwnerWrite(keys[0].member))
 			slices.Reverse(keys)
 			return keys, slices.Repeat([]Mode{Exclusive}, len(keys)),
@@ -787,13 +797,16 @@ func TestAStatementOverKeysBehindAFailedCallbackIsReadAndTimed(t *testing.T) {
 
 // A statement over keys behind an earlier failure of the server's in its part did not run:
 // Postgres skips every statement of a pgx batch after a failure, and pgx hands the earlier error
-// on to the reads after it. In pgx's default mode and in QueryExecModeExec, a wait for an owner key
-// queued behind a spec-terms wait that its bound of 300 ms cuts (SQLSTATE 57014), behind a read
-// whose callback answers its division by zero (22012), or behind one that reads that failure
-// through Query and answers nothing, answers ErrNotRun, in which errors.As finds no
-// *pgconn.PgError, and no key; the owner row observes no wait and no hold, nothing counts as
-// cancelled, the recorder writes nothing, and the batch answers the earlier failure. The cut wait
-// answers its own 57014 and observes its own wait.
+// on to the reads after it, which the probe before the statement reads. In pgx's default mode and
+// in QueryExecModeExec, a wait for an owner key queued behind a spec-terms wait that its bound of
+// 300 ms cuts (SQLSTATE 57014), behind a read whose callback answers its division by zero (22012),
+// behind one that reads that failure through Query and answers nothing, behind one that opens the
+// rows of a division by zero at its first row and leaves them open, behind a statement with no
+// callback whose text argument holds a NUL byte (22021), or behind a tracked take with such an
+// argument whose callback answers nothing on its failure, answers ErrNotRun, in which errors.As
+// finds no *pgconn.PgError, and no key; the owner row observes no wait and no hold, nothing counts
+// as cancelled, the recorder writes nothing, and the batch answers the earlier failure. The cut
+// wait answers its own 57014 and observes its own wait.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestAStatementOverKeysBehindAServerFailureDidNotRun(t *testing.T) {
@@ -825,6 +838,28 @@ func TestAStatementOverKeysBehindAServerFailureDidNotRun(t *testing.T) {
 				}
 				return nil
 			}, pgerrcode.DivisionByZero},
+			{"behind a callback that leaves the rows of its failure open", func(_ timerTest, batch *pgx.Batch, _ *Batch) *KeyAnswer {
+				batch.Queue(`select 1/(random()*0)::int`).Fn = func(results pgx.BatchResults) error {
+					_, _ = results.Query()
+					return nil
+				}
+				return nil
+			}, pgerrcode.DivisionByZero},
+			{"behind a statement with no callback whose argument fails", func(_ timerTest, batch *pgx.Batch, _ *Batch) *KeyAnswer {
+				batch.Queue(`select $1::text`, "nul\x00byte")
+				return nil
+			}, pgerrcode.CharacterNotInRepertoire},
+			{"behind a tracked take whose callback drops its failure", func(_ timerTest, batch *pgx.Batch, locks *Batch) *KeyAnswer {
+				take := LockSpecTerms("nul\x00byte")
+				sql, args := take.SQL()
+				q := batch.Queue(sql, args...)
+				q.Fn = func(results pgx.BatchResults) error {
+					_, _ = results.Exec()
+					return nil
+				}
+				locks.Track(q, take)
+				return nil
+			}, pgerrcode.CharacterNotInRepertoire},
 		} {
 			t.Run(mode.name+"/"+c.name, func(t *testing.T) {
 				r := instrumented(t, mode.pool)
@@ -866,6 +901,110 @@ func TestAStatementOverKeysBehindAServerFailureDidNotRun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A statement over keys behind a callback whose read failed on the client ran, but in pgx's
+// default mode pgx hands that failure on to every later read of the batch, so its answer cannot be
+// read. Behind a read whose callback scans text into an int, a wait in that mode answers
+// ErrNotRead, which is not ErrNotRun and in which errors.As finds no *pgconn.PgError, lists and was
+// granted nothing, observes no wait and no hold and is not recorded, while the transaction holds
+// the key that Postgres took. In QueryExecModeExec pgx reads on past that failure, and the wait is
+// granted its key, which its row observes one wait for and, at the rollback, one hold, and the
+// recorder writes.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestAStatementOverKeysBehindAFailedClientReadIsRunAndUnread(t *testing.T) {
+	for _, mode := range execModes(t) {
+		t.Run(mode.name, func(t *testing.T) {
+			handsOn := mode.pool.Config().ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeExec
+			r := instrumented(t, mode.pool)
+			dir := recordInto(t)
+			tx := r.tx()
+			var locks Batch
+			batch := &pgx.Batch{}
+			batch.Queue(`select 'not a number'::text`).QueryRow(func(row pgx.Row) error {
+				var number int
+				return row.Scan(&number)
+			})
+			answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("UNREAD").Keys(), []Mode{Exclusive}))
+			if err := locks.Send(r.ctx, tx, batch).Close(); err == nil {
+				t.Fatal("the batch answered no error, want its callback's failure to scan text into an int")
+			}
+			rows, err := tx.Query(r.ctx, heldAdvisoryLocks)
+			must(t, err)
+			held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lockSnapshot])
+			must(t, err)
+			if len(held) != 1 {
+				t.Errorf("the transaction holds %+v, want the one lock of the wait, which Postgres ran", held)
+			}
+			var server *pgconn.PgError
+			switch {
+			case !handsOn:
+				if got, err := answer.Granted(), answer.Err(); !slices.Equal(got, []int{0}) || err != nil {
+					t.Errorf("the wait was granted %v and answered %v, want [0] and no error", got, err)
+				}
+			case !errors.Is(answer.Err(), ErrNotRead) || errors.Is(answer.Err(), ErrNotRun) || errors.As(answer.Err(), &server):
+				t.Errorf("the wait answered %v, want %v alone", answer.Err(), ErrNotRead)
+			case len(answer.Listed()) != 0 || len(answer.Granted()) != 0:
+				t.Errorf("the unread wait listed %v and was granted %v, want nothing", answer.Listed(), answer.Granted())
+			}
+			must(t, tx.Rollback(r.ctx))
+			want := []recordLine{{SpecTerms.Name, "", false}}
+			if handsOn {
+				r.counts(&SpecTerms, 0, 0)
+				want = nil
+			} else {
+				r.counts(&SpecTerms, 1, 1)
+			}
+			if got := r.records(dir); !slices.Equal(got, want) {
+				t.Errorf("records %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A statement_timeout that ends during the probe before a statement over keys leaves the statement
+// unrun, and its SQLSTATE 57014 to the batch's results: in pgx's default mode and in
+// QueryExecModeExec, with the probe made to sleep a second under the bound of 1 ms that store's
+// QueueStatementTimeout sets at the least, a wait answers ErrNotRun, in which errors.As finds no
+// *pgconn.PgError, and lists and was granted nothing; its row observes no wait and no hold, nothing
+// counts as cancelled or is recorded, and the batch answers the probe's 57014 as a *pgconn.PgError.
+//
+//nolint:paralleltest // it replaces the process's probe statement (keyProbeSQL), and each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestAStatementOverKeysWhoseProbeItsBoundEndsDidNotRun(t *testing.T) {
+	probe := keyProbeSQL
+	keyProbeSQL = `select pg_sleep(1)`
+	t.Cleanup(func() { keyProbeSQL = probe })
+	for _, mode := range execModes(t) {
+		t.Run(mode.name, func(t *testing.T) {
+			r := instrumented(t, mode.pool)
+			dir := recordInto(t)
+			tx := r.tx()
+			var locks Batch
+			batch := &pgx.Batch{}
+			batch.Queue(SaveStatementTimeout)
+			batch.Queue(`select pg_catalog.set_config('statement_timeout', '1', true)`)
+			answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("PROBE").Keys(), []Mode{Exclusive}))
+			batch.Queue(RestoreStatementTimeout)
+			err := locks.Send(r.ctx, tx, batch).Close()
+			var server *pgconn.PgError
+			if !errors.As(err, &server) || server.Code != pgerrcode.QueryCanceled {
+				t.Fatalf("the batch answered %v, want the probe's SQLSTATE %s as a *pgconn.PgError", err, pgerrcode.QueryCanceled)
+			}
+			if !errors.Is(answer.Err(), ErrNotRun) || errors.As(answer.Err(), &server) {
+				t.Errorf("the wait behind the cut probe answered %v, want %v alone", answer.Err(), ErrNotRun)
+			}
+			if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {
+				t.Errorf("the wait behind the cut probe listed %v and was granted %v, want nothing", listed, granted)
+			}
+			must(t, tx.Rollback(r.ctx))
+			r.counts(&SpecTerms, 0, 0)
+			r.cancelledNone()
+			if got := r.records(dir); len(got) != 0 {
+				t.Errorf("records %+v, want none", got)
+			}
+		})
 	}
 }
 
@@ -1030,26 +1169,29 @@ func TestAOneKeyTryWaitsFromItsStatementsStart(t *testing.T) {
 
 // A wait for keys that its bound cuts before its first row observes its wait, from the start of the
 // write that carries it to its failure's arrival, as a take of the registry's that fails does: a
-// wait for 100 000 keys, which Postgres sorts before it answers its first row, under a bound of
-// 1 ms, fails with SQLSTATE 57014 having answered no row, and its row observes one wait and no
-// hold.
+// wait for 300 000 keys, which Postgres sorts before it answers its first row, under a bound of
+// 10 ms, which the probe before it answers well within, fails with its own SQLSTATE 57014 having
+// answered no row, and its row observes one wait and no hold.
 //
 //nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes.
 func TestAKeyWaitCutBeforeItsFirstRowObservesItsWait(t *testing.T) {
 	r := instrumented(t, testPool(t, false))
 	tx := r.tx()
-	keys := make([]TakeKey, 0, 100000)
-	for i := range 100000 {
+	keys := make([]TakeKey, 0, 300000)
+	for i := range 300000 {
 		keys = append(keys, LockSpecTerms(strconv.Itoa(i)).Keys()...)
 	}
 	var locks Batch
 	batch := &pgx.Batch{}
 	batch.Queue(SaveStatementTimeout)
-	batch.Queue(`select pg_catalog.set_config('statement_timeout', '1', true)`)
+	batch.Queue(`select pg_catalog.set_config('statement_timeout', '10', true)`)
 	answer := locks.QueueKeys(batch, WaitKeys(keys, slices.Repeat([]Mode{Exclusive}, len(keys))))
 	batch.Queue(RestoreStatementTimeout)
 	if err := locks.Send(r.ctx, tx, batch).Close(); !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the batch answered %v, want SQLSTATE %s at the wait's bound of 1 ms", err, pgerrcode.QueryCanceled)
+		t.Fatalf("the batch answered %v, want SQLSTATE %s at the wait's bound of 10 ms", err, pgerrcode.QueryCanceled)
+	}
+	if !sqlstate.Read(answer.Err()).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the wait answered %v, want its own SQLSTATE %s, not the probe's", answer.Err(), pgerrcode.QueryCanceled)
 	}
 	if listed := answer.Listed(); len(listed) != 0 {
 		t.Fatalf("the wait listed %d keys before its bound cut it, want none", len(listed))
