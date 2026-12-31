@@ -65,13 +65,19 @@ func inboxAgentRootsQuery(roots, replies, match string) string {
 	order by r.root_id`
 }
 
+func inboxSeenAgentRootsQuery(roots, replies, match string) string {
+	return inboxAgentRootsQuery(roots+`,
+	agent_visibility as materialized (select `+access.ResolveArgumentSQL("$5")+` as arg)`,
+		replies, match+` and `+inboxsql.ConversationSeen("r.root_id", "(select arg from agent_visibility)"))
+}
+
 const (
 	inboxAgentUnreadReplies  = `agent.unread_reply_ids`
 	inboxAgentRepliedThrough = `agent.replied_at <= least($4::text::timestamptz, now())`
 	inboxAgentNewestReply    = `agent.reply_id::text`
 )
 
-var inboxReadAgentThreads = inboxAgentRootsQuery(
+var inboxReadAgentThreads = inboxSeenAgentRootsQuery(
 	inboxsql.MyAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
 const inboxReadLockThreads = `
@@ -396,13 +402,11 @@ func (s *server) markInboxReadThreads(
 	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {
 	ctx := r.Context()
-	if scope.wantsReplyThreads() {
-		credential, err := s.RequestCredentialArgument(r)
-		if err != nil {
-			return 0, nil, err
-		}
-		scope.replyCredential = credential
+	credential, err := s.RequestCredentialArgument(r)
+	if err != nil {
+		return 0, nil, err
 	}
+	scope.credential = credential
 	login := model.CanonicalLogin(actor.ID)
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -482,12 +486,12 @@ func readInboxReadThreads(
 	if scope.wantsReplyThreads() {
 		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
 			login, scope.issue, scope.artifact, mark,
-			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyCredential); err != nil {
+			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.credential); err != nil {
 			return read, err
 		}
 	}
 	if scope.wantsAgentThreads() {
-		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), mark)
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), mark, scope.credential)
 		if err := readInboxAgentRows(ctx, tx, &read, agentThreads, args); err != nil {
 			return read, err
 		}

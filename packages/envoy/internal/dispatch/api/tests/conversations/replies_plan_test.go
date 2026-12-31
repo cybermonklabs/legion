@@ -163,7 +163,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 				agentIndex, api.WithAfterForTest(agentArgs(&dismissedPage), after)},
 			{"filtered Reply restore", api.InboxRestoreReplyThreadsForTest, "user_threads", "", replyIndex, filteredReplyArgs},
 			{"filtered Agent restore", api.InboxRestoreAgentThreadsForTest, "user_agent_thread_dismissed", "", agentIndex,
-				agentArgs(cursorAt)},
+				append(agentArgs(cursorAt), credential)},
 			{"Mark all read", api.InboxReadReplyThreadsForTest, "user_threads", "", "user_threads_unread_covering", filteredReplyArgs},
 		}
 		explain := func(t *testing.T, conn core.QueryerForTest, read read) json.RawMessage {

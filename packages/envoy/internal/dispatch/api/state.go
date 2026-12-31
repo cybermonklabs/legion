@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
 	"slices"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,10 +26,19 @@ func (s *server) getUserState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	seen, args := "", []any{actor.ID}
+	if !access.SeesEveryRow(viewer) {
+		seen, args = ` and `+access.ProjectClause(access.KeyProjectSQL("issue_key"), "$2"), append(args, access.VisibilityArgument(viewer))
+	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		select issue_key, pinned, last_read_seq, dismissed, seq
-		from user_issue_state where login = $1 order by issue_key
-	`, actor.ID)
+		from user_issue_state where login = $1`+seen+` order by issue_key
+	`, args...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -214,6 +223,9 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	states, err := s.LoadUserAgentStates(r.Context(), actor.ID, nil)
+	if err == nil {
+		states, err = s.LeaveOutUnseenReplies(r.Context(), states)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

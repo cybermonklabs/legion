@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -29,25 +30,53 @@ const (
 	ownReply    = "The plum ship sails at nine."
 )
 
+func writtenAs(t *testing.T, handler http.Handler, want int, method, path string, body any, as string) map[string]any {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, method, path, body, as)
+	if response.Code != want {
+		t.Fatalf("%s %s as %s: %d %s, want %d", method, path, as, response.Code, response.Body.String(), want)
+	}
+	return apitest.DecodeBody[map[string]any](t, response)
+}
+
+func writtenID(t *testing.T, written map[string]any) string {
+	t.Helper()
+	value, _ := written["id"].(string)
+	if value == "" {
+		t.Fatalf("a write answered no id: %v", written)
+	}
+	return value
+}
+
+func seedConversation(t *testing.T, f *testserver.SightFixture, login string) string {
+	t.Helper()
+	apitest.SeedExec(t, f.Rig.Database, "tie HIDDEN's session to a person who reads HIDDEN",
+		`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`, f.HiddenSession, apitest.SightControl)
+	posted := apitest.PostAgentMessage(t, f.Rig.Handler, f.HiddenSession, map[string]any{"body": ownMessage, "delivery": "aside"}, login)
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("%s writes to HIDDEN's session: %d %s", login, posted.Code, posted.Body.String())
+	}
+	root := apitest.DecodeBody[model.Message](t, posted).ID
+	replied := apitest.BearerRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": f.HiddenSession}, "attempt": 1, "body": ownReply,
+	})
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("HIDDEN's session answers %s: %d %s", login, replied.Code, replied.Body.String())
+	}
+	return root
+}
+
 func seedOwnRows(t *testing.T, f *testserver.SightFixture, login string) ownRows {
 	t.Helper()
 	handler, database := f.Rig.Handler, f.Rig.Database
 	testserver.SeedMember(t, database, f.Rig.Deps, login, "full", "")
 	send := func(want int, method, path string, body any, as string) map[string]any {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, method, path, body, as)
-		if response.Code != want {
-			t.Fatalf("%s %s as %s: %d %s, want %d", method, path, as, response.Code, response.Body.String(), want)
-		}
-		return apitest.DecodeBody[map[string]any](t, response)
+		return writtenAs(t, handler, want, method, path, body, as)
 	}
 	id := func(written map[string]any) string {
 		t.Helper()
-		value, _ := written["id"].(string)
-		if value == "" {
-			t.Fatalf("a write answered no id: %v", written)
-		}
-		return value
+		return writtenID(t, written)
 	}
 	send(http.StatusOK, http.MethodPatch, "/api/v1/issues/"+f.Hidden.Issue, map[string]any{"priority": 1}, "alice")
 	rows := ownRows{answered: map[string]string{}, agreed: map[string]string{}, reviewed: map[string]string{}}
@@ -88,20 +117,15 @@ func seedOwnRows(t *testing.T, f *testserver.SightFixture, login string) ownRows
 		thread := id(send(http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}, login))
 		send(http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "An answer.", "reply_to": thread}, "alice")
 	}
+	for _, issue := range []string{rows.child, f.Hidden.Issue} {
+		send(http.StatusOK, http.MethodPut, "/api/v1/me/issues/"+issue+"/state", map[string]any{"pinned": true}, login)
+	}
+	send(http.StatusOK, http.MethodPut, "/api/v1/me/documents/"+f.Hidden.Document+"/read", map[string]any{"version": 1}, login)
 	apitest.SeedExec(t, database, "hang the review of SEEN's document on HIDDEN's issue",
 		`update artifact_reviews set parent_issue_key = $2 where id::text = $1`, rows.reviewed[apitest.SightSeen], f.Hidden.Issue)
-	apitest.SeedExec(t, database, "tie HIDDEN's session to a person who reads HIDDEN",
-		`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`, f.HiddenSession, apitest.SightControl)
-	posted := apitest.PostAgentMessage(t, handler, f.HiddenSession, map[string]any{"body": ownMessage, "delivery": "aside"}, login)
-	if posted.Code != http.StatusCreated {
-		t.Fatalf("%s writes to HIDDEN's session: %d %s", login, posted.Code, posted.Body.String())
-	}
-	rows.conversation = apitest.DecodeBody[model.Message](t, posted).ID
-	replied := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+rows.conversation+"/reply?follow_up=true", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": f.HiddenSession}, "attempt": 1, "body": ownReply,
-	})
-	if replied.Code != http.StatusCreated {
-		t.Fatalf("HIDDEN's session answers %s: %d %s", login, replied.Code, replied.Body.String())
+	rows.conversation = seedConversation(t, f, login)
+	if login == apitest.SightControl {
+		send(http.StatusOK, http.MethodPut, "/api/v1/me/agents/"+f.HiddenSession+"/state", map[string]any{"pinned": true}, login)
 	}
 	f.WalkMarkers = append(f.WalkMarkers, rows.answered[apitest.SightHidden], rows.agreed[apitest.SightHidden], rows.reviewed[apitest.SightHidden],
 		rows.conversation, ownQuestion, ownMessage, ownReply)
@@ -193,6 +217,52 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 		}
 		if control := listed(apitest.SightControl, path+"?root="+f.Hidden.Issue); control.Total == 0 {
 			t.Errorf("GET %s under HIDDEN's issue as %s, who reads HIDDEN, lists nothing", path, apitest.SightControl)
+		}
+	}
+	apitest.SeedExec(t, f.Rig.Database, "pin HIDDEN's session for a person who does not read it",
+		`insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, now())`, apitest.SightOutsider, f.HiddenSession)
+	for login, unread := range map[string]int{apitest.SightOutsider: 0, apitest.SightControl: 1} {
+		var issues map[string]any
+		if err := json.Unmarshal([]byte(read(login, "/api/v1/me/state")), &issues); err != nil {
+			t.Fatal(err)
+		}
+		_, hidden := issues[f.Hidden.Issue]
+		if _, child := issues[written[login].child]; !child || hidden != (unread == 1) || len(issues) != 1+unread {
+			t.Errorf("GET /api/v1/me/state as %s: %v, want SEEN's issue and %d of HIDDEN", login, issues, unread)
+		}
+		var agents core.UserAgentStatesForTest
+		if err := json.Unmarshal([]byte(read(login, "/api/v1/me/agents/state")), &agents); err != nil {
+			t.Fatal(err)
+		}
+		if state := agents[f.HiddenSession]; len(agents) != 1 || state.PinnedAt == nil || state.UnreadReplies != unread {
+			t.Errorf("GET /api/v1/me/agents/state as %s: %+v, want their own pin and %d unread replies", login, agents, unread)
+		}
+		var open struct {
+			Asks []struct {
+				Priority *int    `json:"resolved_priority"`
+				From     *string `json:"priority_from"`
+				Owner    struct {
+					Issue struct {
+						Key string `json:"key"`
+					} `json:"issue"`
+				} `json:"owner"`
+			} `json:"asks"`
+		}
+		if err := json.Unmarshal([]byte(read(login, "/api/v1/asks/open?project="+apitest.SightSeen)), &open); err != nil {
+			t.Fatal(err)
+		}
+		inherited := 0
+		for _, ask := range open.Asks {
+			if ask.Owner.Issue.Key != written[login].child {
+				continue
+			}
+			inherited++
+			if ask.Priority == nil || *ask.Priority != 1 || (ask.From != nil && *ask.From == f.Hidden.Issue) != (unread == 1) {
+				t.Errorf("GET /api/v1/asks/open as %s: an ask of SEEN's child has the priority %v from %v", login, ask.Priority, ask.From)
+			}
+		}
+		if inherited == 0 {
+			t.Errorf("GET /api/v1/asks/open as %s lists no ask of SEEN's child", login)
 		}
 	}
 	for login, conversations := range map[string]int{apitest.SightOutsider: 0, apitest.SightControl: 1} {

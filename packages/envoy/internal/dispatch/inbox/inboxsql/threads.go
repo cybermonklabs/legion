@@ -182,3 +182,10 @@ func MyRepliesPageRestFor(param string) string {
 func ThreadVisible(project, viewer string) string {
 	return access.ProjectClause(project, viewer)
 }
+
+// ConversationSeen limits a person's direct messages to an agent's session to those the viewer can
+// read. It reads the message only for a viewer that does not see every row.
+func ConversationSeen(root, viewer string) string {
+	return `case when ` + access.EveryRowSeen(viewer) + ` then true else exists (
+			select from messages root where root.id = ` + root + ` and ` + access.MessageClause("root", viewer) + ` offset 0) end`
+}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A person's own marks under `/api/v1/me` now hold nothing of a private project that they do not read. `GET /api/v1/me/state` leaves out the whole entry of an issue there. `GET /api/v1/me/agents/state` shows 0 `unread_replies` for an agent whose conversation the person may not read, and leaves the agent out where the person set no mark on it. `GET /api/v1/asks/open` gives `priority_from` as null where it would name an issue there. `POST /api/v1/me/inbox/read`, `/me/inbox/read-by-type`, `/me/inbox/dismiss` and `/me/inbox/dismiss-by-type` neither count nor change a conversation with such an agent, and a dismiss that names a thread there answers as for a thread that does not exist. While no project is private, every answer is as before.
+time: 2026-12-31T03:15:00Z
+custom:
+  Issue: INFRA-7291
