@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -607,13 +608,16 @@ func importConvertedSettlement(t *testing.T, f testserver.TaskSettlementFixture,
 	task := "converted-" + uuid.NewString()
 	placement := map[string]any{"workspace": "issue", "place_key": f.Issue.Key, "repository": apitest.SettlementRepo,
 		"pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead}
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	anchored := maps.Clone(placement)
+	anchored["repository_id"], anchored["pull_id"] = repositoryID, pullID
 	importConvertedPlan(t, f.TaskWorkflowRig, f.Team, []map[string]any{
 		{"id": "work", "role": "implementer", "merges": true},
 		{"id": task, "role": "merger", "merges": false, "repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull},
 	}, []map[string]any{
 		{"id": work, "task": "work", "team_run": f.Team, "current": true, "legacy_task": "default", "decision": "pass",
 			"launches": []map[string]any{{"number": 1, "session": implementer.Token, "retired": true, "binding_id": uuid.NewString(),
-				"agent_key": "legion-converted-implementer", "placement": placement}},
+				"agent_key": "legion-converted-implementer", "placement": anchored}},
 			"report": map[string]any{"id": uuid.NewString(), "issue": f.Issue.Key, "run": work, "launch": 1, "session": implementer.Token,
 				"status": report.Applied, "summary": "Converted the work", "verdict": "pass", "commit": apitest.TaskWorkflowHead,
 				"pull_request": map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}}},
