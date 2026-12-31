@@ -454,8 +454,9 @@ func TestTaskTesterPassFailedByALaterCheckAfterTheMergeTellsTheArchitect(t *test
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 	const merge = "dddddddddddddddddddddddddddddddddddddddd"
 	mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, merge)
-	if before := f.Workflow(t); !apitest.TaskAttemptIn(t, before, work).Delivered || len(before.Defects) != 0 {
-		t.Fatalf("UNKNOWN: setup wants the work delivered with no defect: %+v", before)
+	if before := f.Workflow(t); !apitest.TaskAttemptIn(t, before, work).Delivered || !apitest.TaskAttemptIn(t, before, test).PassStands ||
+		len(before.Defects) != 0 {
+		t.Fatalf("UNKNOWN: setup wants the work delivered, the tester's pass standing and no defect: %+v", before)
 	}
 	(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)) = "no", "fail"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
