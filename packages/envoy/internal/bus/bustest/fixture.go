@@ -26,7 +26,8 @@ func Connect(t testing.TB, uri string) *natsgo.Conn {
 }
 
 // Fixture marks conn as a fixture's, on which the bus creates the buckets that a listener copies. It
-// creates none there in a build without the tag testhooks, so a test that needs one carries the tag.
+// creates none there in a build without the tag testhooks: a test that runs in that build too and
+// needs one calls ProvisionOn.
 func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 	markFixture(conn)
 	return conn
