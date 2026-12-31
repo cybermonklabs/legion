@@ -636,6 +636,7 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
   if (deletes && !(change?.side === "native" && isOwn(change))) {
     reader.fail("delete without this move's own change to native");
   }
+  if (deletes && base.to !== "native") reader.fail("delete in a move to the old side");
   if (kept && change?.start !== undefined) reader.fail("kept beside a start place");
   const last = {
     ...(change === undefined ? {} : { change }),
@@ -649,6 +650,9 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
   const link = reader.matching("path_link", isDigestHex, LINK);
   if (request !== undefined && request.after !== link) {
     reader.fail("the request names another path than path_link");
+  }
+  if (request !== undefined && request.to !== base.to && !(change && isOwn(change))) {
+    reader.fail("a request for the other side before this move's own change");
   }
   return {
     ...base,
