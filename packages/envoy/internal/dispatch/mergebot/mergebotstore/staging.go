@@ -171,7 +171,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	// tests again what another mode tested, and what passed in drain, which landed nothing.
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode,tester)
  select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,''),$8 where not exists (
- select 1 from (select s.base_sha,s.members,s.started_mode,s.ended_mode,s.tester from merge_bot_stagings s where s.repo=$1 and `+resultEnding+` order by s.ended_at desc,s.id desc limit 1) e
+ select 1 from (select s.base_sha,s.members,s.started_mode,s.ended_mode,s.tester from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null and s.verdict in ('passed','lands','leaves','splits','conflict') order by s.ended_at desc,s.id desc limit 1) e
  where e.base_sha=$5 and e.tester=$8 and ($7<>'land' or (e.started_mode='land' and e.ended_mode='land')) and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
  on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode, stagingTester(staging.Tester))
