@@ -450,10 +450,8 @@ export function recoverSessionAnswersSnapshot(
     } catch {}
     return undefined;
   };
-  const entry = state.sessions.get(session)?.get(url);
-  const memory = recover(entry?.cache);
+  const memory = recover(state.sessions.get(session)?.get(url)?.cache);
   if (memory !== undefined) return memory;
-  if (entry?.omittedAtCut) return undefined;
   try {
     return recover(readCacheFile(sessionDirectory(options.env, session), url));
   } catch {
@@ -627,10 +625,9 @@ export async function readSessionAnswers(
   if (!dispatch.enabled) {
     const url = options.dispatchUrl;
     if (url === undefined) return carry(undefined, dispatch.error);
-    const entry = entries.get(url);
-    if (entry?.omittedAtCut) return carry(undefined, dispatch.error);
     const cache =
-      entry?.cache ?? (directory === undefined ? undefined : readCacheFile(directory, url));
+      entries.get(url)?.cache ??
+      (directory === undefined ? undefined : readCacheFile(directory, url));
     return carry(cache, dispatch.error);
   }
   const { url } = dispatch;
@@ -642,7 +639,7 @@ export async function readSessionAnswers(
     omittedAtCut: false,
   };
   entries.set(url, current);
-  if (current.cache === undefined && !current.omittedAtCut && directory !== undefined) {
+  if (current.cache === undefined && directory !== undefined) {
     current.cache = readCacheFile(directory, url);
   }
   const noRoute = (): SessionAnswersRead => {
