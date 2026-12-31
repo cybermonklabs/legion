@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -16,10 +15,10 @@ import (
 
 // TestReadinessRunAppLookupsHaveABoundAndKeepEveryCause: the CI writer records failing runs of 25
 // required checks with no App id, and GitHub's rollup shows none of them, so the read of #7 asks
-// GitHub for the App of each run, and GitHub names none. One sweep asks for at most 20 of them
+// GitHub for the App of each run, and GitHub names none. One sweep asks for exactly 20 of them
 // (windowReadinessRunAppReads), and the unread cause of #7's head checks counts all 25 runs whose
 // App stays unread, the 5 it did not ask for among them. Fails when the read asks for every run,
-// or when the cause names only the last lookup that failed.
+// stops before the bound, or names only the last lookup that failed.
 func TestReadinessRunAppLookupsHaveABoundAndKeepEveryCause(t *testing.T) {
 	t.Parallel()
 	const checks, lookups = 25, 20
@@ -58,8 +57,8 @@ func TestReadinessRunAppLookupsHaveABoundAndKeepEveryCause(t *testing.T) {
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
 		t.Fatalf("the read beside %d runs with no App ended with %v, want it incomplete", checks, err)
 	}
-	if got := asked.Load() - before; got == 0 || got > lookups {
-		t.Errorf("one sweep asked GitHub for the App of %d runs, want 1 to %d", got, lookups)
+	if got := asked.Load() - before; got != lookups {
+		t.Errorf("one sweep asked GitHub for the App of %d runs, want %d", got, lookups)
 	}
 	var cause string
 	for _, line := range logtest.JSONLines(t, logs.Lines("dispatch: merge window reconcile: a pull request's facts are left unread")) {
@@ -70,7 +69,38 @@ func TestReadinessRunAppLookupsHaveABoundAndKeepEveryCause(t *testing.T) {
 		head, _ := unread["github_readiness_head_checks"].(map[string]any)
 		cause, _ = head["cause"].(string)
 	}
-	if want := fmt.Sprintf("%d readiness head check runs", checks); !strings.Contains(cause, want) {
-		t.Errorf("the unread cause of #7's head checks is %q, want it to count the %s", cause, want)
+	if want := fmt.Sprintf("could not read the Apps of %d readiness head check runs, %d of them past the bound of %d lookups a pass",
+		checks, checks-lookups, lookups); cause != want {
+		t.Errorf("the unread cause of #7's head checks is %q, want %q", cause, want)
+	}
+}
+
+// TestAPassLogsEachDistinctCauseOfAnUnreadFact: one pass reads #7 twice. The first read leaves its
+// head checks unread on a lookup error, the second on the pass's bound of lookups. The pass's log
+// line keeps the second cause and, under github_readiness_head_checks_earlier, the first with its
+// error's fields, so the later read does not hide the error. A cause the pass records again with
+// the same text adds nothing.
+func TestAPassLogsEachDistinctCauseOfAnUnreadFact(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	r := &WindowReconcile{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	var cost windowPassCost
+	const fact = "github_readiness_head_checks"
+	cost.leftUnreadError("acme/widgets", 7, "could not read the Apps of 3 readiness head check runs", errors.New("lookup failed"), fact)
+	cost.leftUnread("acme/widgets", 7, "could not read the Apps of 3 readiness head check runs, 3 of them past the bound of 20 lookups a pass", fact)
+	cost.leftUnread("acme/widgets", 7, "could not read the Apps of 3 readiness head check runs, 3 of them past the bound of 20 lookups a pass", fact)
+	r.logUnread(&cost)
+	lines := logtest.JSONLines(t, logs.Lines("dispatch: merge window reconcile: a pull request's facts are left unread"))
+	if len(lines) != 1 {
+		t.Fatalf("the pass logged %d unread lines, want 1", len(lines))
+	}
+	unread, _ := lines[0]["unread"].(map[string]any)
+	if got, want := unread[fact], "could not read the Apps of 3 readiness head check runs, 3 of them past the bound of 20 lookups a pass"; got != want {
+		t.Errorf("the line's %s is %v, want %q", fact, got, want)
+	}
+	earlier, _ := unread[fact+"_earlier"].(map[string]any)
+	first, _ := earlier["1"].(map[string]any)
+	if len(earlier) != 1 || first["cause"] != "could not read the Apps of 3 readiness head check runs" || first["error_types"] == nil {
+		t.Errorf("the line keeps %v as the earlier causes, want only the first, with its error's fields", earlier)
 	}
 }

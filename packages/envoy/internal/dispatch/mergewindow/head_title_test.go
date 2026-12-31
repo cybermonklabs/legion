@@ -93,12 +93,13 @@ func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 		title := func(fact string) string {
 			return headTitle([]PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{fact}}}, "main", nil)
 		}
+		const githubMax = 255 // GitHub's limit on a check run's title, independent of maxTitleBytes
 		lead := notJudgedPrefix + "#3 waits for the merge queue of "
-		fits := strings.Repeat("a", maxTitleBytes-len(lead))
-		if got, want := title("the merge queue of "+fits), lead+fits; got != want || len(got) != maxTitleBytes {
+		fits := strings.Repeat("a", githubMax-len(lead))
+		if got, want := title("the merge queue of "+fits), lead+fits; got != want || len(got) != githubMax {
 			t.Errorf("a title of 255 bytes = %q (%d bytes), want it whole", got, len(got))
 		}
-		if got := title("the merge queue of " + fits + "b"); len(got) != maxTitleBytes || !strings.HasSuffix(got, "a…") {
+		if got := title("the merge queue of " + fits + "b"); len(got) != githubMax || !strings.HasSuffix(got, "a…") {
 			t.Errorf("a title of 256 bytes = %q (%d bytes), want 255 bytes ending %q", got, len(got), "a…")
 		}
 		if got, want := title("the delivery rank of the Dispatch issue of #3 ("+strings.Repeat("a", 185)+"\u2028more)"), notJudgedPrefix+"#3 waits for the delivery rank of its Dispatch issue ("+strings.Repeat("a", 185)+"…"; got != want {

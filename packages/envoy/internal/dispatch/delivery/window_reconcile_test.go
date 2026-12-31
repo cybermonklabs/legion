@@ -101,6 +101,7 @@ type windowTestGitHub struct {
 	lostCommits          bool
 	failListOf           string
 	stackRefused         bool
+	stackRefusedBelow    []any
 	directRefused        bool
 	refuseDirectReads    int
 	readinessRepos       map[string]bool
@@ -370,7 +371,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				refused := maps.Clone(nodes[0].(map[string]any))
 				refused["stack"] = nil
 				nodes[0] = refused
-				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "stack"))
+				errs = append(errs, state.refusal(append([]any{"repository", "pullRequests", "nodes", 0, "stack"}, state.stackRefusedBelow...)...))
 			}
 			data["repository"] = repository
 		case strings.Contains(body.Query, "node(id:$id)"):
