@@ -2801,8 +2801,21 @@ func (r *ciSettlementRig) writeUnmarked(t *testing.T, number int, sha string, id
 // If this test fails because it is brittle, delete it.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	t.Cleanup(func() {
+		if elapsed := time.Since(started); elapsed >= 30*time.Second {
+			t.Errorf("the full settler case took %s, want under 30s", elapsed)
+		}
+	})
+	t.Cleanup(func() { t.Logf("settler-phase parent_end=%d", time.Since(started).Nanoseconds()) })
+	defer func() { t.Logf("settler-phase parent_body_end=%d", time.Since(started).Nanoseconds()) }()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
 		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
@@ -2828,7 +2841,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantCISuccess(t, "the initial background pass", apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, rig.Database, after), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 	})
 	t.Run("1a two keys of one head under the row's lower-cased name", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		for _, row := range []struct {
 			name   string
 			write  func(rig *testserver.CheckStatesRig)
@@ -2865,7 +2883,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			},
 		} {
 			t.Run(row.name, func(t *testing.T) {
+				queued := time.Since(started)
 				t.Parallel()
+				resumed := time.Since(started)
+				t.Cleanup(func() {
+					t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+				})
 				rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 				row.write(rig)
 				apitest.WriteHead(t, rig.Database, "acme/widgets", 70, apitest.EachHeadH1, "open", rig.Issue)
@@ -2878,7 +2901,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}
 	})
 	t.Run("3 a terminal event that never comes, written by the reconcile pass", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
 		standIn, client := newReconcileStandIn(t)
 		rig.writeUnmarked(t, 70, settledH5, 951, "in_progress", "")
@@ -2900,11 +2928,21 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH5), settledH5)
 	})
 	t.Run("4a an expired current head, written again by the reconcile pass", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		expiredAndRecovered(t)
 	})
 	t.Run("4a(i) the recovered record expires again with a rerun in progress", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client, _ := expiredAndRecovered(t)
 		standIn.running(settledH6, 962)
 		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
@@ -2914,7 +2952,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "no", Reason: "no_result"})
 	})
 	t.Run("4a(ii) the recovered record expires again and GitHub answers 500", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client, _ := expiredAndRecovered(t)
 		standIn.Answer(settledH6, http.StatusInternalServerError)
 		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
@@ -2924,7 +2967,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4a(iii) the recovered record expires again and GitHub answers no run", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client, _ := expiredAndRecovered(t)
 		standIn.Set(settledH6)
 		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
@@ -2934,7 +2982,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4a(iii) a stamped head's record expires and GitHub answers no run", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client := publishedWebhookYes(t)
 		rig.reconcilePass(t, client)
 		if stamped := rig.stampedAt(t, 70); stamped != settledH6 {
@@ -2948,7 +3001,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4a(iv) the recovered record expires during the head's wait", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, _, reconciler := expiredAndRecovered(t)
 		reads := standIn.runsRead(settledH6)
 		standIn.running(settledH6, 962)
@@ -2962,7 +3020,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "no", Reason: "no_result"})
 	})
 	t.Run("4b a webhook's published yes expires and the pass writes a rerun in progress", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client := publishedWebhookYes(t)
 		standIn.running(settledH6, 962)
 		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
@@ -2972,7 +3035,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "no", Reason: "no_result"})
 	})
 	t.Run("4c(i) a webhook's published yes expires and GitHub answers 500", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client := publishedWebhookYes(t)
 		standIn.Answer(settledH6, http.StatusInternalServerError)
 		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
@@ -2982,7 +3050,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4c(ii) a stamped head's probe of its expired record fails", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, _, client := publishedWebhookYes(t)
 		rig.reconcilePass(t, client)
 		if stamped := rig.stampedAt(t, 70); stamped != settledH6 {
@@ -3002,7 +3075,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4c(iii) a stamped head's deadline passes while the bucket cannot be bound", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, _, client := publishedWebhookYes(t)
 		rig.reconcilePass(t, client)
 		rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
@@ -3014,7 +3092,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4d one key of a current head expires while the other survives", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		upper, upperName := strings.ToUpper(apitest.CiSettlementOwner[:1])+apitest.CiSettlementOwner[1:], strings.ToUpper(apitest.CiSettlementName[:1])+apitest.CiSettlementName[1:]
 		rig.Listener.Webhook(upper, upperName, 70, settledH6, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
@@ -3035,7 +3118,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}
 	})
 	t.Run("4e an overflowed key expires beside a key that holds the success", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		upper, upperName := strings.ToUpper(apitest.CiSettlementOwner[:1])+apitest.CiSettlementOwner[1:], strings.ToUpper(apitest.CiSettlementName[:1])+apitest.CiSettlementName[1:]
 		rig.Listener.Overflow(upper, upperName, 70, settledH6)
@@ -3050,7 +3138,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantCISuccess(t, "k3 at H6 once the overflowed key expired", apitest.EventsOfCheck(settleWhenDue(t, rig), "k3", settledH6), settledH6)
 	})
 	t.Run("4e the same overflow at a former head schedules the same mark", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		upper, upperName := strings.ToUpper(apitest.CiSettlementOwner[:1])+apitest.CiSettlementOwner[1:], strings.ToUpper(apitest.CiSettlementName[:1])+apitest.CiSettlementName[1:]
 		rig.Listener.Overflow(upper, upperName, 70, settledH6)
@@ -3066,7 +3159,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantCISuccess(t, "k3 at the former head H6 once the overflowed key expired", apitest.EventsOfCheck(settleWhenDue(t, rig), "k3", settledH6), settledH6)
 	})
 	t.Run("4f(i) a stamped head's expired record under an App-wide limit", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client := publishedWebhookYes(t)
 		rig.reconcilePass(t, client)
 		if stamped := rig.stampedAt(t, 70); stamped != settledH6 {
@@ -3091,7 +3189,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}
 	})
 	t.Run("4f(ii) 500 healthy heads before an expired one under an App-wide limit", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client := publishedWebhookYes(t)
 		rig.Exec(t, `
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, ci_record_expires_at)
@@ -3113,7 +3216,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}
 	})
 	t.Run("4f(iii) one repository's failure expires beside another's success under an App-wide limit", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		const widgets, gadgets = apitest.CiJobRepository, "example-org/gadgets"
 		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
 		standIn, client := newReconcileStandIn(t)
@@ -3136,6 +3244,14 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4f(iv) 500 refreshed keys before an expired one under an App-wide limit", func(t *testing.T) {
 		// Not parallel: the longest case of this test; in its parent's slot it starts with its parent and does not end the shard.
+		phaseStarted := time.Now()
+		phase := func(name string) {
+			t.Helper()
+			now := time.Now()
+			t.Logf("settler-phase inventory %s duration=%d at=%d", name, now.Sub(phaseStarted).Nanoseconds(), now.Sub(started).Nanoseconds())
+			phaseStarted = now
+		}
+		t.Cleanup(func() { phase("cleanup") })
 		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
 		standIn, client := newReconcileStandIn(t)
 		rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
@@ -3143,11 +3259,13 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.ageHead(t, 70)
 		wantCISuccess(t, "the webhook's success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 		rig.startIntake(t, rig.Issue)
+		phase("fixture")
 		const first, count = 1001, 500
 		rig.Exec(t, `
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
 			select 'example-org/refreshed', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open', now() - interval '1 hour', now()
 			from generate_series($1::int, $2::int) as n`, first, first+count-1)
+		phase("create_heads")
 		ctx, bucket := testnats.Context(t), rig.Listener.Bucket()
 		read := func(n int, sha string) (jetstream.KeyValueEntry, error) {
 			entry, err := bucket.Get(ctx, cirecord.Key("example-org", "refreshed", strconv.Itoa(n), sha))
@@ -3181,6 +3299,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			return nil
 		})
 		const refreshMargin = 5 * time.Second
+		phase("webhooks_and_claims")
 		testwait.Until(t, "the record watch to write the 500 first deadlines, each from its claim", func() (int, bool) {
 			written := rig.CountRows(t, `select count(*) from pull_request_heads h
 				join unnest($1::timestamptz[]) with ordinality as claimed(expires, i) on h.number = $2::int + claimed.i::int - 1
@@ -3188,6 +3307,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			return written, written == count
 		})
 		rig.awaitRecordProcessed(t, 70, settledH6)
+		phase("first_deadlines")
 		deadlines := make([]time.Time, count)
 		eachRefreshedHead(t, first, count, func(n int, sha string) error {
 			deadline := &deadlines[n-first]
@@ -3216,20 +3336,24 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			return nil
 		})
 		last := slices.MaxFunc(deadlines, time.Time.Compare)
+		phase("refresh_records")
 		rig.Exec(t, `update pull_request_heads set ci_record_expires_at = $2 where repo = $1 and number = 70`, apitest.CiJobRepository, last.Add(time.Second))
 		testwait.Until(t, "the record watch to move the 500 deadlines past #70's", func() (int, bool) {
 			moved := rig.CountRows(t, `select count(*) from pull_request_heads h where h.repo = 'example-org/refreshed'
 				and h.ci_record_expires_at > (select ci_record_expires_at from pull_request_heads where repo = $1 and number = 70)`, apitest.CiJobRepository)
 			return moved, moved == count
 		})
+		phase("moved_deadlines")
 		rig.Listener.Expire(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
 		rig.awaitExpired(t, 70, settledH6)
+		phase("expire_one")
 		if due := rig.CountRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at <= now()`); due != 0 {
 			t.Fatalf("%d of the refreshed heads are due once #70's record expired, want none", due)
 		}
 		asked := standIn.RequestCount()
 		probes := &writerProbes{}
 		rig.limitedReconciler(t, client, probes.Wrap).Pass(t.Context())
+		phase("reconcile")
 		if others := probes.total() - probes.had("70") - probes.carried("70"); others != 0 {
 			t.Fatalf("the limited pass probed %d records of the 500 refreshed heads, want none", others)
 		}
@@ -3239,9 +3363,15 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		if after := standIn.RequestCount(); after != asked {
 			t.Fatalf("the limited pass asked GitHub %d times, want none", after-asked)
 		}
+		phase("settle_and_check")
 	})
 	t.Run("4g(i) a success after the start, then its quiet expiry", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{CurrentHeadExpiry: true, NoSummaryLoop: true})
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 		testserver.SettleOwed(t, rig.CheckStatesRig)
@@ -3260,7 +3390,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4g(ii) an overflow after the settlement", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := rig4g(t)
 		rig.Listener.SettleRecord(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
 		rig.awaitRecordProcessed(t, 70, settledH6)
@@ -3290,7 +3425,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 	})
 	t.Run("4g(iv) a rerun while the claim of the published settlement is attached", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := rig4g(t)
 		key := cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", settledH6)
 		st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
@@ -3314,11 +3454,21 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}
 	})
 	t.Run("4h(i) the refusal before the webhook's success", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		refusedThenExpired(t, false)
 	})
 	t.Run("4h(ii) the webhook's success settles while the refused read is in flight", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		refusedThenExpired(t, true)
 	})
 	for _, order := range []struct {
@@ -3331,7 +3481,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				mode = "beside the older listener"
 			}
 			t.Run(order.name+", "+mode, func(t *testing.T) {
+				queued := time.Since(started)
 				t.Parallel()
+				resumed := time.Since(started)
+				t.Cleanup(func() {
+					t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+				})
 				rig, standIn, client := refusedThenExpired(t, order.inFlight)
 				refused, stamped := standIn.runsRead(settledH6), standIn.runsRead(settledH7)
 				standIn.concluded(settledH7, 971, "success")
@@ -3363,7 +3518,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			name = "4i(ii) the healthy key's head unstamped, the earlier key expires"
 		}
 		t.Run(name, func(t *testing.T) {
+			queued := time.Since(started)
 			t.Parallel()
+			resumed := time.Since(started)
+			t.Cleanup(func() {
+				t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+			})
 			rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
 			standIn, client := newReconcileStandIn(t)
 			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
@@ -3417,7 +3577,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		})
 	}
 	t.Run("6(a) beside a listener that marks records, with verification off", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client := jobBNeverDelivered(t, false)
 		revision := rig.Listener.Revision(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
 		rig.reconcilePass(t, client)
@@ -3434,7 +3599,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantJobBAbsent(t, rig)
 	})
 	t.Run("6(b) with verification on, job B's run created after the verify read", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig, standIn, client := jobBNeverDelivered(t, true)
 		reads := standIn.runsRead(apitest.EachHeadH1)
 		if reads == 0 {
@@ -3449,7 +3619,12 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantJobBAbsent(t, rig)
 	})
 	t.Run("6(c) beside the older listener, the pass reads the carried head", func(t *testing.T) {
+		queued := time.Since(started)
 		t.Parallel()
+		resumed := time.Since(started)
+		t.Cleanup(func() {
+			t.Logf("settler-phase child queued=%d resumed=%d end=%d", queued.Nanoseconds(), resumed.Nanoseconds(), time.Since(started).Nanoseconds())
+		})
 		rig := newCISettlementRig(t, checkStatesWithTwoJobs)
 		standIn, client := newReconcileStandIn(t)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
