@@ -205,7 +205,7 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake := clocktest.New(time.Now())
-			short, cancel := fake.WithTimeout(ctx, time.Hour)
+			bounded, cancel := fake.WithTimeout(ctx, time.Hour)
 			defer cancel()
 			type answer struct {
 				sent bool
@@ -213,7 +213,7 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 			}
 			answered := make(chan answer, 1)
 			go func() {
-				_, _, _, times, err := client.GraphQLTimed(short, token, "query Other { viewer { login } }", nil, row.lane)
+				_, _, _, times, err := client.GraphQLTimed(bounded, token, "query Other { viewer { login } }", nil, row.lane)
 				answered <- answer{times.Sent, err}
 			}()
 			awaitFullLane(t, &logs, "the fifth installation's read", answered)
@@ -282,11 +282,11 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	testwait.Receive(t, "the fourth connection waiting to send its unlock", unlocking)
 
 	fake := clocktest.New(time.Now())
-	short, cancel := fake.WithTimeout(ctx, time.Hour)
+	bounded, cancel := fake.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	taken := make(chan error, 1)
 	go func() {
-		release, err := pool.TakeGraphQLSlot(short, 11, false)
+		release, err := pool.TakeGraphQLSlot(bounded, 11, false)
 		if release != nil {
 			release()
 		}

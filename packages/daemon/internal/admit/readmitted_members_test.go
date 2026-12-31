@@ -57,10 +57,11 @@ func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim
 func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, cleaned bool) {
 	t.Helper()
 	runningTree(t, pool, cleaned)
-	applyAsTheIssueWorker(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+	applyWithItsTaskRootHistory(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed})
 	if got := issue(t, pool, rmRoot); !got.Lingers() || got.Status != "backlog" {
-		t.Fatalf("the parked %s = %#v, want it lingering in backlog", rmRoot, got)
+		t.Fatalf("the parked %s = %#v, want it lingering in backlog: a backlog event that shows no move and names no mover is the engine's own park, "+
+			"which keeps the runs beneath the root, and not a person's stop", rmRoot, got)
 	}
 	if !holdsSlot(t, pool, rmActive) || holdsSlot(t, pool, rmRoot) {
 		t.Fatalf("the slots after %s's backlog = %#v, want %s promoted onto the slot it gave back", rmRoot, slots(t, pool), rmActive)
@@ -73,7 +74,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 		})
 	}
 
-	applyAsTheIssueWorker(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+	applyWithItsTaskRootHistory(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed, StatusChanged: true})
 	if got := issue(t, pool, rmRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
 		t.Fatalf("the re-admitted %s = %#v, want generation 2 at admitted and todo: the fixture must leave the root waiting in the line", rmRoot, got)
@@ -84,7 +85,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	}
 }
 
-func applyAsTheIssueWorker(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.DispatchIssue) {
+func applyWithItsTaskRootHistory(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.DispatchIssue) {
 	t.Helper()
 	if recorded := maybeIssue(t, pool, fact.Key); recorded != nil && recorded.TaskRootNeedsHistory(fact.Seq) {
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
