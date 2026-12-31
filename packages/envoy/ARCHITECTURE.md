@@ -89,11 +89,28 @@ The four share one module, which pins their dependency versions, and one image; 
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
   A listener fixture advances its selected lifecycle clock only between completed signed calls and socket checks, with instance-qualified observations; an abandoned check makes further advancement unsafe.
 
-- `envoy-admin` reports session mail and asks the read service to give handled mail again.
-  It reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
+- `envoy-admin` reports session mail, asks the read service to give handled mail again, and moves a session to the native path.
+  For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
   `internal/sessionmail` alone says whether a request may have taken effect, since only the code that sends it knows whether it went out.
   Its answer types hold no message text, topic or sender, so an unknown answer field cannot reach output.
   `deploy/session-mail.md` gives the operator's commands and the alarm and restore procedures.
+
+- A move of a session to the native path (`envoy-admin session move`) runs in steps, and each step stands in the session's record of moves before the command acts on it.
+  A run that is cut, or whose write or request comes through late, leaves the session on one side or in an open move that the next run ends: a write names the revision that it read, and a request for a path names the move and the link of the path that it leaves.
+  While a move is open nobody serves the session, and its mail is kept.
+  The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
+  The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
+  A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
+  `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
+  The command writes the record alone: it reads the old side's place and topics from the listener's stores by the tool's own login (`natsgrant.SessionMove`), and a listener deletes the consumer.
+  The place is the last message that the server has confirmed for the session.
+  A place past the end of the log is none: a log with one copy that is lost starts again at 1, under the same consumer.
+  Where the consumer owes nothing, it is the log's last number, since the confirmed one can lie below the log's first message.
+  That holds only while the listener saw the session within 69 hours: the log drops a message after 72, a dropped one no longer counts as owed, and the stored time can be 2 hours late.
+  The consumer's count comes from its server's copy of the log, so the command also reads the last message on each topic at the leader.
+  A listener that restarts a delivery deletes the consumer and makes it anew within 10 seconds, so before the command closes a move on the old path, it takes a consumer for gone only after a second look 15 seconds later.
+  It counts and names topics, and prints no message text and no text of a refusal that it did not write itself.
+  `deploy/session-move.md` is the operator's page.
 
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
@@ -634,7 +651,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An issue-state PUT prepares the complete status plan, pending documents, decision withdrawals, comments and optional reason before applying the plan in one joined ledger transaction.
   The completed recovery point commits with those writes, so a retry returns the final answer without repeating the status or reason.
-  Every project's closes wait on the dependency lock, so a close reads its checks before it takes the lock, and judges a refusal again under it.
+  Other writes of an issue tree wait for a close in it, so a close reads its checks before it locks the trees, and judges a refusal again under those locks.
   It reads the proven-sessions setting of each project it writes under that setting's shared lock, before any other lock as a PATCH does, so a change of the setting waits for the write and one value judges the whole plan.
   Legacy status-change and PATCH callers retain their own transaction boundaries.
   A reason belongs to the issue it was given on: the event of each other issue that the write moves names that issue in `cause`, and a reader who may not see it gets neither.
@@ -662,7 +679,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The migration's SQL refuses for itself unless the retirement is recorded and either its transaction carries the runner's drain or no other user transaction is open, since a runner can be older than the migrations it reads from a directory.
 
 - An issue that a PATCH names and its first read does not find stays missing for the whole request, also when a deadlock makes the write run again.
-  Every attempt then takes the locks of the same issues and gives the same refusal, whoever creates that issue in between.
+  Every attempt then gives the same refusal, whoever creates that issue in between.
+  Only its locks can differ: a later attempt also locks the tree of an issue that was created in between.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
@@ -737,7 +755,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
-  A plan edit that changes the wait graph takes the deployment's dependency lock and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
+  A plan edit that changes the wait graph takes the deployment's dependency lock shared and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
@@ -748,11 +766,12 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
   A tree is a root issue and every issue below it, and its lock is keyed by the root.
+  One exception is a new issue with no blocker, which adds to its parent's tree and holds that tree shared: it and a close of the parent still wait for each other, and new issues under one parent do not wait for each other's tree locks.
   The write holds an issue's tree before it reads the issue's parent, children, blockers or plan to decide, also where that read finds nothing, and keeps it until its commit.
-  So of two writes that would close a ring together, one waits for the other and then sees what it wrote.
+  So of two writes that would close a ring together, one waits for the other and then sees what it wrote, and two writes on unrelated trees do not wait for each other's dependency locks.
   The graph itself names the next tree to read, so a write locks what it knows, walks, and starts another round when the walk leaves those trees; after three rounds it answers `503 WRITE_CONFLICT` and has changed nothing.
   It gives the same answer when a check under the locks meets an issue created after them, and when PostgreSQL ends it as a deadlock.
-  Every such write also takes the deployment's dependency lock exclusive, as a build without tree locks and the database functions that confirm or fence a rollout do, so these writes still run one after another.
+  Every such write also takes the deployment's dependency lock shared, because an earlier build and the database functions that confirm or fence a rollout take that lock exclusive, and each must wait for the other.
 
 - The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
   When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
@@ -1058,8 +1077,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - Each Dispatch event type has one Go payload type, which its writers and its readers share.
   An append takes a value of a payload type that is declared for the event's type, so no writer stores a member that the type does not name.
   Go code that uses a member of a payload reads it from that type, both for an event it has just written and for one it reads back from the database.
-  Only the code that adds, replaces or withholds members of what a reader gets, or decides who may get an event, works on the stored JSON, which stays the form that is published: a member that this build does not know still reaches its readers.
+  Only the code that adds, replaces or withholds members of what a reader gets works on the stored JSON, which stays the form that is published: a member that this build does not know still reaches its readers.
   A payload that does not decode into its type is logged with the event's id and type and is published to those who follow its owner, with the same members withheld as from any other.
+  From a payload that does not decode, code may read a member of the stored JSON by its name only to add, replace or withhold what it adds, replaces or withholds of one that decodes.
   A notifying event of a type that this build does not declare, as a newer build writes during a deploy, also goes to its owner's route.
   It is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
   It is quiet only where each event of its type is, since a session that should have woken would otherwise hear nothing of it.
@@ -1126,6 +1146,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.
   Capability advice keeps each planned write's limited-token refusal before target resolution, so a denied limited credential learns no hidden target.
   Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.
+
+- Dispatch writes the `controller.feed` events itself, in a trigger on `events` that runs at commit as the table's owner.
+  A write gives one feed to each project it touches whose controller a daemon has published: an issue created or closed, a change of an issue's own or inherited priority or of the priorities it serves, and a rename, move or deletion of a priority that an open issue serves.
+  An issue below that already serves the priority some other way does not count as touched.
+  A feed names only its own project's issues, and names the writer of another project's issue as the feed's system actor.
+  The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
+  A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
+  A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
@@ -1743,6 +1771,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
 
+- A notice to agents is cut before Dispatch sends it: while a project is private, an agent that a record places in a private project (`access.HiddenSessionClause`) leaves without its `origin` for every reader, a member of that project too (`access.NoticesWithoutHiddenOrigins`).
+  The event's own project and those that the agent's entry names do not count there: the listener judges an agent by them for each reader, and for every other project only Dispatch's records say where the agent works.
+  The stored event stays whole, so the API still tells the `origin` to a reader who may see the agent.
+  The outbox asks once for a whole batch, and once for each role copy that it sends again, and a question that fails, or that takes longer than `noticeOriginsWait`, takes the `origin` from every agent it asked for, because a batch that waits holds up each notice behind it.
+  The outbox's read of its events says whether any project is private, and while none is, it asks nothing.
+  The relay cuts a mention, a direct message and each copy of a broadcast by the same rule (`agentFrame`, `internal/dispatch/api/conversations/session_audience_frame.go`): it asks before each send, after the claim of the attempt is committed, and the read of the attempt says whether any project is private.
+
 - An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.
   The relay names the projects also where it cut nothing, so the header does not tell whether something was taken out.
   The socket cuts the stored event for the projects that the header names, builds the notice of the result and compares the two byte for byte (`relaySocket.noticeVerdict`, `cmd/listener/relay_socket_notice.go`).
@@ -1873,6 +1908,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A release that drops a row comes after the last daemon that opens it, because a daemon that is refused the create of one of its consumers does not start.
   The login of a `daemon/-/-` entry reads no GitHub notification but those of the repository cache: a subject of GitHub's lane names a repository and no project, so no row can hold that lane to the login's own projects.
 
+- `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and no sign-in uses it yet.
+  A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.
+  `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
+  Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.
+
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
   The inventory is built from the stack's project list and listener machine ids; the auth service starts only with both lists, and a hub requires them beside a static user that it builds from `natsgrant` with a grant that names protected consumers by wildcard.
   Inventory ids name distinct listener durables, so two spellings of one durable cannot give it two owners.
@@ -1990,7 +2030,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role subject whose claim is invalid still reports `no_holder` about that subject.
   Publisher-owned copies, including the four per-session service forms and listener forwards on the three-token agent subject, deliberately keep their recipient topics and stay outside this comparison, and there the envelope's role topic, or failing that its role mark, names the role.
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
-  Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
+  Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`, whose one table of the forms is `listenerwire/native`'s; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
 
 - `ENVOY_LEGION_KEY_POLICY=enforce` also decides who writes the registry of Legion's agents (`PUT /v1/legion/agents`, `/v1/legion/agents/sessions/{id}` and `/v1/legion/projects/{project}`): a Legion daemon's own broker token alone, and only for its own project.
   Every other caller is refused, and the registry keeps what it holds.
@@ -2435,6 +2475,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The stamp check requires all three module files to name a replacement whose commit starts with that value, or all three to omit the replacement and require the stock release whose commit starts with it.
   The value moves with the linked source in the same pull request, and `internal/testnats`'s `testnats_bazel_test` holds the server every `//bazel/nats` service runs to that commit and release.
   A hooked build of `scripts/forced-order.sh` links a patched copy of the server and takes no stamp.
+  `scripts/nats-server-stamp.sh` prints, one a line, the go flags of the stamp rule: `-buildvcs=false`, and an `-ldflags` whose `-X` sets nats-server's `gitCommit` to `NATS_SERVER_GIT_COMMIT`.
+  nats-server's `init()` puts the first seven characters of the build's `vcs.revision` in `gitCommit` wherever the build records one, which in a checkout is the checkout's own commit, so a stamped build records none.
+  A build or test takes the script's output as arguments, as in `go build $(scripts/nats-server-stamp.sh) -o natsd ./internal/testnats/cmd/natsd` and `go test $(scripts/nats-server-stamp.sh) -run '^TestTheRuleStampsTheModuleBuiltServers$' ./internal/testnats/`.
+  The script's arguments are more linker flags for its `-ldflags`, since go keeps only the last `-ldflags` it is given; with arguments that line holds spaces, so read the lines into an array and pass the array: `mapfile -t stamp < <(scripts/nats-server-stamp.sh -s -w)`, then `CGO_ENABLED=0 go build "${stamp[@]}" -o natsd ./internal/testnats/cmd/natsd`.
+  Every script and workflow that runs `go build` or `go test` outside Bazel on a package that links `github.com/nats-io/nats-server/v2/server` passes its flags, whether or not a test there reads the stamp, and `cmdtest`'s builds take them too.
+  A missing value file, or one with no single `NATS_SERVER_GIT_COMMIT = "<hex commit>"` line, makes it exit 1 and print a flag that go refuses, so a build that takes its output as arguments stops rather than running unstamped.
 
 - Compact issue-tree cursors (`SourceArtifact` and `BranchDigest` in `internal/dispatch/api/issues/issue_tree_branch.go`) follow a reader-first rollout: a release that reads compact checkpoints deploys to every serving process before a later release mints them, so a token handed across two builds during a roll neither replays from an empty order key nor fails branch verification.
   A cursor binds no membership snapshot across builds: a continuation served by a preceding build uses its listing and can omit ordinary documents newly included by a later build.
