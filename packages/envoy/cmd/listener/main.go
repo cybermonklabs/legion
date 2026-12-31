@@ -1551,6 +1551,7 @@ func main() {
 	startLegacySubjectsLog(passesCtx, logger, met, legacySubjectsLogInterval)
 
 	kvLoopsDone = append(kvLoopsDone, startPresenceObserver(passesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger))
+	kvLoopsDone = append(kvLoopsDone, startListenersRecord(passesCtx, delivery, client, clock.Real(), logger))
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	var durableErr error
