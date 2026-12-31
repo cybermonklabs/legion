@@ -167,6 +167,18 @@ if [ "$job" = true ]; then
   case $status in 1) exit 1 ;; 2) exit 2 ;; *) exit 3 ;; esac
 fi
 
+if [[ ${CC:-} == */zig-cc.sh ]]; then
+  [ -n "${LEGION_ZIG:-}" ] || die "CC is $CC, which runs the Zig binary that LEGION_ZIG names, and LEGION_ZIG is empty"
+  zig=$(realpath -e -- "$LEGION_ZIG") || die "cannot resolve the Zig binary $LEGION_ZIG"
+  zig_cc=$(realpath -e -- "$CC") || die "cannot resolve the cc tool $CC"
+  [[ $zig != *"'"* && $zig_cc != *"'"* ]] || die "a quote in the Zig binary's path $zig or the cc tool's path $zig_cc"
+  mkdir "$work/cc"
+  printf "#!/bin/sh\nexport LEGION_ZIG='%s'\nexec '%s' \"\$@\"\n" "$zig" "$zig_cc" >"$work/cc/zig-cc"
+  chmod 0755 "$work/cc/zig-cc"
+  export CC=$work/cc/zig-cc
+  echo "cc       $CC runs $zig_cc with LEGION_ZIG=$zig"
+fi
+
 docker_daemon=${DOCKER_HOST:-}
 if [ -z "$docker_daemon" ]; then
   docker_daemon=$(docker context inspect --format '{{.Endpoints.docker.Host}}') ||

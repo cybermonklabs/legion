@@ -20,7 +20,7 @@ set -eu
 state=$FIXTURE/state
 printf '%s\n' "$*" >>"$FIXTURE/docker.log"
 show() { while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; done <"$1"; }
-hang() { printf '%s\n' "$$" >>"$FIXTURE/hung.pids"; exec sleep 30; }
+hang() { printf '%s\n' "$$" >>"$FIXTURE/hung.pids"; trap '' TERM; exec sleep 30; }
 case $1 in
   run)
     shift
@@ -69,7 +69,7 @@ quote="'"
 printf '%s\n' "$*" >>"$FIXTURE/psql.log"
 printf '%s\n' "${PGPASSWORD:-}" >>"$FIXTURE/psql.passwords"
 show() { while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; done <"$1"; }
-hang() { printf '%s\n' "$$" >>"$FIXTURE/hung.pids"; exec sleep 30; }
+hang() { printf '%s\n' "$$" >>"$FIXTURE/hung.pids"; trap '' TERM; exec sleep 30; }
 sql=''
 while [ $# -gt 1 ]; do
   if [ "$1" = -c ]; then sql=$2; fi
@@ -112,8 +112,12 @@ mountinfo_text() {
     root-self-parent-ancestor-ext4) printf '%s\n' "$self_root" "$dev" "$shm" "$data" '506 492 8:1 / /var/lib rw,relatime - ext4 /dev/vda1 rw' ;;
     data-not-tmpfs) printf '%s\n' "$root" "$dev" "$shm" '504 492 8:1 / /var/lib/postgresql rw - ext4 /dev/vda1 rw' ;;
     deeper-volume) printf '%s\n' "$root" "$dev" "$shm" "$data" '510 504 8:1 /v /var/lib/postgresql/18 rw - ext4 /dev/vda1 rw' ;;
+    deeper-tmpfs) printf '%s\n' "$root" "$dev" "$shm" "$data" '510 504 0:120 / /var/lib/postgresql/18 rw - tmpfs tmpfs rw' ;;
     no-root) printf '%s\n' "$dev" "$shm" "$data" ;;
     two-roots) printf '%s\n' "$root" '493 493 0:52 / / rw - overlay overlay rw' "$dev" "$shm" "$data" ;;
+    two-roots-second-complete)
+      printf '%s\n' "$root" '493 493 0:52 / / rw - overlay overlay rw' '495 493 0:51 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k' \
+        '500 495 0:112 / /dev/shm rw - tmpfs shm rw,size=1048576k' '504 493 0:113 / /var/lib/postgresql rw - tmpfs tmpfs rw' ;;
     orphan-data-parent) printf '%s\n' "$root" "$dev" "$shm" '504 777 0:113 / /var/lib/postgresql rw - tmpfs tmpfs rw' ;;
     sibling-mounts-ambiguous) printf '%s\n' "$root" "$dev" "$shm" "$data" '511 492 0:115 / /var/lib/postgresql rw - tmpfs tmpfs rw' ;;
     similar-prefix) printf '%s\n' "$root" "$dev" "$shm" '508 492 0:115 / /var/lib/postgres rw - tmpfs tmpfs rw' ;;
@@ -409,6 +413,7 @@ case_kernel_value() {
     cpu-max) value='max 100000' key=cpu.max ;;
     cpu-leading-zero) value='0200000 100000' key=cpu.max ;;
     period-leading-zero) value='200000 0100000' key=cpu.max ;;
+    octal-two-cpus) value='010 4' key=cpu.max ;;
     memory-4g) value=4294967296 key=memory.max ;;
     peak-zero) value=0 key=memory.peak ;;
     cgroup-nested) value=0::/docker/abc key=cgroup ;;
@@ -570,6 +575,21 @@ case_address_hang() {
   check "$case_name: leaves no lookup running (hung/running $observed)" "$(is "$observed" 1/0)"
 }
 
+case_final_write_blocks() {
+  local began took
+  new_case 'final evidence whose write blocks while SIGTERM is ignored'
+  start
+  mkfifo "$fix/ev/postgres-final.txt"
+  began=$EPOCHREALTIME
+  (
+    trap '' TERM
+    timeout -k 1 12 bash -c "$(declare -f wrap remove); $(declare -p fix bin wrapper arm name); remove" || true
+  )
+  took=$(elapsed_ms "$began")
+  check "$case_name: reaches Docker" "$(removed)"
+  check "$case_name: reaches Docker within 6 s ($took ms)" "$(is "$([[ $took =~ ^[0-9]+$ ]] && ((took <= 6000)) && echo within)" within)"
+}
+
 case_final_unwritable() {
   new_case 'unwritable final evidence'
   start
@@ -675,7 +695,7 @@ queue case_env_record_unwritable
 for fault in nano memory shm image mounts cgroupns; do queue case_docker_record "$fault"; done
 for fault in settings-fail mounts-fail tmpfs-fail image-fail short-id; do queue case_docker_reading "$fault"; done
 queue case_no_address
-for fault in cpu-one cpu-max cpu-leading-zero period-leading-zero memory-4g peak-zero cgroup-nested cgroup-hybrid; do queue case_kernel_value "$fault"; done
+for fault in cpu-one cpu-max cpu-leading-zero period-leading-zero octal-two-cpus memory-4g peak-zero cgroup-nested cgroup-hybrid; do queue case_kernel_value "$fault"; done
 for key in cgroup cpu.max memory.max memory.peak data_directory mountinfo; do queue case_kernel_unreadable "$key"; done
 while read -r fixture want; do queue case_mountinfo "$fixture" "$want"; done <<'CASES'
 good ok
@@ -688,8 +708,10 @@ ancestor-ext4-over-var-lib /var/lib/postgresql/18/docker
 root-self-parent-ancestor-ext4 /var/lib/postgresql/18/docker
 data-not-tmpfs /var/lib/postgresql/18/docker
 deeper-volume /var/lib/postgresql/18/docker
+deeper-tmpfs /var/lib/postgresql/18/docker
 no-root /var/lib/postgresql/18/docker
 two-roots /var/lib/postgresql/18/docker
+two-roots-second-complete /var/lib/postgresql/18/docker
 orphan-data-parent /var/lib/postgresql/18/docker
 sibling-mounts-ambiguous /var/lib/postgresql/18/docker
 similar-prefix /var/lib/postgresql/18/docker
@@ -705,6 +727,7 @@ queue case_filter_fails
 queue case_failure_arm_removal
 queue case_final_read_fails
 queue case_final_unwritable
+queue case_final_write_blocks
 queue case_no_evidence_full_stderr
 queue case_lost_password
 queue case_other_container
@@ -729,8 +752,8 @@ for ((n = 1; n <= queued; n++)); do
     FAIL=$((FAIL + 1))
   fi
 done
-if ((queued < 81 || PASS < 271)); then
-  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 81 cases and at least 271 checks" >&2
+if ((queued < 85 || PASS < 280)); then
+  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 85 cases and at least 280 checks" >&2
   FAIL=$((FAIL + 1))
 fi
 summary 'daemon-dispatch-skew-docker.sh limits, evidence and removal'

@@ -48,6 +48,11 @@ The selected daemon commit determines which fixture each test uses.
 The tests that run the real Oh My Pi skip without `LEGION_TEST_OMP`.
 Unless the caller sets that variable, the script downloads the build from the daemon commit's `.omp-pin` and checks it against `ARG OMP_SHA256` in that commit's worker Dockerfile.
 
+When `CC` names a `zig-cc.sh`, as it does under a Bazel target with the `cc` tool, the script writes a `cc/zig-cc` in its scratch directory that sets `LEGION_ZIG` to the Zig binary and runs that `zig-cc.sh`, and gives go test that program as `CC`.
+The daemon test binary's `TestMain` runs `fixtureenv.Guard` (`packages/daemon/internal/fixtureenv/fixtureenv.go`), which unsets each `LEGION_` variable that is not `LEGION_TEST_*`, `LEGION_E2E*` or on its keep list, `LEGION_ZIG` among them.
+Without the program, `testbuild`'s own `go build` in the test process compiles `runtime/cgo` with a `zig-cc.sh` that cannot find its Zig binary.
+The script refuses, with exit status 3, a `zig-cc.sh` without `LEGION_ZIG`, a path that does not resolve, and a path with a single quote.
+
 ## A run in a build Job
 
 `--job` requires `--out` and `TMPDIR`.
@@ -121,4 +126,5 @@ The stand-in `docker` records the effective value of each `docker run` flag, whe
 The test fails when any argument of any stand-in command holds the password.
 It checks that `psql` gets the password through `PGPASSWORD`, that the four test database URLs carry it, that the env file has mode 0600 and holds the one key `POSTGRES_PASSWORD`, and that two runs use different passwords.
 It checks that a failing test that prints its database URL with the password reaches the output and the files under `--out` with the password redacted, that a `psql` diagnostic that holds the password reaches the output redacted, and that a file under `--out` that holds the password fails the run with exit status 3 and is named.
+It checks that with `CC` set to a copy of `bazel/tools/zig-cc.sh`, go test's `CC` still runs the Zig binary when `LEGION_ZIG` is unset, and that a `zig-cc.sh` without `LEGION_ZIG` stops the run before any external command.
 Bazel runs it as `//scripts:daemon_dispatch_skew_test`.

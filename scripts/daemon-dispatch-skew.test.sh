@@ -7,7 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$repository/bazel/sh/test-lib.sh"
 
-unset "${!GIT_@}"
+unset "${!GIT_@}" CC LEGION_ZIG
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Skew test' GIT_AUTHOR_EMAIL=skew-test@example.invalid
 export GIT_COMMITTER_NAME='Skew test' GIT_COMMITTER_EMAIL=skew-test@example.invalid
@@ -107,6 +107,10 @@ case $name in
     done
     printf '%s\n' "$(<fixture)" "$(<"$LEGION_E2E_REPO_ROOT/packages/daemon/fixture")" >"$FIXTURE_CASE/refs"
     printf '%s\n' "$LEGION_TEST_PG_DSN" "$DISPATCH_TEST_DATABASE_URL" "$BROKER_TEST_DATABASE_URL" "$LEGION_E2E_PG_DSN" >"$FIXTURE_CASE/go.dsns"
+    if [ "$FIXTURE_MODE" = cc ]; then
+      printf '%s\n' "${CC:-}" >"$FIXTURE_CASE/go.cc"
+      env -u LEGION_ZIG "${CC:-cc}" probe.c >"$FIXTURE_CASE/cc.out" 2>&1 || FIXTURE_MODE=fail
+    fi
     case $FIXTURE_MODE in
       leak) echo "fixture standard error: connecting to $LEGION_TEST_PG_DSN" >&2 ;;
       leak-file) echo "kept $LEGION_TEST_PG_DSN" >"$FIXTURE_CASE/out/planted.log" ;;
@@ -137,6 +141,14 @@ case $name in
 esac
 BASH
 chmod +x "$bin/boundary"
+tools=$work/tools
+mkdir -p "$tools"
+cp "$repository/bazel/tools/zig-cc.sh" "$tools/zig-cc.sh"
+cat >"$tools/zig" <<'BASH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$FIXTURE_CASE/zig.args"
+BASH
+chmod +x "$tools/zig-cc.sh" "$tools/zig"
 for name in go docker psql omp curl; do ln -s boundary "$bin/$name"; done
 ln -s "$bin/boundary" "$repo/scripts/e2e/daemon-go-job.sh"
 
@@ -256,6 +268,21 @@ password=$(case_password)
 check "$case_name: keeps the reason psql gave" "$(contains "$output" 'postgres:\[redacted\]@192\.0\.2\.2:5432/postgres failed: fixture refusal')"
 check "$case_name: prints no copy of the password" "$(is "$(grep -cF -e "${password:-no password}" <<<"$output" || true)" 0)"
 check "$case_name: generated a password to look for" "$(is "$(grep -Ec '^[0-9a-f]{32}$' <<<"$password")" 1)"
+mode=pass
+
+mode=cc
+case_name='a Zig cc tool whose LEGION_ZIG the daemon tests remove'
+CC=$tools/zig-cc.sh LEGION_ZIG=$tools/zig TEST_TMPDIR=$work run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 0
+check "$case_name: gives go test a cc tool in its work directory" "$(contains "$(cat "$case_dir/go.cc" 2>/dev/null || true)" "^$case_dir/tmp/daemon-dispatch-skew\.[A-Za-z0-9]*/cc/zig-cc$")"
+check "$case_name: that cc tool runs the Zig binary with LEGION_ZIG unset" "$(contains "$(cat "$case_dir/zig.args" 2>/dev/null || true)" '^cc -target [^ ]* probe\.c$')"
+check "$case_name: names the cc tool it made" "$(contains "$output" '^cc       .*/cc/zig-cc runs .*/zig-cc\.sh with LEGION_ZIG=.*/zig$')"
+
+case_name='a Zig cc tool without LEGION_ZIG'
+CC=$tools/zig-cc.sh LEGION_ZIG='' run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: names LEGION_ZIG" "$(contains "$output" 'LEGION_ZIG names, and LEGION_ZIG is empty')"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
 mode=pass
 
 mode=missing

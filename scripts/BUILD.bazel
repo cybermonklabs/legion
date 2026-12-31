@@ -546,11 +546,12 @@ tool_harness_test(
     data = [
         "e2e/daemon-dispatch-skew.sh",
         "//bazel/sh:test-lib.sh",
+        "//bazel/tools:zig-cc.sh",
     ],
     tools = ["git"],
 )
 
-tool_harness_test(
+harness_test(
     name = "daemon_dispatch_skew_docker_test",
     size = "small",
     src = "daemon-dispatch-skew-docker.test.sh",

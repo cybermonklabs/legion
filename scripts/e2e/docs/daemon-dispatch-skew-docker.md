@@ -117,8 +117,7 @@ In the failure arm, the line is `pg_stat_database=not read in this arm`.
 A write that fails is reported on standard error.
 
 `timeout` sends that process SIGTERM at 5 s and SIGKILL at 5.5 s.
-The script's cleanup ignores SIGTERM, and the processes it starts inherit that, so a read that hangs is killed, not only asked to stop:
-each `psql` and `docker inspect` of the wrapper gets SIGKILL 0.2 s after its own SIGTERM.
+Each `psql` and `docker inspect` of the wrapper gets SIGKILL 0.2 s after its own SIGTERM, so a read that ignores SIGTERM is killed too.
 Then the wrapper runs the `docker rm` it was given, whatever the evidence reads did.
 `rm` of any other container goes to Docker at once.
 
@@ -141,22 +140,22 @@ It checks:
 
 - a container without a bridge address, which records each kernel value as UNKNOWN with the reason;
 
-- wrong kernel values: one CPU, `max`, a leading zero in the quota or in the period, a `memory.max` of 4 GiB, a `memory.peak` of 0, a nested cgroup, and a two-line `/proc/self/cgroup`, each line under its own key;
+- wrong kernel values: one CPU, `max`, a leading zero in the quota or in the period, `010 4`, which is two CPUs only when read as octal, a `memory.max` of 4 GiB, a `memory.peak` of 0, a nested cgroup, and a two-line `/proc/self/cgroup`, each line under its own key;
 
 - each kernel value that cannot be read, a missing file or a `psql` error, with a password in psql's error redacted and no copy of it in the evidence or on standard error;
-  and a read that hangs, which times out after 5 s and leaves no read running;
+  and a read that hangs and ignores SIGTERM, which times out after 5 s and leaves no read running;
 
-- 20 `mountinfo` layouts:
+- 22 `mountinfo` layouts:
   6 that it accepts, such as the layout of a grade pod's Postgres container, a tmpfs stacked over an ext4 mount at the data directory's mount point and a tmpfs on an ext4 mount of `/var/lib`;
-  and 14 that it refuses, such as an ext4 mount of `/var/lib` that hides the data tmpfs, no root mount or two, a data mount whose parent is not in the list, two sibling mounts at one point, a mount at `/var/lib/postgres`, and a 512 MiB tmpfs at or stacked over `/dev/shm`;
+  and 16 that it refuses, such as an ext4 mount of `/var/lib` that hides the data tmpfs, a tmpfs mounted deeper at `/var/lib/postgresql/18`, no root mount, two root mounts even when the second holds every mount the paths need, a data mount whose parent is not in the list, two sibling mounts at one point, a mount at `/var/lib/postgres`, and a 512 MiB tmpfs at or stacked over `/dev/shm`;
 
 - a start that cannot write `postgres-limits.txt`, and a cleanup listing that finds nothing or fails;
 
 - removals that still reach Docker:
-  in the failure arm, after a final read that fails, after final evidence that cannot be written, with no evidence directory and a full standard error, after a lost private password, and within 6 s when every final read hangs while SIGTERM is ignored or the bridge address lookup hangs, with no hung read left running;
+  in the failure arm, after a final read that fails, after final evidence that cannot be written, with no evidence directory and a full standard error, after a lost private password, and within 6 s when every final read hangs and ignores SIGTERM, when the bridge address lookup hangs, and when the write of `postgres-final.txt` blocks, with no hung read left running;
   and the removal of another container, which reads no final evidence;
 
 - `--sample`, the readiness probe and `--list`.
 
 It runs its cases in parallel, each in its own fixture directory, and a case that stops before its last check fails.
-The test fails as UNKNOWN when it ran fewer than 81 cases or fewer than 271 checks passed.
+The test fails as UNKNOWN when it ran fewer than 85 cases or fewer than 280 checks passed.
