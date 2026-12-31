@@ -39,10 +39,15 @@ func TestLostEditOnlyNamesVisibleParticipantsToLimitedEditors(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/"+id+"/edits", nil)
 		r = r.WithContext(core.WithHeldViewerForTest(t.Context(), row.viewer))
 		response := httptest.NewRecorder()
-		api.ServerWriteHandlerErrorForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps})), response, r, refusal)
+		api.WithAPIVersionForTest(core.ApiV2ForTest, func(w http.ResponseWriter, r *http.Request) {
+			api.ServerWriteHandlerErrorForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps})), w, r, refusal)
+		})(response, r)
 		apitest.NamedPersonStatus(t, "concurrent edit refusal", response, http.StatusConflict)
-		body := apitest.DecodeBody[core.EditLostErrorForTest](t, response)
-		if len(body.Participants) != row.count || !strings.Contains(body.Error, apitest.NamedPersonAuthor) ||
+		body := apitest.DecodeBody[struct {
+			core.EditLostErrorForTest
+			Detail string `json:"detail"`
+		}](t, response)
+		if len(body.Participants) != row.count || body.Detail != body.Error || !strings.Contains(body.Error, apitest.NamedPersonAuthor) ||
 			strings.Contains(body.Error, apitest.NamedPersonSilent) != row.viewer.Open ||
 			strings.Contains(body.Error, "silent-session") != row.viewer.Open {
 			t.Errorf("participants as %s: %s", row.viewer.Person, response.Body.String())

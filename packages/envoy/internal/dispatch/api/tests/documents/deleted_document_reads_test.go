@@ -69,26 +69,19 @@ type deletedFixture struct {
 
 func askOfBlock(t *testing.T, handler http.Handler, asks, document, block string) string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, asks, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", asks, response.Code, response.Body.String())
-	}
-	var rows []struct {
+	rows := apitest.EveryRow[struct {
 		ID            string `json:"id"`
 		BlockID       string `json:"block_id"`
 		BlockArtifact struct {
 			ID string `json:"id"`
 		} `json:"block_artifact"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("decode %s: %v; body=%s", asks, err, response.Body.String())
-	}
+	}](t, handler, asks, "alice")
 	for _, row := range rows {
 		if row.BlockID == block && row.BlockArtifact.ID == document {
 			return row.ID
 		}
 	}
-	t.Fatalf("%s lists no ask of block %s of %s: %s", asks, block, document, response.Body.String())
+	t.Fatalf("%s lists no ask of block %s of %s: %+v", asks, block, document, rows)
 	return ""
 }
 
@@ -116,7 +109,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, key, "Documents a delete takes", "The spec.\n")
 	f := &deletedFixture{handler: handler, database: database, project: key, issue: issue.Key}
-	issueOwner, projectOwner := "/api/v1/issues/"+issue.Key, "/api/v1/projects/"+key
+	issueOwner, projectOwner := "/api/v2/issues/"+issue.Key, "/api/v2/projects/"+key
 	build := func(kind deletedSubjectKind, owner, refOwner, name, block string) deletedSubject {
 		apitest.UploadDocument(t, handler, owner, name, "# "+name+"\n\nThe first version of the design.\n")
 		artifact := apitest.UploadDocument(t, handler, owner, name, apitest.DeletedDocumentText(name, block)).Artifact
@@ -140,8 +133,8 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	testserver.AwaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions)
 
 	f.issueDoc.ask = askOfBlock(t, handler, issueOwner+"/asks", f.issueDoc.artifact.ID, f.issueDoc.block)
-	f.projDoc.ask = askOfBlock(t, handler, "/api/v1/artifacts/"+f.projDoc.artifact.ID+"/asks", f.projDoc.artifact.ID, f.projDoc.block)
-	suggestion := apitest.DispatchRequest(t, handler, http.MethodPost, issueOwner+"/comments", map[string]any{
+	f.projDoc.ask = askOfBlock(t, handler, "/api/v2/artifacts/"+f.projDoc.artifact.ID+"/asks", f.projDoc.artifact.ID, f.projDoc.block)
+	suggestion := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Say it plainly.", "anchor": map[string]any{"artifact": f.issueDoc.artifact.Slug, "quote": "second version"},
 		"suggestion": map[string]any{"replace_with": "next version"},
 	}, "alice")
@@ -191,7 +184,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, nil)
 	issue := "/api/v1/issues/" + rig.Issue
-	notes := apitest.UploadDocument(t, rig.Handler, issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	notes := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
 	anchored := rig.AskAt(issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})
@@ -233,7 +226,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 			if body := stream.Body.String(); !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after soft deletion") {
 				t.Errorf("the open stream must stop showing drafts after soft deletion, got %q", body)
 			}
-			apitest.RequireDeletedAnswer(t, "the text route refuses the document",
+			apitest.RequireDeletedAnswer(t, "the read of its text refuses the document",
 				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+tt.document+"?include=text", nil, "alice"))
 			fresh := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
 			apitest.WantStatus(t, "a new stream refuses the deleted document", fresh, http.StatusNotFound)
@@ -720,10 +713,10 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	}
 
 	for _, target := range []string{
-		"/api/v1/issues/" + f.issue + "/artifacts/" + url.PathEscape(f.issueDoc.name),
-		"/api/v1/issues/" + f.issue + "/artifacts/" + url.PathEscape(f.issueDoc.name) + "/text",
-		"/api/v1/projects/" + f.project + "/artifacts/" + url.PathEscape(f.projDoc.name),
-		"/api/v1/projects/" + f.project + "/artifacts/" + url.PathEscape(f.projDoc.name) + "/summary",
+		"/api/v2/artifacts/" + apitest.IssueDocumentID(t, f.handler, f.issue, f.issueDoc.name),
+		"/api/v2/artifacts/" + apitest.IssueDocumentID(t, f.handler, f.issue, f.issueDoc.name) + "?include=text",
+		"/api/v2/artifacts/" + apitest.ProjectDocumentID(t, f.handler, f.project, f.projDoc.name),
+		"/api/v2/artifacts/" + apitest.ProjectDocumentID(t, f.handler, f.project, f.projDoc.name) + "?include=text",
 	} {
 		apitest.RequireDeletedAnswer(t, "GET "+target+" by the deleted document's filename",
 			apitest.DispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))
@@ -778,9 +771,9 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "DELL", "Lists of documents", "The spec.\n")
 	issueOwner, projectOwner := "/api/v1/issues/"+issue.Key, "/api/v1/projects/DELL"
-	design := apitest.UploadDocument(t, handler, issueOwner, "design.md", "# Design\n\nThe design.\n").Artifact
-	notes := apitest.UploadDocument(t, handler, projectOwner, "notes.md", "# Notes\n\nThe notes.\n").Artifact
-	kept := apitest.UploadDocument(t, handler, issueOwner, "kept.md", "# Kept\n\nThe kept text.\n").Artifact
+	design := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "design.md", "# Design\n\nThe design.\n").Artifact
+	notes := apitest.UploadDocument(t, handler, "/api/v2/projects/DELL", "notes.md", "# Notes\n\nThe notes.\n").Artifact
+	kept := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "kept.md", "# Kept\n\nThe kept text.\n").Artifact
 	apitest.MarkDeleted(t, database, design.ID, 1)
 	apitest.MarkDeleted(t, database, notes.ID, 1)
 
@@ -889,7 +882,7 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "DELF", "References of a deleted document", "The spec.\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	design := apitest.UploadDocument(t, handler, owner, "design.md", apitest.DeletedDocumentText("design.md", "design_ask")).Artifact
 	testserver.AwaitSettled(t, database, design.ID)
 	ref := "dispatch://" + issue.Key + "/artifact/" + design.Slug
@@ -973,7 +966,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "DELC", "A document read at a cut", "The spec.\n")
 	owner := "/api/v1/issues/" + issue.Key
-	design := apitest.UploadDocument(t, handler, owner, "design.md", "# Design\n\nThe design.\n").Artifact
+	design := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "design.md", "# Design\n\nThe design.\n").Artifact
 	testserver.SettleServed(t, served)
 	cut := func() asof.Cut {
 		testserver.SettleServed(t, served)
@@ -1016,8 +1009,8 @@ func TestAnUploadUnderADeletedNameIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "DELU", "Uploads under a deleted name", "The spec.\n")
-	issueDoc := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "design.md", "# Design\n\nThe design.\n").Artifact
-	projectDoc := apitest.UploadDocument(t, handler, "/api/v1/projects/DELU", "notes.md", "# Notes\n\nThe notes.\n").Artifact
+	issueDoc := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "design.md", "# Design\n\nThe design.\n").Artifact
+	projectDoc := apitest.UploadDocument(t, handler, "/api/v2/projects/DELU", "notes.md", "# Notes\n\nThe notes.\n").Artifact
 	apitest.MarkDeleted(t, database, issueDoc.ID, 1)
 	apitest.MarkDeleted(t, database, projectDoc.ID, 1)
 	for _, upload := range []struct {
@@ -1129,7 +1122,7 @@ func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "DELD", "A decision a delete takes", "The spec.\n")
-	choices := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "choices.md", deletedDecisionText).Artifact
+	choices := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "choices.md", deletedDecisionText).Artifact
 	testserver.AwaitSettled(t, database, choices.ID)
 	document := apitest.ReadDecisionDocument(t, database, issue.Key, choices.Slug)
 	ref := "dispatch://" + issue.Key + "/artifact/" + choices.Slug
@@ -1164,7 +1157,7 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "DELL", "A link a delete takes", "The spec.\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	target := apitest.UploadDocument(t, handler, owner, "target.md", deletedShapedTarget).Artifact
 	targetRef := "dispatch://" + issue.Key + "/artifact/" + target.Slug
 	choices := apitest.UploadDocument(t, handler, owner, "choices.md",

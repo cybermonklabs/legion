@@ -43,7 +43,7 @@ func RequestFormApproval(t *testing.T, handler http.Handler, artifactID string, 
 	for key, value := range extra {
 		body[key] = value
 	}
-	return SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", body)
+	return SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests", body)
 }
 
 func ReviewFormDocument(t *testing.T, handler http.Handler, artifactID, state, reason string) *httptest.ResponseRecorder {
@@ -52,7 +52,7 @@ func ReviewFormDocument(t *testing.T, handler http.Handler, artifactID, state, r
 	if reason != "" {
 		body["reason"] = reason
 	}
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", body, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", body, "alice")
 }
 
 func ReviewFormVersion(t *testing.T, handler http.Handler, artifactID string, version int, state string) *httptest.ResponseRecorder {
