@@ -28,7 +28,7 @@ type GoingRouteMutation struct {
 	document      *goingDocumentBase
 	documentIssue string
 	Reject        *goingplan.Effect `json:"-" dispatch:"private"`
-	KeptRejection func()            `json:"-" dispatch:"private"`
+	MarkRejection func(kept bool)   `json:"-" dispatch:"private"`
 	answerBody    json.RawMessage
 	made          []string
 }
