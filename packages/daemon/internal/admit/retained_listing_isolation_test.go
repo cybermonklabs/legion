@@ -3,7 +3,9 @@ package admit
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -18,8 +20,8 @@ import (
 // pass, each moving a queued root into a tree. The store refuses the move of one of them. That listing rolls back
 // alone: the other moves its issue, the pass admits the tree, and the refused listing stays retained for the next owed
 // pass, with a warning per failure. At its sixth failure in a row it is dropped with one error naming the issue, the
-// error and the count, and the owed pass pays. The listing pass after that queues it again, and it applies once the
-// store takes it (INFRA-9179).
+// error and the count, admission tells the daemon of the drop once so it lists the issue again, and the owed pass pays.
+// The listing after that queues it again, and it applies once the store takes it (INFRA-9179).
 func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow(t *testing.T) {
 	t.Parallel()
 	const tree, good, bad = "LEGION-168", "LEGION-214", "LEGION-215"
@@ -31,6 +33,20 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 	pool := migratedPool(t)
 	logs := &testlog.Buffer{}
 	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(logs, nil)))
+	var told struct {
+		sync.Mutex
+		drops [][]string
+	}
+	admission.UseRetainedListingDrop(func(keys []string) {
+		told.Lock()
+		defer told.Unlock()
+		told.drops = append(told.drops, keys)
+	})
+	drops := func() [][]string {
+		told.Lock()
+		defer told.Unlock()
+		return slices.Clone(told.drops)
+	}
 	putIssue(t, pool, queuedRoot(tree, "", "A", 1))
 	putIssue(t, pool, queuedRoot(good, "", "B", 1))
 	putIssue(t, pool, queuedRoot(bad, "", "C", 1))
@@ -85,6 +101,9 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 	if owed, paid, _ := admission.OwedPasses(); owed <= paid {
 		t.Fatalf("after five refused passes, owed %d and paid %d, want the pass still owed while %s's listing is retained", owed, paid, bad)
 	}
+	if got := drops(); len(got) != 0 {
+		t.Fatalf("after five refused passes admission told the daemon of the drops %v, want none: the listing is still retained", got)
+	}
 	warned := loggedAs(t, logs, "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass")
 	if len(warned) != 5 {
 		t.Fatalf("five refused passes wrote %d warnings, want one per failure: %s", len(warned), logs.String())
@@ -100,11 +119,14 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 	if keys := retained(); len(keys) != 0 {
 		t.Fatalf("after the sixth refused pass the retained listings are %v, want %s's dropped", keys, bad)
 	}
-	dropped := loggedAs(t, logs, "admission: a retained listing failed in owed passes in a row and is dropped; the next listing pass queues it again")
+	dropped := loggedAs(t, logs, "admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again")
 	if len(dropped) != 1 || dropped[0]["level"] != "ERROR" || dropped[0]["issue"] != bad || dropped[0]["failures"] != float64(6) ||
 		!strings.Contains(dropped[0]["error"].(string), refused) {
 		t.Fatalf("the sixth refused pass wrote %d drop lines %v, want one error naming %s, six failures and the store's refusal: %s",
 			len(dropped), dropped, bad, logs.String())
+	}
+	if got := drops(); len(got) != 1 || !slices.Equal(got[0], []string{bad}) {
+		t.Fatalf("after the sixth refused pass admission told the daemon of the drops %v, want one, of %s alone", got, bad)
 	}
 	if n := len(loggedAs(t, logs, "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass")); n != 5 {
 		t.Fatalf("the sixth refused pass wrote a warning too (%d in all), want only the drop line", n)
@@ -129,6 +151,9 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 	}
 	if owed, paid, _ := admission.OwedPasses(); owed > paid {
 		t.Fatalf("after the queued listing applied, owed %d and paid %d, want the owed pass paid", owed, paid)
+	}
+	if got := drops(); len(got) != 1 {
+		t.Fatalf("after the queued listing applied admission told the daemon of %d drops, want still the one", len(got))
 	}
 	if n := len(loggedAs(t, logs, "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass")); n != 5 {
 		t.Fatalf("the listing queued after the drop wrote %d warnings in all, want the count to start again and stay at the first five", n)
