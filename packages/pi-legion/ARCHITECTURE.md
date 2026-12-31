@@ -38,7 +38,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   Once a turn of a session ran on it or on an instruction trial, each later run without a trial returns the host's own prompt with `replaceSystemPromptPrefix`, since Oh My Pi otherwise keeps the prompt that a GPT-6.2 session first sent, also over a restart (`hasPreparedTrialPolicy`, `ranOnVendorBase`).
   The trial is over at its end time, or once its file is gone.
   A run that cannot tell whether the vendor base trial still applies, since it cannot read the issue key, the trial file, the module or, with no record of the trial, the assignee, asks for no change of the prompt.
-  A GPT-6.2 session then keeps the prompt it first sent, with a notice of the sections of the host's own prompt beside it, and a Claude session runs on the host's own prompt until a run can tell again.
+  A session on a model whose requests Oh My Pi only appends to, such as GPT-6.2, then keeps the prompt that stands at its front, with a notice of the sections of the host's own prompt beside it.
+  A Claude session runs on the host's own prompt until a run can tell again.
 
 - A Task child's live instruction-trial lookup waits at most 1 s to choose its prompt.
   Only its root's authenticated roster can supply an arm.
