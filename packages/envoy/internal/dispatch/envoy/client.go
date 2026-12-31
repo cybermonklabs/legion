@@ -710,7 +710,7 @@ func (c *Client) transportCause(err error) error {
 }
 
 func identityNotTaken(response *http.Response, err error) bool {
-	return errors.Is(err, ErrAccountToken) && !errors.Is(err, context.Canceled) || (err == nil && response.StatusCode == http.StatusUnauthorized)
+	return errors.Is(err, ErrAccountToken) || (err == nil && response.StatusCode == http.StatusUnauthorized)
 }
 
 func identityRefusal(response *http.Response, err error) string {
@@ -784,7 +784,7 @@ func (c *Client) listSessions(ctx context.Context, ids []string) ([]listenerwire
 	case err != nil:
 		return nil, err
 	case refusal != nil:
-		return nil, keepCanceled(listFailure(refusal), ctx.Err())
+		return nil, listFailure(refusal)
 	}
 	return rows, nil
 }
@@ -801,7 +801,7 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 	case err != nil:
 		return nil, err
 	case refusal != nil:
-		return nil, keepCanceled(listFailure(refusal), ctx.Err())
+		return nil, listFailure(refusal)
 	}
 	for index := range interests {
 		if interests[index].Topics == nil {
