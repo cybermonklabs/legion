@@ -519,8 +519,8 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 		m.clearLaunchFailures()
 		m.endLaunchFailureHold()
 	}
-	if m.claim.State == StateFailed {
-		m.log.Info("supervise: a retry queues the failed task worker again with its budgets whole, so that its task's next launch starts it",
+	if IsGone(m.claim.State) {
+		m.log.Info("supervise: a retry queues the failed or exhausted task worker again with its budgets whole, so that its task's next launch starts it",
 			"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
 		m.claim.State = StateQueued
 		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
