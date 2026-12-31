@@ -43,11 +43,7 @@ live_rig_model() {
 }
 
 live_rig_fetch_source() {
-  if git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
-    echo checkout
-  else
-    echo "$live_rig_repository"
-  fi
+  echo "$live_rig_repository"
 }
 
 live_rig_fetch() {
