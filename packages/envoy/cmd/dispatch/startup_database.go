@@ -366,7 +366,7 @@ func searchFillTableRows(ctx context.Context, pool *store.Pool, clk bootClock, b
 }
 
 func searchFillTableHoldsRow(ctx context.Context, pool *store.Pool, clk bootClock, table string, bounds searchFillReadBounds) (bool, error) {
-	ctx, cancel := clk.WithTimeout(ctx, bounds.client)
+	ctx, cancel := clk.WithTimeout(ctx, bounds.client/2)
 	defer cancel()
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
