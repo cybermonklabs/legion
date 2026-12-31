@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -738,10 +739,14 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	blocked := testserver.NewDependencyPlanIssue(t, tour, "work")
 	parentIssue := tour.Issue(t)
 	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(parentIssue.Key), nil).As}
-	apitest.WantStatus(t, "attach the existing child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
-	apitest.WantStatus(t, "save an actual issue-level blocker", blocked.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]any{"blocked_by": []string{child.Issue.Key}}), http.StatusOK)
+	contract := testserver.NewTourContract(t)
+	issuePatch, workflowRead := tour.RequireMounted(t, http.MethodPatch, "/issues/{key}"), tour.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow")
+	patch := func(what string, rig testserver.DependencyPlanIssue, change any) {
+		t.Helper()
+		contract.Hold(t, issuePatch, apitest.WantStatus(t, what, rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), change), http.StatusOK))
+	}
+	patch("attach the existing child", child, map[string]string{"parent": parentIssue.Key})
+	patch("save an actual issue-level blocker", blocked, map[string]any{"blocked_by": []string{child.Issue.Key}})
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
 	parent.SetPlan(t, delegate, apitest.GraphTask("wait", "delegate"), apitest.GraphTask("independent"))
@@ -752,7 +757,10 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 			rig  testserver.TaskWorkflowRig
 			task string
 		}{{parent, "wait"}, {blocked.TaskWorkflowRig, "work"}} {
-			current := testserver.ReadDependencyWorkflow(t, test.rig)
+			read := apitest.WantStatus(t, "read current task dependency evidence",
+				test.rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+			contract.Hold(t, workflowRead, read)
+			current := apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, read)
 			var found bool
 			for _, slot := range current.Tasks {
 				if slot.ID != test.task {
@@ -779,8 +787,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 		return evidence
 	}
 	check(false)
-	apitest.WantStatus(t, "close administratively", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "done"}), http.StatusOK)
+	patch("close administratively", child, map[string]string{"status": "done"})
 	check(false)
 	t.Log("The reader control supplies close dispositions on Dispatch's recorded close event.")
 	mark := func(disposition string, requestID *string) {
@@ -826,17 +833,13 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	if got := check(true); got != old {
 		t.Fatalf("a matching replay changed the close evidence from %s to %s", old, got)
 	}
-	apitest.WantStatus(t, "reopen the original child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "todo"}), http.StatusOK)
+	patch("reopen the original child", child, map[string]string{"status": "todo"})
 	check(false)
-	apitest.WantStatus(t, "close the original child again", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "done"}), http.StatusOK)
+	patch("close the original child again", child, map[string]string{"status": "done"})
 	replay(old)
 	check(false)
-	apitest.WantStatus(t, "reopen after the ordinary close", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "todo"}), http.StatusOK)
-	apitest.WantStatus(t, "close the original child a third time", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "done"}), http.StatusOK)
+	patch("reopen after the ordinary close", child, map[string]string{"status": "todo"})
+	patch("close the original child a third time", child, map[string]string{"status": "done"})
 	mark("verified", new(uuid.NewString()))
 	current := check(true)
 	replay(old)
