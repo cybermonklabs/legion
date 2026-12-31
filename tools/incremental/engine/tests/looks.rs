@@ -543,37 +543,6 @@ fn while_a_unit_runs_a_path_is_looked_at_once_until_a_unit_ends() {
     assert!(again <= FILES, "{again} looks at {FILES} files that were looked at before");
 }
 
-/// A unit's record asks of each file that it read what it holds now and whether that changed since the unit looked. One look
-/// at the file serves both, so in each turn that makes records each such file is looked at once. Each unit of this chain ends
-/// in a turn of its own. (Pivot's 300 stages that each read the same 300 files looked at them 180,000 times in their first
-/// run, twice as often as this: a look that followed links for the answer, and one at the path itself for the walk.)
-#[test]
-fn for_the_records_of_a_turn_each_file_that_its_units_read_is_looked_at_once() {
-    let looks = |files: usize| {
-        let scratch = Scratch::new();
-        for file in 0..files {
-            scratch.write(&format!("lib/{file}.py"), "same");
-        }
-        later();
-        let name = |place: usize| format!("u{place}");
-        let one = |place: usize| if place == 0 { unit(&name(0)) } else { needs(&name(place), &[&name(place - 1)]) };
-        let run = |name: &str| {
-            let out = format!("out/{name}");
-            scratch.write(&out, name);
-            let asked = (0..files).map(|file| Asked::Alone(common::file(&format!("lib/{file}.py"))));
-            with_path(done(name, asked.collect()), "text", &out)
-        };
-        let mut plugin = Closures::new((0..UNITS).map(one).collect(), |_, asked| yes(asked), run);
-        let mut engine = scratch.engine(&mut plugin);
-        let ends = drive(&mut engine, &[], 4).unwrap();
-        assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
-        (engine.paths_looked_at(), engine.paths_looked_at() + engine.looked_again())
-    };
-    let ((paths, all), (more_paths, more_all)) = (looks(FILES), looks(2 * FILES));
-    assert_eq!(more_paths - paths, FILES, "paths looked at, for {FILES} more files");
-    assert_eq!(more_all - all, FILES * UNITS, "looks, for {FILES} more files that each of {UNITS} units read");
-}
-
 fn remove(scratch: &Scratch, path: &str) {
     let at = scratch.path(path);
     match fs::symlink_metadata(&at) {

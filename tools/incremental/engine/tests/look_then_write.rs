@@ -97,7 +97,11 @@ fn written_between_look_and_read(skip: usize) {
     let ends = scratch.drive(&mut plugin);
     let opens = OPENS.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let unfired = ARMED.lock().unwrap_or_else(PoisonError::into_inner).take().is_some();
-    assert!(!unfired, "skip {skip}: UNKNOWN, the engine opened `f` only {} times after the run: {opens:?}", opens.len());
+    assert!(
+        !unfired,
+        "skip {skip}: UNKNOWN, the engine opened `f` only {} times after the run: {opens:?}",
+        opens.len()
+    );
     assert!(matches!(ends["a"], End::Ran(..)), "skip {skip}: {ends:?}");
     assert_eq!([scratch.read("out/a"), scratch.read("f")], ["1", "two"], "skip {skip}: the write came after the run");
     later();

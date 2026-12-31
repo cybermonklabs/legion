@@ -597,7 +597,7 @@ fn a_look_taken_while_a_unit_ran_is_no_word_for_a_unit_decided_after_it_ended() 
 
 /// One request asks for `a` and `b` while `w` runs, and `w` writes the file once both are answered. The engine looks at that file for
 /// the first time after that. What is kept of an answer says what it rests on: it may not say what `w` wrote, since neither answer is
-/// of that. So the next run asks again and runs both. This run may keep them, on what the file was.
+/// of that. So both are asked about again, in this decision or in the next run, and run.
 #[test]
 fn what_a_unit_wrote_while_two_were_asked_about_is_in_the_kept_answer_of_neither() {
     let scratch = Scratch::new();
@@ -636,11 +636,11 @@ fn what_a_unit_wrote_while_two_were_asked_about_is_in_the_kept_answer_of_neither
         engine.start(vec![("w".to_owned(), Why::NoRecord)]).unwrap();
         let both = engine.hold(&[unit("a"), unit("b")]).unwrap();
         let of = |name: &str| (name.to_owned(), "two".to_owned(), "1".to_owned());
-        assert_eq!(*given.borrow(), [of("a"), of("b")], "UNKNOWN: they were not asked about before `w` wrote");
-        assert!(matches!(both[..], [Verdict::Keep { .. }, Verdict::Keep { .. }]), "{both:?}");
+        assert_eq!(given.borrow()[..2], [of("a"), of("b")], "UNKNOWN: they were not asked about before `w` wrote");
+        assert_eq!(scratch.read("two"), "2", "UNKNOWN: nothing changed while they were asked about");
+        assert!(matches!(both[..], [Verdict::Run(_), Verdict::Run(_)]), "`two` holds 2 now: {both:?}");
         while engine.event(None).unwrap().is_some() {}
     }
-    assert_eq!(scratch.read("two"), "2", "UNKNOWN: nothing changed while they were asked about");
     let ends = scratch.drive(&mut plugin);
     assert!(["a", "b"].iter().all(|name| matches!(ends[*name], End::Ran(..))), "`two` holds 2 now: {ends:?}");
 }
