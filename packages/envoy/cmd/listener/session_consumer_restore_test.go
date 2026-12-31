@@ -943,7 +943,7 @@ func TestARegistrationKeepsTheStartThatAnotherListenerToldDuringIt(t *testing.T)
 			return
 		}
 		wrote = true
-		entry := session.SessionEntry{MachineID: "another-listener", AdmissionToken: "told-elsewhere", Delivery: session.DeliveryConsumer, ConsumerStart: told, Projects: []string{}}
+		entry := session.SessionEntry{MachineID: "another-listener", AdmissionToken: session.NewAdmissionToken("", ""), Delivery: session.DeliveryConsumer, ConsumerStart: told, Projects: []string{}}
 		entry.MarkConsumerUnconfirmed()
 		if err := there.harness.sessions.Put(sessionID, entry); err != nil {
 			t.Errorf("write the other listener's registration of %s: %v", sessionID, err)
@@ -973,7 +973,7 @@ func TestARecordOfAnEarlierBuildStartsNoConsumerAtItsStart(t *testing.T) {
 	}{
 		{"control: this build wrote it", "ses_record_of_this_build", func(*session.SessionEntry) {}, true},
 		{"it holds no mark", "ses_record_with_no_mark", func(entry *session.SessionEntry) { entry.ConsumerUnconfirmed = "" }, false},
-		{"it carries the mark of the registration that it replaced", "ses_record_with_an_old_mark", func(entry *session.SessionEntry) { entry.AdmissionToken = "earlier-build" }, false},
+		{"it carries the mark of the registration that it replaced", "ses_record_with_an_old_mark", func(entry *session.SessionEntry) { entry.AdmissionToken = session.NewAdmissionToken("", "") }, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -981,7 +981,7 @@ func TestARecordOfAnEarlierBuildStartsNoConsumerAtItsStart(t *testing.T) {
 			old := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
 			confirmed := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
 			next := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
-			entry := session.SessionEntry{MachineID: "another-listener", AdmissionToken: "this-build", Delivery: session.DeliveryConsumer, ConsumerStart: old, Projects: []string{}}
+			entry := session.SessionEntry{MachineID: "another-listener", AdmissionToken: session.NewAdmissionToken("", ""), Delivery: session.DeliveryConsumer, ConsumerStart: old, Projects: []string{}}
 			entry.MarkConsumerUnconfirmed()
 			row.earlier(&entry)
 			if err := rig.harness.sessions.Put(row.sessionID, entry); err != nil {
