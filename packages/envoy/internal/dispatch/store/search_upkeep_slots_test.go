@@ -392,19 +392,15 @@ func TestTheSlotDownFilesKeepTwoWritersApartWhereNoIssueStood(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn := connectForTest(t, ctx, database)
 	for _, migration := range slices.Backward(migrations) {
-		if !slices.Contains([]int{slotsOnFirstUseVersion, slotsUnusedVersion, slotsClosedVersion}, migration.Version) {
+		if !slices.Contains([]int{slotsOnFirstUseVersion, slotsUnusedVersion, slotsClosedVersion, searchUpkeepClosedVersion, searchUpkeepOwnersVersion}, migration.Version) {
 			continue
 		}
-		if err := runDownFile(ctx, conn.Conn(), migration.DownName, migration.Down); err != nil {
+		if err := runDownFile(ctx, conn, migration.DownName, migration.Down); err != nil {
 			t.Fatalf("run %s: %v", migration.DownName, err)
 		}
 	}
-	conn.Release()
 
 	first, second := beginWithSnapshot(t, database, pgx.ReadCommitted), beginWithSnapshot(t, database, pgx.ReadCommitted)
 	mustTouchSlots(t, first, 7)
