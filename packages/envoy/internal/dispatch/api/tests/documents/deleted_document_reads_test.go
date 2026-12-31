@@ -979,6 +979,11 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		return at
 	}
+	var written time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from artifact_versions where artifact_id = $1 and number = 1`, design.ID).Scan(&written); err != nil {
+		t.Fatal(err)
+	}
+	first := asof.CutAt(written)
 	live := cut()
 	apitest.MarkDeleted(t, database, design.ID, 1)
 	deleted := cut()
@@ -987,7 +992,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 		name    string
 		at      asof.Cut
 		deleted bool
-	}{{"before the mark", live, false}, {"after the mark", deleted, true}} {
+	}{{"at its first version", first, false}, {"before the mark", live, false}, {"after the mark", deleted, true}} {
 		for _, target := range []string{"/api/v1/artifacts/" + design.ID, "/api/v1/artifacts/" + design.ID + "/text", owner + "/artifacts/" + design.Slug} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, target, step.at), nil, "alice")
 			if step.deleted {

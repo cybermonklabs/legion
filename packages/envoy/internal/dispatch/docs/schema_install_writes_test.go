@@ -488,7 +488,7 @@ func TestAnEditAnInstallOvertakesNamesTheBlockOfItsSecondRunOnTheCommentItOrphan
 	}
 	runs := 0
 	service.afterLiveChange = func() { runs++ }
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: ", bravo"}}, reuseAgent, nil); err != nil {
 		t.Fatalf("the edit an install overtook answered %v, want it taken", err)
 	}

@@ -250,6 +250,7 @@ _SETTLEMENT_ITEM_LIMIT = ["TestASettlementLeavesADocumentAtTheItemLimitLoadable"
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+    "TestGeneratedRowInsertsReadBackAsTheLiveDocument",
 ]
 
 # keep
@@ -563,6 +564,7 @@ go_test(
         "hooks_on_test.go",
         "idle_load_test.go",
         "image_links_fit_test.go",
+        "image_links_hooks_test.go",
         "indexed_document_write_test.go",
         "insert_into_test.go",
         "insert_line_number_test.go",
