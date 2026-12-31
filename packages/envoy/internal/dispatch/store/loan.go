@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -69,6 +70,15 @@ func FreeLockAsNew(ctx context.Context, conn *pgxpool.Conn, unlock string, args 
 	return duty.FreeSessionLockThenReset(conn, resetLent, unlock, args...)
 }
 
+// FreeUnlockAsNew is FreeLockAsNew for the session lock of a registry take, which it frees through unlock as
+// duty.FreeSessionUnlock does.
+func FreeUnlockAsNew(ctx context.Context, conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
+	if ctx.Err() != nil {
+		return duty.FreeSessionUnlock(conn, unlock)
+	}
+	return duty.FreeSessionUnlockThenReset(conn, resetLent, unlock)
+}
+
 func checkedConn(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
 	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return pool.Acquire(ctx) })
 }
@@ -96,7 +106,7 @@ func checkedConnOf(ctx context.Context, pool *pgxpool.Pool, take func() (*pgxpoo
 
 // JudgedConn is one connection for several statements of its holder, each judged as a statement of the Pool
 // is. It never gives the connection itself, so the pool keeps it afterwards, where one from Acquire serves
-// no transaction again unless its holder gives it back with ReleaseAsNew or FreeLockAsNew.
+// no transaction again unless its holder gives it back with ReleaseAsNew, FreeLockAsNew or FreeUnlockAsNew.
 type JudgedConn struct {
 	conn    *pgxpool.Conn
 	sending bool

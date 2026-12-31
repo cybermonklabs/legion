@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -229,6 +231,9 @@ var waysBackAsNew = map[string]struct {
 	}},
 	"FreeLockAsNew": {`select pg_advisory_lock(7304)`, func(ctx context.Context, conn *pgxpool.Conn) error {
 		return store.FreeLockAsNew(ctx, conn, `select pg_advisory_unlock($1)`, 7304)
+	}},
+	"FreeUnlockAsNew": {`select pg_advisory_lock(` + strconv.FormatInt(advisorystore.DecisionStepKey, 10) + `)`, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return store.FreeUnlockAsNew(ctx, conn, advisorystore.LockDecisionStep(advisorystore.Exclusive).Unlock())
 	}},
 }
 

@@ -47,11 +47,15 @@ func (s *server) judgeIssuePatch(ctx context.Context, q core.Queryer, caller cor
 	if err != nil {
 		return nil, err
 	}
+	open, err := body.CheckedGatesOpen()
+	if err != nil {
+		return nil, err
+	}
 	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
-	return s.JudgeIssueWrite(ctx, q, caller, core.IssueWriteCall{Writer: writer, Key: key, Fields: body.UpdateIssueInput, Gates: gates}, false)
+	return s.JudgeIssueWrite(ctx, q, caller, core.IssueWriteCall{Writer: writer, Key: key, Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open}, false)
 }
 
 // sentBesideLinks is the room the check keeps for what an edit's call sends and its request leaves
