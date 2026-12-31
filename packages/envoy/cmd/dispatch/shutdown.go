@@ -235,7 +235,7 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
-		if err := server.Shutdown(context.Background()); err != nil {
+		if err := server.Shutdown(func() context.Context { ctx, _ := c.WithDeadline(context.Background(), exitDeadline); return ctx }()); err != nil {
 			slog.Warn("dispatch: shutdown", "error", err)
 		}
 	}()
