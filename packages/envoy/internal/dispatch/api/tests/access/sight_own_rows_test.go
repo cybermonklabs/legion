@@ -217,7 +217,6 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 	}{
 		{"/api/v1/me/answers", "ask_id", 2, func(rows ownRows) map[string]string { return rows.answered }},
 		{"/api/v2/me/answers", "ask_id", 2, func(rows ownRows) map[string]string { return rows.answered }},
-		{"/api/v1/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
 		{"/api/v2/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
 		{"/api/v1/me/agreements", "ask_id", 1, func(rows ownRows) map[string]string { return rows.agreed }},
 	} {
@@ -252,7 +251,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{"/api/v1/me/answers", "/api/v1/me/reviews", "/api/v2/me/reviews"} {
+	for _, path := range []string{"/api/v1/me/answers", "/api/v2/me/reviews"} {
 		for _, reader := range readers {
 			var above, root any = nil, written[reader.login].child
 			if reader.hidden {

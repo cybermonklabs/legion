@@ -11,10 +11,3 @@ type MyReviewRead struct {
 	Project            string                 `json:"project,omitempty"`
 	Root               string                 `json:"root,omitempty"`
 }
-
-type MyReviewsRead struct {
-	Rows   []MyReviewRead `json:"rows"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
-}

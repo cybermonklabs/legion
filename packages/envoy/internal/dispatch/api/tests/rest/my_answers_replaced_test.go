@@ -47,10 +47,11 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		t.Fatalf("%s: read the filters: %v", query, err)
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
+	topIssue, under := refs.IssueWalks(*model.ServerViewer, "")
 	where := filters.Where(&args, ownhistory.Columns{
 		Project: "coalesce(i.project_key, ar.project_key)", Issue: "coalesce(a.issue_key, ar.issue_key)",
 		ActRecorded: "coalesce(m.act, 'null'::jsonb) <> 'null'::jsonb", TokenName: "m.act->>'token_name'", At: "m.at",
-	}, refs.IssuesUnder)
+	}, under)
 	rows, err := api.ServerDepsForTest(served).Store.Pool.Query(r.Context(), `
 		with answered as (
 		`+askrows.AnswerEvents(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
@@ -69,7 +70,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		       `+askrows.ItemRoute+` as ref,
 		       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, a.person as waiting_on_person,
-		       i.project_key, `+refs.TopIssueOf("coalesce(a.issue_key, ar.issue_key)")+`,
+		       i.project_key, `+topIssue("coalesce(a.issue_key, ar.issue_key)")+`,
 		       `+refs.ScopeColumn("ask", "a.id", "$4")+`,
 		       case when m.reply_id is not null then `+refs.ScopeColumn("comment", "m.reply_id", "$4")+` end
 		from mine m

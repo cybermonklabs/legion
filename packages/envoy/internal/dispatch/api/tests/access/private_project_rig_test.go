@@ -705,7 +705,7 @@ func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 	}
 }
 
-type ownReviews struct{ issue, seen, byParent, hidden string }
+type ownReviews struct{ issue, seen, byParent, hidden, hiddenByParent string }
 
 var hiddenArchitect = model.Actor{Kind: "session", ID: apitest.SightHiddenSession, Project: new(apitest.SightHidden)}
 
@@ -724,13 +724,21 @@ func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownR
 	}
 	apitest.SeedExec(t, f.Rig.Database, "place HIDDEN's architect in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		hiddenArchitect.ID, apitest.SightHidden)
-	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
-		insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key)
-		values ($1, 1, 'approved', 'parent_owner', $3, $2) returning id::text`,
-		seen.PrimaryArtifactID, f.Seen.Issue, hiddenArchitect).Scan(&reviews.byParent); err != nil {
-		t.Fatalf("store the approval of HIDDEN's architect: %v", err)
+	for _, approval := range []struct {
+		artifact, parent string
+		id               *string
+	}{
+		{seen.PrimaryArtifactID, f.Seen.Issue, &reviews.byParent},
+		{hidden.PrimaryArtifactID, f.Hidden.Issue, &reviews.hiddenByParent},
+	} {
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+			insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key)
+			values ($1, 1, 'approved', 'parent_owner', $3, $2) returning id::text`,
+			approval.artifact, approval.parent, hiddenArchitect).Scan(approval.id); err != nil {
+			t.Fatalf("store the approval of HIDDEN's architect: %v", err)
+		}
 	}
-	f.WalkMarkers = append(f.WalkMarkers, reviews.hidden)
+	f.WalkMarkers = append(f.WalkMarkers, reviews.hidden, reviews.hiddenByParent)
 	return reviews
 }
 
@@ -765,9 +773,9 @@ func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
 	require(apitest.SightOutsider, "?limit=1&offset=2", 2)
 	require(apitest.SightOutsider, "?project="+apitest.SightHidden, 0)
 	require(apitest.SightOutsider, "?root="+f.Hidden.Issue, 0)
-	require(apitest.SightControl, "", 3, control.byParent, control.hidden, control.seen)
-	require(apitest.SightControl, "?limit=1&offset=3", 3)
-	require(apitest.SightControl, "?root="+f.Hidden.Issue, 3, control.byParent, control.hidden, control.seen)
+	require(apitest.SightControl, "", 4, control.hiddenByParent, control.byParent, control.hidden, control.seen)
+	require(apitest.SightControl, "?limit=1&offset=4", 4)
+	require(apitest.SightControl, "?root="+f.Hidden.Issue, 4, control.hiddenByParent, control.byParent, control.hidden, control.seen)
 
 	_, hidden := read(apitest.SightOutsider, "?root="+f.Hidden.Issue)
 	if _, unknown := read(apitest.SightOutsider, "?root="+apitest.SightHidden+"-1999999999"); hidden != unknown {

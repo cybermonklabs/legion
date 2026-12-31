@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"may not read is shown as the actor of kind system with id dispatch. " +
 			ownhistory.V2QueryDescription + " limit is an integer from 1 to 200 (default 50) and offset an integer of 0 " +
 			"or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
-		Handler:  (&Server{Server: s}).listMyReviewsV2,
+		Handler:  (&Server{Server: s}).listMyReviews,
 		Resource: "reviews", Kind: core.KindCollectionForAPI,
 		TimeFields:  []string{"created_at"},
 		Query:       ownhistory.V2Query{},

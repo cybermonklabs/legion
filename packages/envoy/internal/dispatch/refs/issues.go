@@ -43,13 +43,13 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
-// TopIssueOf selects the issue without a parent that the issue with the key stands under, which is
+// topIssueOf selects the issue without a parent that the issue with the key stands under, which is
 // the issue itself where it has none.
-func TopIssueOf(issue string) string {
+func topIssueOf(issue string) string {
 	return topIssue(issue, "", "parent_key", "parent.parent_key")
 }
 
-// topIssueSeen is TopIssueOf for the viewer that viewerParam binds. The walk stops at the first
+// topIssueSeen is topIssueOf for the viewer that viewerParam binds. The walk stops at the first
 // issue that the viewer does not read, as if the issue below it had no parent. Of an issue that the
 // viewer does not read it selects no key.
 func topIssueSeen(viewerParam string) func(issue string) string {
@@ -68,10 +68,10 @@ func topIssue(issue, and, parentOfIssue, parentOfParent string) string {
  ) select key from ancestors where parent_key is null)`
 }
 
-// IssuesUnder selects the keys of the issue with the key root and of every issue under it.
-func IssuesUnder(root string) string { return issuesUnder(root, "", "") }
+// everyIssueUnder selects the keys of the issue with the key root and of every issue under it.
+func everyIssueUnder(root string) string { return issuesUnder(root, "", "") }
 
-// issuesUnderSeen is IssuesUnder for the viewer that viewerParam binds. The walk stops at each issue
+// issuesUnderSeen is everyIssueUnder for the viewer that viewerParam binds. The walk stops at each issue
 // that the viewer does not read, and selects neither it nor an issue under it. So under a root that
 // the viewer does not read it selects no key, as under a key that no issue holds.
 func issuesUnderSeen(viewerParam string) func(root string) string {
@@ -84,7 +84,7 @@ func issuesUnderSeen(viewerParam string) func(root string) string {
 // under one. viewerParam is the parameter that binds the viewer, where the viewer does not see every row.
 func IssueWalks(viewer model.Viewer, viewerParam string) (topIssue, under func(issue string) string) {
 	if access.SeesEveryRow(viewer) {
-		return TopIssueOf, IssuesUnder
+		return topIssueOf, everyIssueUnder
 	}
 	return topIssueSeen(viewerParam), issuesUnderSeen(viewerParam)
 }
