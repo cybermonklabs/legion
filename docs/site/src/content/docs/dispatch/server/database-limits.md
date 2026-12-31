@@ -2,7 +2,7 @@
 title: Database limits
 ---
 
-Dispatch bounds how many connections its processes hold, how long a statement runs and how long a migration waits for a lock.
+Dispatch bounds how many connections its processes hold, how long it keeps one, how long a statement runs and how long a migration waits for a lock.
 It also shows which callers spend the database's time.
 This page says what each bound does and what an operator sees when one is reached.
 The [operating limits](/legion/dispatch/reference/limits/) list the size of each pool.
@@ -42,7 +42,7 @@ The product leaves out four kinds of connection:
 - The [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
   In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
 
-- A connection that the server takes out of its pool to close it, because it could not take or release a session-level advisory lock on it, or could not roll back a room append.
+- A connection that the server takes out of its pool to close it, because it could not release a session-level advisory lock on it, or could not roll back a room append.
   It closes within 15 seconds.
   Until then, the pool can open another one.
 
@@ -57,6 +57,22 @@ The product leaves out four kinds of connection:
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
 Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch.
 
+## Connection lifetime
+
+The server keeps a database connection for 8 hours, and for up to 2 more that it picks at random for each connection, so that the connections of one start do not all end together.
+It closes the connection once its holder has given it back.
+A connection that nobody uses for 30 minutes closes before that.
+The first saves on a new connection are slower, because its Postgres session has nothing cached yet.
+
+`pool_max_conn_lifetime` in `DATABASE_URL` replaces the 8 hours, and then the random part is only what `pool_max_conn_lifetime_jitter` gives.
+
+Postgres gives a session the settings of its role and its database when the session starts.
+So a change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` reaches a pooled connection of a running server up to 10 hours later, and a connection that listens for notifications only when it ends.
+Restart the server's processes to apply it at once.
+
+A process reads the password in `DATABASE_URL` only at its start.
+After a change of the password, its open connections go on, and Postgres refuses each new one until the process restarts with the new password.
+
 ## Default statement timeout
 
 A session that the server's database role opens in Dispatch's database starts with a `statement_timeout` of 30 seconds.
@@ -68,7 +84,7 @@ Two kinds of connection send another default when they open: the display tree fi
 Most [lock waits](#lock-waits) of the server pass the default.
 
 The setting reaches only the sessions that start after it.
-A connection that a server opened before the migration ran keeps no default until it closes at the end of its lifetime.
+A connection that a server opened before the migration ran keeps no default until it closes at the end of its [lifetime](#connection-lifetime).
 
 To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database.
 It also deletes the migration's version row, so the next migration run sets the default again.
@@ -154,7 +170,8 @@ Dispatch sends a few such statements, which read or write only a few rows, as lo
 A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
-The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`.
+The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
+The move of the delivery changes (`delivery.DrainPending`) queues its lock wait itself: it sends the lift of the default, the lock, the restore of the bound that was in force and the move together.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch
