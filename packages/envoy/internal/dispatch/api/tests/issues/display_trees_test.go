@@ -158,7 +158,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			} else if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
 				t.Fatalf("decode %s: %v", log.target, err)
 			}
-			commentTree, messageTree := pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest), pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest)
+			commentTree, messageTree := pmdoc.DisplayJSONWithout(commentBody, pmdoc.DisplayLatest, nil), pmdoc.DisplayJSONWithout(messageBody, pmdoc.DisplayLatest, nil)
 			seen := map[string]bool{}
 			for _, event := range events {
 				if event.Type == "comment.created" {
