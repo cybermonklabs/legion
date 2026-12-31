@@ -2,6 +2,7 @@ package codegraphbases
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,9 +160,7 @@ func retirementRouteWithNative(t *testing.T, sandboxCheck, sandboxExtra string, 
 
 func retirementRouteRetire(t *testing.T, c Consumer, checkout string) {
 	t.Helper()
-	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
-	defer stop()
-	if err := c.RetireIndex(ctx, checkout); err != nil {
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -331,6 +330,9 @@ func TestRetirementRouteKeepsPrivateReaderDataOutOfOwnerLog(t *testing.T) {
 			}
 			if !strings.Contains(log, "sha256=") {
 				t.Errorf("owner log lacks a digest: %s", log)
+			}
+			if (name == "native-final-contract-fault" || name == "sandbox-contract-fault") && !strings.Contains(log, retirementLogDigest(source)) {
+				t.Errorf("owner log lacks the digest of the planted sandbox-only list %s: %s", retirementLogDigest(source), log)
 			}
 		})
 	}
@@ -873,6 +875,64 @@ func TestRetirementRouteRefusesAReaderCheckpointThatNamesAPhase(t *testing.T) {
 	}
 }
 
+func TestRetirementRouteReaderCheckpointFaultOutranksOtherFaults(t *testing.T) {
+	const phase = "native-final"
+	checkpoint := `,"verificationCheckpoint":{"cursor":"c1","checkedFiles":1,"reason":"time-cap","phase":"` + phase + `"}`
+	delegated := `,"sandboxOnly":["` + retirementRouteSandboxPath + `"]`
+	publication := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
+	for _, tc := range []struct {
+		name, check, extra, mode string
+		combined, final          bool
+	}{
+		{name: "in-sandbox-over-delegation", check: "sandbox-required", extra: publication + delegated + checkpoint, combined: true},
+		{name: "in-sandbox-over-publication-change", check: "pending", extra: retirementRoutePublicationJSON(t, retirementRoutePublication(8, retirementRouteScope)) + checkpoint, combined: true},
+		{name: "single-reader-over-delegation", check: "sandbox-required", extra: publication + delegated + checkpoint},
+		{name: "single-reader-over-local-mode", check: "pending", extra: publication + checkpoint, mode: "local"},
+		{name: "native-final-over-delegation", check: "match", extra: publication, combined: true, final: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode != "" {
+				t.Setenv("ROUTE_MODE", tc.mode)
+			}
+			var c Consumer
+			var checkout, index, evidence string
+			native := &retirementRouteNative{}
+			if tc.combined {
+				c, checkout, index, evidence, native = retirementRouteWithNative(t, tc.check, tc.extra, func(_, final *retirementStatus) {
+					if tc.final {
+						final.ContentCheck = "sandbox-required"
+						final.SandboxOnly = []string{retirementRouteSandboxPath}
+						final.VerificationCheckpoint = &retirementCheckpoint{Cursor: "c1", CheckedFiles: 1, Reason: "time-cap", Phase: phase}
+					}
+				})
+			} else {
+				c, checkout, index, evidence = retirementRouteFixture(t, tc.check, tc.extra)
+			}
+			retirementRouteRetire(t, c, checkout)
+			assertLegacyIndex(t, index, true)
+			record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, checkout))
+			if err != nil {
+				t.Fatalf("the pending receipt did not survive a reader checkpoint fault: %v\n%s", err, retirementRouteLog(t, evidence))
+			}
+			for _, removal := range record.Removals {
+				if removal.Canceled {
+					t.Fatalf("a reader checkpoint fault cancelled the pending receipt\n%s", retirementRouteLog(t, evidence))
+				}
+			}
+			if record.VerificationCheckpoint != nil {
+				t.Fatalf("a reader checkpoint that names a phase was saved: %+v", record.VerificationCheckpoint)
+			}
+			if finals := len(native.sandboxAtFinal); finals != map[bool]int{false: 0, true: 1}[tc.final] {
+				t.Fatalf("native final passes = %d", finals)
+			}
+			want := fmt.Sprintf("bytes=%d sha256=%x", len(phase), sha256.Sum256([]byte(phase)))
+			if log := retirementRouteLog(t, evidence); !strings.Contains(log, "UNKNOWN") || !strings.Contains(log, "contract fault") || !strings.Contains(log, want) {
+				t.Fatalf("the outcome was not the reader checkpoint fault with phase digest %s: %s", want, log)
+			}
+		})
+	}
+}
+
 // Ruling 189 item 4: each final pass comes after the last group of both readers.
 // A native first-pass reply that names sandbox-only paths with a terminal
 // verdict ran its final pass before the in-sandbox reader read anything.
@@ -1063,8 +1123,9 @@ func TestRetirementRouteRefusesSandboxRequiredFromTheFinalPass(t *testing.T) {
 	if len(native.sandboxAtFinal) != 1 {
 		t.Fatalf("native final passes = %d, want 1", len(native.sandboxAtFinal))
 	}
-	if log := retirementRouteLog(t, evidence); !strings.Contains(log, "UNKNOWN") || !strings.Contains(log, "contract fault") {
-		t.Fatalf("missing UNKNOWN contract-fault diagnostic: %s", log)
+	if log := retirementRouteLog(t, evidence); !strings.Contains(log, "UNKNOWN") || !strings.Contains(log, "contract fault") ||
+		!strings.Contains(log, retirementLogDigest(retirementRouteSandboxPath)) {
+		t.Fatalf("missing UNKNOWN contract-fault diagnostic with the sandbox-only digest: %s", log)
 	}
 }
 

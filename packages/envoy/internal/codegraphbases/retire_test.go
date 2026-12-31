@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,6 +111,73 @@ func retirePendingFile(c Consumer, checkout string) string {
 func retirementLogDigest(paths ...string) string {
 	sorted := slices.Sorted(slices.Values(paths))
 	return fmt.Sprintf("count=%d sha256=%x", len(paths), sha256.Sum256([]byte(strings.Join(sorted, "\x00")+"\x00")))
+}
+
+func watchRetirementOpens(t *testing.T, paths ...string) func(path string) int {
+	t.Helper()
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watched := make(map[int32]string, len(paths))
+	for _, path := range paths {
+		wd, err := unix.InotifyAddWatch(fd, path, unix.IN_OPEN)
+		if err != nil {
+			unix.Close(fd)
+			t.Fatalf("watch %s for opens: %v", path, err)
+		}
+		watched[int32(wd)] = path
+	}
+	events := os.NewFile(uintptr(fd), "inotify")
+	var mu sync.Mutex
+	counts := make(map[string]int, len(paths))
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		buf := make([]byte, 64*(unix.SizeofInotifyEvent+unix.NAME_MAX+1))
+		for {
+			n, err := events.Read(buf)
+			if err != nil {
+				return
+			}
+			for off := 0; off+unix.SizeofInotifyEvent <= n; {
+				wd := int32(binary.NativeEndian.Uint32(buf[off:]))
+				mask := binary.NativeEndian.Uint32(buf[off+4:])
+				off += unix.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(buf[off+12:]))
+				if mask&unix.IN_OPEN != 0 {
+					mu.Lock()
+					counts[watched[wd]]++
+					mu.Unlock()
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		events.Close()
+		<-stopped
+	})
+	return func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return counts[path]
+	}
+}
+
+func recordRetirementCalls(t *testing.T, c *Consumer) func() []string {
+	t.Helper()
+	calls := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("RETIREMENT_CALLS", calls)
+	t.Setenv("RETIREMENT_RECORDED_CLI", c.CodeGraph)
+	c.CodeGraph = lifecycleCLI(t, `printf '%s\n' "$*" >> "$RETIREMENT_CALLS"
+exec "$RETIREMENT_RECORDED_CLI" "$@"
+`)
+	return func() []string {
+		body, err := os.ReadFile(calls)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return strings.FieldsFunc(string(body), func(r rune) bool { return r == '\n' })
+	}
 }
 
 func assertLegacyIndex(t *testing.T, index string, exists bool) {
@@ -1104,6 +1173,9 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"
 				assertLegacyIndex(t, index, true)
 				lifecycleExists(t, filepath.Join(checkout, "discovery"), false)
 				lifecycleExists(t, pending, true)
+				if want := retirementLogDigest(name, filepath.Base(index)); scenario == "equal-token" && (!strings.Contains(log.String(), "directory token") || !strings.Contains(log.String(), want)) {
+					t.Fatalf("equal directory tokens were not refused as shared by %s: %q", want, log.String())
+				}
 				return
 			}
 			if _, err := os.Stat(filepath.Join(index, legacyDatabase)); !errors.Is(err, os.ErrNotExist) {
@@ -1142,6 +1214,41 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"
 			assertLegacyIndex(t, sibling, false)
 			lifecycleExists(t, pending, false)
 		})
+	}
+}
+
+func TestRetirementScopedTargetRefusesAHiddenSiblingWithItsToken(t *testing.T) {
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(checkout, ".fixture-index")
+	if err := os.Mkdir(index, 0755); err != nil {
+		t.Fatal(err)
+	}
+	open := func(path string) int {
+		fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { unix.Close(fd) })
+		return fd
+	}
+	token, err := ensureRetirementDirectoryToken(open(index))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkoutDir := open(checkout)
+	scoped := retirementRemoval{DirectoryPath: index, DirectoryToken: token}
+	sibling := func(token string) map[string]retirementRemoval {
+		return map[string]retirementRemoval{".codegraph": {DirectoryPath: filepath.Join(checkout, ".codegraph"), DirectoryToken: token, Aliases: []string{".codegraph"}}}
+	}
+	if err := verifyIndependentRetirementTarget(checkout, checkoutDir, ".fixture-index", scoped, sibling(strings.Repeat("0", 32))); err != nil {
+		t.Fatalf("a hidden sibling with its own token blocked scoped retirement: %v", err)
+	}
+	err = verifyIndependentRetirementTarget(checkout, checkoutDir, ".fixture-index", scoped, sibling(token))
+	if !errors.Is(err, errRetirementUnknown) || !strings.Contains(err.Error(), ".codegraph") {
+		t.Fatalf("a hidden sibling that holds the scoped index's token did not block it: %v", err)
 	}
 }
 
@@ -1996,16 +2103,32 @@ func TestRetirementCollectorsShareFourWorkerSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 	lifecycleRelease(t, reader)
+	calls := recordRetirementCalls(t, &c)
 	var leases []*os.File
+	var slots []string
 	for i := range 4 {
 		path := filepath.Join(c.Root, "pending-index-deletions", fmt.Sprintf("collection-worker-%d.lock", i))
 		lifecycleWrite(t, path, "")
 		leases = append(leases, lifecycleFlock(t, path, unix.LOCK_EX))
+		slots = append(slots, path)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	opened := watchRetirementOpens(t, slots...)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if err := c.retryPendingRetirements(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("a fifth collector worker bypassed the four held slots: %v", err)
+	collected := make(chan error, 1)
+	go func() { collected <- c.retryPendingRetirements(ctx) }()
+	testwait.UntilBeforeAnswer(t, "the collector tried each of the four held slots twice", "the collector", collected, func() (int, bool) {
+		rounds := opened(slots[len(slots)-1])
+		return rounds, rounds >= 2
+	})
+	cancel()
+	if err := testwait.Receive(t, "the collector waiting on four held slots stops", collected); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a collector waiting on four held slots returned %v, want its cancellation", err)
+	}
+	for _, call := range calls() {
+		if strings.HasPrefix(call, "retirement-verifier") {
+			t.Fatalf("a fifth collector worker ran the verifier while four slots were held: codegraph calls %q", calls())
+		}
 	}
 	assertLegacyIndex(t, index, true)
 	lifecycleRelease(t, leases[0])
@@ -2206,10 +2329,14 @@ func TestRetirementRetriesOtherCheckoutsAfterVerificationTimeout(t *testing.T) {
 		first, second = second, first
 		firstIndex, secondIndex = secondIndex, firstIndex
 	}
+	c.retirementSlots = 1
+	fake := clocktest.New(time.Now())
+	c.retirementClock = fake
 	t.Setenv("SLOW_CHECKOUT", first)
 	c.CodeGraph = retirementStatusCLI(t, `
 if [ "$PWD" = "$SLOW_CHECKOUT" ] && [ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ -f "$PWD/slow" ]; then
-  exec sleep 60
+  : < "$PWD/slow"
+  exec sleep 600
 fi
 printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
 `)
@@ -2220,19 +2347,59 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","conten
 		}
 		lifecycleRelease(t, reader)
 	}
-	lifecycleWrite(t, filepath.Join(first, "slow"), "")
-	previous := retirementCheckoutTimeout
-	retirementCheckoutTimeout = time.Second
-	t.Cleanup(func() { retirementCheckoutTimeout = previous })
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if err := c.retryPendingRetirements(ctx); !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-		t.Fatalf("collector missed the per-checkout timeout: %v (outer context %v)", err, ctx.Err())
+	slow := filepath.Join(first, "slow")
+	lifecycleWrite(t, slow, "")
+	opened := watchRetirementOpens(t, slow)
+	collected := make(chan error, 1)
+	go func() { collected <- c.retryPendingRetirements(t.Context()) }()
+	testwait.UntilBeforeAnswer(t, "the first checkout's verification started", "the collector", collected, func() (int, bool) {
+		return opened(slow), opened(slow) > 0
+	})
+	fake.Advance(retirementCheckoutTimeout)
+	if err := testwait.Receive(t, "the collector finishes after the first checkout's timeout", collected); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("collector missed the per-checkout timeout: %v", err)
 	}
 	assertLegacyIndex(t, firstIndex, true)
 	lifecycleExists(t, retirePendingFile(c, first), true)
 	assertLegacyIndex(t, secondIndex, false)
 	lifecycleExists(t, retirePendingFile(c, second), false)
+}
+
+func TestRetirementStatusEndsAtCancellationWhileItsChildHoldsTheOutput(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	started := filepath.Join(t.TempDir(), "status-started")
+	lifecycleWrite(t, started, "")
+	holder := filepath.Join(t.TempDir(), "output-holder")
+	t.Setenv("STATUS_STARTED", started)
+	t.Setenv("STATUS_OUTPUT_HOLDER", holder)
+	t.Setenv("RETIREMENT_STATUS_ARGV", strings.Join(retirementStatusArgs, " "))
+	c.CodeGraph = lifecycleCLI(t, `
+[ "$*" = "$RETIREMENT_STATUS_ARGV" ] || exit 11
+sleep 3600 &
+printf '%s\n' "$!" > "$STATUS_OUTPUT_HOLDER"
+: < "$STATUS_STARTED"
+wait
+`)
+	t.Cleanup(func() {
+		if body, err := os.ReadFile(holder); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(body))); err == nil {
+				unix.Kill(pid, unix.SIGKILL)
+			}
+		}
+	})
+	opened := watchRetirementOpens(t, started)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	returned := make(chan error, 1)
+	go func() { returned <- c.RetireIndex(ctx, checkout) }()
+	testwait.UntilBeforeAnswer(t, "codegraph status started", "retirement", returned, func() (int, bool) {
+		return opened(started), opened(started) > 0
+	})
+	cancel()
+	if err := testwait.Receive(t, "retirement returns after its cancellation while a status child holds the output", returned); !errors.Is(err, context.Canceled) {
+		t.Fatalf("retirement returned %v, want its cancellation", err)
+	}
+	assertLegacyIndex(t, index, true)
 }
 
 // SLOW(>=2s): each arm runs two retirement passes that start real status and verifier commands for two checkouts.
@@ -3671,19 +3838,25 @@ func TestR175RecordedRetryCannotWitnessRetargetedAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("R175_REPLACEMENT_DB", legacy)
+	t.Setenv("RETIREMENT_STATUS_ARGV", strings.Join(retirementStatusArgs, " "))
+	t.Setenv("RETIREMENT_VERIFIER_ARGV", strings.Join(retirementVerifierArgs, " "))
 	c.CodeGraph = lifecycleCLI(t, `
 set -eu
-[ "$PWD" = "$LIFECYCLE_CHECKOUT" ]
-case "$*" in
-  'status --json')
-    printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
-    ;;
-  'status --json --verify-content')
+if [ "$*" = "$RETIREMENT_VERIFIER_ARGV" ]; then
+  cd -P "/proc/$$/fd/3"
+  [ "$PWD" = "$LIFECYCLE_CHECKOUT" ]
+  while IFS= read -r request; do
     if flock -s -n "$R175_REPLACEMENT_DB.flock" -c true; then exit 13; fi
-    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
-    ;;
-  *) exit 11 ;;
-esac
+    directory=$(printf '%s\n' "$request" | sed -n 's/.*"directory":"\([^"]*\)".*/\1/p')
+    index=$LIFECYCLE_INDEX_PATH
+    [ -z "$directory" ] || index=$PWD/$directory
+    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$index"
+  done
+  exit 0
+fi
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ]
+[ "$*" = "$RETIREMENT_STATUS_ARGV" ] || exit 11
+printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
 `)
 	if err := c.QueueRetirement(t.Context(), checkout); err != nil && !errors.Is(err, errRetirementUnknown) {
 		t.Fatal(err)
@@ -3826,20 +3999,27 @@ func TestR175BusyReceiptWithoutRecordCannotAcknowledgeRetirement(t *testing.T) {
 			stale := lifecycleFlock(t, pending+".lock", unix.LOCK_EX)
 			defer stale.Close()
 			lifecycleExists(t, pending, false)
+			calls := recordRetirementCalls(t, &c)
 			run := c.RetireIndex
 			if enqueue {
 				run = c.QueueRetirement
 			}
-			bounded, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
-			err := run(bounded, checkout)
+			opened := watchRetirementOpens(t, pending+".lock")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			returned := make(chan error, 1)
+			go func() { returned <- run(ctx, checkout) }()
+			testwait.UntilBeforeAnswer(t, "retirement tried the held receipt lock twice", "retirement", returned, func() (int, bool) {
+				return opened(pending + ".lock"), opened(pending+".lock") >= 2
+			})
 			cancel()
-			if err == nil {
-				t.Fatal("retirement acknowledged a stale receipt lock without a durable retry")
-			}
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("blocked retirement did not respect its context: %v", err)
+			if err := testwait.Receive(t, "the blocked retirement returns", returned); !errors.Is(err, context.Canceled) {
+				t.Fatalf("blocked retirement did not end at its cancellation: %v", err)
 			}
 			lifecycleExists(t, pending, false)
+			if got := calls(); len(got) != 0 {
+				t.Fatalf("retirement ran codegraph %q while another process held the receipt lock", got)
+			}
 			lifecycleRelease(t, stale)
 			if err := run(t.Context(), checkout); err != nil {
 				t.Fatal(err)

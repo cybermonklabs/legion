@@ -101,10 +101,13 @@ func (*retirementVerificationYield) Error() string {
 	return "legacy index content verification reached its time cap"
 }
 
+var retirementStatusArgs = []string{"status", "--json"}
+
 func (c Consumer) retirementStatus(ctx context.Context, checkout string) (retirementStatus, error) {
-	args := []string{"status", "--json"}
+	args := retirementStatusArgs
 	cmd := c.command(ctx, args...)
 	cmd.Dir = checkout
+	cmd.WaitDelay = retirementReportAllowance
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"))
 	var stderr retirementOutputDigest
 	cmd.Stderr = &stderr
