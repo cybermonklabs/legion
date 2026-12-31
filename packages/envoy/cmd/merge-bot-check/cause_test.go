@@ -234,6 +234,8 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 	const service = "matching_attempt_beside_a_build_service_failure"
 	const serviceIncomplete = "matching_attempt_beside_a_build_service_failure_with_a_leg_defect"
 	const baseService = "failure_against_a_build_service_fault_of_the_base"
+	const baseNoResult = "base_file_whose_bazel_exited_36"
+	const baseUnknown = "base_file_whose_bazel_exited_33"
 	known := mergebot.FailedTarget{Label: "//:known_test", Status: "FAILED", Inputs: []string{incidentMD}, Records: []string{"known part"}}
 	for _, tc := range []struct {
 		name    string
@@ -246,6 +248,8 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 		{service, 1, incidentPart, 3, "failed target //:evicted_test failed to build for a fault of the build service, and the landed record holds no member change"},
 		{serviceIncomplete, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base"},
 		{baseService, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base"},
+		{baseNoResult, 1, incidentPart, 3, "recorded base run 51269423827 attempt 1"},
+		{baseUnknown, 1, incidentPart, 3, "recorded base run 51269423827 attempt 1"},
 		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test"},
 		{retained, 1, "another hunk", 0, "PASS: goal"},
 		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey},
@@ -292,6 +296,14 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 						evicted := mergebot.FailedTarget{Label: incidentTarget, Status: "FAILED_TO_BUILD", Inputs: f.Targets[0].Inputs,
 							Class: "spawn.REMOTE_CACHE_EVICTED", Infrastructure: true, Log: "README.md: blob not found"}
 						f.Targets, f.Infrastructure = []mergebot.FailedTarget{known, evicted}, evicted.BuildFailureMark()
+					}
+					if tc.name == baseNoResult || tc.name == baseUnknown {
+						exit := int32(36)
+						if tc.name == baseUnknown {
+							exit = 33
+						}
+						f.Infrastructure, f.InfrastructureExit, f.ExecutedFiles = fmt.Sprintf("Bazel exited %d, none of 0, 1 and 3", exit), exit, &[]string{}
+						f.LegDefects = &[]string{fmt.Sprintf("the verdict is FAIL, complete false: BuildFinished exit %d", exit)}
 					}
 				}
 			})

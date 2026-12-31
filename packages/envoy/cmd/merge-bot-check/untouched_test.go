@@ -60,12 +60,16 @@ func runUntouched(t *testing.T, r untouchedRecord) (int, string) {
 // The check passes only where the group's change reaches no failed target, and the bot would
 // merge the group. A fault of the build service names no member where the change does not reach
 // its target, as with the exact mark the writer gives it; where the change edits the target's
-// BUILD file, the fault's cause is unknown, and the check fails.
+// BUILD file, the cause of the cache's eviction is unknown, and an input the cache lost gives its
+// job no result: the check fails in both cases.
 func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	t.Parallel()
 	service := strings.Replace(strings.Replace(aTestFile, `"status":"FAILED"`,
 		`"status":"FAILED_TO_BUILD","class":"spawn.REMOTE_CACHE_EVICTED","infrastructure":true,"log":"a/a.go: cache miss"`, 1),
 		`"complete":true`, `"complete":true,"infrastructure":"//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"`, 1)
+	lost := strings.Replace(strings.Replace(aTestFile, `"status":"FAILED"`,
+		`"status":"FAILED_TO_BUILD","class":"execution.ACTION_INPUT_LOST","infrastructure":true,"log":"a/a.go: lost input"`, 1),
+		`"complete":true`, `"complete":true,"infrastructure":"//a:a_test failed to build for a cause of infrastructure (execution.ACTION_INPUT_LOST)"`, 1)
 	for _, tc := range []struct {
 		name  string
 		edit  func(*untouchedRecord)
@@ -103,6 +107,12 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 		{"a marked fault of the build service whose BUILD file the change edits", func(r *untouchedRecord) {
 			r.FailedTargets["11"], r.Change.Files = json.RawMessage(service), []string{"a/BUILD.bazel"}
 		}, 1, "unknown"},
+		{"a marked input the cache lost that the change does not reach", func(r *untouchedRecord) {
+			r.FailedTargets["11"] = json.RawMessage(lost)
+		}, 0, "every failed target of run 100 is one the group's change from base does not reach"},
+		{"a marked input the cache lost whose BUILD file the change edits", func(r *untouchedRecord) {
+			r.FailedTargets["11"], r.Change.Files = json.RawMessage(lost), []string{"a/BUILD.bazel"}
+		}, 1, "//a:a_test (FAILED_TO_BUILD): its job has no result: the build service lost an input of it"},
 		{"a target failed to build when its action timed out", func(r *untouchedRecord) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"status":"FAILED"`,
 				`"status":"FAILED_TO_BUILD","class":"spawn.TIMEOUT","infrastructure":true,"log":"a/a.go: timed out"`, 1))

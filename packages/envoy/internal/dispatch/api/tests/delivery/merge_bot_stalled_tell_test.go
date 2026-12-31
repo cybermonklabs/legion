@@ -80,7 +80,7 @@ func TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold(t *testing.T) 
 	if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body, "may test these exact heads again at "+notice.RetryAfter.Format(time.RFC3339)) || !strings.Contains(body, "Cancelled work:") {
+	if !strings.Contains(body, "may test these exact heads again at "+notice.RetryAfter.Format(time.RFC3339)) || !strings.Contains(body, "Work with no result in the last run:") {
 		t.Fatalf("cancellation notice omits its cooldown: %s", body)
 	}
 	if strings.Contains(body, "held until a new head") || strings.Contains(body, "Failed test:") {
