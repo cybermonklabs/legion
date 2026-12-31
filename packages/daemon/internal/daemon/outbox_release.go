@@ -145,8 +145,73 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	if err != nil || !runs {
 		return time.Time{}, false, err
 	}
+	if claim.IsTreeArchitect(held.Role, issue.Key, issue.Tree) {
+		comes, err := r.releasedArchitectStartComes(ctx, issue, held)
+		return time.Time{}, comes, err
+	}
 	left, err := r.leftToTaskRestart(ctx, issue, held.Role)
 	return time.Time{}, err == nil && !left, err
+}
+
+// releasedArchitectStartComes says whether a start comes for a root architect a project release stopped, in a tree
+// that runs: the boot's restart by workflow.BootRestartsReleasedArchitect, the relaunch the supervisor owes it at the
+// boot, or the task roster's where native task custody holds the claim. The release's forecast decides by the same
+// rule (bootLeaves).
+func (r *outbox) releasedArchitectStartComes(ctx context.Context, root record.Issue, held supervise.ClaimView) (bool, error) {
+	c := &record.RoleClaim{State: held.State, Launch: held.Generation, Session: held.Session, LastStartRow: held.LastStartRow,
+		StoppedStartRow: held.StoppedStartRow, ProjectReleaseStopped: held.ProjectReleaseStopped}
+	switch {
+	case !workflow.ReleasedArchitectMayStart(root, true, c):
+		return false, nil
+	case r.bootRelaunchOwed(held) || workflow.BootRestartsReleasedArchitect(root, true, c):
+		return true, nil
+	}
+	var native bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		native, err = store.TaskClaimHeldTx(ctx, tx, held.Token)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether native task custody holds %s: %w", held.Token, err)
+	}
+	return native, nil
+}
+
+func (r *outbox) fenceReleaseStart(ctx context.Context, id int64, issue record.Issue,
+	payload record.SuperviseRequest, machine *supervise.Machine, found bool,
+) (*supervise.ReleaseStart, bool, error) {
+	generation := payload.ReleaseGeneration
+	if generation == 0 && (!found || !payload.BareRootRestart(issue.Key)) {
+		return nil, true, nil
+	}
+	if !found {
+		r.log.Info("outbox release restart of a claim this daemon does not supervise; finished without acting",
+			"row", id, "issue", issue.Key, "role", payload.Role, "release_generation", generation)
+		return nil, false, nil
+	}
+	held := machine.Claim()
+	if generation == 0 {
+		generation = held.ReleaseGeneration()
+	}
+	start := &supervise.ReleaseStart{Generation: generation, Row: id}
+	if !start.Holds(held) {
+		r.log.Info("outbox release restart no longer holds its stopped claim; finished without acting",
+			"row", id, "issue", issue.Key, "claim", held.Token, "state", held.State, "generation", held.Generation,
+			"release_generation", generation, "last_start_row", held.LastStartRow, "stopped_start_row", held.StoppedStartRow)
+		return nil, false, nil
+	}
+	if generation != 0 {
+		runs, err := r.inRunningTree(ctx, issue)
+		if err != nil {
+			return nil, false, err
+		}
+		if !runs {
+			r.log.Info("outbox release restart of an architect whose tree no longer runs in the workflow; finished without acting",
+				"row", id, "issue", issue.Key, "claim", held.Token, "release_generation", generation)
+			return nil, false, nil
+		}
+	}
+	return start, true, nil
 }
 
 func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, error) {

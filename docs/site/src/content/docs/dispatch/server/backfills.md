@@ -61,6 +61,9 @@ The orphan sweep leaves a document's block descendants alone because physical re
 ### Backfilling the file text of uploaded files
 
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
+A version that the release before inserts during a roll has a lane of its own, so it is read at once.
+Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll.
+The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
 
 ### The version pass
 

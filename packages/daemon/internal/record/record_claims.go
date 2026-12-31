@@ -141,6 +141,15 @@ func (c *RoleClaim) ProjectReleased() bool {
 	return c != nil && c.State == supervise.StateQueued && c.ProjectReleaseStopped
 }
 
+// ReleaseGeneration is the generation a release restart of the claim binds (supervise.Claim.ReleaseGeneration).
+func (c *RoleClaim) ReleaseGeneration() uint64 {
+	if c == nil {
+		return 0
+	}
+	return supervise.Claim{State: c.State, ProjectReleaseStopped: c.ProjectReleaseStopped, Session: c.Session,
+		Generation: c.Launch}.ReleaseGeneration()
+}
+
 func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
 	root, err := store.Issue(ctx, tx, tree)
 	return root != nil && root.Lingers(), err

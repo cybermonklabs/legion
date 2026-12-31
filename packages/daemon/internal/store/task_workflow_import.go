@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -584,13 +585,38 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
 	return ReadOnly(ctx, pool, "read the staged task workflow", func(ctx context.Context, tx pgx.Tx) (TaskWorkflowImportStage, error) {
 		var stage TaskWorkflowImportStage
-		err := tx.QueryRow(ctx, `select import_id::text, generation, tasks, legacy, payload, imported_at is not null,
-			coalesce(pending_run::text, ''), pending_request from task_workflow_recovery where issue = $1`, issue).
-			Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported, &stage.PendingRun, &stage.PendingRequest)
+		err := tx.QueryRow(ctx, `select r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
+			r.payload, r.imported_at is not null, coalesce(r.pending_run::text, ''), r.pending_request
+			from task_workflow_recovery r left join task_workflow_continuations c on c.issue = r.issue and c.run = r.pending_run
+			where r.issue = $1`, issue).Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload,
+			&stage.Imported, &stage.PendingRun, &stage.PendingRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 		}
 		return stage, err
+	})
+}
+
+// PendingTaskImportsForClaim reads unsettled stages that captured a process of the claim on session.
+func PendingTaskImportsForClaim(ctx context.Context, pool TxPool, issue string, token claim.Token, session string) ([]TaskWorkflowImportStage, error) {
+	return ReadOnly(ctx, pool, "read unsettled task import for the retained process", func(ctx context.Context, tx pgx.Tx) ([]TaskWorkflowImportStage, error) {
+		rows, err := tx.Query(ctx, `select r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
+			r.payload, r.imported_at is not null, coalesce(c.run::text, ''), c.request
+			from task_workflow_recovery r
+			left join task_workflow_continuations c on c.issue = r.issue and c.receipt is null
+			where r.issue = $1 and (r.imported_at is null or c.run is not null)
+			and coalesce(c.legacy, r.legacy)->'claims' @> jsonb_build_array(
+				jsonb_build_object('token', $2::text, 'session', $3::text))
+			order by c.captured_at, c.run`, issue, token, session)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TaskWorkflowImportStage, error) {
+			var stage TaskWorkflowImportStage
+			err := row.Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported,
+				&stage.PendingRun, &stage.PendingRequest)
+			return stage, err
+		})
 	})
 }
 
@@ -692,6 +718,8 @@ type ImportedTaskProcess struct {
 	Session    string
 	Generation uint64
 	DeliveryID string
+	// ReleasedAt is when a release ended the captured process of a released claim that holds no process.
+	ReleasedAt *time.Time
 }
 
 func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {
@@ -702,21 +730,22 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 			}
 		}
 		for _, p := range processes {
-			if _, err := tx.Exec(ctx, `insert into task_agent_launches
-				(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
-				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::uuid,
-					(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
-				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
-				p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
+			ended, err := importEndedTaskProcess(ctx, tx, p)
+			if err != nil {
 				return err
 			}
-			if p.DeliveryID != "" {
-				launch := storedTaskLaunch{DeliveryID: p.DeliveryID, TaskLaunch: p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof}
-				if _, err := tx.Exec(ctx, `update pending_task_deliveries set task_launch = $3::jsonb
-					where claim_token = $1 and delivery_id = $2 and confirmed_at is null and task_launch is null`,
-					p.Claim, p.DeliveryID, launch); err != nil {
+			if !ended {
+				if _, err := tx.Exec(ctx, `insert into task_agent_launches
+					(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
+					values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::uuid,
+						(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
+					on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
+					p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
 					return err
 				}
+			}
+			if err := bindImportedTaskDelivery(ctx, tx, p); err != nil {
+				return err
 			}
 		}
 		_, err := tx.Exec(ctx, `update task_workflow_imports set imported_at = clock_timestamp(), receipt = $3::jsonb
@@ -1338,22 +1367,80 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		if p.Attempt != stage.PendingRun || p.Issue != issue || p.Generation != p.Launch {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		tag, err := tx.Exec(ctx, `insert into task_agent_launches as kept
-			(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
-			select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $4, $8::uuid, c.locator
-			from claims c join task_issue_custody t on t.issue = c.issue and t.team_run = $8::uuid
-			where c.issue = $1 and c.token = $6 and c.session = $7 and c.generation = $4
-			and not exists (select from task_agent_launches active where active.issue = $1 and active.attempt <> $3::uuid
-				and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $4))
-			on conflict (issue, attempt, launch) do update set binding_id = kept.binding_id
-			where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
-				= ($2, $5::uuid, $6, $7, $4, $8::uuid)`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun)
+		ended, err := importEndedTaskProcess(ctx, tx, *p)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
-			return ErrTaskWorkflowImportSourceChanged
+		if !ended {
+			if err := bindImportedTaskProcess(ctx, tx, *p); err != nil {
+				return err
+			}
+		}
+		if p.ReleasedAt != nil {
+			return bindImportedTaskDelivery(ctx, tx, *p)
 		}
 		return nil
 	})
+}
+
+// importEndedTaskProcess writes the custody row of a captured process whose end the import knows: a release ended it
+// while its claim held no process on its session (ReleasedAt), or its claim, of any role, moved on to another session
+// or a later process, so the claim's own launch goes on. A claim the release left with no process on the captured
+// session does not move on by the generation a refused release restart gave it: only the release's evidence ends its
+// captured process. It reports false for a process the claim may still hold, which each import binds in its own way.
+func importEndedTaskProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) (bool, error) {
+	if p.ReleasedAt != nil {
+		return true, bindImportedTaskProcess(ctx, tx, p)
+	}
+	var moved bool
+	if err := tx.QueryRow(ctx, `select exists (select from claims c where c.issue = $1 and c.token = $2
+		and (c.session <> $3 or c.generation > $4 and not (c.state = 'queued' and c.release_stopped and c.locator is null)))`,
+		p.Issue, p.Claim, p.Session, int64(p.Generation)).Scan(&moved); err != nil || !moved {
+		return false, err
+	}
+	return true, writtenImportedTaskProcess(tx.Exec(ctx, `insert into task_agent_launches as kept
+		(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, ended_at)
+		select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $9, $8::uuid, clock_timestamp()
+		from claims c where c.issue = $1 and c.token = $6 and (c.session <> $7 or c.generation > $9)
+		on conflict (issue, attempt, launch) do update set ended_at = coalesce(kept.ended_at, excluded.ended_at)
+		where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
+			= ($2, $5::uuid, $6, $7, $9, $8::uuid)`,
+		p.Issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun, int64(p.Generation)))
+}
+
+func bindImportedTaskProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) error {
+	return writtenImportedTaskProcess(tx.Exec(ctx, `insert into task_agent_launches as kept
+		(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator, ended_at)
+		select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $10, $8::uuid, c.locator, $9::timestamptz
+		from claims c join task_issue_custody t on t.issue = c.issue and t.team_run = $8::uuid
+		where c.issue = $1 and c.token = $6 and c.session = $7
+		and ($9::timestamptz is null and c.generation = $10 or $9::timestamptz is not null and c.generation >= $10
+			and c.state = 'queued' and c.release_stopped and c.locator is null and not c.over)
+		and not exists (select from task_agent_launches active where active.issue = $1 and active.attempt <> $3::uuid
+			and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $10))
+		on conflict (issue, attempt, launch) do update set ended_at = coalesce(kept.ended_at, excluded.ended_at)
+		where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
+			= ($2, $5::uuid, $6, $7, $10, $8::uuid)`,
+		p.Issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun, p.ReleasedAt, int64(p.Generation)))
+}
+
+func writtenImportedTaskProcess(tag pgconn.CommandTag, err error) error {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrTaskWorkflowImportSourceChanged
+	}
+	return nil
+}
+
+func bindImportedTaskDelivery(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) error {
+	if p.DeliveryID == "" {
+		return nil
+	}
+	launch := storedTaskLaunch{DeliveryID: p.DeliveryID, TaskLaunch: p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof}
+	_, err := tx.Exec(ctx, `update pending_task_deliveries set task_launch = $3::jsonb
+		where claim_token = $1 and delivery_id = $2 and (confirmed_at is null or $4) and task_launch is null`,
+		p.Claim, p.DeliveryID, launch, p.ReleasedAt != nil)
+	return err
 }

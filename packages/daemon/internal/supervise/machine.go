@@ -319,6 +319,15 @@ func (c Claim) ProjectReleased() bool {
 	return c.State == StateQueued && c.ProjectReleaseStopped
 }
 
+// ReleaseGeneration is the generation a release restart of the claim binds: the stopped process of a released claim
+// that kept its session. Zero binds none.
+func (c Claim) ReleaseGeneration() uint64 {
+	if !c.ProjectReleased() || c.Session == "" {
+		return 0
+	}
+	return c.Generation
+}
+
 type ClaimView struct {
 	Claim
 	Stopping    bool
@@ -433,6 +442,7 @@ type Deps struct {
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
+	PendingTaskImport       func(context.Context, Claim) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
 	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
@@ -635,6 +645,7 @@ type Machine struct {
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
+	releaseCustodyRead    bool // a release restart read custody under the lock this event holds
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -993,6 +1004,20 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		*spawn.UnfinishedGeneration == m.claim.Generation && m.spawnWaitsForAdmission() {
 		return wait.Routine(fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, errSpawnAdmissionWaiting))
 	}
+	if spawn, ok := ev.(RequestSpawn); ok && spawn.ReleaseStart != nil {
+		start := *spawn.ReleaseStart
+		if !start.Holds(m.claim) {
+			return nil
+		}
+		if err := m.releaseRestartCustody(ctx); err != nil {
+			return m.yieldReleaseRestart(ctx, err, nil, nil)
+		}
+		m.releaseCustodyRead = true
+		defer func() { m.releaseCustodyRead = false }()
+		if err := m.startedBy(ctx, start.Row, nil); err != nil {
+			return err
+		}
+	}
 	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
 		sentBy := m.turnEndGeneration(end)
 		defer func() {
@@ -1118,6 +1143,14 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 		return errors.Join(errTaskPreparation, err)
 	}
 	return nil
+}
+
+// ReserveTaskClaim orders an architect's native reservation with a release restart of the same claim.
+func (m *Machine) ReserveTaskClaim(reserve func(Claim) error) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ReserveTaskClaim"
+	return reserve(m.claim)
 }
 
 func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
@@ -1623,6 +1656,10 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
+	return m.startedBy(ctx, row, task)
+}
+
+func (m *Machine) startedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	if row <= m.claim.LastStartRow {
 		return m.releaseHeld(ctx, row, task)
 	}
@@ -2327,12 +2364,21 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded bool) error {
-	if m.deps.TaskClaim != nil {
+	if m.deps.TaskClaim != nil && !m.releaseCustodyRead {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if err != nil {
 			return err
 		}
 		if exact {
+			if m.claim.ProjectReleaseStopped && m.claim.treeRoot() {
+				if m.claim.State == StateQueued {
+					return m.yieldReleaseRestart(ctx, errReleaseCustodyTaken, nil, nil)
+				}
+				if m.deps.TaskStartDue != nil {
+					m.deps.TaskStartDue(m.current())
+				}
+				return nil
+			}
 			c := m.claim
 			if !requested || c.Role != claim.RoleArchitect || c.Start.Generation == 0 ||
 				c.ProcessEndedAt().IsZero() || c.Pending != nil && c.Pending.TaskLaunch != nil {
@@ -2478,7 +2524,8 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	m.awaitsPod, m.credentialSince = awaits, credentialSince
 	m.refusedEarlierRelease = 0
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
-		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
+		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits,
+		releaseRestart: m.claim.ProjectReleaseStopped && m.claim.treeRoot()}, nil)
 }
 
 type launchTry struct {
@@ -2486,10 +2533,112 @@ type launchTry struct {
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
 	sessionKept                                            bool
+	releaseRestart                                         bool
 	nativeTaskStartBinding                                 string
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
+
+// ErrReleasedArchitectLeft means Dispatch no longer holds the issue in the workflow.
+var ErrReleasedArchitectLeft = errors.New("Dispatch no longer holds the released architect's issue in the workflow")
+
+var errReleaseCustodyTaken = errors.New("native task custody took the released architect")
+
+var errTaskImportPending = errors.New("a staged task import holds the released architect's kept process")
+
+func (m *Machine) checkPendingTaskImport(ctx context.Context) error {
+	if m.deps.PendingTaskImport == nil {
+		return nil
+	}
+	held, err := m.deps.PendingTaskImport(ctx, m.claim)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the task import of released claim %s: %w: %w", m.claim.Token, ErrLaunchWaits, err)
+	case held:
+		return wait.Routine(fmt.Errorf("released claim %s waits for its task import: %w: %w", m.claim.Token, errTaskImportPending, ErrLaunchWaits))
+	default:
+		return nil
+	}
+}
+
+// checkReleaseCustody is the custody check ordered with a released architect's process start.
+func (m *Machine) checkReleaseCustody(ctx context.Context, c Claim) error {
+	if !c.ProjectReleaseStopped || !c.treeRoot() {
+		return nil
+	}
+	return m.nativeCustody(ctx, c)
+}
+
+func (m *Machine) nativeCustody(ctx context.Context, c Claim) error {
+	if m.deps.TaskClaim == nil {
+		return nil
+	}
+	held, err := m.deps.TaskClaim(ctx, c.Token)
+	if err != nil {
+		return fmt.Errorf("read native custody for the released architect %s: %w: %w", c.Token, ErrLaunchWaits, err)
+	}
+	if held {
+		return errReleaseCustodyTaken
+	}
+	return nil
+}
+
+// releaseRestartCustody is the one custody check of a release restart's try: native task custody took the claim
+// (errReleaseCustodyTaken), a staged task import holds its kept process (errTaskImportPending), or a read failed
+// (ErrLaunchWaits). yieldReleaseRestart is the one reaction to it.
+func (m *Machine) releaseRestartCustody(ctx context.Context) error {
+	if err := m.nativeCustody(ctx, m.claim); err != nil {
+		return err
+	}
+	return m.checkPendingTaskImport(ctx)
+}
+
+// yieldReleaseRestart reacts to a release restart's custody check. Native custody's claim is queued for the task
+// roster; a pending task import keeps the claim queued on its kept process with its boot relaunch owed; a failed
+// read waits. A try under way (try != nil) frees its pod grant and relaunches at its probe after a failed read.
+func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, try *launchTry, granted *podGrant) error {
+	if granted != nil {
+		m.podStartFailed(granted.hold)
+	}
+	switch {
+	case errors.Is(err, errReleaseCustodyTaken):
+		return m.requeueReleaseRestart(ctx, true)
+	case errors.Is(err, errTaskImportPending):
+		return m.awaitTaskImport(ctx, err)
+	case try != nil:
+		m.relaunchAtProbe(*try)
+		return errors.Join(err, m.persist(ctx))
+	}
+	return err
+}
+
+func (m *Machine) requeueReleaseRestart(ctx context.Context, native bool) error {
+	m.disarmAll()
+	m.wake, m.relaunch, m.launchCheckWaiting = nil, nil, false
+	m.endPodPark()
+	m.claim.BootRelaunchOwed, m.claim.BootRelaunchCancelled = false, true
+	m.claim.State, m.claim.Start, m.claim.BootTokenHash = StateQueued, StartWork{}, nil
+	m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	if native && m.deps.TaskStartDue != nil {
+		m.deps.TaskStartDue(m.current())
+	}
+	return nil
+}
+
+// awaitTaskImport leaves a released architect queued on its kept process while a staged task import that
+// captured that process is pending: the import binds only a queued released claim (Claim.ProjectReleased),
+// so a restart parked as launching would wait for an import that waits for it. The import's native custody
+// then takes the claim; until then a boot relaunch stays owed, and its caller tries it again.
+func (m *Machine) awaitTaskImport(ctx context.Context, err error) error {
+	m.claim.State = StateQueued
+	if m.claim.BootRelaunchOwed {
+		err = fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, err)
+	}
+	return errors.Join(wait.Routine(err), m.persist(ctx))
+}
 
 // ErrTaskStartPaced says the wake pacing holds the task process start: the claim keeps its place as a waiting
 // launch wake, and at its turn the wake asks the roster (Deps.TaskStartDue) to start it.
@@ -2543,6 +2692,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 	}()
 	stopAsked := false
 	for {
+		if l.releaseRestart && !m.releaseCustodyRead {
+			if err := m.releaseRestartCustody(starting); err != nil {
+				return m.yieldReleaseRestart(starting, err, &l, granted)
+			}
+		}
+		m.releaseCustodyRead = false
 		var token string
 		var hold *podHold
 		if granted != nil {
@@ -2592,6 +2747,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.claim.LeakCheckCause = storetext.FarSideText(runtime.LeakCheckCause(err))
 		}
 		if err == nil {
+			m.claim.ProjectReleaseStopped = false
 			m.previous = nil
 			m.stopUnconfirmed = false
 			m.credentialSince = time.Time{}
@@ -2616,6 +2772,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return err
 		}
 		m.podStartFailed(hold)
+		if l.releaseRestart && (errors.Is(err, errReleaseCustodyTaken) || errors.Is(err, ErrReleasedArchitectLeft)) {
+			return m.requeueReleaseRestart(starting, errors.Is(err, errReleaseCustodyTaken))
+		}
 		if starting.Err() != nil {
 			if !stopAsked {
 				m.stopUnconfirmed = true
@@ -2730,7 +2889,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 		m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	}
 	releaseStopped := m.claim.ProjectReleaseStopped
-	m.claim.ProjectReleaseStopped = false
+	m.claim.ProjectReleaseStopped = releaseStopped && l.releaseRestart
 	if err = m.persist(starting); err != nil {
 		m.claim.ProjectReleaseStopped = releaseStopped
 		return "", m.tryUnwritten(starting, l, err)
@@ -3337,15 +3496,22 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 }
 
 func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSpec) error {
-	if err := m.checkProcessStart(ctx); err != nil {
+	standing := m.claim
+	check := func(ctx context.Context) error {
+		if err := m.checkReleaseCustody(ctx, standing); err != nil {
+			return err
+		}
+		if m.deps.CheckProcessStart != nil {
+			return m.deps.CheckProcessStart(ctx, standing)
+		}
+		return nil
+	}
+	if err := check(ctx); err != nil {
 		return err
 	}
-	if !spec.TaskScope && spec.Role == claim.RoleArchitect && m.deps.CheckProcessStart != nil {
-		check, standing := m.deps.CheckProcessStart, m.claim
+	if !spec.TaskScope && spec.Role == claim.RoleArchitect && (m.deps.CheckProcessStart != nil || standing.ProjectReleaseStopped) {
 		spec.OrderProcessStart = m.deps.OrderProcessStart
-		spec.CheckProcessStart = func(ctx context.Context) error {
-			return check(ctx, standing)
-		}
+		spec.CheckProcessStart = check
 	}
 	return prepareTaskProcess(ctx, *spec)
 }

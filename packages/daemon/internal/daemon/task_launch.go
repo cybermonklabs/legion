@@ -80,18 +80,27 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		}
 		return nil
 	}
-	if !slot.LaunchReady || slot.Attempt == "" || slot.ClosedAt != nil || slot.Cancelled {
+	if !taskSlotLaunchReady(slot) {
 		return nil
 	}
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil || team == "" || team != slot.TeamRun {
 		return err
 	}
-	attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-	if !found || attempt.TaskKey != slot.Key || attempt.TeamRun != team || attempt.Report != nil {
+	attempt, selected := selectedTaskAttempt(snapshot, slot, team)
+	if !selected {
 		return nil
 	}
 	return w.runSelectedTask(ctx, client, snapshot, slot, attempt)
+}
+
+func taskSlotLaunchReady(slot dispatch.WorkflowTaskSlot) bool {
+	return slot.LaunchReady && slot.Attempt != "" && slot.ClosedAt == nil && !slot.Cancelled
+}
+
+func selectedTaskAttempt(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team string) (dispatch.WorkflowAttempt, bool) {
+	attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+	return attempt, found && attempt.TaskKey == slot.Key && attempt.TeamRun == team && attempt.Report == nil
 }
 
 // taskWorkHold names what holds an issue's task work back.
@@ -291,6 +300,37 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
+// selectedTaskWorker is the claim that runs a slot's selected attempt, as the task roster resolves it.
+type selectedTaskWorker struct {
+	claim  claim.Token
+	launch store.SavedTaskLaunch
+	found  bool
+	queued store.LegacyTaskDelivery
+}
+
+// selectedTaskWorkerOf resolves the claim that runs a slot's selected attempt: the claim of its latest launch, else
+// the claim of the delivery a task import queued for it when the attempt runs on its own issue, else named, the claim
+// its agent names. The task roster starts that claim, and the release's forecast of the next boot reads the same.
+func selectedTaskWorkerOf(ctx context.Context, st *store.Store, issue string, slot dispatch.WorkflowTaskSlot,
+	attempt dispatch.WorkflowAttempt, named claim.Token, ownIssue bool) (selectedTaskWorker, error) {
+	chosen := selectedTaskWorker{claim: named}
+	var err error
+	if chosen.launch, chosen.found, err = st.LatestTaskLaunch(ctx, issue, slot.Key, attempt.ID); err != nil {
+		return chosen, err
+	}
+	if ownIssue {
+		if chosen.queued, err = importedQueuedTaskDelivery(ctx, st.Pool(), issue, attempt.ID); err != nil {
+			return chosen, err
+		}
+	}
+	if chosen.found {
+		chosen.claim = chosen.launch.Claim
+	} else if chosen.queued.ID != "" {
+		chosen.claim = claim.Token(chosen.queued.Claim)
+	}
+	return chosen, nil
+}
+
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
@@ -331,35 +371,54 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
-	launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
+	chosen, err := selectedTaskWorkerOf(ctx, w.bootStore, snapshot.Issue, slot, attempt, worker, issue == snapshot.Issue)
 	if err != nil {
 		return err
 	}
-	var queued store.LegacyTaskDelivery
-	if issue == snapshot.Issue {
-		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
-		if err != nil {
-			return err
-		}
-	}
-	if found {
-		worker = launch.Claim
-	} else if queued.ID != "" {
-		worker = claim.Token(queued.Claim)
-	}
+	worker, launch, found, queued := chosen.claim, chosen.launch, chosen.found, chosen.queued
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
 		return err
 	}
+	outsideSlotAvailable := func(c supervise.Claim) (bool, error) {
+		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
+			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
+			return w.bootStore.HasTaskClaim(ctx, worker)
+		}
+		return true, nil
+	}
+	reserve := func(number uint64) (bool, error) {
+		bind := func() error {
+			var err error
+			launch, err = w.bootStore.ReserveTaskLaunch(ctx, claim.TaskLaunch{
+				Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: number,
+			}, attempt.TeamRun, worker)
+			return err
+		}
+		if exists {
+			c := m.Claim()
+			if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+				var reserved bool
+				err := m.ReserveTaskClaim(func(c supervise.Claim) error {
+					canReserve, err := outsideSlotAvailable(c)
+					if err != nil || !canReserve {
+						return err
+					}
+					err = bind()
+					reserved = err == nil
+					return err
+				})
+				return reserved, err
+			}
+		}
+		err := bind()
+		return err == nil, err
+	}
 	if exists {
 		defer unpin()
 		c := m.View().Claim
-		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
-			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
-			exact, err := w.bootStore.HasTaskClaim(ctx, worker)
-			if err != nil || !exact {
-				return err
-			}
+		if available, err := outsideSlotAvailable(c); err != nil || !available {
+			return err
 		}
 		if !found && queued.ID == "" && c.StopHolds() {
 			position, err := w.bootStore.TaskTakePosition(ctx, snapshot.Issue, slot.Key, attempt.TeamRun, attempt.ID)
@@ -375,10 +434,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		if !found && podPlacement != nil {
 			// Keep the wait visible to the existing claim observation wake.
-			launch, err = w.bootStore.ReserveTaskLaunch(ctx, claim.TaskLaunch{
-				Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: 1,
-			}, attempt.TeamRun, worker)
-			if err != nil {
+			if reserved, err := reserve(1); err != nil || !reserved {
 				return err
 			}
 			found = true
@@ -573,10 +629,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			number = last.Number + 1
 		}
-		launch, err = w.bootStore.ReserveTaskLaunch(ctx, claim.TaskLaunch{
-			Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: number,
-		}, attempt.TeamRun, worker)
-		if err != nil {
+		if reserved, err := reserve(number); err != nil || !reserved {
 			return err
 		}
 	}
@@ -1200,12 +1253,8 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	return b
 }
 
-// importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its
-// takes and launches from. In the daemon w.pool is that store's pool (workflow.go: w.pool = st.Pool();
-// workflow_boot.go: w.bootStore = st), so the read is the same; a runtime built without w.pool no
-// longer dereferences nil here.
-func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
-	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
+func importedQueuedTaskDelivery(ctx context.Context, pool *store.Pool, issue, attempt string) (store.LegacyTaskDelivery, error) {
+	stage, err := store.ReadTaskWorkflowImport(ctx, pool, issue)
 	if err != nil || !stage.Imported {
 		return store.LegacyTaskDelivery{}, err
 	}

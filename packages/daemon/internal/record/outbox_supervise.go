@@ -37,6 +37,7 @@ type SuperviseRequest struct {
 	ResumeTask           bool           `json:"resumeTask,omitempty"`
 	RoundNamed           bool           `json:"roundNamed,omitempty"`
 	RuleResume           bool           `json:"ruleResume,omitempty"`
+	ReleaseGeneration    uint64         `json:"releaseGeneration,omitempty"`
 	NeedsSlot            bool           `json:"needsSlot,omitempty"`
 	Relaunch             bool           `json:"relaunch,omitempty"`
 	Assignment           string         `json:"assignment,omitempty"`
@@ -109,6 +110,24 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 
 func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, generation uint64) SuperviseRequest {
 	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: generation, RuleResume: true}
+}
+
+// ReleaseRestart is the start of a claim a project release stopped with no task. Only a bare restart of the issue's
+// root architect carries the generation the release stopped (releaseGeneration, zero for none), so it starts that
+// stopped process's claim and no later one.
+func ReleaseRestart(issue, tree string, role claim.Role, named claim.Token, generation, releaseGeneration uint64) SuperviseRequest {
+	start := ReleaseStoppedStart(tree, role, named, generation)
+	if start.BareRootRestart(issue) {
+		start.ReleaseGeneration = releaseGeneration
+	}
+	return start
+}
+
+// BareRootRestart reports whether r is a release restart of the issue's root architect that names no claim.
+func (r SuperviseRequest) BareRootRestart(issue string) bool {
+	bare := ReleaseStoppedStart(r.Tree, r.Role, "", r.Generation)
+	bare.ReleaseGeneration = r.ReleaseGeneration
+	return r == bare && claim.IsTreeArchitect(r.Role, issue, r.Tree)
 }
 
 func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }

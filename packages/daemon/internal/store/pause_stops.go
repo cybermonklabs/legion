@@ -149,18 +149,20 @@ func replaysPauseStop(ctx context.Context, c supervise.Claim) bool {
 // PauseLaunch names a start owed by an ended pause. Recorded launches use the issue's outbox.
 // An unrecorded launch owes a wake on the claim at ClaimGeneration.
 type PauseLaunch struct {
-	Claim           claim.Token
-	Issue           string
-	Role            claim.Role
-	Tree            string
-	Generation      uint64
-	ClaimGeneration uint64
-	Recorded        bool
+	Claim             claim.Token
+	Issue             string
+	Role              claim.Role
+	Tree              string
+	Generation        uint64
+	ClaimGeneration   uint64
+	ReleaseGeneration uint64
+	Recorded          bool
 }
 
 func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Token) ([]PauseLaunch, error) {
 	rows, err := tx.Query(ctx, `select distinct on (s.claim) s.claim, s.issue, s.role, s.project, i.key is not null,
-			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0), c.generation
+			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0), c.generation,
+			c.state, c.release_stopped, c.session
 		from project_pause_stops s
 		join claims c on c.token = s.claim
 		left join issues i on i.key = s.issue
@@ -175,14 +177,18 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Tok
 	var owed []PauseLaunch
 	for rows.Next() {
 		var l PauseLaunch
-		var token, role, project string
+		var token, role, project, state string
 		var recorded bool
 		var generation, treeRun, claimGeneration int64
-		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun, &claimGeneration); err != nil {
+		var held supervise.Claim
+		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun, &claimGeneration,
+			&state, &held.ProjectReleaseStopped, &held.Session); err != nil {
 			return nil, fmt.Errorf("read the launches pause %d owes: %w", pause, err)
 		}
 		l.Claim, l.Role = claim.Token(token), claim.Role(role)
 		l.ClaimGeneration = uint64(claimGeneration)
+		held.State, held.Generation = supervise.ClaimState(state), l.ClaimGeneration
+		l.ReleaseGeneration = held.ReleaseGeneration()
 		l.Recorded = recorded && claim.KeyOfProject(project, l.Issue)
 		if l.Recorded {
 			l.Generation = claim.StartGeneration(l.Role, l.Issue, l.Tree, uint64(generation), uint64(treeRun))

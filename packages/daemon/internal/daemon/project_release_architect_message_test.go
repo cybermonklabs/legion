@@ -1,0 +1,93 @@
+package daemon
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// The daemon's boot restarts a root architect a project release stopped by workflow.BootRestartsReleasedArchitect,
+// the decision the release's forecast also makes, or leaves it to the task roster where native task custody holds the
+// claim. A message to such an architect waits for its start only where a start comes: one that waited for a claim the
+// boot leaves stopped would wait for ever, and hold every later message to the role behind it.
+func TestAMessageToAReleasedRootArchitectWaitsOnlyForAStartThatComes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		claim    func(*supervise.Claim)
+		stopped  bool
+		native   bool
+		startDue bool
+	}{
+		{name: "the boot restarts its kept session", startDue: true},
+		{name: "the release kept no session", claim: func(c *supervise.Claim) { c.Session, c.SessionFile = "", "" }},
+		{name: "a stop of the claim holds", claim: func(c *supervise.Claim) { c.LastStartRow, c.StoppedStartRow = 3, 7 }},
+		{name: "a stop of its root holds", stopped: true},
+		{name: "native task custody holds a claim with no kept session", native: true, startDue: true,
+			claim: func(c *supervise.Claim) { c.Session, c.SessionFile = "", "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			owner := stoppedByRelease(t, claim.RoleArchitect)
+			if tc.claim != nil {
+				tc.claim(&owner)
+			}
+			rig := newReleaseDeliveryRig(t)
+			root := record.Issue{Key: owner.Issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+				Tree: owner.Tree, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
+			putOutboxIssue(t, rig.pool, rig.records, root)
+			openTree(t, rig.pool, root.Project, root.Tree)
+			if tc.stopped {
+				if _, err := rig.pool.Exec(ctx, `update issues set stopped_by = key where key = $1`, root.Key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recorded := readIssue(t, rig.pool, root.Key)
+			if recorded == nil {
+				t.Fatalf("the premise: %s is not recorded", root.Key)
+			}
+			var runs bool
+			if err := store.TransactWith(ctx, rig.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				runs, err = record.TreeRunning(ctx, rig.records, tx, *recorded, rig.runner.gatedSteps)
+				return err
+			}); err != nil || !runs || (recorded.StoppedBy != "") != tc.stopped {
+				t.Fatalf("the premise: the tree of %s runs: %t, stopped by %q, %v; want it running, stopped: %t",
+					root.Key, runs, recorded.StoppedBy, err, tc.stopped)
+			}
+			if _, err := rig.st.PutClaim(ctx, owner); err != nil {
+				t.Fatalf("store %s as the release left it: %v", owner.Token, err)
+			}
+			machine := rig.supervise(t, owner)
+			if held := machine.Claim(); !held.ProjectReleased() || held.Session != owner.Session ||
+				held.StopHolds() != owner.StopHolds() {
+				t.Fatalf("the premise: %s is %s, released: %t, session %q, stop holds: %t; want it as the release left it, session %q, stop holds: %t",
+					owner.Token, held.State, held.ProjectReleased(), held.Session, held.StopHolds(), owner.Session, owner.StopHolds())
+			}
+			if tc.native {
+				if _, err := rig.pool.Exec(ctx, `with owner_team as (insert into task_issue_custody (issue) values ($1) returning team_run)
+					insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, session, process_generation, ended_at, team_run)
+					select $1, 'build', gen_random_uuid(), 1, $2, 'ses-earlier', $3, now(), team_run from owner_team`,
+					root.Key, owner.Token, owner.Generation); err != nil {
+					t.Fatalf("store the ended native launch under owner claim %s: %v", owner.Token, err)
+				}
+			}
+			waited := rig.runner.awaitsBootStart(ctx, machine.View(), "the role message")
+			if tc.startDue && (waited == nil || !strings.Contains(waited.Error(), "after the start the daemon's boot gives a claim the project release stopped")) {
+				t.Errorf("awaitsBootStart = %v; want the wait for the architect's coming start", waited)
+			}
+			if !tc.startDue && waited != nil {
+				t.Errorf("awaitsBootStart = %v; want no wait for an architect whose start does not come", waited)
+			}
+		})
+	}
+}

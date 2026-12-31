@@ -140,7 +140,7 @@ type projectReleaser struct {
 	noWorkflow         bool
 	taskWorkflow       *workflowRuntime
 	enqueue            func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
+	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (bootForecast, error)
 	defaultBound       time.Duration
 	stopTimeout        time.Duration
 	reread, poll       time.Duration
