@@ -252,7 +252,6 @@ export interface RecordedTurnInput {
   readonly rendered: RenderInboundResult
   readonly identity: HandledIdentity
   readonly view: RecordView
-  readonly isUnread?: boolean
   readonly check: () => void
   readonly start: () => void
   readonly guard: <T>(write: () => Promise<T>) => Promise<T | "withdrawn">

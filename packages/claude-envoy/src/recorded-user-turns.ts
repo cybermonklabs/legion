@@ -127,17 +127,7 @@ export function createRecordedUserTurns<Effort>(
   const { inPane, waitingMs, shownPictures } = shared
 
   return {
-    async prepareRecorded({
-      rendered,
-      identity,
-      view,
-      isUnread = false,
-      check,
-      start,
-      guard,
-      stopped,
-      frame,
-    }) {
+    async prepareRecorded({ rendered, identity, view, check, start, guard, stopped, frame }) {
       const runtime = options.records
       if (runtime === undefined) throw new Error("Claude recorded turns require HostRecords")
       const acceptingSessionId = options.sessionId()
@@ -200,9 +190,7 @@ export function createRecordedUserTurns<Effort>(
       const key = attemptKey(identity)
       const words = wordsKey(identity)
       const takenAt = key === undefined ? undefined : view.attempts.get(key)?.payload.acceptedAt
-      const hasRow = words !== undefined && view.personAttributions.has(words)
-      const waitsOnlyForTurn = isUnread && !hasRow
-      const waitedMs = takenAt === undefined || waitsOnlyForTurn ? 0 : runtime.now() - takenAt
+      const waitedMs = takenAt === undefined ? 0 : runtime.now() - takenAt
       const silentSince = runtime.now()
       const isLate = (): boolean =>
         waitedMs + runtime.silentMs(silentSince) >= COMMAND_START_LIMIT_MS
@@ -262,7 +250,7 @@ export function createRecordedUserTurns<Effort>(
           if (!shown.body.startsWith("/") && (inPane || isLate())) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
-          losesRow = hasRow
+          losesRow = words !== undefined && view.personAttributions.has(words)
         }
       }
       if (turn === undefined) {

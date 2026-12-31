@@ -1167,15 +1167,10 @@ export function createClaudeRecordDelivery(
         return { kind: "refused", shown: false, reason }
       }
 
-      const unreadMessages = async (): Promise<readonly string[] | undefined> => {
-        if (full || entry === undefined) return undefined
-        return await input.unreadPersonMessages?.(SHOW_TIMEOUT_MS)
-      }
-
-      const queueFull = (unread: readonly string[] | undefined): boolean => {
+      const queueFull = async (): Promise<boolean> => {
         if (full) return true
-        if (entry === undefined || unread === undefined) return false
-        const held = new Set(unread)
+        if (entry === undefined || input.unreadPersonMessages === undefined) return false
+        const held = new Set(await input.unreadPersonMessages(SHOW_TIMEOUT_MS))
         for (const other of people) {
           if (other !== entry && other.recipient === recipient && other.open()) held.add(other.id)
         }
@@ -1255,8 +1250,7 @@ export function createClaudeRecordDelivery(
         }
         check()
         if (withdrawn()) return { kind: "card" }
-        const unread = await unreadMessages()
-        if (queueFull(unread)) {
+        if (await queueFull()) {
           return refused(
             `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
           )
@@ -1268,7 +1262,6 @@ export function createClaudeRecordDelivery(
             rendered,
             identity,
             view,
-            isUnread: unread?.includes(target.id) === true,
             check,
             start,
             guard,
