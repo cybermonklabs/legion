@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -51,12 +53,12 @@ type pressTime struct {
 
 func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTime {
 	press := &pressTime{done: make(chan struct{})}
-	clock := s.clock()
-	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detachedFrom(ctx)), deadline)
-	s.goReadWorker(func() {
+	clock := s.Clock()
+	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(core.DetachedFrom(ctx)), deadline)
+	s.GoReadWorker(func() {
 		defer close(press.done)
 		defer cancel()
-		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
+		press.err = s.Deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
 	})
 	return press
 }
@@ -74,29 +76,29 @@ func (p *pressTime) wait(ctx context.Context) (time.Time, error) {
 }
 
 func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
-	clock := s.clock()
+	clock := s.Clock()
 	started := clock.Now()
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	ctx := outlivingTheClient(r)
+	ctx := core.OutlivingTheClient(r)
 	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
 	if problem == "" && len(sessionID) != 36 {
 		problem = "session_id must be a session uuid"
 	}
 	if problem != "" {
-		writeError(w, r, apicode.SessionIDInput, problem)
+		core.WriteError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
-	input := v2Body[agentInterruptInput](r)
+	input := core.V2Body[agentInterruptInput](r)
 	if !agentstream.ValidTurnID(input.TurnID) {
-		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
+		core.WriteError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
 		return
 	}
-	warnOfALoneCR(r, "turn_id", input.TurnID)
-	if s.deps.AgentStream == nil {
-		writeError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
+	apiform.WarnLoneCR(r.Context(), "turn_id", input.TurnID)
+	if s.Deps.AgentStream == nil {
+		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
 
@@ -109,8 +111,8 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var counts withdrawalCounts
 	var recordError bool
 	defer func() {
-		logCtx := detachedFrom(ctx)
-		s.detached.Go(func() {
+		logCtx := core.DetachedFrom(ctx)
+		s.Detached.Go(func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -125,7 +127,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		cause = "transport"
-		writeError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request a stop")
+		core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request a stop")
 		return
 	}
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
@@ -134,7 +136,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
-	partialWriteRecipients(r.Context())
+	core.PartialWriteRecipients(r.Context())
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
@@ -144,25 +146,25 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
 		if err != nil {
 			recordError = true
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		response.Withdrawn = &withdrawn
 	}
-	WriteJSON(w, http.StatusOK, response)
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	code, status := refusalPair(r, apicode.AgentNoAnswer)
-	WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
+	code, status := core.RefusalPair(r, apicode.AgentNoAnswer)
+	core.WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
 }
 
 func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *pressTime) (agentstream.Frame, error) {
-	clock := s.clock()
+	clock := s.Clock()
 	wait, cancelWait := clock.WithDeadline(ctx, deadline)
 	defer cancelWait()
 
-	detachedCtx := detachedFrom(ctx)
+	detachedCtx := core.DetachedFrom(ctx)
 	cutoff := deadline.Add(lateStopAnswerWindow)
 	reply, cancelReply := clock.WithDeadline(detachedCtx, cutoff)
 	type result struct {
@@ -171,7 +173,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	}
 	transport := make(chan result, 1)
 	answers := make(chan result)
-	s.detached.Go(func() {
+	s.Detached.Go(func() {
 		defer cancelReply()
 		var answer result
 		select {
@@ -188,7 +190,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 			case answer = <-transport:
 			case <-reply.Done():
 				return
-			case <-s.lifetime.Done():
+			case <-s.Lifetime.Done():
 				return
 			}
 		}
@@ -198,14 +200,14 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 
 		late, cancelLate := context.WithCancel(detachedCtx)
 		defer cancelLate()
-		stopCancelLate := context.AfterFunc(s.lifetime, cancelLate)
+		stopCancelLate := context.AfterFunc(s.Lifetime, cancelLate)
 		defer stopCancelLate()
-		if s.lifetime.Err() == nil {
+		if s.Lifetime.Err() == nil {
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, press, started, cutoff)
 		}
 	})
 	go func() {
-		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
+		frame, err := s.Deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
 		transport <- result{frame, err}
 	}()
 	select {
@@ -218,7 +220,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 
 func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, frame agentstream.Frame, press *pressTime, started, cutoff time.Time) {
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
-	clock := s.clock()
+	clock := s.Clock()
 	now := clock.Now()
 	if !valid || !now.Before(cutoff) {
 		return
@@ -241,9 +243,9 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 		callerKind, actingSession = "agent", actor.Act.Session
 	}
 	plugin, version, pluginError := "", "", "listener not configured"
-	if s.deps.Envoy != nil {
+	if s.Deps.Envoy != nil {
 		var err error
-		plugin, version, err = s.deps.Envoy.SessionPlugin(ctx, sessionID)
+		plugin, version, err = s.Deps.Envoy.SessionPlugin(ctx, sessionID)
 		switch {
 		case err == nil:
 			pluginError = ""
@@ -270,7 +272,7 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 	if recordError {
 		attrs = append(attrs, slog.Bool("record_error", true))
 	}
-	s.log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
+	s.Log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
 
 func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
@@ -303,7 +305,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
@@ -320,7 +322,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
 	}
-	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
 	}
 	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
@@ -355,7 +357,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, messageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
+			changes = append(changes, core.MessageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
 				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
 			}))
 			changeIDs = append(changeIDs, message.ID)
@@ -381,7 +383,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range changes {
-			if err := s.deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
+			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
 				return err
 			}
 		}
@@ -392,6 +394,6 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err := tx.Commit(ctx); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
 	}
-	s.publish(ctx, changes...)
+	s.Publish(ctx, changes...)
 	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
 }

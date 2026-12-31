@@ -134,8 +134,10 @@ type createRequestBody struct {
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
 	// reason.
 	Request string `json:"request"`
-	// Optional: the agent session to notify if the request expires. The broker uses it to
-	// identify the requester if the enrollment does not record a session id.
+	// Optional: the agent session to notify if the request expires, and the requester's session,
+	// both only where the enrollment does not record a session id, as a person's sign-in on a
+	// machine does not. Where the enrollment records one, that session is notified and identifies
+	// the requester, whatever this names.
 	SessionID *string `json:"session_id"`
 	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
 	// --target sends. The request is served as a profile of that secret the profiles file grants

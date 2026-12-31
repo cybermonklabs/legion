@@ -266,7 +266,21 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
-	return collectLive(rows)
+	defer rows.Close()
+	var live []Process
+	for rows.Next() {
+		var p Process
+		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
+			&p.ExcerptsOwedByDocument, &p.VersionForms); err != nil {
+			return nil, fmt.Errorf("read the live server processes: %w", err)
+		}
+		live = append(live, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the live server processes: %w", err)
+	}
+	return live, nil
 }
 
 // EveryLiveServes reports whether every live process (Live) serves commit, comparing each
@@ -287,38 +301,6 @@ func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool
 		}
 	}
 	return true, nil
-}
-
-// QueueLive queues in b the read Live makes, for a caller that sends it beside other reads in one
-// round trip: once b has run, live holds what Live would have returned. The fleet guard of an ask
-// block's write is its one caller (docs' blockWriteReads).
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func QueueLive(b *pgx.Batch, live *[]Process) {
-	b.Queue(selectLive, LiveWindow.Seconds()).Query(func(rows pgx.Rows) error {
-		read, err := collectLive(rows)
-		*live = read
-		return err
-	})
-}
-
-func collectLive(rows pgx.Rows) ([]Process, error) {
-	defer rows.Close()
-	var live []Process
-	for rows.Next() {
-		var p Process
-		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument, &p.VersionForms); err != nil {
-			return nil, fmt.Errorf("read the live server processes: %w", err)
-		}
-		live = append(live, p)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the live server processes: %w", err)
-	}
-	return live, nil
 }
 
 // LiveDashboardBuilds returns the distinct non-empty dashboard build IDs from Live, in the same

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,8 +13,13 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -177,6 +184,51 @@ func TestAHandingBackTermNaksWhatReachesItWithTheDelayUpToTheCap(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestATermWritesOneLineForEachAnswerItSends(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "hand-back", time.Hour)
+	uri := testnats.URL(t)
+	client := connectStreamOwner(t, uri)
+	sub := ackBoundSubscription(t, uri)
+	const durable = "listener-box-lines"
+	term := &receiveTerm{
+		receiver:  &durableReceiver{durableReceiverOptions: durableReceiverOptions{client: client, consumer: durable}},
+		queue:     make(chan *natsgo.Msg, 8),
+		unsettled: map[*natsgo.Msg]struct{}{},
+		closing:   make(chan struct{}),
+	}
+	requireOutcomes := func(what string, stream, delivered uint64, want ...string) {
+		t.Helper()
+		if got := durableOutcomesOf(t, lines, durable, stream, delivered); !slices.Equal(got, want) {
+			t.Errorf("%s has the outcomes %v in the lines, want %v", what, got, want)
+		}
+	}
+
+	queued := ackedDelivery(sub, durable, 6, 1)
+	term.intake(queued)
+	if err := term.answer(queued, durableProgress, 0); err != nil {
+		t.Fatalf("send a progress note: %v", err)
+	}
+	requireOutcomes("a progress note", 6, 1)
+	term.handBack(handBackDelay)
+	if err := term.answer(queued, durableAck, 0); !errors.Is(err, natsgo.ErrMsgAlreadyAckd) {
+		t.Fatalf("answer a message already handed back: %v, want %v", err, natsgo.ErrMsgAlreadyAckd)
+	}
+	requireOutcomes("a queued message handed back once", 6, 1, "nak")
+
+	for delivered := uint64(1); delivered <= handBackNaksMax+1; delivered++ {
+		term.intake(ackedDelivery(sub, durable, 7, delivered))
+	}
+	for delivered := uint64(1); delivered <= handBackNaksMax; delivered++ {
+		requireOutcomes("a repeat handed back", 7, delivered, "nak")
+	}
+	requireOutcomes("a repeat dropped past the cap", 7, handBackNaksMax+1)
+
+	client.Close()
+	term.intake(ackedDelivery(sub, durable, 8, 1))
+	requireOutcomes("a hand-back that a closed connection did not send", 8, 1)
+}
+
 func ackBoundSubscription(t *testing.T, uri string) *natsgo.Subscription {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -303,4 +355,183 @@ func TestAGracefulStopAfterConnectionReplacementHandsQueuedMessagesBackOnTheCurr
 			t.Fatalf("the standby received %q %s after the stop, want it after the %s hand-back delay rather than the %s ack wait", want, after, handBackDelay, consumerAckWait)
 		}
 	}
+}
+
+type stopLeaseWrite struct {
+	jetstream.KeyValue
+	first   sync.Once
+	release func()
+}
+
+func (k *stopLeaseWrite) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if record, err := decodeLeaseRecord(value); err == nil && record.Released {
+		k.first.Do(k.release)
+	}
+	return k.KeyValue.Update(ctx, key, value, revision)
+}
+
+type stopAnswerAcker struct {
+	bus.SessionAcker
+	answered func()
+}
+
+func (a stopAnswerAcker) Ack() error {
+	err := a.SessionAcker.Ack()
+	if err == nil {
+		a.answered()
+	}
+	return err
+}
+
+func receiverForStopWrites(t *testing.T, rig *relayRig, release func()) *receiverRig {
+	t.Helper()
+	receiver := newReceiverRig(t, rig.url, rig.relays.machineID, "pod-writing", func(_ context.Context, msg *natsgo.Msg) {
+		_ = msg.Ack()
+	}, testReceiveTiming(), patientLeaseTiming())
+	receiver.receiver.relays = rig.relays
+	kv := receiver.lease.bucket()
+	receiver.lease.kv = bus.NewKeyValue(kv.Legacy(), &stopLeaseWrite{KeyValue: kv.WatchHandle(), release: release}, kv.Streams())
+	receiver.lease.now = clocktest.New(time.Now()).Now
+	receiver.lease.Start(context.Background(), nil)
+	receiver.receiver.Start(nil)
+	receiver.awaitState(t, receiveActive, 10*time.Second)
+	return receiver
+}
+
+func startStopWrites(t *testing.T, rig *receiverRig) <-chan struct{} {
+	t.Helper()
+	stopped := make(chan struct{})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
+		defer cancel()
+		rig.receiver.Stop(ctx)
+		close(stopped)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-stopped:
+		case <-time.After(stopHTTPGrace + time.Second):
+			t.Error("the receiver's clean stop did not return")
+		}
+	})
+	return stopped
+}
+
+func finishStopWriteBeforeRelease(t *testing.T, relays *sessionRelays, released <-chan bool, finish func()) {
+	t.Helper()
+	select {
+	case <-relays.loopDone:
+	case complete := <-released:
+		t.Fatalf("the lease release began before the relays stopped, write complete: %t", complete)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the clean stop neither stopped the relays nor released the lease")
+	}
+	finish()
+	if complete := testwait.Receive(t, "the lease release after the relay write", released); !complete {
+		t.Fatal("the clean stop released its lease before the answered frame's write and acknowledgement completed")
+	}
+}
+
+func TestACleanStopWaitsForAnOwedRoleReceiptBeforeReleasingTheLease(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_stop_receipt", "stop-receipt", "legion-outbox:1239"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	writing, resume, answered := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	entered := sync.OnceFunc(func() { close(writing) })
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	next := rig.relays.cfg.publishDeadLetter
+	rig.relays.cfg.publishDeadLetter = func(ctx context.Context, topic string, item contracts.Envelope, id string) error {
+		entered()
+		<-resume
+		return next(ctx, topic, item, id)
+	}
+	released := make(chan bool, 1)
+	receiver := receiverForStopWrites(t, rig, func() {
+		select {
+		case <-answered:
+			released <- true
+		default:
+			released <- false
+		}
+	})
+	standIn := startSessionStandIn(t, rig.url, holder, nil)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig, holder, item, header)
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) {
+		held.acker = stopAnswerAcker{SessionAcker: held.acker, answered: sync.OnceFunc(func() { close(answered) })}
+	})
+	standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Receive(t, "the owed role receipt to reach its blocked publisher", writing)
+	stopped := startStopWrites(t, receiver)
+	finishStopWriteBeforeRelease(t, rig.relays, released, finish)
+	testwait.Receive(t, "the clean stop to return", stopped)
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireReceipt(t, rig, item, id, key, holder, role)
+}
+
+//nolint:paralleltest // The lease release must complete within two seconds while the receipt write is held.
+func TestACleanStopBoundsAHungRoleReceiptBeforeTheStandbyTakesOver(t *testing.T) {
+	const holder, role, key = "ses_stop_receipt_hung", "stop-receipt-hung", "legion-outbox:1240"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	writing, resume := make(chan struct{}), make(chan struct{})
+	entered := sync.OnceFunc(func() { close(writing) })
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	next := rig.relays.cfg.publishDeadLetter
+	rig.relays.cfg.publishDeadLetter = func(ctx context.Context, topic string, item contracts.Envelope, id string) error {
+		entered()
+		<-resume
+		return next(ctx, topic, item, id)
+	}
+	released := make(chan struct{}, 1)
+	receiver := receiverForStopWrites(t, rig, func() { released <- struct{}{} })
+	standIn := startSessionStandIn(t, rig.url, holder, nil)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig, holder, item, header)
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Receive(t, "the owed role receipt to block", writing)
+	started := time.Now()
+	stopped := startStopWrites(t, receiver)
+	select {
+	case <-rig.relays.loopDone:
+	case <-released:
+		t.Fatal("the clean stop released the lease without stopping the relays and waiting for the blocked receipt")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the clean stop neither stopped the relays nor released the lease")
+	}
+	select {
+	case <-released:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a hung role receipt held the lease release for more than two seconds")
+	}
+	if waited := time.Since(started); waited < 100*time.Millisecond {
+		t.Errorf("the lease release began after %s with the receipt still blocked; want a short grace for its write", waited)
+	}
+	handle, received := recordingHandler()
+	standby := startReceiverRigOnHeldLeaseClock(t, rig.url, rig.relays.machineID, "pod-next", handle, testReceiveTiming(), patientLeaseTiming())
+	standby.awaitState(t, receiveActive, 5*time.Second)
+	if status := standby.lease.Status(); status.How != leaseTakenReleased {
+		t.Fatalf("the standby took the lease by %s, want a clean release", status.How)
+	}
+	publishDurable(t, standby.client, "after the hung receipt")
+	if message := awaitReceived(t, received, 5*time.Second, "the standby after the bounded write wait"); message.data != "after the hung receipt" {
+		t.Fatalf("the standby received %q", message.data)
+	}
+	testwait.Receive(t, "the bounded clean stop to return", stopped)
+	if pending, err := rig.consumers.Info(testwait.Context(t), holder); err != nil || pending.NumAckPending != 1 {
+		t.Fatalf("the blocked receipt's consumer = %+v, %v; want the answered frame still pending", pending, err)
+	}
+	finish()
+	if !rig.relays.lines.wait(testwait.Context(t)) {
+		t.Fatal("the receipt write did not finish after cleanup released it")
+	}
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireReceipt(t, rig, item, id, key, holder, role)
 }

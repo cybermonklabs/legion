@@ -265,6 +265,7 @@ test("Start over after a correction plans the words of every turn, under the fir
         .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
         .map((one) => wordsOf(one.body))
     ).toEqual([ASKED, "and DEMO-16 too", `${ASKED}\nand DEMO-16 too`]);
+    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
   } finally {
     bar.restore();
   }

@@ -1033,6 +1033,60 @@ test("while the plan lands the row being made carries the moving mark, and once 
   }
 });
 
+test("a row the server marks as not undoable says so before approval, and one it marks undoable does not", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        { ...comment, undoable: false },
+        { ...message, undoable: true },
+        { ...planRow(2), undoable: true },
+      ])
+    );
+    expect(planRowElement(0).querySelector("[data-plan-chips]")?.textContent).toBe(
+      "Cannot be undone"
+    );
+    expect(planRowElement(1).textContent).not.toContain("Cannot be undone");
+    expect(planRowElement(2).textContent).not.toContain("Cannot be undone");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a row that names where its value came from shows the record and the words it read", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        {
+          ...planRow(0),
+          source: {
+            field: "description",
+            record: "DEMO-12",
+            words: "When run 3 passes, move DEMO-15 to Todo.",
+          },
+        },
+        { ...planRow(1), source: { record: "DEMO-12", words: "Close it when done." } },
+        planRow(2),
+      ])
+    );
+    const first = planRowElement(0).querySelector("[data-plan-source]");
+    expect(first?.textContent).toBe(
+      "from DEMO-12's description“When run 3 passes, move DEMO-15 to Todo.”"
+    );
+    expect(within(first as HTMLElement).getByRole("link", { name: "DEMO-12" })).toBeTruthy();
+    expect(first?.firstElementChild?.childNodes).toHaveLength(1);
+    expect(planRowElement(1).querySelector("[data-plan-source]")?.textContent).toBe(
+      "from DEMO-12“Close it when done.”"
+    );
+    expect(planRowElement(2).querySelector("[data-plan-source]")).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a comment's and a message's words are edited in the plan and go with the approval, and the message says it cannot be undone", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>

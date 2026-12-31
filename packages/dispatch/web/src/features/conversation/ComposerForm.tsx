@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode, Ref, RefObject, SubmitEvent } from "rea
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
+import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import type { usePressCapture } from "../../lib/usePressCapture";
 import { ComposerLateStatus } from "./ComposerLateStatus";
 
@@ -28,7 +29,7 @@ export function ComposerForm({
   readonly heldSend: boolean;
   readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
   readonly outlined: boolean;
-  readonly pillsHold: RefObject<(() => void) | undefined>;
+  readonly pillsHold: RefObject<((press: HeldPress) => void) | undefined>;
   readonly pressCapture: Pick<
     ReturnType<typeof usePressCapture>,
     "onClickCapture" | "onKeyDownCapture"
@@ -49,7 +50,7 @@ export function ComposerForm({
         if (heldSend) ARM_ON_PRESS.onKeyDownCapture(event);
         pressCapture.onKeyDownCapture(event);
       }}
-      onPointerDownCapture={() => pillsHold.current?.()}
+      onPointerDownCapture={(press) => pillsHold.current?.(press)}
       onSubmit={submit}
       ref={formRef}
     >

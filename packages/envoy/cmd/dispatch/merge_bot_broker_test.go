@@ -19,7 +19,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -119,7 +120,7 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
 	pool := storetest.Open(t).Pool
-	bot := newMergeBot(boot, pool, nil, api.Deps{}, nil, writer)
+	bot := newMergeBot(boot, pool, nil, core.Deps{}, nil, writer)
 	authority, err := os.ReadFile(rig.CAFile)
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +242,7 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 	}
 	pool := storetest.Open(t).Pool
 	head := fmt.Sprintf("%040d", 7)
-	unbrokered := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeLand}}, pool, primary, api.Deps{}, nil, mergeBotWriter{})
+	unbrokered := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeLand}}, pool, primary, core.Deps{}, nil, mergeBotWriter{})
 	for _, workflows := range []bool{false, true} {
 		if access, err := unbrokered.Tokens.StagingAccess(t.Context(), brokerBotRepo, workflows); err == nil {
 			t.Fatalf("a bot with no broker handed out access %+v", access)
@@ -314,13 +315,13 @@ func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 			}})
 			if mode == mergebot.ModePrint {
 				process.waitHealthy(t)
-				if !process.logged(`msg="dispatch: merge window off`) {
+				if !process.loggedLine(logLineStarting("dispatch: merge window off")) {
 					t.Fatalf("the print-mode process did not log the merge window off:\n%s", process.Output.String())
 				}
 				return
 			}
 			process.WaitExit(t, "its boot in drain mode with no App key")
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: start the merge bot"`, brokerBotRepo+" in drain mode", "private key") {
+			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: start the merge bot").at("ERROR").holding("error", brokerBotRepo+" in drain mode").holding("error", "private key")) {
 				t.Fatalf("the drain-mode process with no App key exited %d; want 1, naming the repository, its mode and the key:\n%s", code, process.Output.String())
 			}
 		})
@@ -339,10 +340,10 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitExit(t, "its step-on boot in drain mode with no App key")
-	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: start the merge bot"`, "private key") {
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: start the merge bot").holding("error", "private key")) {
 		t.Fatalf("the step-on process with no App key exited %d; want 1, refusing the merge bot:\n%s", code, process.Output.String())
 	}
-	if !process.logged(registeredLine) {
+	if !process.loggedLine(registeredLine) {
 		t.Fatalf("the step-on process refused its merge bot before it registered, so this test proves nothing:\n%s", process.Output.String())
 	}
 	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
@@ -443,7 +444,7 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
-	bot := newMergeBot(boot, storetest.Open(t).Pool, nil, api.Deps{}, nil, writer)
+	bot := newMergeBot(boot, storetest.Open(t).Pool, nil, core.Deps{}, nil, writer)
 	head := fmt.Sprintf("%040d", 7)
 	for _, mode := range []string{"refusal", "failure", "unreadable"} {
 		proxy.mu.Lock()

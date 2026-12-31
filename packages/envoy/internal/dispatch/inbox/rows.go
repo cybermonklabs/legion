@@ -87,11 +87,11 @@ type AskRow struct {
 	ID                                            string
 	Row                                           Record
 	Replies, ReplySides, AskBlocks, CommentBlocks []Record
-	// Edits are its rewordings (inboxsql.AskEdits) and Followers its followers
-	// (inboxsql.AskFollowers).
+	// Edits are its rewordings (asks.EditsStatementUnchecked) and Followers its followers
+	// (askrows.FollowersOfUnchecked).
 	Edits, Followers []Record
-	// Reach is its claimant and route (inboxsql.AskReaches), Parts its part ids
-	// (refs.AskPartRowsStatement), Rewrite its rewrite (inboxsql.AskRewrites) and Backlinks its
+	// Reach is its claimant and route (askrows.ReachesUnchecked), Parts its part ids
+	// (refs.AskPartRowsStatement), Rewrite its rewrite (askrows.RewordingsUnchecked) and Backlinks its
 	// reference count (refs.BacklinkCountRead); each is absent (Held false) where the read holds
 	// none, and Parts, Rewrite and Backlinks are never read at a cut.
 	Reach, Parts, Rewrite, Backlinks Record

@@ -35,7 +35,7 @@
       ]
     },
     "TurnRequest": {
-      "description": "Asks for a turn with this message. The check that no turn runs, and the start, are one step.\n\nThe launcher saves message on the disk before it starts the turn. When the same message comes again, it looks that up before it looks whether another turn runs. It answers started only when it can show that it started a turn for the message, or that a model request contained it. That the conversation shows the message is no proof of this: the launcher then still owes the message a turn, and does not write it into the conversation a second time.\n\nWhen a person stopped the turn, the launcher starts no turn for a message of that turn: it answers stopped, and the plugin keeps the message for the next turn. A program can end a turn that is stopped very early without ever showing its message. Then only the answer stopped tells the plugin that the turn was for this message. The launcher saves that a person stopped the turn, and for which messages it answered busy before that stop, so the answer is the same after a restart. A message that comes only after the stop gets a turn as always, also when the stopped turn has not ended yet.",
+      "description": "Asks for a turn with this message. The check that no turn runs, and the start, are one step.\n\nThe launcher saves message on the disk before it starts the turn. When the same message comes again, it looks that up before it looks whether another turn runs. It answers started only when it can show that it started a turn for the message, or that a model request contained it. That the conversation shows the message is no proof of this: the launcher then still owes the message a turn, and does not write it into the conversation a second time.\n\nWhen a person stopped the turn, the launcher starts no turn for a message of that turn: it answers stopped, and the plugin keeps the message for the next turn. A program can end a turn that is stopped very early without ever showing its message. Then only the answer stopped tells the plugin that the turn was for this message. The launcher saves that a person stopped the turn, and for which messages it answered busy or stopped before that stop. So the answer is the same after a restart, and also when a person stops the next turn too before the plugin asked for the message again. A message that comes only after the stop gets a turn as always, also when the stopped turn has not ended yet.",
       "type": "object",
       "required": ["v", "id", "kind", "conversation", "message", "blocks"],
       "properties": {
@@ -106,7 +106,7 @@
       }
     },
     "StartTaskRequest": {
-      "description": "Asks whether the agent may start the task that waits for it. A repeat by the same launch of the agent gives the same task.",
+      "description": "Asks whether the agent may start the task that waits for it. A repeat by the same launch of the agent gives the same task. While a saved report has no final answer, the launcher first tries to send it, and answers wait when it still has none. Otherwise the agent would get the same task again and repeat its work.",
       "type": "object",
       "required": ["v", "id", "kind"],
       "properties": {
@@ -151,7 +151,7 @@
       ]
     },
     "TurnStarted": {
-      "description": "The conversation shows the message, and the launcher has a proof that a model gets it. The plugin confirms the message to Envoy.",
+      "description": "The conversation shows the message, and the launcher has a proof that a model gets it. A repeat gets this answer too, also after a person stopped the turn that was started for the message. The plugin confirms the message to Envoy.",
       "type": "object",
       "required": ["id", "state", "turn", "proof"],
       "properties": {
@@ -306,7 +306,7 @@
       ]
     },
     "MayStart": {
-      "description": "The agent may start this task. The daemon has checked that the project is not paused, Dispatch has checked that the task and this launch of the agent are the current ones, and the daemon has looked at the pause once more. The command now reads the task from Dispatch for this attempt and launch, with the agent's login, and not for the ones of an earlier answer to agent. With that read, Dispatch records that it gave the task to this launch. may-start alone is no such record: until Dispatch has the read, the daemon sends its message again. The record does not prove that the text arrived. When the answer to the read is lost, the command reads again and gets the same text. When the command is gone too, the turn ends without a report, the daemon asks for it, and the agent asks for start-task again. Dispatch has no route for this read yet. Until it has one, the command stops after may-start with an error that says so.",
+      "description": "The agent may start this task. The daemon has checked that the project is not paused, Dispatch has checked that the task and this launch of the agent are the current ones, and the daemon has looked at the pause once more. The command now reads the task from Dispatch for this attempt and launch, with the agent's login, and not for the ones of an earlier answer to agent. With that read, Dispatch records that it gave the task to this launch. may-start alone is no such record: until Dispatch has the read, the daemon sends its message again. The record does not prove that the text arrived. When the answer to the read is lost, the command reads again and gets the same text. When the command is gone too, the turn ends without a report, the daemon asks for it, and the agent asks for start-task again. The read is POST /api/v2/issues/{task_issue}/runs/{attempt}/launches/{launch}/task-text, with no body.",
       "type": "object",
       "required": ["id", "state", "issue", "task", "attempt", "launch", "binding_id"],
       "properties": {
@@ -418,7 +418,7 @@
           "type": "string"
         },
         "path": {
-          "description": "The path of the request to Dispatch. It has the same issue and attempt as this file.",
+          "description": "The path of the request to Dispatch: /api/v2/issues/{issue}/runs/{attempt}/reports, with the issue and the attempt of this file.",
           "type": "string"
         },
         "body": {

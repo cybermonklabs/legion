@@ -13,10 +13,10 @@ type GoingRunCounts struct {
 
 func (s *server) goingRunCounts(ctx context.Context) (GoingRunCounts, error) {
 	var counts GoingRunCounts
-	if s.deps.Store == nil {
+	if s.Deps.Store == nil {
 		return counts, errors.New("the server has no store to count its command-bar runs in")
 	}
-	err := s.deps.Store.Pool.QueryRow(ctx, `select
+	err := s.Deps.Store.Pool.QueryRow(ctx, `select
 		count(*) filter (where state = 'working'),
 		count(*) filter (where state = 'queued'),
 		count(*) filter (where state = 'waiting')
@@ -25,18 +25,18 @@ func (s *server) goingRunCounts(ctx context.Context) (GoingRunCounts, error) {
 }
 
 func (s *server) listAnswerBytes() int64 {
-	if s.listAnswers == nil {
+	if s.ListAnswers == nil {
 		return 0
 	}
-	return s.listAnswers.Held()
+	return s.ListAnswers.Held()
 }
 
 func (s *server) commentListBytes() int64 {
-	c := s.commentLists
+	c := s.CommentLists
 	if c == nil {
 		return 0
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.held
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	return c.Held
 }

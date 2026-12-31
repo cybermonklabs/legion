@@ -13,6 +13,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
+  A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`.
   The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.
@@ -22,8 +23,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - For some large selections, `prepare-packages` divides that work among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.
+  The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
+
+- A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
+  A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
+  A push does not cancel `Full CI`; marking the pull request ready for review again replaces its run.
+  A rerun and a merge bot staging run are never cancelled this way.
+  GitHub does not promise to deliver two pushes in order.
+  If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
+  If it arrives before the old run starts, or GitHub sends no push event for it, the old run goes on to its end.
 
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
@@ -45,6 +55,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
+  Dispatch telemetry runs with the server tests so they share the ClickHouse setup.
+  Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
+  The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
   One `main-cache` job builds and tests each nonempty part.
@@ -54,6 +67,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md).
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
+
+- `Full CI` runs when a pull request is opened, reopened or marked ready for review, and not on each later push.
+  A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
+  To get it for a later head, convert the pull request to a draft and mark it ready for review again.
 
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.
@@ -72,6 +89,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
   If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
+  For comparisons from `2121ea967` that include `face9e6d2`, both replays use the latter commit's verified `bazel/slow_tests.py` for moved shards.
+  That rule charges each extra shard to a removed or shortened test.
+  Neither replay reads the candidate's checker.
   Before the candidate's checker starts, the comparison saves new findings from the base checker.
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.

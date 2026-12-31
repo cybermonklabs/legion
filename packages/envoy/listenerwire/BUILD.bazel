@@ -10,6 +10,7 @@ go_library(
         "listenerwire.go",
         "moveback_sender.go",
         "role_lane_exception.go",
+        "session_access.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",

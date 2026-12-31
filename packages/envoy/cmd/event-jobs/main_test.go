@@ -46,6 +46,24 @@ func TestCommandRequiresExactlyOneKnownSubcommand(t *testing.T) {
 	}
 }
 
+func TestMergeProofsJobCommandHelp(t *testing.T) {
+	t.Setenv(mergeProofSourceModeSetting, "")
+	cmd := testCommand(t, "merge-proofs-job", "--help")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), mergeProofSourcesSetting) {
+		t.Fatalf("merge-proofs-job --help = %v, %q; want exit 0 and the source setting", err, out)
+	}
+}
+
+func TestMergeProofsJobCommandRequiresSourceMode(t *testing.T) {
+	t.Setenv(mergeProofSourceModeSetting, "")
+	cmd := testCommand(t, "merge-proofs-job")
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), mergeProofSourceModeSetting+" must be staged") {
+		t.Fatalf("merge-proofs-job = %v, %q; want exit 2 naming the required source mode", err, out)
+	}
+}
+
 func TestEachJobRefusesEachMissingSettingBeforeStarting(t *testing.T) {
 	keys := []string{
 		"EVENT_JOBS_CLICKHOUSE_URL", "EVENT_JOBS_CLICKHOUSE_USER", "EVENT_JOBS_CLICKHOUSE_PASSWORD", "EVENT_JOBS_WORK_DIR",
