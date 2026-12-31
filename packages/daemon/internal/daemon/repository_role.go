@@ -140,8 +140,8 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 	if err != nil && r.heads[key] == loading {
 		if _, wait, limited := defaultBranchLimit(err); limited {
 			loading.expires = now.Add(wait)
-			err = fmt.Errorf("%w; the daemon reads the head of %s of %s again after %s, when GitHub's rate limit ends",
-				err, key.branch, repo, loading.expires.UTC().Format(time.RFC3339))
+			err = fmt.Errorf("%w; the daemon reads it again after %s, when GitHub's rate limit ends, or sooner after a push to the branch",
+				err, loading.expires.UTC().Format(time.RFC3339))
 			loading.err = err
 		} else {
 			delete(r.heads, key)

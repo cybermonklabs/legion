@@ -327,17 +327,21 @@ const secondaryLimitBody = `{"message":"You have exceeded a secondary rate limit
 func TestHeldStartRetriesSendOneHeadReadPerRateLimitPeriod(t *testing.T) {
 	t.Parallel()
 	const text = "Use the repository's test commands.\n"
-	retryAfter := func() http.Header { return http.Header{"Retry-After": {"600"}} }
+	const retry = 30 * time.Second
 	for _, tc := range []struct {
-		name    string
-		status  int
-		headers func() http.Header
-		body    string
-		reads   int
+		name       string
+		status     int
+		header     http.Header
+		body       string
+		retryAfter time.Duration
 	}{
-		{name: "a 403 with Retry-After", status: http.StatusForbidden, headers: retryAfter, body: secondaryLimitBody, reads: 1},
-		{name: "a 429 with Retry-After", status: http.StatusTooManyRequests, headers: retryAfter, body: secondaryLimitBody, reads: 1},
-		{name: "a 502", status: http.StatusBadGateway, reads: 10},
+		{name: "a 403 with Retry-After: 600", status: http.StatusForbidden, header: http.Header{"Retry-After": {"600"}}, body: secondaryLimitBody,
+			retryAfter: 10 * time.Minute},
+		{name: "a 429 with Retry-After: 300", status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"300"}}, body: secondaryLimitBody,
+			retryAfter: 5 * time.Minute},
+		{name: "a 403 that refuses access", status: http.StatusForbidden, header: http.Header{"X-RateLimit-Remaining": {"4999"}},
+			body: `{"message":"Resource not accessible by integration"}`},
+		{name: "a 502", status: http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -353,48 +357,54 @@ func TestHeldStartRetriesSendOneHeadReadPerRateLimitPeriod(t *testing.T) {
 				}
 			}
 			heads := func() int { return len(github.branchReads()) }
+			wantHeads := func(want int, after string) {
+				t.Helper()
+				if got := heads() - 1; got != want {
+					t.Fatalf("%s brought the head reads during GitHub's %d to %d, want %d", after, tc.status, got, want)
+				}
+			}
 
 			launch()
 			now = now.Add(30 * time.Minute)
-			github.refuseHeads(tc.status, tc.headers, tc.body)
-			before := heads()
-			for range 10 {
-				launch()
-				now = now.Add(30 * time.Second)
-			}
-			if got := heads() - before; got != tc.reads {
-				t.Fatalf("10 held-start retries 30 s apart while GitHub answers %d sent %d head reads, want %d", tc.status, got, tc.reads)
-			}
-			if tc.reads > 1 {
+			github.refuseHeads(tc.status, func() http.Header { return tc.header.Clone() }, tc.body)
+			if tc.retryAfter == 0 {
+				for range 10 {
+					launch()
+					now = now.Add(retry)
+				}
+				wantHeads(10, "10 held-start retries 30 s apart")
 				return
 			}
 
+			retries := int(tc.retryAfter / retry)
+			for i := range retries {
+				if i > 0 {
+					now = now.Add(retry)
+				}
+				launch()
+			}
+			wantHeads(1, fmt.Sprintf("%d held-start retries 30 s apart inside one Retry-After", retries))
 			_, err := files.read(t.Context(), widgets, "main", claim.RoleImplementer)
 			var refused *githubrest.Answer
 			if !errors.As(err, &refused) || refused.Status != tc.status {
 				t.Fatalf("a launch with no earlier copy during the Retry-After period = %v, want GitHub's %d", err, tc.status)
 			}
-			if got := heads() - before; got != 1 {
-				t.Fatalf("a launch with no earlier copy during the Retry-After period brought the head reads to %d, want 1", got)
-			}
-			now = now.Add(300 * time.Second)
+			wantHeads(1, "a launch with no earlier copy during the Retry-After period")
+			now = now.Add(retry)
 			launch()
-			if got := heads() - before; got != 2 {
-				t.Fatalf("the retry at the end of the Retry-After period brought the head reads to %d, want 2", got)
-			}
-			now = now.Add(30 * time.Second)
+			wantHeads(2, "the retry at the end of the Retry-After period")
+			now = now.Add(retry)
 			launch()
-			if got := heads() - before; got != 2 {
-				t.Fatalf("a retry inside the next Retry-After period brought the head reads to %d, want 2", got)
-			}
+			wantHeads(2, "a retry inside the next Retry-After period")
+			files.invalidateHead(widgets, "main")
+			launch()
+			wantHeads(3, "a retry after a push notice")
 			github.answer(http.StatusOK)
-			now = now.Add(570 * time.Second)
+			now = now.Add(tc.retryAfter)
 			launch()
-			now = now.Add(30 * time.Second)
+			now = now.Add(retry)
 			launch()
-			if got := heads() - before; got != 3 {
-				t.Fatalf("two retries after GitHub answers again brought the head reads to %d, want 3", got)
-			}
+			wantHeads(4, "two retries after GitHub answers again")
 			if reads := github.contentsReads(); len(reads) != 1 {
 				t.Fatalf("GitHub was asked for the role file %d times, want once: %+v", len(reads), reads)
 			}
@@ -402,7 +412,7 @@ func TestHeldStartRetriesSendOneHeadReadPerRateLimitPeriod(t *testing.T) {
 	}
 }
 
-func TestAnHourOfHeldStartRetriesSendsNoMoreGitHubRequestsThanMain(t *testing.T) {
+func TestAnHourOfHeldStartRetriesStaysWithinItsRequestBound(t *testing.T) {
 	t.Parallel()
 	const text = "Use the repository's test commands.\n"
 	headers := func(pairs ...string) func() http.Header {
@@ -429,19 +439,22 @@ func TestAnHourOfHeldStartRetriesSendsNoMoreGitHubRequestsThanMain(t *testing.T)
 		cold    bool
 		refuse  *refusal
 		answers time.Duration
-		main    int
+		bound   int
+		want    int
 	}{
-		{name: "a launch on an empty cache", cold: true, main: 2},
-		{name: "steady state: GitHub answers", main: 2},
-		{name: "a 403 with Retry-After: 60", refuse: &refusal{http.StatusForbidden, headers("Retry-After", "60"), secondaryLimitBody}, main: 120},
+		{name: "a launch on an empty cache", cold: true, bound: 2, want: 2},
+		{name: "steady state: GitHub answers", bound: 2, want: 2},
+		{name: "a 403 with Retry-After: 60", refuse: &refusal{http.StatusForbidden, headers("Retry-After", "60"), secondaryLimitBody}, bound: 120, want: 60},
 		{name: "a 403 with no requests left until a reset 20 minutes away", refuse: &refusal{http.StatusForbidden, resetIn(20 * time.Minute),
-			`{"message":"API rate limit exceeded for installation ID 7."}`}, main: 120},
-		{name: "a 403 for a secondary limit naming no time", refuse: &refusal{http.StatusForbidden, nil, secondaryLimitBody}, main: 120},
+			`{"message":"API rate limit exceeded for installation ID 7."}`}, bound: 120, want: 3},
+		{name: "a 403 for a secondary limit naming no time", refuse: &refusal{http.StatusForbidden, nil, secondaryLimitBody}, bound: 120, want: 60},
 		{name: "a 403 naming the limit in its body alone", refuse: &refusal{http.StatusForbidden, headers("X-RateLimit-Remaining", "14671"),
-			`{"message":"API rate limit exceeded for installation ID 7."}`}, main: 120},
-		{name: "a 502", refuse: &refusal{http.StatusBadGateway, nil, ""}, main: 120},
+			`{"message":"API rate limit exceeded for installation ID 7."}`}, bound: 120, want: 60},
+		{name: "a 403 that refuses access", refuse: &refusal{http.StatusForbidden, headers("X-RateLimit-Remaining", "4999"),
+			`{"message":"Resource not accessible by integration"}`}, bound: 120, want: 120},
+		{name: "a 502", refuse: &refusal{http.StatusBadGateway, nil, ""}, bound: 120, want: 120},
 		{name: "a 429 with Retry-After: 600, then answers", refuse: &refusal{http.StatusTooManyRequests, headers("Retry-After", "600"), secondaryLimitBody},
-			answers: 10 * time.Minute, main: 22},
+			answers: 10 * time.Minute, bound: 22, want: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -478,9 +491,12 @@ func TestAnHourOfHeldStartRetriesSendsNoMoreGitHubRequestsThanMain(t *testing.T)
 			}
 			charged, total := github.requests()
 			charged, total = charged-warmCharged, total-warmTotal
-			t.Logf("%s: %d charged and %d total GitHub requests in %d launches 30 s apart; main sends %d of each", tc.name, charged, total, retries, tc.main)
-			if charged > tc.main || total > tc.main {
-				t.Errorf("%s: %d charged and %d total GitHub requests, more than main's %d", tc.name, charged, total, tc.main)
+			t.Logf("%s: %d charged and %d total GitHub requests in %d launches 30 s apart; the bound is %d", tc.name, charged, total, retries, tc.bound)
+			if charged > tc.bound || total > tc.bound {
+				t.Errorf("%s: %d charged and %d total GitHub requests, more than the bound %d", tc.name, charged, total, tc.bound)
+			}
+			if charged != tc.want || total != tc.want {
+				t.Errorf("%s: %d charged and %d total GitHub requests, want %d", tc.name, charged, total, tc.want)
 			}
 		})
 	}

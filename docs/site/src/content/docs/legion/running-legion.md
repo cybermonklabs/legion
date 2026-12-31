@@ -187,7 +187,8 @@ rate reading below. It reads no merge state, no merge queue, no conflict of a pu
 blocker's pull request.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
 Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
-When GitHub's rate limit refuses that head read, the daemon reads the head again only once the limit ends or a push clears it, as above: after the wait GitHub's `Retry-After` names, at the `X-RateLimit-Reset` time, at most an hour away, when no requests remain, or after a minute when GitHub names neither.
+When GitHub's rate limit refuses that head read, the daemon reads the head again only once the limit ends or a push clears it, as above.
+The daemon takes the limit to end after the wait GitHub's `Retry-After` names (at most a day); with no requests left, at the `X-RateLimit-Reset` time (at most an hour away); otherwise after a minute.
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
