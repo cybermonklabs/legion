@@ -1354,12 +1354,15 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)
 			}
 			ops := treeLabelOps(s, l.spec.Tree)
-			home, held, _, err := r.sandboxHome(ctx, l.spec.Issue, s.Labels[labelTree])
+			// One read decides the relabel: the issue's home, and a role of the issue that may still run outside
+			// this launch's tree.
+			read, err := r.store.ReadIssueHome(ctx, r.project, l.spec.Issue, "", l.spec.Tree)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 			}
+			home, held, _ := homeFrom(read, l.spec.Issue, s.Labels[labelTree])
 			if home != "" && home != l.spec.Tree {
-				return nil, r.launchOfLeftTree(ctx, l, home)
+				return nil, launchOfLeftTree(l, home, read.TreeLive)
 			}
 			// A role of the issue that still runs in the tree on the label holds the Sandbox: the launch waits, and
 			// a later read relabels it and keeps its pod once that role has stopped. Only a Sandbox with no home
@@ -1379,21 +1382,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 						return nil, r.awaitingPodRound(&l, pod, "the sandbox still holds the previous tree's pod")
 					}
 				}
-				running, err := r.store.IssueRunsElsewhere(ctx, r.project, l.spec.Issue, l.spec.Tree)
-				if err != nil {
-					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
-				}
-				if running != "" {
-					home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
-					if err != nil {
-						return nil, fmt.Errorf("read the home of sandbox %s: %w", l.name, err)
-					}
-					conflict := fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
-						l.name, s.Labels[labelTree], tree, running)
-					if home != "" && home == l.spec.Tree {
-						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
-					}
-					return nil, conflict
+				// Only a Sandbox whose issue has no home in that read ends its pod, and not while a role of the
+				// issue may still run outside this launch's tree in that same read.
+				if read.RunsElsewhere != "" {
+					return nil, fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+						l.name, s.Labels[labelTree], tree, read.RunsElsewhere)
 				}
 				if pod := r.storedPod(s.Name); r.livePod(s, pod) {
 					if err := r.awaitsReports(l.spec, pod); err != nil {
@@ -1444,26 +1437,23 @@ func (r *Runtime) refuseLeftTree(ctx context.Context, l launch) error {
 	if _, controller := l.kind.(controllerPod); controller {
 		return nil
 	}
-	home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
+	read, err := r.store.ReadIssueHome(ctx, r.project, l.spec.Issue, "", l.spec.Tree)
 	if err != nil {
 		return fmt.Errorf("sandbox %s for tree %s: %w", l.name, l.spec.Tree, err)
 	}
-	if home == "" || home == l.spec.Tree {
+	if read.Tree == "" || read.Tree == l.spec.Tree {
 		return nil
 	}
-	return r.launchOfLeftTree(ctx, l, home)
+	return launchOfLeftTree(l, read.Tree, read.TreeLive)
 }
 
-func (r *Runtime) launchOfLeftTree(ctx context.Context, l launch, home string) error {
-	if home == l.spec.Issue {
-		live, err := r.store.TreeLive(ctx, r.project, home)
-		if err != nil {
-			return fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, home, err)
-		}
-		if !live {
-			return fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue waits to enter; a launch of tree %s waits until that wait ends",
-				runtime.ErrPreviousTreeInUse, l.name, home, l.spec.Tree)
-		}
+// launchOfLeftTree refuses launch l of a tree its issue left for tree home, whose liveness live is read with home in
+// one snapshot: a wait while the issue waits to enter a tree of its own that is not yet live, else a launch of a tree
+// its issue left.
+func launchOfLeftTree(l launch, home string, live bool) error {
+	if home == l.spec.Issue && !live {
+		return fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue waits to enter; a launch of tree %s waits until that wait ends",
+			runtime.ErrPreviousTreeInUse, l.name, home, l.spec.Tree)
 	}
 	return fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue is in; a launch of tree %s does not take it back",
 		runtime.ErrLaunchOfLeftTree, l.name, home, l.spec.Tree)

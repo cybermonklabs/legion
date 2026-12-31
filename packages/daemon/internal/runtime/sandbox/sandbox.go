@@ -1437,6 +1437,8 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if !claim.IsIssueKey(issue) || !claim.IsIssueKey(tree) {
 		return fmt.Errorf("reconcile orphans: Sandbox %s names no issue and tree (labels %s=%q, %s=%q); kept", name, labelIssue, issue, labelTree, tree)
 	}
+	// A Sandbox of a live tree is kept without its turn; the act on any other is decided under the turn on one read
+	// of the store, which also says whether the tree on its label is live.
 	if live, err := r.store.TreeLive(ctx, r.project, tree); err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	} else if live {
@@ -1447,13 +1449,12 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 		return err
 	}
 	defer release()
-	// The act is decided on a read of the issue's home that holds back every move of the issue and every change of
-	// its trees until the act is made, so a move that commits after the read cannot meet a delete or a relabel
-	// decided before it. The tree on the label opens again only under the same hold, so it is read inside it too.
+	// The act is decided on one read of the store, which also says whether the tree on the label is live, and that
+	// read holds back every move of the issue and every change of its trees until the act is made, so a move that
+	// commits after the read cannot meet a delete or a relabel decided before it.
 	err = r.store.ActOnIssueHome(ctx, r.project, issue, tree, func(ctx context.Context, read runtime.IssueHome) error {
-		live, err := r.store.TreeLive(ctx, r.project, tree)
-		if err != nil || live {
-			return err
+		if read.LabelLive {
+			return nil
 		}
 		home, held, _ := homeFrom(read, issue, tree)
 		if home != "" && (labelValue(home) == tree || held != "") {
