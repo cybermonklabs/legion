@@ -70,6 +70,7 @@ DAEMON_LIVE_PROOFS = {
     '//scripts:child_adoption_test',
     '//scripts:composed_workflows_test',
 }
+# Package label syntax from Bazel's LabelValidator.
 BAZEL_PACKAGE_NAME = re.compile(r"""[A-Za-z0-9 !"#$%&'()*+,\-./;<=>?@\[\]^_`{|}~]*""")
 
 DISPATCH = 'packages/envoy/internal/dispatch'
@@ -101,8 +102,15 @@ def git(*args):
 
 
 def bazel_package_name(package):
-    return BAZEL_PACKAGE_NAME.fullmatch(package) and not any(
-        part and not part.strip('.') for part in package.split('/')
+    return not package or BAZEL_PACKAGE_NAME.fullmatch(package) and all(
+        part.strip('.') for part in package.split('/')
+    )
+
+
+def bazel_target_name(name):
+    parts = name.split('/')
+    return not re.search(r'[:\\\x00-\x1f\x7f]', name) and (
+        all(part not in ('', '.', '..') for part in parts[:-1]) and parts[-1] not in ('', '..')
     )
 
 
@@ -115,6 +123,13 @@ def tree_files(commit):
         if paths[path] != '040000' and (name == 'BUILD.bazel' or name == 'BUILD' and directory not in definitions):
             definitions[directory] = paths[path]
     return definitions, paths
+
+
+def is_package_build(path, paths):
+    if paths.get(path) in (None, '040000'):
+        return False
+    name = path.rsplit('/', 1)[-1]
+    return name == 'BUILD.bazel' or name == 'BUILD' and paths.get(f'{path}.bazel') in (None, '040000')
 
 
 def is_guide(path, package):
@@ -171,8 +186,9 @@ def classify_changed_inputs(base, head, *, larger=False):
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         if path.rsplit('/', 1)[-1] == 'BUILD' and all(
-            tree.get(f'{path}.bazel') not in (None, '040000') for tree in (old_paths, paths)
+            tree.get(f'{path}.bazel') in ('100644', '100755') for tree in (old_paths, paths)
         ):
+            # The proof graph checks declarations of this source file.
             continue
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
@@ -180,7 +196,7 @@ def classify_changed_inputs(base, head, *, larger=False):
             entries = True
             continue
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
-        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        boundary = is_package_build(path, old_paths) or is_package_build(path, paths)
         if larger and boundary and not bazel_package_name(parents[0]):
             continue
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
@@ -198,10 +214,11 @@ def classify_changed_inputs(base, head, *, larger=False):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
                 sys.exit(f'No regular BUILD file owns {path!r}')
-            if not larger and (not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package):
+            if not bazel_package_name(package):
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
-            if boundary:
+            # A newly added boundary moves only its subtree's old inputs.
+            if boundary and (not larger or tree is after or package == parents[0]):
                 build_packages.add(package)
             if declaration and (parents[0] if boundary else package) in BROKER_DECLARATION_PACKAGES:
                 script_tests.add('broker_role_inputs_test')
@@ -316,40 +333,48 @@ def vet_native_modules(modules, paths, status_pipe):
 
 
 def query_word(value):
-    if re.fullmatch(r'[A-Za-z0-9_./+@*:-]+', value):
-        return value
     for quote in ('"', "'"):
         if quote not in value:
             return f'{quote}{value}{quote}'
     raise ValueError(f'Cannot use both quote characters in a Bazel query word: {value!r}')
 
 
+def query_target_expression(patterns):
+    words, expressions = [], []
+    for pattern in patterns:
+        package, separator, target = pattern[2:].partition(':')
+        if not (pattern.startswith('//') and separator and bazel_package_name(package) and bazel_target_name(target)):
+            raise ValueError(f'Invalid Bazel query target pattern: {pattern!r}')
+        if '"' not in pattern or "'" not in pattern:
+            words.append(query_word(pattern))
+            continue
+        # The query lexer cannot quote both delimiters in one word.
+        if '"' not in package or "'" not in package:
+            subtree = f'//{package}:*'
+        else:
+            directory = next((parent.as_posix() for parent in PurePosixPath(package).parents
+                              if parent.parts and ('"' not in str(parent) or "'" not in str(parent))), '')
+            subtree = f'//{directory}/...:*' if directory else '//...:*'
+        prefix = label_regex((f'//{package}:' if target == '*' else pattern,))
+        literal = query_word(f'^{prefix}' if target == '*' else f'^{prefix}$')
+        expressions.append(f'filter({literal}, {query_word(subtree)})')
+    if words:
+        expressions.insert(0, f'set({" ".join(words)})')
+    return ' union '.join(expressions)
+
+
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
-    patterns = []
-    expressions = []
-    for package in sorted(packages):
-        if '"' in package and "'" in package:
-            # The query lexer has no way to quote both kinds in a target pattern.
-            directory = next((parent.as_posix() for parent in PurePosixPath(package).parents
-                              if parent.parts and ('"' not in str(parent) or "'" not in str(parent))), '')
-            subtree = query_word(f'//{directory}/...:*' if directory else '//...:*')
-            prefix = label_regex((f'//{package}:',))
-            expressions.append(f'filter("^{prefix}", {subtree})')
-        else:
-            patterns.append(query_word(f'//{package}:*'))
-    patterns.extend(sorted(extra_tests))
-    if patterns:
-        expressions.insert(0, f'set({" ".join(patterns)})')
-    if not expressions:
+    patterns = [*(f'//{package}:*' for package in sorted(packages)), *sorted(extra_tests)]
+    if not patterns:
         return set()
-    pool = ' union '.join(expressions)
+    pool = query_target_expression(patterns)
     if mode == 'rules':
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
-        rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
+        rules = f'attr("size", {query_word(sizes)}, kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
@@ -365,7 +390,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         package, _, target = label.removeprefix('//').partition(':')
         extra = label in extra_tests
         if (not label.startswith('//') or (package not in packages and not extra)
-                or not re.fullmatch(r'[^\s:*]+', target)):
+                or target == '*' or not bazel_target_name(target)):
             sys.exit(f'Unexpected Bazel result: {row!r}')
         if entry['type'] == 'SOURCE_FILE' and target in ('BUILD', 'BUILD.bazel'):
             loaded.add(package)
@@ -425,12 +450,12 @@ def proof_input_label(path, definitions):
     package = next(parent for parent in path.parents if (parent.as_posix() if parent.parts else '') in definitions)
     package_name = package.as_posix() if package.parts else ''
     name = path.relative_to(package).as_posix()
-    if re.search(r'[:\\\x00-\x1f\x7f]', name):
+    if not bazel_target_name(name):
         return None
     return f'//{package_name}:{name}'
 
 
-def affected_live_proofs(base, head, old_definitions, definitions, build_packages, package_proofs):
+def affected_live_proofs(base, head, old_definitions, definitions, old_paths, paths, build_packages, package_proofs):
     changes = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     fields = iter(changes.split('\0')[:-1])
     changes = list(zip(fields, fields, strict=True))
@@ -444,8 +469,10 @@ def affected_live_proofs(base, head, old_definitions, definitions, build_package
         else:
             launcher = set(shared_inputs['run_under'](head))
             previous_launcher = set(shared_inputs['run_under'](base))
-            affected = proofs_with_changed_graph_inputs(base, changes, old_definitions, definitions, build_packages,
-                                                        launcher, previous_launcher)
+            affected = proofs_with_changed_graph_inputs(
+                base, changes, old_definitions, definitions, old_paths, paths, build_packages, launcher,
+                previous_launcher,
+            )
     except shared_inputs['CONFIG_ERRORS'] as error:
         print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
         affected = DAEMON_LIVE_PROOFS.copy()
@@ -455,11 +482,11 @@ def affected_live_proofs(base, head, old_definitions, definitions, build_package
     return affected
 
 
-def graph_input_labels(changes, definitions):
+def graph_input_labels(changes, definitions, paths):
     inputs, loads = set(), set()
     for path, inspect_source in changes:
         candidate = PurePosixPath(path)
-        if candidate.name in ('BUILD', 'BUILD.bazel'):
+        if is_package_build(path, paths):
             continue
         if label := proof_input_label(candidate, definitions):
             if inspect_source:
@@ -469,27 +496,43 @@ def graph_input_labels(changes, definitions):
     return inputs, loads
 
 
-def proofs_with_changed_graph_inputs(base, changes, old_definitions, definitions, build_packages,
+def old_source_prefixes(old_definitions, definitions, old_paths):
+    prefixes = set()
+    for package in definitions.keys() - old_definitions.keys():
+        if old_paths.get(package) != '040000':
+            continue
+        directory = PurePosixPath(package)
+        for parent in directory.parents:
+            owner = parent.as_posix() if parent.parts else ''
+            if owner in old_definitions:
+                # Sources discovered by the old package's globs have labels relative to that package.
+                prefixes.add(f'//{owner}:{directory.relative_to(parent).as_posix()}/')
+                break
+    return prefixes
+
+
+def proofs_with_changed_graph_inputs(base, changes, old_definitions, definitions, old_paths, paths, build_packages,
                                     launcher, previous_launcher):
-    inputs, loads = graph_input_labels(((path, True) for status, path in changes if status != 'D'), definitions)
+    inputs, loads = graph_input_labels(((path, True) for status, path in changes if status != 'D'), definitions, paths)
     old_inputs, old_loads = graph_input_labels(
-        ((path, status in ('D', 'T')) for status, path in changes if status != 'A'), old_definitions,
+        ((path, status in ('D', 'T')) for status, path in changes if status != 'A'), old_definitions, old_paths,
     )
+    moved = old_source_prefixes(old_definitions, definitions, old_paths)
     packages = build_packages & definitions.keys()
     affected = query_live_proofs(inputs, packages, loads)
     if affected != DAEMON_LIVE_PROOFS and launcher and query_live_proofs(inputs, packages, loads, targets=launcher):
         return DAEMON_LIVE_PROOFS.copy()
     base_packages = build_packages & old_definitions.keys()
-    if (old_inputs or base_packages or old_loads) and affected != DAEMON_LIVE_PROOFS:
+    if (old_inputs or base_packages or old_loads or moved) and affected != DAEMON_LIVE_PROOFS:
         if workspace := os.environ.get('GITHUB_WORKSPACE'):
             if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
                 sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-            affected |= query_live_proofs(old_inputs, base_packages, old_loads, cwd=workspace)
+            affected |= query_live_proofs(old_inputs, base_packages, old_loads, cwd=workspace, source_prefixes=moved)
             if affected != DAEMON_LIVE_PROOFS and previous_launcher and query_live_proofs(
-                old_inputs, base_packages, old_loads, cwd=workspace, targets=previous_launcher,
+                old_inputs, base_packages, old_loads, cwd=workspace, targets=previous_launcher, source_prefixes=moved,
             ):
                 return DAEMON_LIVE_PROOFS.copy()
-        elif old_inputs or old_loads or base_packages - definitions.keys():
+        elif old_inputs or old_loads or moved or base_packages - definitions.keys():
             return DAEMON_LIVE_PROOFS.copy()
     return affected
 
@@ -499,27 +542,31 @@ def label_regex(labels):
     return '|'.join(re.escape(label).replace('"', r'\x22') for label in sorted(labels))
 
 
-def query_live_proofs(inputs, build_packages, loads, *, cwd=None, targets=DAEMON_LIVE_PROOFS):
+def query_live_proofs(inputs, build_packages, loads, *, cwd=None, targets=DAEMON_LIVE_PROOFS, source_prefixes=()):
     seeds = []
     if inputs:
-        sources = label_regex(inputs)
-        seeds.append(f'filter("^({sources})$", kind("source file", $graph))')
+        sources = query_word(f'^({label_regex(inputs)})$')
+        seeds.append(f'filter({sources}, kind("source file", $graph))')
+    if source_prefixes:
+        sources = query_word(f'^({label_regex(source_prefixes)})')
+        seeds.append(f'filter({sources}, kind("source file", $graph))')
     if build_packages:
-        prefixes = label_regex(f'//{package}:' for package in build_packages)
-        seeds.append(f'filter("^({prefixes})", $graph)')
+        prefixes = query_word(f'^({label_regex(f"//{package}:" for package in build_packages)})')
+        seeds.append(f'filter({prefixes}, $graph)')
     affected = set()
     if seeds:
         query = (
-            f'let proofs = set({" ".join(query_word(target) for target in sorted(targets))}) in '
+            f'let proofs = {query_target_expression(sorted(targets))} in '
             'let graph = deps($proofs) in '
             f'$proofs intersect rdeps($graph, {" union ".join(seeds)})'
         )
         affected = proof_bazel_query(query, cwd)
         if affected - targets:
             sys.exit(f'Unexpected Bazel dependency query result: {sorted(affected - targets)}')
-    if loads:
+    if loads or source_prefixes:
         for proof in sorted(targets - affected):
-            if loads & proof_bazel_query(f'loadfiles(deps({query_word(proof)}))', cwd):
+            loaded = proof_bazel_query(f'loadfiles(deps({query_target_expression((proof,))}))', cwd)
+            if loads & loaded or any(label.startswith(prefix) for label in loaded for prefix in source_prefixes):
                 affected.add(proof)
     return affected
 
@@ -563,7 +610,7 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_packages,
-     notes_changed, _, script_tests) = classify_changed_inputs(base, head, larger=mode == 'larger')
+     notes_changed, old_paths, script_tests) = classify_changed_inputs(base, head, larger=mode == 'larger')
     build_changed = bool(build_packages)
     related, previous = set(), set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
@@ -595,7 +642,7 @@ def select(base, head, mode='required'):
         proofs = labels & DAEMON_LIVE_PROOFS
         package_proofs = proofs if 'scripts' in packages else None
         labels = (labels - proofs) | affected_live_proofs(
-            base, head, old_tree, new_tree, build_packages, package_proofs,
+            base, head, old_tree, new_tree, old_paths, paths, build_packages, package_proofs,
         )
     print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):

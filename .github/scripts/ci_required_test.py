@@ -147,23 +147,44 @@ class RequiredFixture(unittest.TestCase):
         self.root = Path(work.name)
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                         BAZEL=str(self.root / 'bazel'))
-        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD'):
+        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD',
+                     'LEGION_CI_BAZELRC'):
             self.env.pop(name, None)
         self.git('init', '-q')
         self.git('config', 'user.email', 'test@example.com')
         self.git('config', 'user.name', 'test')
         self.write('bazel', r'''#!/bin/sh
 set -eu
+if [ "$1" = --client_debug ]; then
+    fixture=$(git rev-parse --git-common-dir)
+    for argument; do
+        case "$argument" in
+            --bazelrc=*) printf '[INFO] Parsing the RcFile %s\n' "${argument#*=}" >&2 ;;
+            --build_event_json_file=*) events=${argument#*=} ;;
+        esac
+    done
+    if [ -f "$fixture/ci-rc-paths" ]; then
+        while IFS= read -r path; do
+            if [ -f "$path" ]; then printf '[INFO] Parsing the RcFile %s/%s\n' "$PWD" "$path" >&2; fi
+        done < "$fixture/ci-rc-paths"
+    fi
+    options='[]'
+    if [ -f "$fixture/ci-canonical-options" ]; then options=$(cat "$fixture/ci-canonical-options"); fi
+    printf '{"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"optionList":{"option":%s}}]}}\n' "$options" > "$events"
+    printf '{"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}\n' >> "$events"
+    printf '  code: TEST_WITH_NOANALYZE\n' >&2
+    exit 1
+fi
 case "$*" in
     *'rdeps($graph,'*) output=proof-query ;;
-    *'set(//scripts:*)'*) output=${SCRIPT_PACKAGE_QUERY_LOG:-query} ;;
+    *'set(//scripts:*)'*|*'set("//scripts:*")'*) output=${SCRIPT_PACKAGE_QUERY_LOG:-query} ;;
     *) output=query ;;
 esac
 printf "%s\n" "$@" > "$output"
 case "$*" in
-    *'attr(size,'*)
+    *'attr(size,'*|*'attr("size",'*)
         case "$*" in
-            *'set(//scripts:*)'*)
+            *'set(//scripts:*)'*|*'set("//scripts:*")'*)
                 if [ -f .git/proof-targets ]; then
                     cat .git/proof-targets
                     exit "${STATUS:-0}"
@@ -174,6 +195,7 @@ case "$*" in
         case "$*" in
             *'//bazel/go:check_go_'*)
                 pattern=${*#*'attr(size, "'}
+                if [ "$pattern" = "$*" ]; then pattern=${*#*'attr("size", "'}; fi
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
                     for guard in check_go_mod_tidy check_go_modules_listed check_go_work_sum; do
@@ -184,13 +206,13 @@ case "$*" in
                 ;;
         esac
         case "$*" in
-            *'//:gazelle_test)'*|*'//:gazelle_test '*)
+            *'//:gazelle_test)'*|*'//:gazelle_test '*|*'"//:gazelle_test"'*)
                 if [ -f missing-gazelle ]; then
                     echo "no such target '//:gazelle_test'" >&2
                     exit 1
                 fi
                 case "$*" in
-                    *'attr(size, "^small$"'*)
+                    *'attr(size, "^small$"'*|*'attr("size", "^small$"'*)
                         if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
                         ;;
                 esac
@@ -211,22 +233,22 @@ case "$*" in
         esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
-    *'set(//pkg:ci_runner)'*'//pkg:launcher\.sh'*)
+    *'set(//pkg:ci_runner)'*'//pkg:launcher\.sh'*|*'set("//pkg:ci_runner")'*'//pkg:launcher\.sh'*)
         printf '%s\n' '//pkg:ci_runner'
         ;;
-    *'set(//pkg:ci_runner)'*)
+    *'set(//pkg:ci_runner)'*|*'set("//pkg:ci_runner")'*)
         ;;
     *'rdeps($graph,'*)
         if [ -f proof-results ]; then cat proof-results
         elif [ -f .git/proof-results ]; then cat .git/proof-results
         fi
         ;;
-    *'loadfiles(deps(//scripts:child_adoption_test))'*)
+    *'loadfiles(deps(//scripts:child_adoption_test))'*|*'loadfiles(deps(set("//scripts:child_adoption_test")))'*)
         if [ -f .git/proof-loads ]; then cat .git/proof-loads; fi
         ;;
-    *'loadfiles(deps(//scripts:'*)
+    *'loadfiles(deps(//scripts:'*|*'loadfiles(deps(set("//scripts:'*)
         ;;
-    *'loadfiles(deps(//pkg:ci_runner))'*)
+    *'loadfiles(deps(//pkg:ci_runner))'*|*'loadfiles(deps(set("//pkg:ci_runner")))'*)
         ;;
     *) exit 2 ;;
 esac
@@ -698,8 +720,8 @@ sh_test rule //pkg/nested:unit
         self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertNotIn('bun_test_e2e_guide_links', result.stderr)
         query = (self.root / 'query').read_text()
-        self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
-        self.assertIn('attr(size, "^small$"', query)
+        self.assertIn('set("//:*" "//pkg:*" "//pkg/nested:*" "//scripts:*")', query)
+        self.assertIn('attr("size", "^small$"', query)
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
@@ -1369,8 +1391,8 @@ class WorkspaceInputsTest(RequiredFixture):
                             expected += ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
                         self.assertEqual(expected, result.stdout.splitlines())
                         query = (self.root / 'query').read_text()
-                        self.assertEqual([related] * len(guards), [guard in query for guard in guards])
-                        self.assertIn(f'attr(size, "{size}"', query)
+                        self.assertEqual([related] * len(guards), [f'"{guard}"' in query for guard in guards])
+                        self.assertIn(f'attr("size", "{size}"', query)
                         self.assertNotIn('//bazel/go:*', query)
                         self.assertNotIn('//...', query)
                     self.git('-C', str(comparison), 'checkout', '-q', '--detach', head)
@@ -1578,6 +1600,7 @@ sh_test rule //scripts:stage1_skeleton_test
                 self.write('pkg/middle.bazelrc', f'try-import "%workspace%/{path}"\n')
                 self.write(path, 'build --spawn_strategy=linux-sandbox\n')
                 self.base = self.commit(manifest, 'pkg/outer.bazelrc', 'pkg/middle.bazelrc', path)
+                self.write('.git/ci-rc-paths', f'pkg/outer.bazelrc\npkg/middle.bazelrc\n{path}\n')
                 self.write(path, 'build --spawn_strategy=sandboxed\n')
                 self.assert_larger_keeps_both_proofs(self.commit(path), 'source file //pkg/nested:BUILD')
 
@@ -1630,6 +1653,43 @@ sh_test rule //scripts:stage1_skeleton_test
                 result = self.select(self.commit(path), 'source file //pkg:BUILD.bazel\n', mode=('larger',))
                 self.assertEqual(expected, result.stdout.splitlines())
 
+    def test_queries_quote_punctuation_in_package_patterns(self):
+        names = ('plus+name', 'at@name', 'version...name')
+        rows = ''
+        for name in names:
+            self.write(f'fixtures/{name}/BUILD.bazel')
+            rows += f'source file //fixtures/{name}:BUILD.bazel\nsh_test rule //fixtures/{name}:local_test\n'
+        self.base = self.commit()
+        comparison = self.comparison(rows)
+        for name in names:
+            self.write(f'fixtures/{name}/fixture.txt')
+        head = self.commit(*(f'fixtures/{name}/fixture.txt' for name in names))
+        for mode in ('required', 'larger'):
+            with self.subTest(mode=mode):
+                result = self.select(head, rows, mode=(mode,))
+                self.assertEqual(['//fixtures/at@name:local_test', '//fixtures/plus+name:local_test',
+                                  '//fixtures/version...name:local_test'], result.stdout.splitlines())
+                query = (self.root / 'query').read_text()
+                self.assertIn('set("//fixtures/at@name:*" "//fixtures/plus+name:*" "//fixtures/version...name:*")',
+                              query)
+        base_query = comparison / 'query'
+        self.assertTrue(base_query.is_file(), 'Required selection never queried the comparison base')
+        self.assertIn('"//fixtures/plus+name:*"', base_query.read_text())
+
+    def test_queries_filter_the_exact_package_with_both_quotes(self):
+        package = '''fixtures/odd"'name'''
+        self.write(f'{package}/BUILD.bazel')
+        self.base = self.commit()
+        rows = f'source file //{package}:BUILD.bazel\nsh_test rule //{package}:local_test\n'
+        self.comparison(rows)
+        path = f'{package}/fixture.txt'
+        self.write(path)
+        head = self.commit(path)
+        result = self.select(head, rows)
+        self.assertEqual([f'//{package}:local_test'], result.stdout.splitlines())
+        self.assertIn(r'''filter("^//fixtures/odd\x22'name:", "//fixtures/...:*")''',
+                      (self.root / 'query').read_text())
+
     def test_larger_selects_both_proofs_for_the_module_lockfile(self):
         self.write('MODULE.bazel.lock', '{"lockFileVersion": 24}\n')
         self.assert_larger_keeps_both_proofs(self.commit('MODULE.bazel.lock'), 'source file //:BUILD.bazel\n')
@@ -1647,6 +1707,7 @@ sh_test rule //scripts:stage1_skeleton_test
         for path in ('pkg/launcher.sh', 'pkg/other.sh'):
             self.write(path, '# original\n')
         self.base = self.commit('.bazelrc', 'pkg/BUILD.bazel', 'pkg/launcher.sh', 'pkg/other.sh')
+        self.write('.git/ci-canonical-options', '[{"optionName":"run_under","optionValue":"//pkg:ci_runner"}]')
         self.write('pkg/launcher.sh', '# edited\n')
         self.assert_larger_keeps_both_proofs(self.commit('pkg/launcher.sh'), 'source file //pkg:BUILD.bazel\n')
         self.git('reset', '--hard', self.base)
@@ -1654,24 +1715,117 @@ sh_test rule //scripts:stage1_skeleton_test
         self.assertEqual('', self.select(self.commit('pkg/other.sh'), 'source file //pkg:BUILD.bazel\n',
                                          mode=('larger',)).stdout)
 
+    def test_larger_uses_bazels_normalized_rc_paths(self):
+        leaf, unrelated = 'pkg/leaf.rc', 'pkg/unrelated.rc'
+        self.write('.bazelrc', f'try-import %workspace%/./{leaf}\n')
+        self.write(leaf, '# An optionless import must count.\n')
+        self.write(unrelated)
+        self.base = self.commit()
+        self.write('.git/ci-rc-paths', f'.bazelrc\n./{leaf}\n')
+        proofs = ('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test\n'
+                  'sh_test rule //scripts:composed_workflows_test\n')
+        self.results(proofs, path='.git/proof-targets')
+        self.write(unrelated, '# Outside the loaded rc set.\n')
+        self.assertEqual('', self.select(self.commit(unrelated), 'source file //pkg:BUILD.bazel',
+                                         mode=('larger',)).stdout)
+        self.git('reset', '--hard', self.base)
+        (self.root / leaf).unlink()
+        self.assert_larger_keeps_both_proofs(self.commit(leaf), 'source file //pkg:BUILD.bazel')
+
+    def launcher_fixture(self, *, separate_option):
+        launcher, other = '//pkg:ci_runner', '//pkg:other_runner'
+        override = f'--run_under={other}'
+        self.write('.bazelrc', f'test:ci --run_under={launcher}\n'
+                   f'test:ci {override if separate_option else "--define " + override}\n')
+        self.write('MODULE.bazel', 'module(name = "fixture")\n')
+        self.write('.bazelversion', '8.9.0\n')
+        for name in ('launcher.sh', 'other.sh'):
+            self.write(f'pkg/{name}', '# original\n')
+        self.base = self.commit('.bazelrc', 'MODULE.bazel', '.bazelversion', 'pkg/launcher.sh', 'pkg/other.sh')
+        selected = other if separate_option else launcher
+        options = [{'optionName': 'run_under', 'optionValue': selected}]
+        if not separate_option:
+            options.append({'optionName': 'define', 'optionValue': override})
+        self.write('.git/ci-canonical-options', json.dumps(options))
+        return launcher, other
+
+    def test_larger_uses_bazels_effective_launcher_after_option_value_parsing(self):
+        self.launcher_fixture(separate_option=False)
+        self.write('pkg/launcher.sh', '# edited\n')
+        self.assert_larger_keeps_both_proofs(self.commit('pkg/launcher.sh'), 'source file //pkg:BUILD.bazel')
+
+    def test_ordinary_uses_bazels_effective_launcher_after_option_value_parsing(self):
+        initial = self.base
+        for separate in (False, True):
+            with self.subTest(separate_option=separate), contextlib.ExitStack() as cleanup:
+                self.git('reset', '--hard', initial)
+                launcher, other = self.launcher_fixture(separate_option=separate)
+                self.write('pkg/launcher.sh', '# edited\n')
+                head = self.commit('pkg/launcher.sh')
+                trusted = self.comparison('')
+                cleanup.callback(self.git, 'worktree', 'remove', '--force', str(trusted))
+                step = REPO / SELECT_STEP_SCRIPT
+                self.write('bin/bazel-diff', '''#!/bin/bash
+set -euo pipefail
+case "$1" in
+    generate-hashes) echo '{}' > "${@: -1}" ;;
+    get-impacted-targets) printf '%s\\n' "$IMPACTED_RUNNER" > "${@: -1}" ;;
+    *) exit 2 ;;
+esac
+''')
+                (self.root / 'bin/bazel-diff').chmod(0o755)
+                env = dict(self.env, PATH=f'{self.root}/bin:{self.env["PATH"]}',
+                           TESTED_SHA=head, LEGION_BASE_SHA=self.base, RUNNER_TEMP=str(self.root),
+                           GITHUB_ENV=str(self.root / 'github-env'))
+                for name in ('LEGION_PACKAGE_TESTS', 'LEGION_MAIN_COMPARISON',
+                             'LEGION_CI_COMPARISON', 'LEGION_SELECT_ALL'):
+                    env.pop(name, None)
+                for impacted in (launcher, other):
+                    result = subprocess.run(['bash', step], cwd=self.root, env=dict(env, IMPACTED_RUNNER=impacted),
+                                            capture_output=True, text=True)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual('//...\n' if impacted == (other if separate else launcher) else impacted + '\n',
+                                     (self.root / 'affected-targets.txt').read_text())
+
     def test_larger_uses_the_build_file_bazel_loads(self):
         preferred, ignored = 'scripts/BUILD.bazel', 'scripts/BUILD'
         rows = ('source file //scripts:BUILD.bazel\nsh_test rule //scripts:child_adoption_test\n'
                 'sh_test rule //scripts:composed_workflows_test\n')
         self.write(preferred)
         self.base = self.commit(preferred)
-        self.write('.git/proof-results', '//scripts:child_adoption_test\n//scripts:composed_workflows_test\n')
+        self.write('.git/proof-results')
         self.write(ignored, 'ignored')
-        self.assertEqual('', self.select(self.commit(ignored), rows, mode=('larger',)).stdout)
+        ignored_rows = rows + 'sh_test rule //scripts:stage1_skeleton_test\n'
+        self.assertEqual('', self.select(self.commit(ignored), ignored_rows, mode=('larger',)).stdout)
+        query = self.root / 'proof-query'
+        self.assertTrue(query.is_file())
+        self.assertIn('filter("^(//scripts:BUILD)$", kind("source file", $graph))', query.read_text())
+        self.write('.git/proof-results', '//scripts:child_adoption_test\n//scripts:composed_workflows_test\n')
         (self.root / preferred).unlink()
         result = self.select(self.commit(preferred), rows.replace(':BUILD.bazel', ':BUILD'), mode=('larger',))
         self.assertEqual(['//scripts:child_adoption_test', '//scripts:composed_workflows_test'],
                          result.stdout.splitlines())
 
+    def test_larger_queries_a_declared_shadowed_build_as_source(self):
+        child = '//scripts:child_adoption_test'
+        build = 'scripts/BUILD.bazel'
+        self.write(build, 'sh_test(name="child_adoption_test", srcs=["child.sh"], data=["BUILD"])\n')
+        self.write('scripts/child.sh', '#!/bin/sh\n')
+        self.base = self.commit(build, 'scripts/child.sh')
+        self.write('scripts/BUILD', 'changed proof data')
+        self.write('.git/proof-results', child + '\n')
+        rows = (f'source file //scripts:BUILD.bazel\nsh_test rule {child}\n'
+                'sh_test rule //scripts:stage1_skeleton_test\n')
+        result = self.select(self.commit('scripts/BUILD'), rows, mode=('larger',))
+        self.assertEqual([child], result.stdout.splitlines())
+        self.assertIn('filter("^(//scripts:BUILD)$", kind("source file", $graph))',
+                      (self.root / 'proof-query').read_text())
+
     def test_larger_follows_rc_imports_after_tokenizing_the_command(self):
         self.write('.bazelrc', 'im"port" %workspace%/pkg/leaf.rc\n')
         self.write('pkg/leaf.rc', 'build --spawn_strategy=sandboxed\n')
         self.base = self.commit('.bazelrc', 'pkg/leaf.rc')
+        self.write('.git/ci-rc-paths', '.bazelrc\npkg/leaf.rc\n')
         self.write('pkg/leaf.rc', 'build --spawn_strategy=local\n')
         self.assert_larger_keeps_both_proofs(self.commit('pkg/leaf.rc'), 'source file //pkg:BUILD.bazel\n')
 
@@ -1682,6 +1836,7 @@ sh_test rule //scripts:stage1_skeleton_test
         for path in ('pkg/skipped.rc', 'pkg/read.rc'):
             self.write(path, 'build --spawn_strategy=sandboxed\n')
         self.base = self.commit('.bazelversion', '.bazelrc', 'pkg/skipped.rc', 'pkg/read.rc')
+        self.write('.git/ci-rc-paths', '.bazelrc\npkg/read.rc\n')
         self.results('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test\n'
                      'sh_test rule //scripts:composed_workflows_test\n', path='.git/proof-targets')
         self.write('pkg/skipped.rc', 'build --spawn_strategy=local\n')
@@ -1807,6 +1962,52 @@ sh_test rule //scripts:stage1_skeleton_test
         self.assertEqual([proof], result.stdout.splitlines())
         self.assertIn('//pkg/nested:removed', (comparison / 'proof-query').read_text())
 
+    def test_larger_ignores_new_subpackage_with_no_proof_inputs(self):
+        child = '//scripts:child_adoption_test'
+        self.write('scripts/unrelated/notes.txt')
+        self.base = self.commit('scripts/unrelated/notes.txt')
+        comparison = self.comparison('')
+        build = 'scripts/unrelated/BUILD.bazel'
+        self.write(build)
+        rows = (f'source file //scripts:BUILD\nsh_test rule {child}\n'
+                'source file //scripts/unrelated:BUILD.bazel\n')
+        result = self.select(self.commit(build), rows, mode=('larger',))
+        self.assertEqual([], result.stdout.splitlines())
+        for tree in (self.root, comparison):
+            query = (tree / 'proof-query').read_text()
+            self.assertNotIn('filter("^(//scripts:)', query)
+
+    def test_larger_selects_old_owner_inputs_moved_into_a_new_subpackage(self):
+        child, composed = '//scripts:child_adoption_test', '//scripts:composed_workflows_test'
+        self.write('scripts/BUILD', 'filegroup(name="inputs", srcs=glob(["owned/*.txt"]))\n')
+        self.write('scripts/owned/input.txt', 'old proof data')
+        self.base = self.commit('scripts/BUILD', 'scripts/owned/input.txt')
+        comparison = self.comparison('')
+        self.write('base/proof-results', child + '\n')
+        build = 'scripts/owned/BUILD.bazel'
+        self.write(build)
+        rows = (f'source file //scripts:BUILD\nsh_test rule {child}\nsh_test rule {composed}\n'
+                'source file //scripts/owned:BUILD.bazel\n')
+        result = self.select(self.commit(build), rows, mode=('larger',))
+        self.assertEqual([child], result.stdout.splitlines())
+        query = (comparison / 'proof-query').read_text()
+        self.assertIn('filter("^(//scripts:owned/)", kind("source file", $graph))', query)
+        self.assertNotIn('filter("^(//scripts:)', query)
+
+    def test_larger_selects_head_dependencies_in_a_new_subpackage(self):
+        composed = '//scripts:composed_workflows_test'
+        self.comparison('')
+        build = 'scripts/new/BUILD.bazel'
+        self.write(build, 'filegroup(name="inputs")\n')
+        self.write('.git/proof-results', composed + '\n')
+        rows = (f'source file //scripts:BUILD\nsh_test rule {composed}\n'
+                'source file //scripts/new:BUILD.bazel\n')
+        result = self.select(self.commit(build), rows, mode=('larger',))
+        self.assertEqual([composed], result.stdout.splitlines())
+        query = (self.root / 'proof-query').read_text()
+        self.assertIn('filter("^(//scripts/new:)", $graph)', query)
+        self.assertNotIn('filter("^(//scripts:)', query)
+
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
         result = self.select(self.commit(), '''source file //:BUILD.bazel
@@ -1817,7 +2018,7 @@ go_test rule //packages/envoy/internal/dispatch/api:api_alone_test
         self.assertEqual(['//packages/envoy/internal/dispatch/api:api_alone_test',
                           '//packages/envoy/internal/dispatch/api:api_test_shard_44'], result.stdout.splitlines())
         self.assertNotIn('Omitted', result.stderr)
-        self.assertIn('attr(size, "^(medium|large|enormous)$"', (self.root / 'query').read_text())
+        self.assertIn('attr("size", "^(medium|large|enormous)$"', (self.root / 'query').read_text())
         self.select(self.git('rev-parse', 'HEAD'), mode=('unknown',), fails=True)
 
     def test_changed_boundary_keeps_a_surviving_old_package(self):
@@ -1857,8 +2058,8 @@ sh_test rule //pkg:similar
                 self.assertIn('//pkg:unit', result.stderr)
                 self.assertIn('separately on main', result.stderr)
                 self.assertIn('another label', result.stderr)
-        self.assertIn('attr(size, "^small$"', (workspace / 'query').read_text())
-        self.assertNotIn('attr(size,', (self.root / 'query').read_text())
+        self.assertIn('attr("size", "^small$"', (workspace / 'query').read_text())
+        self.assertNotIn('attr("size",', (self.root / 'query').read_text())
 
     def test_removed_renamed_and_moved_tests_are_reported_not_blocked(self):
         self.write('pkg/BUILD.bazel', 'changed')
@@ -1878,8 +2079,8 @@ sh_test rule //pkg/new:moved
         self.assertEqual(['//pkg/new:moved', '//pkg:new_name'], result.stdout.splitlines())
         for label in ('//pkg:deleted', '//pkg:old_name', '//pkg/nested:moved'):
             self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
-        self.assertIn('set(//pkg:* //pkg/nested:* //:gazelle_test)', (workspace / 'query').read_text())
-        self.assertIn('set(//pkg:*)', (self.root / 'query').read_text())
+        self.assertIn('set("//pkg:*" "//pkg/nested:*" "//:gazelle_test")', (workspace / 'query').read_text())
+        self.assertIn('set("//pkg:*")', (self.root / 'query').read_text())
 
     def test_known_failure_and_previously_manual_tests_are_not_protected(self):
         self.write('scripts/BUILD', 'changed')
@@ -1941,13 +2142,19 @@ sh_test rule //pkg/new:moved
         self.select(self.base, fails=True)
 
     def test_untrusted_package_name_or_build_file_never_reaches_query(self):
-        self.write('pkg/bad) union set(//other/BUILD')
-        self.select(self.commit(), fails=True)
-        self.assertFalse((self.root / 'query').exists())
-        (self.root / 'pkg/bad) union set(//other/BUILD').unlink()
+        workspace = self.comparison('')
+        for path in ('pkg/bad:package/BUILD', 'pkg/.../BUILD'):
+            with self.subTest(path=path):
+                self.write(path)
+                result = self.select(self.commit(path), fails=True)
+                self.assertIn('Cannot query package', result.stderr)
+                self.assertFalse((self.root / 'query').exists())
+                self.assertFalse((workspace / 'query').exists())
+                self.git('reset', '--hard', self.base)
         (self.root / 'pkg/BUILD.bazel').unlink()
         (self.root / 'pkg/BUILD.bazel').symlink_to('../BUILD.bazel')
-        self.select(self.commit(), fails=True)
+        result = self.select(self.commit('pkg/BUILD.bazel'), fails=True)
+        self.assertIn('No regular BUILD file owns', result.stderr)
         self.assertFalse((self.root / 'query').exists())
 
     def test_package_parts_are_only_for_ready_prs_and_ci_judges_cancelled_helpers(self):

@@ -27,6 +27,27 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 git -C "$work" init -q
 git -C "$work" config user.email test@example.com
 git -C "$work" config user.name test
+# The selector consumes Bazel observations. Real Bazel is exercised separately from
+# this miniature repository, whose module intentionally has unresolved dependencies.
+cat > "$work/.git/bazel" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == --client_debug ]]
+for argument; do
+  case "$argument" in
+    --bazelrc=*) printf '[INFO] Parsing the RcFile %s\n' "${argument#*=}" >&2 ;;
+    --build_event_json_file=*) events=${argument#*=} ;;
+  esac
+done
+cat > "$events" <<'JSON'
+{"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"optionList":{"option":[{"optionName":"run_under","optionValue":"@runner//:run"}]}}]}}
+JSON
+printf '  code: TEST_WITH_NOANALYZE\n' >&2
+exit 1
+SH
+chmod +x "$work/.git/bazel"
+export BAZEL="$work/.git/bazel"
+unset LEGION_CI_BAZELRC LEGION_TARGET_BAZEL GITHUB_WORKSPACE
 mkdir -p "$work/.github/workflows" "$work/.github/actions/setup-bazel" "$work/.github/scripts/ci-steps" "$work/bazel/tools"
 printf 'module(name = "fixture")\n' > "$work/MODULE.bazel"
 printf 'name: docs-site.yaml\n' > "$work/.github/workflows/docs-site.yaml"

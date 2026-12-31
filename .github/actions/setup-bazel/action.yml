@@ -160,4 +160,5 @@ runs:
             echo "build --sandbox_writable_path=$cache" >> "$HOME/.bazelrc"
           fi
         done
+        printf 'LEGION_CI_BAZELRC=%s\n' "$HOME/.bazelrc" >> "$GITHUB_ENV"
         echo "setup-bazel: user namespaces allowed for linux-sandbox"

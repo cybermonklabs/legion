@@ -32,20 +32,23 @@ cannot be followed, the mode prints //... to select every target.
 
 import ast
 import collections
+import json
+import os
 import re
 import shlex
 import subprocess
 import sys
-from pathlib import PurePosixPath
+import tempfile
+from contextlib import contextmanager
 from functools import cache
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 CI_TOOLS = '.github/ci-tools.yaml'
 CI_TOOLS_READER = '.github/scripts/ci-tools.sh'
 CI_RC_FILES = '.github/actions/setup-bazel/ci-rc-files'
-RC_IMPORTS = {'import', 'try-import', 'try-import-if-bazel-version'}
-CONFIG_ERRORS = (SyntaxError, ValueError, yaml.YAMLError)
+CONFIG_ERRORS = (OSError, subprocess.CalledProcessError, SyntaxError, ValueError, yaml.YAMLError)
 SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
@@ -91,7 +94,7 @@ LABEL_ONLY_EXTENSION_TAGS = {
     ('@rules_oci//oci:extensions.bzl', 'oci'): {'pull'},
 }
 # The rc options whose main-repository labels can make a toolchain of any repository.
-RC_TOOLCHAIN_OPTIONS = ('--extra_toolchains', '--extra_execution_platforms')
+RC_TOOLCHAIN_OPTIONS = {'extra_toolchains', 'extra_execution_platforms'}
 REPOSITORY_LABEL = re.compile(r'@@?([\w.+~-]+)//')
 
 # In a shell script: a call of CI_TOOLS_READER, and a whole word that is a literal or one variable.
@@ -284,16 +287,13 @@ def registered_repositories(module_sides, rc_sides):
                     if not match:
                         return None
                     names.add(match.group(1))
-    for files in rc_sides:
-        for text in files.values():
-            for words in rc_lines(text or ''):
-                for word, following in zip(words, words[1:] + ['']):
-                    names |= set(REPOSITORY_LABEL.findall(word))
-                    option, separator, value = word.partition('=')
-                    if option in RC_TOOLCHAIN_OPTIONS:
-                        for label in (value if separator else following).split(','):
-                            if not REPOSITORY_LABEL.match(label):
-                                return None
+    for options in rc_sides:
+        for option, value in options:
+            names.update(REPOSITORY_LABEL.findall(value))
+            if option in RC_TOOLCHAIN_OPTIONS and any(
+                not REPOSITORY_LABEL.match(label) for label in value.split(',') if label
+            ):
+                return None
     return names
 
 
@@ -341,162 +341,121 @@ def module_shared(base_files, head_files, rc_sides):
     return False
 
 
-def rc_lines(text):
-    # Bazel 8.9 removes backslash-newline pairs before it looks for quotes or comments.
-    if '\0' in text:
-        raise ValueError('NUL in Bazel rc')
-    for line in text.replace('\\\r\n', '').replace('\\\n', '').split('\n'):
-        chars = iter(line.strip(' \t\r\v\f'))
-        words, word, quote = [], [], None
-        for char in chars:
-            if char == '\\':
-                char = next(chars, None)
-                if char is None:
-                    break
-                word.append(char)
-            elif quote:
-                if char == quote:
-                    quote = None
-                else:
-                    word.append(char)
-            elif char == '#':
-                break
-            elif char in "'\"":
-                quote = char
-            elif char in ' \t\r':
-                if word:
-                    words.append(''.join(word))
-                    word.clear()
-            else:
-                word.append(char)
-        if word:
-            words.append(''.join(word))
-        if words:
-            yield words
-
-
-def semantic_version(text):
-    match = re.fullmatch(
-        r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-        r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?', text,
-    )
-    if not match:
-        return None
-    prerelease = match[4].split('.') if match[4] else []
-    if any(part.isdigit() and len(part) > 1 and part.startswith('0') for part in prerelease):
-        return None
-    precedence = tuple((0, int(part)) if part.isdigit() else (1, part) for part in prerelease)
-    return tuple(map(int, match.groups()[:3])), not prerelease, precedence
-
-
-def bazel_version_matches(pin, condition):
-    current = semantic_version(pin)
-    if current is None:
-        return False
-    match = re.fullmatch(r'(<=?|>=?|==|!=|~)(\S+)', condition)
-    if not match:
-        raise ValueError(f'Invalid Bazel rc version condition {condition!r}')
-    operator, version = match.groups()
-    components = version.count('.') + 1
-    if operator == '~' and components < 3:
-        version += '.0' * (3 - components)
-    reference = semantic_version(version)
-    if reference is None:
-        raise ValueError(f'Invalid Bazel rc version {version!r}')
-    major, minor, _ = reference[0]
-    if operator == '~':
-        upper = (major + 1, 0, 0) if components == 1 else (major, minor + 1, 0)
-        return reference <= current < (upper, True, ())
-    return {
-        '<': current < reference, '<=': current <= reference,
-        '>': current > reference, '>=': current >= reference,
-        '==': current == reference, '!=': current != reference,
-    }[operator]
-
-
-def ci_rc_roots(commit):
-    yield '.bazelrc', True
+def declared_ci_rcs(commit):
     manifest = read_config(commit, CI_RC_FILES, optional=True)
     if manifest is None:
         # Before the declaration was added, setup used this file by default.
-        yield '.github/actions/setup-bazel/sandbox.bazelrc', True
-        return
+        default = '.github/actions/setup-bazel/sandbox.bazelrc'
+        return (default,) if tree_entry(commit, default) else ()
     paths = manifest.splitlines()
     if not paths:
         raise ValueError(f'{CI_RC_FILES} is empty')
     for path in paths:
         if not re.fullmatch(r'[A-Za-z0-9_./+-]+', path):
             raise ValueError(f'Invalid CI rc path {path!r}')
-        yield workspace_path(path), False
+        workspace_path(path)
+    return paths
+
+
+@contextmanager
+def configuration_checkout(commit, scratch):
+    current = Path(os.fsdecode(git('rev-parse', '--show-toplevel').removesuffix(b'\n'))).resolve()
+    head_bazel = os.environ.get('BAZEL') or 'bazel'
+    if git('rev-parse', 'HEAD').decode().strip() == commit:
+        yield current, head_bazel, []
+        return
+    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') or head_bazel
+    if workspace := os.environ.get('GITHUB_WORKSPACE'):
+        if git('-C', workspace, 'rev-parse', 'HEAD').decode().strip() == commit:
+            yield Path(workspace).resolve(), base_bazel, []
+            return
+    checkout = scratch / 'checkout'
+    git('worktree', 'add', '--quiet', '--detach', str(checkout), commit)
+    try:
+        yield checkout, base_bazel, ['--batch', f'--output_base={scratch / "output"}']
+    finally:
+        git('worktree', 'remove', '--force', str(checkout))
+
+
+def loaded_rc_paths(trace, workspace, ci_rc, sandbox):
+    loaded = {workspace / line.split('] Parsing the RcFile ', 1)[1]
+              for line in trace.splitlines() if '] Parsing the RcFile ' in line}
+    if ci_rc.resolve() not in {path.resolve() for path in loaded}:
+        raise ValueError('Bazel did not report reading the CI rc')
+    # Setup reads the sandbox file when it generates the home rc. Bazel reads the
+    # resulting options in that file and reports the paths of any imports.
+    paths = set(sandbox)
+    for path in loaded:
+        if path.is_file():
+            for name in (Path(os.path.abspath(path)), path.resolve()):
+                if name.is_relative_to(workspace):
+                    paths.add(name.relative_to(workspace).as_posix())
+            for parent in path.parents:
+                if parent.is_relative_to(workspace) and parent.is_symlink():
+                    paths.add(parent.relative_to(workspace).as_posix())
+    return paths
+
+
+def canonical_test_options(events):
+    canonical = []
+    for line in events.read_text().splitlines():
+        command = json.loads(line).get('structuredCommandLine', {})
+        if command.get('commandLineLabel') == 'canonical':
+            canonical.append(command)
+    if len(canonical) != 1:
+        raise ValueError('Bazel did not report one canonical test command line')
+    return [(option['optionName'], option.get('optionValue', ''))
+            for section in canonical[0]['sections']
+            for option in section.get('optionList', {}).get('option', [])]
 
 
 @cache
-def rc_configuration(commit):
-    files, options = {}, collections.defaultdict(list)
-    pin = None
-
-    def parse(path, optional, imports):
-        nonlocal pin
-        if path in imports:
-            raise ValueError(f'Bazel rc import loop: {(*imports, path)!r}')
-        if path not in files:
-            files[path] = read_config(commit, path, optional=optional)
-        text = files[path]
-        if text is None:
-            if not optional:
-                raise ValueError(f'{path} does not exist at {commit}')
-            return
-        for command, *args in rc_lines(text):
-            if command not in RC_IMPORTS:
-                options[command].extend(args)
-                continue
-            if len(args) != (2 if command == 'try-import-if-bazel-version' else 1):
-                raise ValueError(f'Invalid Bazel rc import {command} {args!r}')
-            if command == 'try-import-if-bazel-version':
-                if pin is None:
-                    pin = (read_config(commit, '.bazelversion', optional=True) or '').strip()
-                if not bazel_version_matches(pin, args[0]):
-                    continue
-            target = workspace_path(args[-1].removeprefix('%workspace%/'))
-            parse(target, command != 'import', (*imports, path))
-
-    for path, optional in ci_rc_roots(commit):
-        parse(path, optional, ())
-    return files, options
+def rc_configuration(revision):
+    commit = git('rev-parse', '--verify', '--end-of-options', f'{revision}^{{commit}}').decode().strip()
+    roots = declared_ci_rcs(commit)
+    with tempfile.TemporaryDirectory(prefix='ci-bazel-options-') as directory:
+        scratch = Path(directory).resolve()
+        with configuration_checkout(commit, scratch) as (workspace, bazel, startup):
+            if generated := os.environ.get('LEGION_CI_BAZELRC'):
+                ci_rc = Path(generated).resolve()
+            else:
+                # Local callers have no CI-generated home rc. Use CI's declared
+                # imports and supply the common config that setup provides.
+                ci_rc = scratch / 'ci.bazelrc'
+                ci_rc.write_text('common:ci --color=no\n' +
+                                 ''.join(f'import %workspace%/{path}\n' for path in roots))
+            events = scratch / 'options.jsonl'
+            result = subprocess.run([
+                bazel, '--client_debug', '--nohome_rc', f'--bazelrc={ci_rc}', *startup,
+                'test', '--config=ci', '--nobuild', '--noanalyze',
+                '--bes_backend=', f'--build_event_json_file={events}',
+            ], cwd=workspace, env=dict(os.environ, BAZELISK_SKIP_WRAPPER='1'),
+                text=True, encoding='utf-8', errors='surrogateescape', capture_output=True)
+            # With analysis disabled Bazel parses test options and finishes with
+            # this specific failure before it would execute any tests.
+            if result.returncode and not (
+                result.returncode == 1 and '  code: TEST_WITH_NOANALYZE' in result.stderr.splitlines()
+            ):
+                errors = ' '.join(line for line in result.stderr.splitlines() if line.startswith('ERROR:'))
+                raise ValueError(f'Bazel test configuration failed at {commit} ({result.returncode}): {errors}')
+            return loaded_rc_paths(result.stderr, workspace, ci_rc, roots[:1]), canonical_test_options(events)
 
 
 def run_under(head):
     """Return the effective launcher for Bazel test --config=ci."""
     _, options = rc_configuration(head)
-    commands = ('common', 'build', 'test')
-
-    def expanded(flags, configs):
-        flags = iter(flags)
-        for flag in flags:
-            name, separator, value = flag.partition('=')
-            if name not in ('--config', '--run_under'):
-                continue
-            if not separator:
-                value = next(flags, '')
-            if name == '--run_under':
-                yield value
-            else:
-                if not value or value in configs:
-                    raise ValueError(f'Cannot expand Bazel config {value!r}')
-                for command in commands:
-                    yield from expanded(options.get(f'{command}:{value}', ()), (*configs, value))
-
-    flags = [flag for command in commands for flag in options.get(command, ())]
-    value = None
-    for option in expanded([*flags, '--config=ci'], ()):
-        value = option
+    value = dict(options).get('run_under')
     if value is None:
         return []
-    # RunUnderConverter tokenizes the flag value a second time.
-    launcher, *_ = shlex.split(value)
-    if launcher.startswith(('@//', '@@//')):
-        launcher = launcher.lstrip('@')
-    package, target = label_parts(launcher)
+    # The structured command line carries the final value, including launcher arguments.
+    words = shlex.shlex(value, posix=True)
+    words.whitespace = ' \t'
+    words.whitespace_split = True
+    words.commenters = ''
+    launcher = words.get_token()
+    if launcher is None:
+        raise ValueError('Bazel reported an empty test launcher')
+    package, target = label_parts(launcher.removeprefix('@@').removeprefix('@'))
     return [f'//{package}:{target}']
 
 
@@ -590,13 +549,13 @@ def shared(base, head, *, whole_module=False):
         named.add('MODULE.bazel')
     if not (pending := {path for path in paths if path not in named and not path.startswith(SHARED_DIRECTORIES)}):
         return sorted(paths)
-    rcs = rc_configuration(base)[0], rc_configuration(head)[0]
-    named |= rcs[0].keys() | rcs[1].keys()
+    (base_rc, base_options), (head_rc, head_options) = rc_configuration(base), rc_configuration(head)
+    named |= base_rc | head_rc
     if any(path == 'MODULE.bazel' or path.endswith('.MODULE.bazel') for path in pending):
         modules = module_files(base), module_files(head)
         # A module include counts whole. Bazel-diff can narrow changes in the root module itself.
         named |= (modules[0].keys() | modules[1].keys()) - {'MODULE.bazel'}
-        if 'MODULE.bazel' in pending and module_shared(*modules, rcs):
+        if 'MODULE.bazel' in pending and module_shared(*modules, (base_options, head_options)):
             named.add('MODULE.bazel')
     return sorted(path for path in paths if path in named or path.startswith(SHARED_DIRECTORIES))
 
@@ -608,7 +567,7 @@ def main():
     function, _ = modes[sys.argv[1]]
     try:
         lines = function(*sys.argv[2:])
-    except (SyntaxError, ValueError, yaml.YAMLError) as error:
+    except CONFIG_ERRORS as error:
         print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
         lines = ['//...']
     for line in lines:
