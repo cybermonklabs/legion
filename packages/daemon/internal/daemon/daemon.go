@@ -342,7 +342,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
-		workflow.taskConfirmedApplied = o.taskConfirmedApplied
+		workflow.taskConfirmedApplied, workflow.beforeAdmissionMove = o.taskConfirmedApplied, o.beforeAdmissionMove
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
@@ -387,6 +387,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
+		plan.architectLaunchesFailing = workflow.architectLaunchesFailing
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			abandonStart()
@@ -449,6 +450,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
+		claimApps.OutsideTask = workflow.outsideTaskLease
 		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
 			abandonStart()
 			return err
