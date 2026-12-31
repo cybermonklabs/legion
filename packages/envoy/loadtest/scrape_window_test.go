@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -62,6 +63,74 @@ func TestTheWindowCountsFromTheLastScrapeAtOrBeforeItsStart(t *testing.T) {
 	} {
 		if w := sampleWindow(winStart, winStart.Add(2*judgeScrapeInterval), []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: scrapes}}, judgeScrapeInterval); !w.Unmeasured {
 			t.Errorf("a process whose newest scrape at or before the window's start is %s: the window is measured", name)
+		}
+	}
+}
+
+// TestAScrapeAcrossTheWindowsStartCountsNoWarmUp: a scrape that begins before the window's start and
+// ends after it is no first reading of the window, whether the run has written its window by then or
+// writes it a scrape later. The judge counts the time histograms from the scrape before it, so the
+// warm-up's slow or fast requests stay out of every percentile.
+func TestAScrapeAcrossTheWindowsStartCountsNoWarmUp(t *testing.T) {
+	t.Parallel()
+	const addr, warm, measured = "10.0.0.1:8080", 1000, 40
+	bucket := func(le string) string {
+		return metricKey(httpDurationMetric+"_bucket", map[string]string{"method": "GET", "route": "/api/v1/issues/{key}", "code": "2xx", "le": le})
+	}
+	for name, knownFrom := range map[string]int{"known before it": 0, "known at the scrape after it": 4} {
+		scrape := 0
+		s := newProcessScraper(nil, nil, func() (reportWindow, bool) {
+			return reportWindow{From: winStart, To: winEnd}, scrape >= knownFrom
+		})
+		for i, edge := range []struct {
+			at, took time.Duration
+			slow     int
+		}{
+			{-3 * judgeScrapeInterval, time.Millisecond, 0},
+			{-2 * judgeScrapeInterval, time.Millisecond, 0},
+			{-judgeScrapeInterval, time.Millisecond, 0},
+			{-time.Millisecond, 20 * time.Millisecond, 0},
+			{judgeScrapeInterval, time.Millisecond, measured / 2},
+			{2 * judgeScrapeInterval, time.Millisecond, measured},
+		} {
+			scrape = i
+			series := map[string]float64{}
+			httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.01}, warm)...)
+			httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{7}, edge.slow)...)
+			s.record(addr, processScrape{At: winStart.Add(edge.at), CompletedAt: winStart.Add(edge.at + edge.took), Series: series})
+		}
+		w := sampleWindow(winStart, winEnd, []dispatchProcess{{Address: addr, Scrapes: s.scrapes[addr]}}, judgeScrapeInterval)
+		h := aggregateHistogram(w.Delta, httpDurationMetric, keepRoute("GET", "/api/v1/issues/{key}"))
+		p95, ok := h.interpolatedPercentile(0.95)
+		if w.Unmeasured || h.Count != measured || w.Delta[bucket("+Inf")] != measured || !ok || p95 < 5 {
+			t.Errorf("a window %s: %g requests, %g in the last bucket, p95 %g s (unmeasured %t: %s); want the %d of 7 s after the warm-up's %d of 10 ms",
+				name, h.Count, w.Delta[bucket("+Inf")], p95, w.Unmeasured, w.Reason, measured, warm)
+		}
+	}
+}
+
+// TestAWindowWithACutEdgeIsUnmeasured: where the first or the last scrape of a process holds only
+// the counts of its histograms, the window has no distribution, and says so.
+func TestAWindowWithACutEdgeIsUnmeasured(t *testing.T) {
+	t.Parallel()
+	whole := func(n int) map[string]float64 {
+		series := map[string]float64{}
+		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, n)...)
+		return series
+	}
+	window := func(first, last map[string]float64) windowSeries {
+		return sampleWindow(winStart, winEnd, []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: []processScrape{
+			{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}}}}, judgeScrapeInterval)
+	}
+	if w := window(whole(10), whole(30)); w.Unmeasured {
+		t.Errorf("two whole scrapes leave the window unmeasured: %s", w.Reason)
+	}
+	for name, w := range map[string]windowSeries{
+		"first": window(reducedScrapeSeries(whole(10)), whole(30)),
+		"last":  window(whole(10), reducedScrapeSeries(whole(30))),
+	} {
+		if !w.Unmeasured || !strings.Contains(w.Reason, httpDurationMetric) {
+			t.Errorf("a cut %s scrape gives a measured window (unmeasured %t: %q)", name, w.Unmeasured, w.Reason)
 		}
 	}
 }

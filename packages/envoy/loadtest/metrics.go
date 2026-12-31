@@ -448,6 +448,15 @@ type processScrape struct {
 	Declared    []string `json:",omitempty"`
 }
 
+// endedBy is the one rule for the edges of a window: a scrape that began before an edge and ended
+// after it lies past the edge. A record that keeps no end counts from its start.
+func (s processScrape) endedBy(at time.Time) bool {
+	if s.CompletedAt.IsZero() {
+		return !s.At.After(at)
+	}
+	return !s.CompletedAt.Before(s.At) && !s.CompletedAt.After(at)
+}
+
 type finalMetrics struct {
 	Series   map[string]float64
 	Complete bool
@@ -580,6 +589,26 @@ func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 	return out
 }
 
+// cutReading names a histogram whose sum only one of two readings of a process holds while both
+// hold its count, or "": reducedScrapeSeries has cut the other one, and a difference between the
+// two would count that histogram from the process's start.
+func cutReading(a, b map[string]float64) string {
+	for _, pair := range [][2]map[string]float64{{a, b}, {b, a}} {
+		for key := range pair[0] {
+			name, _ := splitMetricKey(key)
+			metric, isSum := strings.CutSuffix(name, "_sum")
+			if !isSum {
+				continue
+			}
+			_, whole := pair[1][key]
+			if _, counted := pair[1][metric+"_count"+strings.TrimPrefix(key, name)]; counted && !whole {
+				return metric
+			}
+		}
+	}
+	return ""
+}
+
 // A build of the server need not log a final metrics line. No process ends in the drain that
 // cluster.sh keeps after the window, so a process scraped once more after it has counted every
 // request that the window sent, and its last scrape stands for the line.
@@ -617,7 +646,7 @@ func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, int
 		} else {
 			from = -1
 			for i, s := range good {
-				if !s.CompletedAt.IsZero() && !s.CompletedAt.Before(s.At) && !s.CompletedAt.After(windowStart) {
+				if s.endedBy(windowStart) {
 					from = i
 				}
 			}
@@ -670,6 +699,10 @@ func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, int
 			out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
 		}
 
+		if metric := cutReading(first, last); metric != "" {
+			out.Unmeasured, out.Reason = true, "the process at "+p.Address+" has only the count of "+metric+" in the first or the last scrape of the window"
+			continue
+		}
 		var startInside, endInside map[string]float64
 		startKnown, endKnown := startedInWindow, false
 		startEdge := windowEdge{Address: p.Address, From: windowStart}
@@ -681,7 +714,7 @@ func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, int
 			if !startKnown && !s.At.Before(windowStart) {
 				startInside, startKnown, startEdge.To = s.Series, true, s.CompletedAt
 			}
-			if !s.CompletedAt.IsZero() && !s.CompletedAt.Before(s.At) && !s.CompletedAt.After(windowEnd) {
+			if s.endedBy(windowEnd) {
 				endInside, endKnown, endEdge.From = s.Series, true, s.At
 			}
 		}
