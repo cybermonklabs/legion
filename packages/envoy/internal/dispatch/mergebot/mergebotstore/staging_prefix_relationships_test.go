@@ -129,8 +129,6 @@ func TestABatchOfTheLargestGroupIsStoredFromItsStartToItsEnd(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					// The landing keeps a cooldown for each member at its head: the last member is the
-					// one whose head the changed group moves.
 					cooldowns, err := s.StagingMemberCooldowns(t.Context(), batch.Repo, members)
 					if err != nil {
 						t.Fatal(err)
