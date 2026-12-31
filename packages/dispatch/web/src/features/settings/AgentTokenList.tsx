@@ -21,7 +21,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { revokerWords, tokenPrefix } from "./AgentTokenDialogs";
+import { revokerOf, tokenPrefix } from "./AgentTokenDialogs";
 import { daysLeftLabel, expiryState, fullDate, readExpiry, shortDate } from "./agent-token-expiry";
 import { heldScopes, ScopeLabels } from "./agent-token-scopes";
 
@@ -75,12 +75,11 @@ function RevokedOn({
 }): ReactNode {
   if (token.revoked_at === null) return null;
   const at = new Date(token.revoked_at);
-  const by = revokerWords(token, person);
-  const another = person !== undefined && (token.revoked_by ?? person) !== person;
+  const by = revokerOf(token, person);
   return (
-    <span className={className} title={`Revoked ${at.toLocaleString()}${by}`}>
+    <span className={className} title={`Revoked ${at.toLocaleString()}${by.words}`}>
       Revoked <FixedTimestamp at={token.revoked_at}>{date(at)}</FixedTimestamp>
-      {another ? by : null}
+      {by.another ? by.words : null}
     </span>
   );
 }

@@ -189,7 +189,6 @@ export function AgentTokensSection(): ReactNode {
     method: "DELETE",
     write: (id: string, bounds) => api.revokeAgentToken(id, bounds),
     onSuccess: (_result, id) => {
-      const readOut = queryClient.getQueryState(agentTokensQueryKey)?.fetchStatus !== "idle";
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) =>
         current.map((token) =>
           token.id === id
@@ -197,7 +196,10 @@ export function AgentTokensSection(): ReactNode {
             : token
         )
       );
-      if (!readOut) void queryClient.invalidateQueries({ queryKey: agentTokensQueryKey });
+      void queryClient.invalidateQueries(
+        { queryKey: agentTokensQueryKey },
+        { cancelRefetch: false }
+      );
     },
   });
   /** One writing token's scopes, written as the whole set the token is to hold, which never holds

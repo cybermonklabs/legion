@@ -374,7 +374,7 @@ test.describe("with a touch screen", () => {
     });
   }
 
-  test("text links, a disclosure button and a medium-weight checkbox each hold a 44 px target of their own", async ({
+  test("text links and a disclosure button each hold a 44 px target of their own", async ({
     page,
   }) => {
     await open(page, 1440);

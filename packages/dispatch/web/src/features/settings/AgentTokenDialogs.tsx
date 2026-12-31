@@ -35,9 +35,14 @@ export function tokenPrefix(token: AgentToken): string {
   return `dsp_${token.prefix}`;
 }
 
-export function revokerWords(token: AgentToken, person: string | undefined): string {
+export function revokerOf(
+  token: AgentToken,
+  person: string | undefined
+): { readonly another: boolean; readonly words: string } {
   const by = token.revoked_by ?? undefined;
-  return by === undefined ? "" : ` by ${by === person ? "you" : by}`;
+  if (by === undefined) return { another: false, words: "" };
+  const own = by === person;
+  return { another: person !== undefined && !own, words: ` by ${own ? "you" : by}` };
 }
 
 export function EditTokenDialog({
@@ -69,7 +74,7 @@ export function EditTokenDialog({
   const expiry = readExpiry(token.expires_at);
   const standing =
     token.revoked_at !== null
-      ? `revoked ${new Date(token.revoked_at).toLocaleString()}${revokerWords(token, person)}`
+      ? `revoked ${new Date(token.revoked_at).toLocaleString()}${revokerOf(token, person).words}`
       : expiry === undefined
         ? undefined
         : live

@@ -8,6 +8,12 @@ body: |-
   `revoked_by`, the person whose revoke set `revoked_at` (migration
   `20261231073900_agent_token_revoked_by`), null for a token revoked before it, and the token
   list in Settings shows both.
+
+  A credential that lists projects now neither makes nor widens a writing token that lists none.
+  `POST /api/v1/me/agent-tokens` and `POST /api/v2/me/agent-tokens` answer it
+  `400 PROJECTS_REQUIRED` without `projects`, where they made the token before. `PATCH` on
+  `/api/v1/me/agent-tokens/{id}` and `/api/v2/me/agent-tokens/{id}` answers the same for a scope
+  that such a token does not hold yet, where it gave the scope before.
 time: 2026-12-28T21:41:58Z
 custom:
   Issue: INFRA-7327

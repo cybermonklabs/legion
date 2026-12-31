@@ -345,7 +345,10 @@ func (s *Server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 // /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
 // token keeps its expires_at: a change of scopes never extends a token. A token of another
 // person's, one out of the request's reach, or none, is 404 NOT_FOUND; the /api/v2 route has
-// answered its own 404 for one already.
+// answered its own 404 for one already. A credential that lists projects reaches the tokens that
+// list none too, and gives one no scope that it does not hold, or it would widen a token that its
+// own limit does not bind: 400 PROJECTS_REQUIRED. The update's own statement holds that rule, so
+// no other change comes between the scopes it judges and the write.
 func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput) {
 	if input.Scopes == nil {
 		core.WriteError(w, r, apicode.TokenScopesInput,
@@ -373,16 +376,18 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 			update agent_tokens
 			set scopes = $3
 			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5", "$6")+`
-			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.every, reach.own, reach.sees))
+				and (not $7::boolean or projects <> '{}' or $3::text[] <@ scopes)
+			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.every, reach.own, reach.sees, credentialListsProjects(r)))
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		var readOnly bool
+		var readOnly, listsNone bool
 		stop := core.AuthTimeOf(r.Context()).Span()
 		err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 			return q.QueryRow(r.Context(), `
-				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
-			`, r.PathValue("id"), actor.ID).Scan(&readOnly)
+				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2),
+					exists (select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`)
+			`, r.PathValue("id"), actor.ID, reach.every, reach.own, reach.sees).Scan(&readOnly, &listsNone)
 		})
 		stop()
 		if err != nil {
@@ -392,6 +397,11 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		if readOnly {
 			core.WriteError(w, r, apicode.TokenScopesInput,
 				"this token is read only, and a read-only token keeps the scopes it was made with. A person makes a new token for other scopes, and revokes this one")
+			return
+		}
+		if listsNone {
+			core.WriteError(w, r, apicode.ProjectsRequired,
+				"this request's credential lists projects, so it gives a token that lists none no scope that the token does not hold already")
 			return
 		}
 		core.WriteError(w, r, apicode.NotFound, "not found")
@@ -504,8 +514,10 @@ const maxTokenProjects = 16
 // never lists a project its maker could not read: a list of more than maxTokenProjects, or one
 // naming a project the credential does not see, which is answered as one no project holds, 400
 // TOKEN_PROJECTS_INPUT; any list on a read-only token, whose table keeps none, 400
-// TOKEN_PROJECTS_INPUT; and no list from a restricted member, 400 PROJECTS_REQUIRED, since such a
-// token reads only the projects it lists (access.CredentialCovers).
+// TOKEN_PROJECTS_INPUT; no list from a restricted member, 400 PROJECTS_REQUIRED, since such a
+// token reads only the projects it lists (access.CredentialCovers); and no list for a token that
+// writes from a credential that lists projects, 400 PROJECTS_REQUIRED too, or a token kept to its
+// projects would mint one that is not.
 func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested []string, readOnly bool) ([]string, bool) {
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
@@ -521,6 +533,10 @@ func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 	case len(projects) == 0 && viewer.Restricted:
 		core.WriteError(w, r, apicode.ProjectsRequired,
 			"a restricted member's token lists the projects it works in, and reads those alone: name them in projects")
+		return nil, false
+	case len(projects) == 0 && !readOnly && credentialListsProjects(r):
+		core.WriteError(w, r, apicode.ProjectsRequired,
+			"this request's credential lists projects, so a token it makes that can write lists projects too: name them in projects")
 		return nil, false
 	case len(projects) > 0 && readOnly:
 		core.WriteError(w, r, apicode.TokenProjectsInput,
