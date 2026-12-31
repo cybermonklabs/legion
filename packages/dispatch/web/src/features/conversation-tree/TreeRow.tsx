@@ -89,6 +89,7 @@ export interface TreeRowProps {
   readonly mayWrite: boolean;
   readonly maySettle: boolean;
   readonly pending: readonly ActKind[] | undefined;
+  readonly unsaved?: boolean;
   readonly note: string | undefined;
   readonly editing: boolean;
   readonly draft: string;
@@ -505,6 +506,7 @@ function StatusLine({
   maySettle,
   mayWrite,
   pending,
+  unsaved,
   note,
   hands,
 }: {
@@ -512,6 +514,7 @@ function StatusLine({
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
   readonly pending: readonly ActKind[] | undefined;
+  readonly unsaved: boolean;
   readonly note: string | undefined;
   readonly hands: RowHands;
 }): ReactNode {
@@ -519,7 +522,7 @@ function StatusLine({
   const held = pending !== undefined;
   const accepting = pending?.includes("accept") === true;
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${accepting}|${note ?? ""}`);
+  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${accepting}|${unsaved}|${note ?? ""}`);
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
@@ -548,22 +551,26 @@ function StatusLine({
         )}
         {waits ? (
           <span className="flex shrink-0 items-center gap-1 group-data-[fit-tight]/fit:gap-0">
-            <ActButton
-              act="accept"
-              busy={accepting}
-              held={held}
-              onPress={() => hands.act(row.id, "accept")}
-            >
-              {accepting ? TREE_WORDS.accepting : TREE_WORDS.acts.accept}
-            </ActButton>
+            {unsaved ? null : (
+              <ActButton
+                act="accept"
+                busy={accepting}
+                held={held}
+                onPress={() => hands.act(row.id, "accept")}
+              >
+                {accepting ? TREE_WORDS.accepting : TREE_WORDS.acts.accept}
+              </ActButton>
+            )}
             {mayWrite ? (
               <ActButton act="edit" held={held} onPress={() => hands.act(row.id, "edit")}>
                 {TREE_WORDS.acts.edit}
               </ActButton>
             ) : null}
-            <ActButton act="reject" held={held} onPress={() => hands.act(row.id, "reject")}>
-              {TREE_WORDS.acts.reject}
-            </ActButton>
+            {unsaved ? null : (
+              <ActButton act="reject" held={held} onPress={() => hands.act(row.id, "reject")}>
+                {TREE_WORDS.acts.reject}
+              </ActButton>
+            )}
           </span>
         ) : null}
         {note === undefined ? null : <RefusalNote place={waits ? "after" : "alone"} words={note} />}
@@ -728,6 +735,7 @@ function TreeRowView({
   mayWrite,
   maySettle,
   pending,
+  unsaved = false,
   note,
   editing,
   draft,
@@ -891,6 +899,7 @@ function TreeRowView({
               note={note}
               pending={pending}
               row={row}
+              unsaved={unsaved}
             />
           ) : (
             <ByLine issueKey={issueKey} note={note} row={row} />

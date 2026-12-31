@@ -59,6 +59,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
+import { everyRow } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -99,6 +100,7 @@ import type {
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
+  ProjectDefaultAssignee,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -840,6 +842,7 @@ async function errorFrom(response: Response): Promise<ApiError> {
 }
 
 const REFERENCE_READS_IN_FLIGHT = 6;
+const PROJECTS_PAGE = 200;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1438,28 +1441,25 @@ export class DispatchApiClient {
     return this.post("/api/v1/projects", {}, input, bounds);
   }
 
-  listProjectDefaultAssignees() {
-    return this.read("/api/v1/settings/project-default-assignees", {});
+  async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
+    const projects = await everyRow((offset) =>
+      this.read(
+        "/api/v2/projects",
+        {},
+        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
+      )
+    );
+    return projects.flatMap(({ default_assignee: assignee, key }) =>
+      assignee === undefined ? [] : [{ assignee, project: key }]
+    );
   }
 
-  putProjectDefaultAssignee(
+  patchProject(
     project: string,
-    input: Body<"/api/v1/projects/{key}/default-assignee", "put">,
+    input: Body<"/api/v2/projects/{key}", "patch">,
     bounds: WriteBounds
   ) {
-    return this.put("/api/v1/projects/{key}/default-assignee", { key: project }, input, bounds);
-  }
-
-  putProjectDefaultRepository(
-    project: string,
-    input: Body<"/api/v1/projects/{key}/default-repository", "put">,
-    bounds: WriteBounds
-  ) {
-    return this.put("/api/v1/projects/{key}/default-repository", { key: project }, input, bounds);
-  }
-
-  listArchitectureSources() {
-    return this.read("/api/v1/settings/architecture-sources", {});
+    return this.patch("/api/v2/projects/{key}", { key: project }, input, bounds);
   }
 
   listProjectArchitectureSources(project: string) {
@@ -1469,11 +1469,11 @@ export class DispatchApiClient {
   async putArchitectureSource(
     project: string,
     repo: string,
-    input: Body<"/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", "put">,
+    input: Body<"/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", "put">,
     bounds: WriteBounds
   ) {
     return this.put(
-      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+      "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
       { key: project, ...repoParams(repo) },
       input,
       bounds
@@ -1481,10 +1481,11 @@ export class DispatchApiClient {
   }
 
   async syncArchitectureSource(project: string, repo: string, bounds: WriteBounds) {
+    const stored = storedRepoParams(repo);
     return this.post(
-      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
-      { key: project, ...storedRepoParams(repo) },
-      undefined,
+      "/api/v2/projects/{key}/architecture-syncs",
+      { key: project },
+      { repos: [`${stored.owner}/${stored.repo}`] },
       bounds
     );
   }
@@ -1495,7 +1496,7 @@ export class DispatchApiClient {
     bounds: WriteBounds
   ): Promise<void> {
     await this.remove(
-      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+      "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
       { key: project, ...storedRepoParams(repo) },
       bounds
     );
@@ -2342,14 +2343,14 @@ export class DispatchApiClient {
   }
 
   getReferencedByPage(
-    query: Query<"/api/v1/reference-rows", "get">,
+    query: Query<"/api/v2/reference-rows", "get">,
     options: { signal?: AbortSignal } = {}
   ) {
-    return this.read("/api/v1/reference-rows", {}, query, options);
+    return this.read("/api/v2/reference-rows", {}, query, options);
   }
 
-  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
-    return this.read("/api/v1/reference-row-count", {}, query);
+  getReferencedByCount(query: Query<"/api/v2/reference-row-count", "get">) {
+    return this.read("/api/v2/reference-row-count", {}, query);
   }
   getGitHubSnippet(
     owner: string,
@@ -2383,11 +2384,11 @@ export class DispatchApiClient {
   }
 
   getDeliverySettings() {
-    return this.read("/api/v1/settings/delivery", {});
+    return this.read("/api/v2/settings/delivery", {});
   }
 
-  putDeliverySettings(input: Body<"/api/v1/settings/delivery", "put">, bounds: WriteBounds) {
-    return this.put("/api/v1/settings/delivery", {}, input, bounds);
+  putDeliverySettings(input: Body<"/api/v2/settings/delivery", "put">, bounds: WriteBounds) {
+    return this.put("/api/v2/settings/delivery", {}, input, bounds);
   }
 
   getLegionDaemon(project: string) {
@@ -2547,7 +2548,7 @@ export class DispatchApiClient {
   }
 
   getNewIssueSettings(): Promise<NewIssueSettings> {
-    return this.json<NewIssueSettings>("/api/v1/settings/new-issue");
+    return this.read("/api/v2/settings/new-issue", {});
   }
 }
 

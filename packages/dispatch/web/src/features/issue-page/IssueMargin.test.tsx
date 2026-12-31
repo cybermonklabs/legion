@@ -6942,21 +6942,6 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "the labels' control, disabled by the issue closed in another session",
-    {
-      after: { issue: closedIssue },
-      before: {},
-      focused: () =>
-        screen.findByRole("button", {
-          name: labelsControlName("CORE-1", {
-            labels: [],
-            saving: false,
-            words: CONTROL_NAME_WORDS,
-          }),
-        }),
-    },
-  ],
-  [
     "the add control beside Add, disabled by the issue closed in another session",
     {
       after: { issue: closedIssue },
@@ -7034,6 +7019,30 @@ test.each(TAKEN_AWAY)(
     }
   }
 );
+
+test("the labels' control keeps the focus, and is refused, when the issue is closed in another session", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue(issue);
+  const { queryClient, unmount } = renderDetails();
+  const stopBlurring = emulateChromiumFocusFixup();
+
+  try {
+    const control = await screen.findByRole("button", {
+      name: labelsControlName("CORE-1", { labels: [], saving: false, words: CONTROL_NAME_WORDS }),
+    });
+    act(() => control.focus());
+
+    getIssue.mockResolvedValue(closedIssue);
+    act(() => queryClient.setQueryData(issueQuery("CORE-1").queryKey, closedIssue));
+    await waitFor(() => expect(control).toHaveAttribute("aria-disabled", "true"));
+    await settleFocus();
+    expect(control).toHaveFocus();
+  } finally {
+    stopBlurring();
+    unmount();
+    restore();
+  }
+});
 
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();

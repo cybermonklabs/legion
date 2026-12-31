@@ -10,7 +10,7 @@
   "agent-artifact": 352478,
   "machines": 24052,
   "machine": 34340,
-  "issue": 889315,
+  "issue": 1084509,
   "priorities": 304001,
   "priority": 317335,
   "project": 400492,
@@ -20,6 +20,6 @@
   "delivery": 20000,
   "person": 22485,
   "not-found": 20000,
-  "entry": 1705384,
+  "entry": 1455520,
   "other": 7392855
 }

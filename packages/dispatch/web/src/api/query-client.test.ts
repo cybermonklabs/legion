@@ -21,6 +21,7 @@ import {
   QUERY_RETRY_DELAY_MS,
   queryRetry,
   queryRetryDelay,
+  readAfresh,
   replaceQueryData,
 } from "./query-client";
 import type { DispatchEvent } from "./types";
@@ -1298,4 +1299,50 @@ test("the failure of a next page ends with that page, and gives way to the failu
   await list.read("next page", page);
   await list.read("whole list", refresh);
   expect(list.failed()).toEqual({ error: refresh, nextPage: false, refused: false });
+});
+
+test("a read asked afresh is judged by the answer of a read that started after it, not by the one already out, a write, or a read with no answer", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["afresh"];
+  const asked: { reject: (error: Error) => void; resolve: (words: string) => void }[] = [];
+  const observer = new QueryObserver(client, {
+    queryFn: () => {
+      const read = Promise.withResolvers<string>();
+      asked.push(read);
+      return read.promise;
+    },
+    queryKey,
+  });
+  const stop = observer.subscribe(() => {});
+  const judged: boolean[] = [];
+  const judge = () => void readAfresh(client, queryKey).then((isRead) => judged.push(isRead));
+  try {
+    await settle();
+    judge();
+    await settle();
+    asked[0]?.resolve("asked before");
+    await settle();
+    expect(asked).toHaveLength(2);
+    client.setQueryData(queryKey, "written");
+    asked[1]?.reject(new TypeError("Failed to fetch"));
+    await settle();
+    client.setQueryData(queryKey, "written again");
+    await settle();
+    expect(judged).toEqual([]);
+    void client.invalidateQueries({ queryKey });
+    await settle();
+    asked[2]?.resolve("asked after");
+    await settle();
+    expect(judged).toEqual([true]);
+
+    judge();
+    await settle();
+    asked[3]?.reject(new ApiError(403, { code: "FORBIDDEN", error: "not yours" }));
+    await settle();
+    expect(judged).toEqual([true, false]);
+    expect(asked).toHaveLength(4);
+  } finally {
+    stop();
+  }
+  expect(await readAfresh(client, queryKey)).toBe(false);
 });

@@ -159,8 +159,8 @@ Each concern goes through one module (paths under `web/src/`):
   Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
   Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
   An approval request that is drawn as a question's card (`AskCard` or `DashboardAskBody`), as on the Dashboard, in the Conversation, in the margin or in the Inbox drawer, does not read its document, so it still sends; Dispatch refuses a reader who lost access.
-  Request changes in the Inbox also waits for the visible text, and sends nothing while a read of any document of its request is old, failed or refused, in an open dialog and on the pane's own Retry as at the first press.
-  The first press and the open dialog do not wait for the first read of another document of the request; the pane's Retry of a request for changes that has stopped does.
+  Request changes in the Inbox also waits for the visible text, and sends nothing while a read of any document of its request is old, failed or refused.
+  That holds its first press, Send request for changes in the card's foot, and the Retry of a request for changes that has stopped; none of the three waits for the first read of another document of the request.
   A kept versionless review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old or refused, also after the document's controls have gone or the page has loaded again.
   It does not compare the version that the reader saw with the newest one, so it can send a request for changes that was made on an earlier version.
   Retry of a stopped review waits until those reads are loaded; the corner notice tells the reader to open its page, and Discard stays available.

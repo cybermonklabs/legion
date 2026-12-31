@@ -566,6 +566,7 @@ for (const [name, pressRetry] of [
 }
 
 const SETTINGS_FRAME = /^\/api\/v1\/(projects|me\/state|me\/preferences|config)$/;
+const SETTINGS_READS = /^\/api\/(v1\/|v2\/(projects$|settings\/))/;
 
 async function openBrokenSettings(
   page: Page,
@@ -576,7 +577,7 @@ async function openBrokenSettings(
   const reads = { answer: () => answer.resolve(), down: true };
   await createProject({ key: "CORE", name: "Core" });
   await page.route(
-    ({ pathname }) => pathname.startsWith("/api/v1/") && fails(pathname),
+    ({ pathname }) => SETTINGS_READS.test(pathname) && fails(pathname),
     async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       if (reads.down) {
@@ -636,7 +637,7 @@ for (const [how, scroll] of [
     page,
   }) => {
     await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
-    const sources = (path: string) => path.endsWith("/settings/architecture-sources");
+    const sources = (path: string) => path.endsWith("/projects/CORE/architecture-sources");
     const reads = await openBrokenSettings(page, sources, sources);
     const part = page.getByRole("region", { name: "Architecture sources" });
     const retry = part.getByRole("button", { name: /^Retry/ });
@@ -767,7 +768,7 @@ for (const { by, scrolls, status } of [
     let saved = false;
     let asked = false;
     let down = true;
-    await page.route("**/api/v1/settings/delivery", async (route) => {
+    await page.route("**/api/v2/settings/delivery", async (route) => {
       if (route.request().method() === "GET" && saved && down) {
         asked = true;
         await reread.promise;
@@ -831,13 +832,13 @@ test("the Retry of the delivery settings gives its focus to no control that acts
   let saved = false;
   let down = true;
   await page.route(
-    ({ pathname }) => pathname.startsWith("/api/v1/") && !SETTINGS_FRAME.test(pathname),
+    ({ pathname }) => SETTINGS_READS.test(pathname) && !SETTINGS_FRAME.test(pathname),
     async (route) => {
       await above.promise;
       return route.fallback();
     }
   );
-  await page.route("**/api/v1/settings/delivery", async (route) => {
+  await page.route("**/api/v2/settings/delivery", async (route) => {
     const reads = route.request().method() === "GET";
     if (reads && saved && down) {
       return route.fulfill({ json: { code: "NO_SETTINGS", error: "no settings" }, status: 403 });

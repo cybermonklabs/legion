@@ -11423,7 +11423,7 @@ test("the first draw of a question's document puts the column at the start of it
   }
 });
 
-test("a question's document whose later read fails stays drawn where the reader left it, and so does the next good read", async () => {
+test("a question's document whose later read gets no answer stays drawn where the reader left it, and so does the next good read", async () => {
   const narrow = widenToReadingPane();
   const ask = decisionRow("ask-a", "block-a", "Ship behind a flag?");
   const rows = [ask];
@@ -11448,9 +11448,7 @@ test("a question's document whose later read fails stays drawn where the reader 
     fireEvent.wheel(editor.root);
     scroller.scrollTop = 240;
 
-    reads.getArtifact.mockRejectedValue(
-      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "The document cannot be loaded" })
-    );
+    reads.getArtifact.mockRejectedValue(noAnswer());
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });

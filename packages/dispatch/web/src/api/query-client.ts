@@ -276,7 +276,9 @@ export class DispatchQueryClient extends QueryClient {
   #note(query: Query, own: Promise<boolean>): void {
     notes.get(this)?.push(
       own.then(
-        (cancelled) => (cancelled ? nextAnswer(this, query) : untilAnswered(this, query.queryHash)),
+        async (cancelled) => {
+          await (cancelled ? nextAnswer(this, query) : untilAnswered(this, query.queryHash));
+        },
         () => undefined
       )
     );
@@ -471,26 +473,40 @@ export function notingReads<T>(client: QueryClient, reads: Promise<void>[], read
   }
 }
 
-function nextAnswer(client: QueryClient, query: Query): Promise<void> {
+function nextAnswer(client: QueryClient, query: Query): Promise<boolean> {
   const cache = client.getQueryCache();
   const drawn = () => cache.get(query.queryHash) === query && query.isActive();
-  if (!drawn()) return Promise.resolve();
-  const { promise, resolve } = Promise.withResolvers<void>();
+  if (!drawn()) return Promise.resolve(false);
+  const { promise, resolve } = Promise.withResolvers<boolean>();
   const stop = cache.subscribe((event) => {
     if (event.query !== query) return;
     const answered = endsRead(event) && failureOf(query)?.refused !== false;
     if (!answered && drawn()) return;
     stop();
-    resolve();
+    resolve(answered && failureOf(query) === undefined);
   });
   return promise;
 }
 
-export function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
+export async function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
   const query = client.getQueryCache().get(queryHash);
-  return query !== undefined && failureOf(query)?.refused === false
-    ? nextAnswer(client, query)
-    : Promise.resolve();
+  if (query !== undefined && failureOf(query)?.refused === false) await nextAnswer(client, query);
+}
+
+/**
+ * Reads a drawn query again and resolves at the answer of a read that started after this call: true
+ * when it brought data, false when Dispatch refused it or nothing draws the query any more.
+ */
+export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promise<boolean> {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined) return false;
+  await fetchOut(query)?.then(
+    () => undefined,
+    () => undefined
+  );
+  const answer = nextAnswer(client, query);
+  void client.invalidateQueries({ exact: true, queryKey });
+  return answer;
 }
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {

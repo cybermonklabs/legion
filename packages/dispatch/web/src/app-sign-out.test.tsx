@@ -674,6 +674,7 @@ test("another person sees no question of the person before in the Inbox while th
     signedInLogin(app.queryClient) === "alice" ? Promise.resolve([asked]) : bobsInbox.promise
   );
   const reads = [mockAskReads([asked]), mockCommentThreadReads([]), mockIssueReads(), mockPeople()];
+  spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const handOns = answerAskHandOns().mockReturnValue(Promise.withResolvers<never>().promise);
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -1287,7 +1288,7 @@ for (const when of [
       },
     ]);
     const defaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-    const saves = spyOn(api, "putProjectDefaultRepository").mockReturnValue(
+    const saves = spyOn(api, "patchProject").mockReturnValue(
       Promise.withResolvers<never>().promise
     );
     const view = render(
@@ -1296,7 +1297,7 @@ for (const when of [
       </QueryClientProvider>
     );
     const settings = within(view.container);
-    const sent = () => saves.mock.calls.map(([, { repo }]) => repo);
+    const sent = () => saves.mock.calls.map(([, { default_repository: repo }]) => repo);
     const refusals = () => settings.queryAllByRole("button", { name: "Retry" });
     try {
       await screen.findByText(wholeText("Signed in as alice"));

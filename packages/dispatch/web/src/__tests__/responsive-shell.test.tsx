@@ -116,7 +116,6 @@ const originalApi = {
   listAgentStates: api.listAgentStates,
   listAgentTokens: api.listAgentTokens,
   listAgents: api.listAgents,
-  listArchitectureSources: api.listArchitectureSources,
   listArtifacts: api.listArtifacts,
   listCommentThreads: api.listCommentThreads,
   listComments: api.listComments,
@@ -905,7 +904,7 @@ function answerGoToPages(): void {
   api.getPushPublicKey = async () => ({ public_key: null });
   api.getSignIns = async () => ({ signins: [] });
   api.listAgentTokens = async () => [];
-  api.listArchitectureSources = async () => [];
+  api.listProjectArchitectureSources = async () => [];
   api.listProjectArtifacts = async () => documentPage([]);
   api.listProjectDefaultAssignees = async () => [];
 }

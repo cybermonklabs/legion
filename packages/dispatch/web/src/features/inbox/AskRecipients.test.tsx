@@ -854,7 +854,7 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
 
 test("AskRecipients keeps its count when a later read of the subscribers gets no answer, and gives it up when Dispatch refuses it", async () => {
   const page = await renderRecipients({ subscribers: [subscriber("bob", "Bob")] });
-  const unavailable = "Subscribers unavailable — Envoy listener unreachable.";
+  const unread = "Could not load the recipients.";
   const readAgain = (error: Error) => {
     page.getIssueSubscribers.mockRejectedValue(error);
     return act(() => page.queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
@@ -865,11 +865,11 @@ test("AskRecipients keeps its count when a later read of the subscribers gets no
     await readAgain(noAnswer());
     expect(page.getIssueSubscribers).toHaveBeenCalledTimes(reads + 1);
     expect(count).toBeInTheDocument();
-    expect(screen.queryByText(unavailable)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
 
     await readAgain(refusal());
     expect(screen.queryByRole("heading", { name: /^Reaches/u })).toBeNull();
-    expect(screen.getByText(unavailable)).toBeVisible();
+    expect(screen.getByText(unread)).toBeVisible();
   } finally {
     page.unmount();
   }

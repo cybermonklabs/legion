@@ -611,7 +611,7 @@ for (const [read, key, refuse] of [
     () => getArtifactVersion.mockRejectedValue(new Error("the version is unread")),
   ],
 ] as const) {
-  test(`a read of ${read} that fails once the document is drawn keeps the document, its tabs and its change line, and says nothing`, async () => {
+  test(`a read of ${read} that fails once the document is drawn keeps the document, its tabs and its change line, and says so with Retry`, async () => {
     const { client, view } = renderApproval(twoDocumentApproval());
 
     try {
@@ -626,7 +626,8 @@ for (const [read, key, refuse] of [
       expect(client.getQueryState([...key])?.status).toBe("error");
       expect(screen.queryByText("Could not open spec.md.")).toBeNull();
       expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      const old = readFailure("Could not refresh this document. Showing what was last loaded.");
+      expect(within(old).getByRole("button", { name: "Retry" })).toBeInTheDocument();
       expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
       expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3");

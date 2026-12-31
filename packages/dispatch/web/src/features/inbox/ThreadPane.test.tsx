@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -10,6 +10,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   Ask,
@@ -101,7 +102,7 @@ function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
 
 function renderThread(children: ReactNode) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -624,15 +625,19 @@ for (const kind of ["comment", "message", "agent"] as const) {
       const pane = await screen.findByTestId("inbox-pane");
       await read.answer(LONGER);
       expect(await within(pane).findByText(REPLY)).toBeVisible();
-      const before = shownWords(pane);
+      const first = within(pane).getByText(REPLY);
       const again = act(async () => {
         void client.refetchQueries({ predicate: ({ state }) => state.data !== undefined });
       });
       await again;
       await waitFor(() => expect(read.calls()).toBe(2));
       await read.refuse();
-      expect(shownWords(pane)).toBe(before);
-      expect(within(pane).queryByRole("alert")).toBeNull();
+      expect(first).toBeInTheDocument();
+      expect(timesShown(pane, SUBJECT)).toBe(1);
+      const what = kind === "agent" ? "this conversation" : "this thread";
+      expect(within(pane).getByRole("alert")).toHaveTextContent(
+        `Could not refresh ${what}. Showing what was last loaded.`
+      );
       expect(headings(pane)).toEqual([SUBJECT]);
     } finally {
       view.unmount();
