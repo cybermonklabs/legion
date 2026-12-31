@@ -77,8 +77,6 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 
 var ServerInPlainReadSnapshotForTest = (*server).InPlainReadSnapshot
 
-var ServerInReadSnapshotForTest = (*server).InReadSnapshot
-
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
 	return &v.IssueStreamBeforeFetch
 }

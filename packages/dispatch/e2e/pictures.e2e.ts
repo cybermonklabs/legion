@@ -358,7 +358,7 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
   }
 });
 
-test("a long-named picture in a comment draws, its link to a long-named document opens it, and the bare page URL stays a plain link", async ({
+test("a long-named picture in a comment draws, its link to a long-named document opens it, and a page URL past a reference's bound stays a plain link", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -366,7 +366,8 @@ test("a long-named picture in a comment draws, its link to a long-named document
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const pictureName = `${"a".repeat(2600)}.png`;
+    const longestKey = 512;
+    const pictureName = `${"a".repeat(longestKey - `${issue.key}/-png`.length)}.png`;
     const upload = await page.request.post(`/api/v1/issues/${issue.key}/artifacts`, {
       headers: { Origin: dashboardOrigin },
       multipart: {
@@ -382,20 +383,20 @@ test("a long-named picture in a comment draws, its link to a long-named document
     const pictureSlug = ((await upload.json()) as ArtifactUploadResponse).artifact.slug;
     const design = await createIssueArtifact(issue.key, {
       content: "# Design\n\nThe long-named design.\n",
-      name: `${"design ".repeat(372)}.md`,
+      name: `${"d".repeat(longestKey - `${issue.key}/-md`.length)}.md`,
     });
     const designSlug = design.artifact.slug;
     for (const slug of [pictureSlug, designSlug]) {
-      const keyBytes = Buffer.byteLength(`${issue.key}/${slug}`);
-      expect(keyBytes).toBeGreaterThan(2048);
-      expect(keyBytes).toBeLessThanOrEqual(2692);
+      expect(Buffer.byteLength(`${issue.key}/${slug}`)).toBe(longestKey);
     }
     const designTarget = `dispatch://${issue.key}/artifact/${designSlug}`;
     const path = `/issues/${issue.key}/artifacts/${designSlug}`;
-    const bareUrl = `${dashboardOrigin}${path}`;
+    const unreferableSlug = "u".repeat(2048);
+    const unreferableTarget = `dispatch://${issue.key}/artifact/${unreferableSlug}`;
+    const bareUrl = `${dashboardOrigin}/issues/${issue.key}/artifacts/${unreferableSlug}`;
     const blockTarget = `dispatch://${issue.key}/spec#b-${"b".repeat(257)}`;
     const comment = await createComment(issue.key, {
-      body: `![shot](dispatch://${issue.key}/artifact/${pictureSlug}@v1)\n\nSee [design](${designTarget}).\n\nBare: ${bareUrl}\n\nAngle: <${designTarget}>\n\nSelf: [${designTarget}](${designTarget})\n\nBlock: <${blockTarget}>`,
+      body: `![shot](dispatch://${issue.key}/artifact/${pictureSlug}@v1)\n\nSee [design](${designTarget}).\n\nBare: ${bareUrl}\n\nAngle: <${unreferableTarget}>\n\nSelf: [${unreferableTarget}](${unreferableTarget})\n\nBlock: <${blockTarget}>`,
     });
 
     await page.clock.install();
@@ -418,8 +419,8 @@ test("a long-named picture in a comment draws, its link to a long-named document
     await expect(bare).toHaveText(bareUrl);
     await expect(bare).not.toHaveAttribute("data-dispatch-ref");
     for (const [label, words] of [
-      ["Angle:", designTarget],
-      ["Self:", designTarget],
+      ["Angle:", unreferableTarget],
+      ["Self:", unreferableTarget],
       ["Block:", blockTarget],
     ] as const) {
       const paragraph = thread.locator("p", { hasText: label });
