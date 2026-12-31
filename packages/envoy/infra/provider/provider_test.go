@@ -237,7 +237,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "syncAlways", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
+		"authCallout", "websocket", "privateProjects", "privateProjectsDaemon", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
 		"tailnet", "tailnetAuthKey", "tailnetIdentity",
 		"staticPublishDeny", "protectedConsumers", "loginLevel",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
@@ -267,6 +267,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", websocket.Properties["hostname"].Type)
 	require.Equal(t, "string", websocket.Properties["tlsSecretName"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
+	require.Equal(t, "string", hub.InputProperties["privateProjectsDaemon"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
 	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
@@ -476,6 +477,14 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, outsideTake.Plain)
 	require.False(t, outsideTake.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
+	require.Equal(t, "array", dispatch.InputProperties["signingKeys"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchSigningKey", dispatch.InputProperties["signingKeys"].Items.Ref)
+	require.NotContains(t, dispatch.RequiredInputs, "signingKeys")
+	for _, input := range []string{"pushKeySecretName", "pushKeySecretKey", "keepGeneratedPushKey", "signInClientSecretName", "signInClientSecretKey", "listenerSharedToken"} {
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
 	require.NotContains(t, dispatch.InputProperties, "nativeRemovalStep")
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)

@@ -14,7 +14,7 @@ export function dispatch_search() {
     order: 4300,
     example: { query: "astrolabe" },
     description:
-      "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
+      "Search issues, documents, uploaded text files, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
       "An issue key alone puts that issue first. " +
       "If the server has a reranker, it reorders the top 50 results of a full live search, not keywords_only, that asks for it, and of every such search when the server is set to rerank every search, but a named issue stays first, and a search whose every word is a key such as SAIL-1 of a project you can read, or that is a bare run ID, one number of 10 or more digits with no kind named, keeps its order. " +
       "Each page makes its own reranker call, so when one call fails or orders the results otherwise, a result can appear on two pages or on none. " +
