@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
@@ -15,10 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+func takesReports(o *Options) { o.AgentRuns = struct{ launcherconn.AgentRuns }{} }
+
 func TestAPodTellsOfTheReportsThatEndWithItsDisk(t *testing.T) {
 	t.Parallel()
-	takesReports := withOptions(func(o *Options) { o.AgentRuns = struct{ launcherconn.AgentRuns }{} })
-	g := newRig(t, nil, takesReports)
+	g := newRig(t, nil, withOptions(takesReports))
 	pod := g.spawn(workerSpec(t)).Sandbox
 	roles := templateRoles(g.sandbox(pod.Name))
 	if !slices.Contains(roles, claim.RoleTester) || !slices.Contains(roles, claim.RoleImplementer) {
@@ -76,18 +78,34 @@ func TestAPodTellsOfTheReportsThatEndWithItsDisk(t *testing.T) {
 		t.Errorf("neither the pod nor its stored template names a role, and the pod holds %+v, want one reason why nobody knows", held)
 	}
 
-	kept := newRig(t, nil, takesReports, withOptions(keptVolumes(SandboxMicroVM)))
-	spec := workerSpec(t)
-	pod = kept.spawn(spec).Sandbox
-	kept.reportLauncher(spec.Claim, shimwire.LauncherState{UnsentReports: 1})
-	if held := kept.r.UnsentReports(testTree, pod.PodUID); held.Count != 0 || len(held.Unknown) != 0 {
-		t.Errorf("the volume outlives the pod, and the pod holds %+v, want nothing", held)
+	for name, tc := range map[string]struct {
+		next  func(*Options)
+		count int
+	}{
+		"the volume outlives the pod":  {next: keptVolumes(SandboxMicroVM)},
+		"the next pod keeps no volume": {next: sandboxBlock(SandboxMicroVM), count: 1},
+		"the next volume has another size": {next: func(o *Options) {
+			keptVolumes(SandboxMicroVM)(o)
+			o.IssueVolume = resource.MustParse("21Gi")
+		}, count: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kept := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
+			old := kept.spawn(workerSpec(t))
+			restartedOver(t, kept, old, func(o *Options) { takesReports(o); tc.next(o) })
+			for _, role := range templateRoles(kept.sandbox(old.Sandbox.Name)) {
+				kept.reportLauncher(mustToken(t, testProject, testTree, role), shimwire.LauncherState{})
+			}
+			kept.reportLauncher(workerToken, shimwire.LauncherState{UnsentReports: 1})
+			if held := kept.r.UnsentReports(testTree, old.Sandbox.PodUID); held.Count != tc.count || len(held.Unknown) != 0 {
+				t.Errorf("the pod holds %+v, want %d reports that end with it", held, tc.count)
+			}
+		})
 	}
 }
 
 func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 	t.Parallel()
-	takesReports := func(o *Options) { o.AgentRuns = struct{ launcherconn.AgentRuns }{} }
 	unbound := func(t *testing.T) (*rig, runtime.Locator, runtime.SpawnSpec) {
 		g := newRig(t, nil, withOptions(takesReports))
 		old := g.spawn(workerSpec(t))
@@ -102,6 +120,22 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 		restartedOver(t, g, old, func(o *Options) { takesReports(o); moveStream(o) })
 		return g, old, testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	}
+	noVolume := func(t *testing.T) (*rig, runtime.Locator, runtime.SpawnSpec) {
+		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
+		old := g.spawn(workerSpec(t))
+		restartedOver(t, g, old, func(o *Options) { takesReports(o); sandboxBlock(SandboxMicroVM)(o); moveStream(o) })
+		return g, old, testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	}
+	warm := func(t *testing.T) (*rig, runtime.Locator, runtime.SpawnSpec) {
+		g := newWarmRig(t, 1, withOptions(takesReports))
+		guest := g.awaitReadyGuests(1)[0]
+		old := g.spawn(workerSpec(t))
+		if old.Sandbox.Name != guest.Name {
+			t.Fatalf("the tester runs in %s, want the warm pod %s", old.Sandbox.Name, guest.Name)
+		}
+		g.r.pool.session(guest.Name, old.Sandbox.PodUID).close()
+		return g, old, testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	}
 	for name, tc := range map[string]struct {
 		pod    func(*testing.T) (*rig, runtime.Locator, runtime.SpawnSpec)
 		tester shimwire.LauncherState
@@ -111,6 +145,9 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 	}{
 		"an unbound launcher, and a report waits":      {pod: unbound, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
 		"an address that moved, and a report waits":    {pod: moved, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
+		"a kept volume that goes, and a report waits":  {pod: noVolume, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
+		"an adopted warm pod, and a report waits":      {pod: warm, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
+		"an adopted warm pod, and a launcher is away":  {pod: warm, gone: true, says: "the launcher of the tester is not connected"},
 		"an unbound launcher, and a launcher is away":  {pod: unbound, gone: true, says: "the launcher of the tester is not connected"},
 		"an address that moved, and nobody lists them": {pod: moved, tester: shimwire.LauncherState{UnsentReportsUnknown: true}, says: "the launcher of the tester cannot list its reports"},
 	} {
@@ -159,9 +196,20 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 	}
 }
 
+func TestAWarmPodThatRanNoRoleIsReplacedAtOnce(t *testing.T) {
+	t.Parallel()
+	g := newWarmRig(t, 1, withOptions(takesReports))
+	guest := g.awaitReadyGuests(1)[0]
+	pod := g.pod(guest.Name).UID
+	g.poolRefuses.Store(true)
+	if next := g.spawn(workerSpec(t)).Sandbox; next.Name != guest.Name || next.PodUID == string(pod) {
+		t.Fatalf("the warm pod %s of %s refused its first role, and the role runs in %+v; want a new pod of the same Sandbox", pod, guest.Name, next)
+	}
+}
+
 func TestAKnownReportEndsTheTimeInWhichNobodyKnew(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withOptions(func(o *Options) { o.AgentRuns = struct{ launcherconn.AgentRuns }{} }))
+	g := newRig(t, nil, withOptions(takesReports))
 	pod := g.spawn(workerSpec(t)).Sandbox
 	roles := templateRoles(g.sandbox(pod.Name))
 	tell := func(tester shimwire.LauncherState) {

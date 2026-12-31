@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -74,7 +76,7 @@ func (r *Runtime) rolesOnTheDisk(issue, podUID string) (map[claim.Role]claim.Tok
 	if seen.pod == nil || string(seen.pod.UID) != podUID {
 		return nil, errors.New("the issue has another pod now, or none")
 	}
-	if !keptVolumeSince(seen.sandbox).IsZero() {
+	if r.volumeStays(seen.sandbox) {
 		return nil, nil
 	}
 	project, err := claim.ProjectToken(r.project)
@@ -91,4 +93,18 @@ func (r *Runtime) rolesOnTheDisk(issue, podUID string) (map[claim.Role]claim.Tok
 		}
 	}
 	return roles, nil
+}
+
+func (r *Runtime) volumeStays(s *sandbox) bool {
+	disks := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}
+	next := disks.templatesFor(r.project, s.Labels[labelIssue], false, false)
+	return ownsScopedVolume(s) || ownsKeptVolume(s) && diskShapeChange(s.Spec.VolumeClaimTemplates, next) == ""
+}
+
+func (r *Runtime) awaitsReports(spec runtime.SpawnSpec, pod *corev1.Pod) error {
+	why := r.UnsentReports(spec.Issue, string(pod.UID)).Keeps(string(pod.UID))
+	if why == "" {
+		return nil
+	}
+	return &runtime.AwaitingPodRound{Pod: r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), Reason: why}
 }

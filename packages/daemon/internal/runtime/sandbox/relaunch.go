@@ -137,6 +137,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A new issue of a repository the virtual block keeps warm pods of takes a ready one, which
 	// this launch then holds the turn of, rather than making its own (adoptGuest).
 	var s *sandbox
+	adopts := false
 	if taskPod {
 		s, err = r.storedSandbox(l.name)
 		if err != nil {
@@ -152,6 +153,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		if guestRelease != nil {
 			defer guestRelease()
+			adopts = true
 		}
 		s, err = r.ensureSandbox(bounded, l)
 		if err != nil {
@@ -226,6 +228,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
 			if bounded.Err() != nil {
 				return fail("complete its warm pod's adoption", err)
+			}
+			if !adopts {
+				if err := r.awaitsReports(spec, pod); err != nil {
+					return fail("keep the adopted warm pod for its reports", err)
+				}
 			}
 			r.log.Warn("sandbox runtime: replacing an adopted warm pod whose adoption could not be completed",
 				"pod", pod.Name, "uid", pod.UID, "claim", spec.Claim, "err", err)
@@ -457,11 +464,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		}
 		if live && covered && kind == launchReplacement {
-			if why := r.UnsentReports(spec.Issue, string(pod.UID)).Keeps(string(pod.UID)); why != "" {
-				return fail("keep the live issue pod for its reports", &runtime.AwaitingPodRound{
-					Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-					Reason: why,
-				})
+			if err := r.awaitsReports(spec, pod); err != nil {
+				return fail("keep the live issue pod for its reports", err)
 			}
 		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
