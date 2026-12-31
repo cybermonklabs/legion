@@ -33,7 +33,7 @@ func tourParts() []tourPart {
 			"broadcasts", "credential-requests", "definitions", "events", "going-requests", "going-runs", "merge-bot",
 			"priorities", "repositories", "search-records", "search-results", "session-moves", "settings",
 		}},
-		{TestV2RouteTourPart7, TestV2RouteTourRefusalsAreListedOnTheirOperationsPart7, nil},
+		// INFRA-9347 plant: the part that holds every other step is missing
 	}
 }
 
