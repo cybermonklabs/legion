@@ -1683,12 +1683,15 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		}
 	})
 	if timing != nil {
-		timing.exec = time.Now()
+		timing.launchRequested = time.Now()
 	}
 	process = startJudged(t, cmd, options.EarlierBuild, func() {
 		releaseConnections()
 		releaseSlot()
 	})
+	if timing != nil {
+		timing.launchReturned = time.Now()
+	}
 	process.host = environment["DISPATCH_LISTEN_HOST"]
 	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
 	process.startupTiming = timing
@@ -1935,19 +1938,33 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		}
 	}
 	ctx := testwait.ReadingContext(t)
-	var gateReturned time.Time
+	var trace dispatchListeningTrace
 	if p.startupTiming != nil {
-		waiting := time.Now()
+		trace.waiting = time.Now()
 		end, bounded := testwait.GiveUpAt(t)
-		defer func() { p.logStartupTiming(t, waiting, gateReturned, end, bounded) }()
+		defer func() { p.logStartupTiming(t, trace, end, bounded) }()
 	}
 	var failed error
 	testwait.UntilChanged(t, "Dispatch to log "+listening.String(), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
 		output, changed := p.Output.Snapshot()
-		return p.Output, exited() || slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output), listening.holds), changed
+		processExited := exited()
+		matched := !processExited && slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output), listening.holds)
+		if p.startupTiming != nil {
+			trace.output = output
+			trace.sampled = time.Now()
+			switch {
+			case processExited:
+				trace.outcome = "exited"
+			case matched:
+				trace.outcome = "matched"
+			default:
+				trace.outcome = "unmet"
+			}
+		}
+		return p.Output, processExited || matched, changed
 	})
 	if p.startupTiming != nil {
-		gateReturned = time.Now()
+		trace.returned = time.Now()
 	}
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
@@ -1971,26 +1988,33 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 }
 
 type dispatchStartupTiming struct {
-	kind                      string
-	requested, admitted, exec time.Time
+	kind                            string
+	requested, admitted             time.Time
+	launchRequested, launchReturned time.Time
 }
 
-func (p *dispatchProcess) logStartupTiming(t *testing.T, waiting, gateReturned, end time.Time, bounded bool) {
+type dispatchListeningTrace struct {
+	output, outcome            string
+	waiting, sampled, returned time.Time
+}
+
+func (p *dispatchProcess) logStartupTiming(t *testing.T, trace dispatchListeningTrace, end time.Time, bounded bool) {
 	t.Helper()
 	observed := time.Now()
 	timing := p.startupTiming
 	process := fmt.Sprintf("%s/%d", p.address(), p.Cmd.Process.Pid)
-	var initialBudget, waitBudget string
+	var launchBudget, waitBudget string
 	if bounded {
-		initialBudget = end.Sub(timing.exec).String()
-		waitBudget = end.Sub(waiting).String()
+		launchBudget = end.Sub(timing.launchRequested).String()
+		waitBudget = end.Sub(trace.waiting).String()
 	}
-	t.Logf("Listening trace process %s kind=%q earlier=%t admission=%s prepare=%s exec_at=%q exec_to_wait=%s exec_budget=%q wait_budget=%q",
-		process, timing.kind, p.earlierBuild, timing.admitted.Sub(timing.requested), timing.exec.Sub(timing.admitted), timing.exec.UTC().Format(time.RFC3339Nano), waiting.Sub(timing.exec), initialBudget, waitBudget)
+	t.Logf("Listening trace process %s kind=%q earlier=%t admission=%s prepare=%s launch_requested_at=%q launch_to_return=%s request_to_wait=%s launch_budget_upper_bound=%q wait_budget=%q",
+		process, timing.kind, p.earlierBuild, timing.admitted.Sub(timing.requested), timing.launchRequested.Sub(timing.admitted),
+		timing.launchRequested.UTC().Format(time.RFC3339Nano), timing.launchReturned.Sub(timing.launchRequested),
+		trace.waiting.Sub(timing.launchRequested), launchBudget, waitBudget)
 	listening := p.listeningWant()
 	var first, last time.Time
-	found := false
-	for _, line := range dispatchlog.ServerLinesEitherForm(p.Output.String()) {
+	for _, line := range dispatchlog.ServerLinesEitherForm(trace.output) {
 		rawTime, _ := line.Field("time")
 		stamp, err := time.Parse(time.RFC3339Nano, rawTime)
 		if err != nil {
@@ -2017,23 +2041,25 @@ func (p *dispatchProcess) logStartupTiming(t *testing.T, waiting, gateReturned, 
 		name, _ := line.Field("name")
 		waited, _ := line.Field("waited_ms")
 		sinceStart, _ := line.Field("since_start_ms")
-		t.Logf("Listening trace event %s %q after_exec=%s name=%q waited_ms=%q since_start_ms=%q",
-			process, line.Message, stamp.Sub(timing.exec), name, waited, sinceStart)
+		t.Logf("Listening trace event %s %q after_request=%s name=%q waited_ms=%q since_start_ms=%q",
+			process, line.Message, stamp.Sub(timing.launchRequested), name, waited, sinceStart)
 		if matches {
-			found = true
 			break
 		}
 	}
 	var firstElapsed, lastElapsed string
 	if !first.IsZero() {
-		firstElapsed, lastElapsed = first.Sub(timing.exec).String(), last.Sub(timing.exec).String()
+		firstElapsed, lastElapsed = first.Sub(timing.launchRequested).String(), last.Sub(timing.launchRequested).String()
 	}
-	var gateElapsed string
-	if !gateReturned.IsZero() {
-		gateElapsed = gateReturned.Sub(timing.exec).String()
+	var sampleElapsed, gateElapsed string
+	if !trace.sampled.IsZero() {
+		sampleElapsed = trace.sampled.Sub(timing.launchRequested).String()
 	}
-	t.Logf("Listening trace result %s listened=%t exec_to_gate_return=%q exec_to_result=%s first_log=%q last_log=%q",
-		process, found, gateElapsed, observed.Sub(timing.exec), firstElapsed, lastElapsed)
+	if !trace.returned.IsZero() {
+		gateElapsed = trace.returned.Sub(timing.launchRequested).String()
+	}
+	t.Logf("Listening trace result %s gate=%s request_to_sample=%q request_to_gate_return=%q request_to_result=%s first_log=%q last_gate_log=%q",
+		process, trace.outcome, sampleElapsed, gateElapsed, observed.Sub(timing.launchRequested), firstElapsed, lastElapsed)
 }
 
 func (p *dispatchProcess) exitCause(ctx context.Context) string {
