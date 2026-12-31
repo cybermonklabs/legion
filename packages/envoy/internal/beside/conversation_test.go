@@ -644,15 +644,24 @@ func TestAMessageThatIsNeverTakenIsSettled(t *testing.T) {
 	}
 }
 
-func TestARefusedMessageHoldsUpNoOther(t *testing.T) {
+func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	h := startHub(t)
 	h.refuses["m1"] = true
 	r := join(t, h)
+	began := time.Now()
 	r.put("m1", "m2", "m3")
 	h.waitFor("m2", "m3")
 	h.save()
 	r.wantSettled("m2", "m3")
 	r.wantNotSettled()
+
+	h.mu.Lock()
+	delete(h.refuses, "m1")
+	h.mu.Unlock()
+	h.waitFor("m2", "m3", "m1")
+	require.GreaterOrEqual(t, time.Since(began), longestWait, "a refused message must not come again at once")
+	h.save()
+	r.wantSettled("m1")
 }
 
 func TestADroppedMessageMissesAShortTurn(t *testing.T) {
