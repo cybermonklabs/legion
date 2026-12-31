@@ -337,7 +337,7 @@ func answerCI(ctx context.Context, source ciSource, commit string, attributed ci
 					text.HeadRunes(ciUnreadDetail(head, at.read.err), CiUnreadDetailRunes), words)
 			case at.recordErr != nil:
 				atHead[key] = CiUnconcluded(*p.check, p.name, &head, model.CIStateUnread, CiCaseReadFailed,
-					text.HeadRunes(CiRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), CiUnreadDetailRunes), words)
+					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), CiUnreadDetailRunes), words)
 			default:
 				if at.undecided == ciCaseRecordUndecided {
 					logCannotDecide(head, p.name, false, selected, at.recordPulls, at.recordGap)

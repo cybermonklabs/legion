@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -138,7 +139,7 @@ func (c *ComparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 	}
 	set := mergeSet{read: err == nil}
 	if err != nil {
-		slog.Warn("dispatch: read the merges of a result's issue", "issue", issueKey, "repo", repo, "error", err)
+		slog.Warn("dispatch: read the merges of a result's issue", append([]any{"issue", issueKey, "repo", repo}, apirefusal.LogFields(err)...)...)
 	} else {
 		set.pulls = pulls
 	}
@@ -441,7 +442,7 @@ func (c *ComparisonReader) landingsFrom(ctx context.Context, repo, branch, merge
 	}
 	pulls, err := c.facts.Landings(ctx, repo, branch)
 	if err != nil && !errors.Is(err, errCloseFactMissing) {
-		slog.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
+		slog.Warn("dispatch: read the landing of a branch", append([]any{"repo", repo, "branch", branch}, apirefusal.LogFields(err)...)...)
 	}
 	set := mergeSet{pulls: pulls, read: err == nil}
 	c.landingSets[key] = set
