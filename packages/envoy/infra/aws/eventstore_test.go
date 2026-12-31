@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"io"
 	"strings"
@@ -28,10 +29,11 @@ const (
 	ebsVolumeType        = "aws:ebs/volume:Volume"
 	networkInterfaceType = "aws:ec2/networkInterface:NetworkInterface"
 
-	storeVolumeID  = "vol-0123456789abcdef0"
-	storeAddress   = "10.0.0.10"
-	storeZone      = providerRegion + "a"
-	storeLatestAmi = "ami-0123456789abcdef0"
+	storeVolumeID   = "vol-0123456789abcdef0"
+	storeSnapshotID = "snap-0123456789abcdef0"
+	storeAddress    = "10.0.0.10"
+	storeZone       = providerRegion + "a"
+	storeLatestAmi  = "ami-0123456789abcdef0"
 
 	storeSeedArn = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/nats-seed-AbCdEf"
 )
@@ -44,9 +46,23 @@ func newStoreMocks() *pulumitest.Mocks {
 	m := newMocks()
 	computed := m.Computed
 	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		if args.Name == "example-store-seed-role" {
+			return "example-store-seed-role", resource.PropertyMap{
+				"arn":      resource.NewProperty("arn:aws:iam::000000000000:role/example-store-seed-role"),
+				"name":     resource.NewProperty("example-store-seed-role"),
+				"uniqueId": resource.NewProperty("AROASEEDSCOPEFIXTURE1"),
+			}
+		}
 		switch args.TypeToken {
 		case ebsVolumeType:
 			return storeVolumeID, nil
+		case "aws:lambda/function:Function":
+			return "", resource.PropertyMap{
+				"arn":  resource.NewProperty("arn:aws:lambda:example-region-1:000000000000:function:" + args.Name),
+				"name": resource.NewProperty(args.Name),
+			}
+		case "aws:lambda/invocation:Invocation":
+			return "", resource.PropertyMap{"result": resource.NewProperty(`{"snapshotId":"` + storeSnapshotID + `"}`)}
 		case randomPasswordType:
 			for login, password := range storePasswordFixtures {
 				if args.Name == "example-store-"+login+"-password-value" {
@@ -75,6 +91,8 @@ func newStoreMocks() *pulumitest.Mocks {
 	}
 	m.CallResult = func(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 		switch args.Token {
+		case "aws:ebs/getDefaultKmsKey:getDefaultKmsKey":
+			return resource.PropertyMap{"keyArn": resource.NewProperty("arn:aws:kms:example-region-1:000000000000:key/seed-key")}, nil
 		case "aws:ec2/getSubnet:getSubnet":
 			return resource.PropertyMap{
 				"id": args.Args["id"], "vpcId": resource.NewProperty(subnetsVpc), "availabilityZone": resource.NewProperty(storeZone),
@@ -278,6 +296,89 @@ func TestEventStoreKeepsItsDataVolume(t *testing.T) {
 	require.False(t, children["example-store-instance"].RPC.GetRetainOnDelete(), "storage survives on the same instance during an upgrade")
 }
 
+func TestEventStoreCreatesItsDataVolumeFromPreparedMedia(t *testing.T) {
+	args := exampleStoreArgs()
+	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
+	require.NoError(t, err)
+	source := children["example-store-data-seed"]
+	require.Equal(t, "aws:lambda/invocation:Invocation", source.Type)
+	require.Equal(t, "example-store-data-seed-function", source.Inputs["functionName"].StringValue())
+	require.Equal(t, "CREATE_ONLY", source.Inputs["lifecycleScope"].StringValue())
+	require.True(t, source.RPC.GetDeleteBeforeReplace(), "replace the invocation registration before creating another")
+	start := children["example-store-data-seed-start"]
+	require.Equal(t, "aws:lambda/invocation:Invocation", start.Type,
+		"the provider must know the allocated snapshot ID before it grants the writer access")
+	require.Equal(t, "CREATE_ONLY", start.Inputs["lifecycleScope"].StringValue())
+	scope := start.Inputs["triggers"].ObjectValue()["seedScope"].StringValue()
+	require.Regexp(t, `^Envoy EventStore seed [0-9a-f]{64}$`, scope)
+	require.Equal(t, scope, source.Inputs["triggers"].ObjectValue()["seedScope"].StringValue())
+	for function, policy := range map[string]string{
+		"example-store-data-seed-start-function": "example-store-data-seed-access",
+		"example-store-data-seed-function":       "example-store-data-seed-upload-access",
+	} {
+		var dependencies []string
+		for _, urn := range children[function].RPC.GetDependencies() {
+			dependencies = append(dependencies, resource.URN(urn).Name())
+		}
+		require.Contains(t, dependencies, policy)
+	}
+	input := source.Inputs["input"].StringValue()
+	require.Contains(t, input, storeSnapshotID, "the upload must be called for the exact started snapshot")
+	inputDependencies := source.RPC.GetPropertyDependencies()["input"].GetUrns()
+	require.Len(t, inputDependencies, 1)
+	require.Equal(t, start.Name, resource.URN(inputDependencies[0]).Name())
+	grant := children["example-store-data-seed-upload-access"]
+	require.Equal(t, "aws:iam/rolePolicy:RolePolicy", grant.Type)
+	var uploadPolicy struct {
+		Statement []struct {
+			Action   []string
+			Resource string
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(grant.Inputs["policy"].StringValue()), &uploadPolicy))
+	var snapshotActions []string
+	for _, statement := range uploadPolicy.Statement {
+		require.Equal(t, "arn:aws:ec2:example-region-1::snapshot/snap-0123456789abcdef0", statement.Resource,
+			"the writer grant must apply to the returned snapshot only")
+		snapshotActions = append(snapshotActions, statement.Action...)
+	}
+	require.ElementsMatch(t, []string{
+		"ebs:PutSnapshotBlock", "ebs:CompleteSnapshot", "ebs:ListSnapshotBlocks", "ebs:GetSnapshotBlock",
+	}, snapshotActions)
+	for _, name := range []string{
+		"example-store-data", "example-store-replica-data",
+		"example-store-keeper-1-data", "example-store-keeper-2-data", "example-store-keeper-3-data",
+	} {
+		volume := children[name]
+		require.Equal(t, storeSnapshotID, inputsOf(t, children, name)["snapshotId"],
+			"a new data volume must have a prepared filesystem before the first boot")
+		require.Contains(t, volume.RPC.GetIgnoreChanges(), "snapshotId",
+			"changing the preparation source must not replace a retained data volume")
+		dependencies := volume.RPC.GetPropertyDependencies()["snapshotId"].GetUrns()
+		require.Len(t, dependencies, 1)
+		require.Equal(t, source.Name, resource.URN(dependencies[0]).Name())
+	}
+}
+
+func TestEventStoreRefusesAVolumeWithoutAVerifiedSeed(t *testing.T) {
+	args := exampleStoreArgs()
+	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	m := zonedStoreMocks()
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		if args.Name == "example-store-data-seed" {
+			return "", resource.PropertyMap{"result": resource.NewProperty(`{}`)}
+		}
+		return computed(args)
+	}
+	_, _, err := runStoreOn(t, m, args)
+	require.ErrorContains(t, err, "the EventStore snapshot writer returned no snapshot ID")
+	for _, registration := range m.Registrations() {
+		require.NotEqual(t, ebsVolumeType, registration.Type, "a volume consumed the allocation before verified upload")
+	}
+}
+
 func TestEventStoreKeepsItsNetworkInterfaceAndDataVolumeWhenItsInstanceIsReplaced(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	instance := inputsOf(t, children, "example-store-instance")
@@ -299,7 +400,7 @@ func TestEventStoreKeepsItsNetworkInterfaceAndDataVolumeWhenItsInstanceIsReplace
 	require.Equal(t, "example-store-instance-profile-autonamed", instance["iamInstanceProfile"])
 }
 
-func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
+func TestEventStoreNamingItsPlacementOnlyReadsTheSeedEncryptionKey(t *testing.T) {
 	args := exampleStoreArgs()
 	args.AvailabilityZone = pulumi.String("example-region-1b")
 	args.AmiId = pulumi.String("ami-0fedcba9876543210")
@@ -314,7 +415,7 @@ func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
 	}
 	children, _, err := runStoreOn(t, m, args)
 	require.NoError(t, err)
-	require.Empty(t, reads)
+	require.Equal(t, []string{"aws:ebs/getDefaultKmsKey:getDefaultKmsKey"}, reads)
 	require.Equal(t, "example-region-1b", inputsOf(t, children, "example-store-data")["availabilityZone"])
 }
 

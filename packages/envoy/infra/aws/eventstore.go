@@ -231,7 +231,11 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	default:
 		zone = ec2.LookupSubnetOutput(ctx, ec2.LookupSubnetOutputArgs{Id: subnet}, invoke).AvailabilityZone()
 	}
-	primary, err := newEventStoreMachine(ctx, name, "The event store "+name, subnet, zone, group, s.diskSizeGb, tags, child)
+	snapshot, err := newEventStoreDataSnapshot(ctx, name, args, tags, child, invoke)
+	if err != nil {
+		return nil, err
+	}
+	primary, err := newEventStoreMachine(ctx, name, "The event store "+name, subnet, zone, group, snapshot, s.diskSizeGb, tags, child)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +265,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	keeperHosts := pulumi.StringArray{}.ToStringArrayOutput()
 	var replicaPlace eventStorePlacement
 	if len(args.ReplicaSubnetIds) != 0 {
-		ensemble, err := newEventStoreEnsemble(ctx, name, args, network.vpcId, group, ami, s, tags, child, invoke)
+		ensemble, err := newEventStoreEnsemble(ctx, name, args, network.vpcId, group, ami, snapshot, s, tags, child, invoke)
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +318,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	comp.ReplicaInstanceId = pulumi.String("").ToStringOutput()
 	if s.replicaCount == 2 {
 		replica, err := newEventStoreMachine(ctx, name+"-replica", "A replica of the event store "+name,
-			replicaPlace.subnet, replicaPlace.zone, group, s.diskSizeGb, tags, child)
+			replicaPlace.subnet, replicaPlace.zone, group, snapshot, s.diskSizeGb, tags, child)
 		if err != nil {
 			return nil, err
 		}

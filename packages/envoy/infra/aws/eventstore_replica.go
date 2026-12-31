@@ -23,7 +23,7 @@ type eventStoreMachine struct {
 	volume *ebs.Volume
 }
 
-func newEventStoreMachine(ctx *pulumi.Context, name, description string, subnet, zone, group pulumi.StringInput,
+func newEventStoreMachine(ctx *pulumi.Context, name, description string, subnet, zone, group, snapshot pulumi.StringInput,
 	size int, tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (eventStoreMachine, error) {
 	eni, err := ec2.NewNetworkInterface(ctx, name+"-eni", &ec2.NetworkInterfaceArgs{
@@ -40,8 +40,9 @@ func newEventStoreMachine(ctx *pulumi.Context, name, description string, subnet,
 		Size:             pulumi.Int(size),
 		Type:             pulumi.String("gp3"),
 		Encrypted:        pulumi.Bool(true),
+		SnapshotId:       snapshot,
 		Tags:             tags,
-	}, withOpts(child, pulumi.Protect(true), pulumi.RetainOnDelete(true))...)
+	}, withOpts(child, pulumi.Protect(true), pulumi.RetainOnDelete(true), pulumi.IgnoreChanges([]string{"snapshotId"}))...)
 	if err != nil {
 		return eventStoreMachine{}, err
 	}
@@ -204,7 +205,7 @@ type eventStoreEnsemble struct {
 }
 
 func newEventStoreEnsemble(ctx *pulumi.Context, name string, args *EventStoreArgs, vpc, clickHouseGroup pulumi.StringOutput,
-	ami pulumi.StringInput, s eventStoreSettings, tags pulumi.StringMap, child []pulumi.ResourceOption, invoke pulumi.InvokeOption,
+	ami, snapshot pulumi.StringInput, s eventStoreSettings, tags pulumi.StringMap, child []pulumi.ResourceOption, invoke pulumi.InvokeOption,
 ) (eventStoreEnsemble, error) {
 	placements := eventStorePlacements(ctx, name, args, vpc, invoke)
 	keeper, waits, err := newTaskSecurityGroup(ctx, name+"-keeper", "ClickHouse Keeper for "+name, vpc, taskIngress{}, tags, child)
@@ -230,7 +231,7 @@ func newEventStoreEnsemble(ctx *pulumi.Context, name string, args *EventStoreArg
 	var addresses pulumi.StringArray
 	for i, placement := range placements {
 		machine, err := newEventStoreMachine(ctx, name+"-keeper-"+strconv.Itoa(i+1), "A ClickHouse Keeper member for "+name,
-			placement.subnet, placement.zone, keeper, eventStoreKeeperDiskGb, tags, child)
+			placement.subnet, placement.zone, keeper, snapshot, eventStoreKeeperDiskGb, tags, child)
 		if err != nil {
 			return eventStoreEnsemble{}, err
 		}
