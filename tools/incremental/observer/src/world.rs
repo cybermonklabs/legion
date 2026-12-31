@@ -961,7 +961,7 @@ impl World {
                 let kind = answer::stat(at, false).map(|there| there.st_mode & S_IFMT);
                 kind.is_err() || [Ok(S_IFREG), Ok(S_IFDIR), Ok(S_IFLNK)].contains(&kind)
             };
-            if order::meet(own, places, [changes, one.changes]).is_some_and(is_file) {
+            if order::meet(own, places, [changes, one.changes()]).is_some_and(is_file) {
                 if !one.ends() {
                     is_late(
                         "an earlier call of the unit that meets this one here took too long, so nobody knows which one came first",
@@ -1656,6 +1656,7 @@ impl World {
                 self.make_new(tid, &at, false);
                 return;
             }
+            order::makes_nothing();
             if flags & O_EXCL != 0 {
                 self.look(tid, path);
                 return;
@@ -4458,6 +4459,34 @@ mod tests {
         assert!(targets[0] == targets[1] && targets[0] != SHARED, "both are in the unit: {targets:?}");
         assert!(alone >= 10 && other >= 10, "of 40, one process {alone} and two processes {other}");
         assert_eq!(stranger, 0, "what a stranger wrote is waited for");
+    }
+
+    /// `open` with `O_CREAT` is asked for a file that is there most often, such as a database or a file to lock.
+    #[test]
+    fn a_look_waits_for_no_call_that_finds_what_it_would_make() {
+        let world = World::new(Settings::default(), &[], String::new());
+        let at = std::env::temp_dir().join(format!("observer-makes-{}", std::process::id()));
+        std::fs::create_dir(&at).unwrap();
+        std::fs::write(at.join("there"), "it").unwrap();
+        // Of threads that are there. Nobody asks here whether they are in these calls.
+        let (one, two) = (std::process::id().cast_signed(), 1);
+        let waits = |name: &str, flags: i32, later: c_long| {
+            let path = at.join(name).into_os_string().into_encoded_bytes();
+            world.order.comes(&Call { tid: one, nr: SYS_openat as i32, arch: 0, args: [0, 0, flags as u64, 0, 0, 0] });
+            world.open(one, &path, flags);
+            order::is_read();
+            world.order.comes(&Call { tid: two, nr: later as i32, arch: 0, args: [0; 6] });
+            let waits = order::earlier().is_some();
+            order::is_read();
+            waits
+        };
+        let makes = O_CREAT | O_RDWR;
+        let of_what_is_there = [(makes, SYS_stat), (makes | O_EXCL, SYS_stat), (makes, SYS_unlink)];
+        let of_what_is_there = of_what_is_there.map(|(flags, later)| waits("there", flags, later));
+        let of_a_new_one = waits("not there", makes, SYS_stat);
+        std::fs::remove_dir_all(&at).unwrap();
+        assert_eq!(of_what_is_there, [false, false, true], "two that look, and one that takes it away");
+        assert!(of_a_new_one, "that one makes the file");
     }
 
     /// What a stranger does right after the recorder has read a call and before the kernel makes it: by the parent of the process that

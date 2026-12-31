@@ -69,8 +69,8 @@ impl Last {
 /// A call that the recorder heard.
 pub struct Heard {
     call: Call,
-    /// Whether it can make something at a name, take it away or turn it.
-    pub changes: bool,
+    /// Whether it can make something at a name, take it away or turn it, as far as is known by now ([`makes_nothing`]).
+    changes: AtomicBool,
     /// Whose it is, once something was asked for it.
     span: OnceLock<usize>,
     /// The places to which it comes, once it is read. The recorder looked for them then. To look now could take until this call is over,
@@ -134,7 +134,7 @@ impl Order {
         let changes = changes_names(call);
         let heard = Arc::new(Heard {
             call: *call,
-            changes,
+            changes: AtomicBool::new(changes),
             span: OnceLock::new(),
             places: OnceLock::new(),
             done: OnceLock::new(),
@@ -145,7 +145,7 @@ impl Order {
         if let Some(last) = all.of.insert(call.tid, heard.clone()) {
             last.is_over.store(true, SeqCst);
         }
-        all.changing.retain(|one| !one.is_over());
+        all.changing.retain(|one| !one.is_over() && one.changes());
         let is_earlier = |one: &&Arc<Heard>| one.call.tid != call.tid && !one.is_over();
         let earlier = if changes {
             all.of.values().filter(is_earlier).cloned().collect()
@@ -208,18 +208,34 @@ pub fn does(done: Done) {
     });
 }
 
+/// The call that this thread of the recorder reads would make something, and that is there already: `open` with `O_CREAT` asks so for each
+/// database and each file to lock. It changes no name then, so a later call that only looks has no need to wait for it. One that takes the
+/// thing away waits as before.
+pub fn makes_nothing() {
+    READS.with_borrow(|reads| {
+        if let Some(reads) = reads {
+            reads.heard.changes.store(false, SeqCst);
+        }
+    });
+}
+
 /// The calls for which the one that this thread of the recorder reads can have to wait, and whether it changes a name itself.
 pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
     READS.with_borrow_mut(|reads| {
         let reads = reads.as_mut()?;
         reads.earlier.retain(|one| !one.is_over());
-        (!reads.earlier.is_empty()).then(|| (reads.earlier.clone(), reads.heard.changes))
+        (!reads.earlier.is_empty()).then(|| (reads.earlier.clone(), reads.heard.changes()))
     })
 }
 
 impl Heard {
     fn is_over(&self) -> bool {
         self.is_over.load(SeqCst)
+    }
+
+    /// This is certain once its places are known ([`Heard::places`]).
+    pub fn changes(&self) -> bool {
+        self.changes.load(SeqCst)
     }
 
     /// Whether it can be of one of these, as far as somebody knows whose it is.
