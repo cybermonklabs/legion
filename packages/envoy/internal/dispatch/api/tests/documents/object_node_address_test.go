@@ -293,7 +293,7 @@ func clearAndDeleteArtifact(t *testing.T, ctx context.Context, tx pgx.Tx, artifa
 
 func requireProjectsComplete(t *testing.T, database *store.Store) {
 	t.Helper()
-	incomplete, err := graphcensus.ProjectComplete(context.Background(), database.Pool)
+	incomplete, err := graphcensus.ProjectIncomplete(context.Background(), database.Pool, nil)
 	if err != nil {
 		t.Fatalf("read the incomplete rows: %v", err)
 	}

@@ -291,12 +291,14 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	}
 	clients := []pgx.Tx{
 		open("a client"),
-		open(store.MaintenanceIndexBuildApplication),
+		open(store.IndexBuildApplication),
+		open(store.EarlierGraphBuildApplication),
 		open("a client with the graph builds' key", graphBuildsKey),
 		open(store.SearchIndexStepApplicationName),
 	}
 	autovacuum := open("an autovacuum worker")
-	open(store.MaintenanceIndexBuildApplication, graphBuildsKey)
+	open(store.IndexBuildApplication, graphBuildsKey)
+	open(store.EarlierGraphBuildApplication, graphBuildsKey)
 	open(store.SearchIndexStepApplicationName, stepLease)
 	treatAsAutovacuum(t, w, autovacuum)
 
