@@ -32,6 +32,9 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if allowed, err := w.taskLaunchAllowed(ctx, snapshot.Issue); !allowed || err != nil {
 		return err
 	}
+	if slot.Ready {
+		return fmt.Errorf("mutation: the roster fails before it takes ready task %s", slot.Key)
+	}
 	saved, pending, err := w.bootStore.PendingTaskTake(ctx, snapshot.Issue, slot.Key)
 	if err != nil {
 		return err
