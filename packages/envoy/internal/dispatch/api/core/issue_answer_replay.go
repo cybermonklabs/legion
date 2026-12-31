@@ -13,6 +13,8 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -62,7 +64,7 @@ func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, status int, bo
 }
 
 func withoutKeptIssueEligibility(ctx context.Context, status int, body []byte) ([]byte, error) {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted || route.Version != ApiV1 {
 		return body, nil
 	}
@@ -136,7 +138,7 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 }
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted || !ViewerHidesRows(ctx) {
 		return body, false, nil
 	}
@@ -248,6 +250,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	} else if len(hidden) == 0 {
 		return body, false, nil
 	}
+	rewrittenError := false
 	hides := func(key string) bool { return err != nil || hidden[key] }
 	for _, list := range lists {
 		if !slices.ContainsFunc(list.keys, hides) {
@@ -271,6 +274,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		}
 		if start, end, found := TopLevelMember(body, "error"); found {
 			edits = append(edits, edit{start: start, end: end, replacement: reason})
+			rewrittenError = true
 		}
 	}
 	splice := func(start, end int) []byte {
@@ -302,7 +306,15 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		edits = slices.DeleteFunc(edits, func(edit edit) bool { return edit.start >= changedStart && edit.end <= changedEnd })
 		edits = append(edits, edit{start: changedStart, end: changedEnd, replacement: slices.Concat([]byte("["), bytes.Join(seen, []byte(",")), []byte("]"))})
 	}
-	return splice(0, len(body)), true, nil
+	projected := splice(0, len(body))
+	if rewrittenError {
+		var notRestated error
+		projected, notRestated = apirefusal.RestatedProblem(projected)
+		if notRestated != nil {
+			return nil, false, fmt.Errorf("restate the detail of a kept problem: %w", notRestated)
+		}
+	}
+	return projected, true, nil
 }
 
 func keptIssueAnswerShapes(shape RouteShape, status int) (root, statusChange, refusal bool) {
@@ -391,9 +403,9 @@ func (details keptRefusalDetails) hidesIssue(hides func(string) bool) bool {
 func (details keptRefusalDetails) project(hides func(string) bool) (issues, reason []byte, err error) {
 	var text strings.Builder
 	switch details.code {
-	case "PARENT_STATUS_CONFLICT":
+	case apicode.ParentStatusConflict.Name():
 		text.WriteString("this change would leave a parent's status out of line with its children's.")
-	case "FOREIGN_CHILD_OPEN":
+	case apicode.ForeignChildOpen.Name():
 		text.WriteString("this issue has an open child of another project.")
 	default:
 		text.WriteString("this request was refused because of an issue that you may not see.")
@@ -412,9 +424,9 @@ func (details keptRefusalDetails) project(hides func(string) bool) (issues, reas
 		fmt.Fprintf(&text, " %s (%s).", issue.Key, issue.Status)
 	}
 	switch details.code {
-	case "PARENT_STATUS_CONFLICT":
+	case apicode.ParentStatusConflict.Name():
 		text.WriteString(" A closed issue has no open issue below it.")
-	case "FOREIGN_CHILD_OPEN":
+	case apicode.ForeignChildOpen.Name():
 		text.WriteString(" It is accepted only once each child is done or in icebox, and closed only once each child is done.")
 	}
 	if visible != nil {
