@@ -74,6 +74,8 @@ async function pressMarkAll(page: Page, within: Locator | Page = page): Promise<
   await markAllItem(page).click();
 }
 
+// SLOW(>=2s): 621 unread threads written, five page loads that read their counts, and two replies
+// that arrive live.
 test("one click marks six hundred and twenty-one threads read, leaves every row in the list, and the counts stay down", async ({
   browser,
 }) => {
@@ -113,6 +115,7 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
         return state === undefined ? 0 : state.unread_replies;
       })
       .toBe(0);
+    await page.unrouteAll();
     await page.reload();
     await expect(rows).toHaveCount(GROUP_PAGE);
     await expect(unreadMarks).toHaveCount(0);
@@ -149,6 +152,7 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
   }
 });
 
+// SLOW(>=2s): 621 unread threads written, and a phone page and its drawer that read them.
 test("the drawer's Mark all read clears the same counts and keeps its rows @phone", async ({
   browser,
 }) => {
@@ -186,6 +190,7 @@ test("the drawer's Mark all read clears the same counts and keeps its rows @phon
   }
 });
 
+// SLOW(>=2s): 621 unread threads written, and a page that reads them before and after the refusal.
 test("a refused Mark all read brings the marks and the counts back and says nothing was marked", async ({
   browser,
 }) => {

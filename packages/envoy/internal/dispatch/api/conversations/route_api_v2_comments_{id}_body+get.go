@@ -31,8 +31,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getCommentBodyV2,
 		Resource: "body", Kind: core.KindSingletonForAPI,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
-		IDs:         v2CommentIDs(),
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal},
+		IDs:         V2CommentIDs(),
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, CommentMissingRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
 })
