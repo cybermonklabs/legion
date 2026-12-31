@@ -13,12 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -80,12 +85,32 @@ func TestTheReleaseBeforeAnswersYesOnFactsThisReleaseReadAfterARulesetWake(t *te
 	if err := delivery.ConfigureTaskReadinessRepositories(ctx, pool, []string{windowOffRepo}); err != nil {
 		t.Fatal(err)
 	}
-	// #7 is bound to a task of ACME-1, and its head is its repository's own, as a plan's bind and
-	// the head's verification record them.
-	if _, err := pool.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-		values ($1, 7, 'ACME-1', 'default/work')`, windowOffRepo); err != nil {
-		t.Fatalf("bind #7 to the task: %v", err)
+	// ACME-1 selects a plan of tasks, and #7 is bound to its task work (default/work), as the plan's
+	// selection and its bind record them. The release before lists an issue's pull requests with
+	// their GitHub readiness only where the issue's plan is a plan of tasks (readTaskPulls in
+	// workflowstore/task_pull_evidence.go there); its plan route takes such a plan only from the
+	// project's broker-proven daemon, so this build's store writes it, as this build's route does.
+	daemon := model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+			ID: uuid.NewString(), Issue: "ACME-1", Project: new("ACME"), Generation: new(int64(1)),
+			Source: new(workflowstore.PlanSourceDefault), Tasks: []workflowstore.PlanTask{{ID: "work", Role: "implementer"}},
+		}, daemon, time.Now())
+		if err != nil {
+			return fmt.Errorf("write the plan: %w", err)
+		}
+		if err := workflowstore.SyncTaskPlan(ctx, tx, "ACME-1", nil, &plan, nil); err != nil {
+			return fmt.Errorf("select the plan's tasks: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+			values ($1, 7, 'ACME-1', 'default/work')`, windowOffRepo); err != nil {
+			return fmt.Errorf("bind #7 to the task: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("setup: ACME-1's plan of tasks and #7's bind: %v", err)
 	}
+	// #7's head is its repository's own, as the head's verification records it.
 	tag, err := pool.Exec(ctx, `update pull_request_heads set event_at = now(), verified_repository_head_sha = head_sha,
 		verified_head_repository = repo, verified_repository_event_at = now()
 		where lower(repo) = $1 and number = 7 and head_sha = $2`, windowOffRepo, windowOffHead)
@@ -217,6 +242,10 @@ type policyAtGitHub struct {
 	other []string
 }
 
+// policyAtPullIDs are GitHub's ids of #7 and its repository, as windowOffGitHub's readiness read
+// answers them.
+const policyAtPullIDs = `"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"}`
+
 func (g *policyAtGitHub) unanswered() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -253,6 +282,16 @@ func (g *policyAtGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&query); err == nil && policyAtKnownQuery(query.Query, query.Variables) {
 			kind, data := g.pulls.graphQL(query.Query, query.Variables)
+			if kind == "open pull request list" && strings.Contains(query.Query, "fullDatabaseId") {
+				// GitHub answers each field a query names. The readiness census names the ids, and
+				// for a pull request bound to a task compares the ids its list answers with the ids
+				// its batch read answers (censusHead), so the list answers the batch's ids.
+				listed := strings.Replace(data, `{"number":7,`, `{"number":7,`+policyAtPullIDs+`,`, 1)
+				if listed == data {
+					g.pulls.t.Errorf("the open pull request list holds no #7 to answer its ids: %s", data)
+				}
+				data = listed
+			}
 			label += " (" + kind + ")"
 			answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
 		}
