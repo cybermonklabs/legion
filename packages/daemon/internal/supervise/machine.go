@@ -2741,6 +2741,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 		m.claim.ProjectReleaseStopped = releaseStopped
 		return "", m.tryUnwritten(starting, l, err)
 	}
+	m.pauseOwed = 0
 	if m.launchWritten != nil {
 		close(m.launchWritten)
 		m.launchWritten = nil
