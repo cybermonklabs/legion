@@ -1430,6 +1430,40 @@ describe("the subagents a call's line remembers from the session's list", () => 
     }
   });
 
+  test("a call that leaves the list last is kept, however long it stood there and however many others left before", () => {
+    const scout = (seq: number, state: string, others: readonly number[]) => {
+      const { subagents, ...list } = listed(seq, [["Scout", state]]);
+      const more = others.map((id) => ({
+        id: `other-${id}`,
+        state: "completed",
+        title: "Other",
+        toolCallId: `c-${id}`,
+      }));
+      return { ...list, subagents: [...subagents, ...more] };
+    };
+    const calls = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => from + index);
+    const standing = [
+      scout(3, "completed", []),
+      ...calls(0, 256).map((id) => scout(4 + id, "completed", [id])),
+      scout(260, "completed", []),
+    ];
+    const ending = [
+      scout(3, "running", calls(0, 60)),
+      scout(4, "running", calls(0, 60)),
+      scout(5, "completed", []),
+      ...[60, 110, 160, 210].map((from) => {
+        const { subagents, ...list } = scout(from, "completed", calls(from, 50));
+        return { ...list, subagents: subagents.slice(1) };
+      }),
+    ];
+    for (const lists of [standing, ending]) {
+      expect(shown(applyFrames(EMPTY_CONVERSATION, [...lists, listed(300, [])]))).toEqual([
+        "completed",
+      ]);
+    }
+  });
+
   test("the page forgets a call it has not loaded once 256 newer ones left the list", () => {
     const after = (count: number) =>
       applyFrames(EMPTY_CONVERSATION, [

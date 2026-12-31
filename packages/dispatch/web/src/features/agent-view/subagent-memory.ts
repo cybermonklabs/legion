@@ -103,12 +103,8 @@ export function rememberList(
 ): SubagentMemory | undefined {
   const listed = listedByCall(list);
   const next = new Map(memory);
-  const unloaded = [...next.keys()].filter((id) => !listed.has(id) && !isLoaded(id));
-  const forgotten = unloaded.slice(0, Math.max(0, unloaded.length - UNLOADED_CALLS_MAX));
-  for (const toolCallId of forgotten) next.delete(toolCallId);
-  let changed = forgotten.length > 0;
-  const note = (toolCallId: string, entries: readonly RememberedSubagent[]) => {
-    if (entries.length === 0) return;
+  let changed = false;
+  const keepLast = (toolCallId: string, entries: readonly RememberedSubagent[]) => {
     const call = withEntries(next.get(toolCallId), entries);
     next.delete(toolCallId);
     next.set(toolCallId, call);
@@ -116,28 +112,29 @@ export function rememberList(
   };
   for (const [toolCallId, subagents] of listed) {
     const held = next.get(toolCallId)?.children;
-    note(
-      toolCallId,
-      subagents.flatMap((subagent) => {
-        const last = held?.get(subagent.id);
-        const said = last !== undefined && sameLine(last.subagent, subagent);
-        return said ? [] : [{ seq: list.seq, subagent }];
-      })
-    );
+    const entries = subagents.flatMap((subagent) => {
+      const last = held?.get(subagent.id);
+      const said = last !== undefined && sameLine(last.subagent, subagent);
+      return said ? [] : [{ seq: list.seq, subagent }];
+    });
+    if (entries.length > 0) keepLast(toolCallId, entries);
   }
   const leftAt = previous?.seq ?? 0;
   for (const [toolCallId, subagents] of listedByCall(previous)) {
     const held = next.get(toolCallId)?.children;
     const stays = new Set(listed.get(toolCallId)?.map(({ id }) => id));
-    note(
-      toolCallId,
-      subagents.flatMap(({ id }) => {
-        const last = held?.get(id);
-        return last === undefined || stays.has(id) || last.seq >= leftAt
-          ? []
-          : [{ ...last, seq: leftAt }];
-      })
-    );
+    const entries = subagents.flatMap(({ id }) => {
+      const last = held?.get(id);
+      return last === undefined || stays.has(id) || last.seq >= leftAt
+        ? []
+        : [{ ...last, seq: leftAt }];
+    });
+    const left = held !== undefined && !listed.has(toolCallId);
+    if (left || entries.length > 0) keepLast(toolCallId, entries);
+  }
+  const unloaded = [...next.keys()].filter((id) => !listed.has(id) && !isLoaded(id));
+  for (const toolCallId of unloaded.slice(0, Math.max(0, unloaded.length - UNLOADED_CALLS_MAX))) {
+    changed = next.delete(toolCallId);
   }
   return changed ? next : memory;
 }
