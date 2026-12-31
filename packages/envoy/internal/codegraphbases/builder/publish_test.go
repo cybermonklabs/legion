@@ -438,6 +438,57 @@ func TestIndexInitializationRefusesMissingIndexWithSeedHistory(t *testing.T) {
 	}
 }
 
+// Ruling 104: an index lost after a fixture seeded its chain must not come back empty. Each fixture
+// publication leaves a create-only seed receipt in each bucket, also in a bucket that already lists
+// the generation, so initialize-index refuses there once the index is gone.
+func TestFixturePublicationLeavesSeedReceiptForInitialization(t *testing.T) {
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	entry := publicationEntry(1, 1, fake.now())
+	engineStore := writeSealedFixture(t, entry, "seed database")
+	consumer := codegraphbases.Consumer{Objects: *store, Buckets: codegraphbases.BucketPair{
+		"us-west1": publicationWest, "us-central1": publicationCentral,
+	}}
+	receipt := publicationEnginePrefix + engine.Hash + "/seed-receipts/" + entry.Generation + ".json"
+	want := map[string]any{
+		"repo": publicationRepo, "repositoryId": float64(publicationRepositoryID), "engine": engine.Hash, "generation": entry.Generation,
+	}
+	publish := func(step string) {
+		t.Helper()
+		publication, err := consumer.PublishFixture(t.Context(), publicationRepo, engineStore, entry.Generation, &engine)
+		if err != nil {
+			t.Fatalf("%s: PublishFixture = %+v, %v", step, publication, err)
+		}
+		for _, bucket := range []string{publicationWest, publicationCentral} {
+			stored, ok := fake.object(bucket, receipt)
+			var got map[string]any
+			if !ok || json.Unmarshal(stored.body, &got) != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: %s holds seed receipt %t with %s, want %v", step, bucket, ok, stored.body, want)
+			}
+		}
+	}
+	publish("first publication")
+	fake.remove(publicationWest, receipt)
+	publish("publication into buckets that already list the generation")
+
+	fake.remove(publicationWest, publicationIndex(engine))
+	backend := jobStorage{store: store, request: Request{
+		Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
+	}, stderr: io.Discard}
+	err := backend.operations(jobspec.InitializeIndex, "", "", "").maintain(t.Context(), publicationWest)
+	if _, indexed := fake.object(publicationWest, publicationIndex(engine)); err == nil || indexed || !strings.Contains(err.Error(), "gs://"+publicationWest+"/"+receipt) {
+		t.Fatalf("initialize-index after the seeded index was lost: indexed=%t error=%v, want a refusal naming the receipt", indexed, err)
+	}
+	// Control: the bucket that kept its index initializes without writing it.
+	kept, _ := fake.object(publicationCentral, publicationIndex(engine))
+	if err := backend.operations(jobspec.InitializeIndex, "", "", "").maintain(t.Context(), publicationCentral); err != nil {
+		t.Fatalf("initialize-index beside a kept index: %v", err)
+	}
+	if after, ok := fake.object(publicationCentral, publicationIndex(engine)); !ok || after.generation != kept.generation {
+		t.Fatalf("initialize-index rewrote the kept index: generation %d to %d", kept.generation, after.generation)
+	}
+}
+
 func TestWithdrawJobRefusesMissingIndex(t *testing.T) {
 	engine := publicationEngine()
 	withdrawn := publicationGeneration(3)
