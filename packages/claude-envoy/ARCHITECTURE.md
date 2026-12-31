@@ -27,6 +27,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+  A role that the agent asks for is noted before the request (`askedRoleFile`), and the note goes with the answer: so a process that starts after a kill claims it softly, and tells the agent if another session holds it.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, or a Stop withdraws it.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
   A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.
@@ -41,13 +42,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
   A message is handled once a request of Claude Code has carried it and its row is on disk.
   While the process lives, the mod reports that request, and no row of the message counts before it (`carriedEnd` in `src/claude-record-delivery.ts`).
+  Local confirmation syncs the row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
+  The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
+  Where a turn ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
+  No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
+  A message whose row Claude Code still refuses then goes back to Envoy, which sends it again (`rows-given-back`), so an idle session keeps no message that nothing shows.
+  A card that Envoy no longer keeps does not go back: the mod writes it for the next prompt (`isOpen`).
   A message that came during a turn, before the model answered in it, counts only at a step that begins after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out of the conversation.
   The same holds for a row that the mod writes again in a turn, which then stands below that turn's prompt (`writeHeld`).
+  It holds too for a message that comes between a person's Enter and the start of the turn, while a prompt of the plugin waits in Claude Code's queue (`isBelowPrompt`).
   A turn that ends without an answer leaves such a message open: the next request carries its row where that stands, and the mod writes it again where it is gone.
   After an Escape the mod asks for a row twice more, as the next prompt enters and as its first step begins (`standingLeft`), since the row can stand until that prompt continues above it.
+  A lookup that fails decides nothing: the mod asks again at the next of these points, and once more at the end of a turn whose request had the row, so that no prompt quotes what the model has read (`askOnceMore`).
+  Without records, a row that stands after an Escape ends there only where a request had carried it and the model had answered (`isCarried`); each other one ends with the next request.
   Where a Stop comes before a message has counted that was there when a step began, a request may have carried it: the mod lets go of a person's message (`rows-let-go`), and its person hears that the outcome is not known.
-  After a restart, a row counts only where the resumed conversation still has it (`claudeConversation` in `src/claude-conversation.ts`): on the chain of parents from the newest row, or, for a note, beside that chain and below a model answer in it, since Claude Code sends such a note too.
+  Once a Stop has ended a message with a record, each later write of it is refused, however late Claude Code drops its prompt or refuses its row (`attributeRow` in `src/mod-session.ts` asks `mayWrite`).
+  The mod asks only once each line before it is written, and again where another line got in front meanwhile (`writeAttributed` in `hooks/mod-writer.ts`).
+  The question holds no other line back, since its answer can wait for a Stop that has a line of its own to write.
+
+- After a restart, a message's row counts only where the resumed conversation still has it (`claudeConversation` in `src/claude-conversation.ts`): on the chain of parents from the newest row, or, for a note, beside that chain and below a model answer in it, since Claude Code sends such a note too.
   A takeover also counts a row that has a model answer below it on its own branch, since a request carried that row.
   Every reader asks `writtenRow` in `src/claude-rows.ts` who wrote a row and what its words are, and it goes by the writer that Claude Code names.
   A row that names no plugin as its writer and begins like the output of a command is a person's message only where a saved UUID and the message's words name it.
@@ -56,20 +70,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   That second line can follow the prompt that quotes the note, so `quotedNotes` in `src/claude-host-records.ts` looks both ways.
   A Retry of a message whose line Claude Code keeps back waits for that line, since it gets none of its own.
   Where a model answer follows and no request carried the line, the message goes back to Envoy, and its next copy is written anew.
-  Local confirmation syncs that row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
-  The completion record is confirmed separately before the relay receives `done`.
 
 - No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
+  Two terminals that resume one conversation after a kill share its record file, and look for an earlier start and save their own under one lock of it, so one of them runs a saved command.
+  The one that finds the start of the other there reads the records again, and ends the command with its result where that is saved by then.
+  The saved start names the process that runs the command: the plugin's server, which gets the result (`src/command-starters.ts`).
+  While that process lives, the other terminal gives each copy back to Envoy and tells nobody anything, so the person hears only the result.
+  Once it has ended, the other terminal reads the records once more, since the result can have come just before the end, and answers a start that still has none as not known.
+  A start is answered as not known at once where it names no process, the reader's own process, or one that cannot be read or that this machine does not have.
+  Where the first terminal lives on and never saves a result, the person hears nothing from the other one until the first one ends.
   Between the record of a started command and that check, the server also marks the command `started` in the turns file, the one entry by which a release without these records sees that it was started, so a return to it does not show the command as a card.
   A command runs on when its session is left, so all deliveries of one process share the commands that it runs: one that comes again waits for its own result, and only a command that no process runs any more is answered as not known.
   A message that a dead process or silent records kept from Claude Code for a minute after its take is late, by the host's saved time of the take.
   Late words show as a card; a late command does not run.
   If its record is still `queued`, its person is told that it did not run and can be sent as a new message.
-  If `started` may have been saved, the person is told that its result is not known.
+  If `started` may have been saved, the person is told that its result is not known, under a key that is saved before the first try.
   Time spent only behind a running turn does not count.
   The turns file names each such `started` mark in `host_records`, so a later takeover does not read it as something that release wrote, and this build decides nothing by it.
   One record holds the relay's position and every follow time, so a crash cannot save one without the other.
-  Of the cards that wait for a request, the newest eight keep their frames open (`OPEN_CARDS_MAX`), since an edge listener leaves a session 16 frames unanswered and a person's message needs one of them.
+
+- Of the cards that wait for a request, the newest eight keep their frames open (`OPEN_CARDS_MAX`), since an edge listener leaves a session 16 frames unanswered and a person's message needs one of them.
   The text of an older one is saved in an `owed` record before its frame is answered, and the card stays unhandled.
   A start shows the saved cards first, in their order.
   A `/clear` takes them into the new session: its record holds them before the old one lets them go, so a kill between the two can show a card twice and loses none.
@@ -147,7 +167,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Only a bridge that still knows the earlier copy can say that it did not run; a terminal session has the record alone.
   The host itself tells the person of each attempt that the Stop took back and Dispatch does not mark, once the records hold the withdrawal; what became of another attempt of the message changes nothing in that.
   A person's message that has its line, and that no request has carried yet, is one that Claude Code has, as the person's turn or as a card: the person is told that its outcome is not known.
+  So is one whose line has a saved name and is not on disk yet, since Claude Code writes its lines a moment later.
   That holds for each attempt by itself, and also where Claude Code refuses the Stop's note.
+  The same is told of a person's card that is on its way to Claude Code as the Stop begins (`isHandedCard` in `src/claude-record-delivery.ts`), and the mod, which asks before it writes, does not write that card after the Stop.
   The Stop's answer does not wait for a card.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
@@ -162,6 +184,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
   Outside a pod, a fork waits a minute at most for a source that it cannot read (`src/codex/codex-source-reads.ts`).
   Sources that it has not read yet share that minute, and one that it read before gets a minute of its own.
+  A source that was read, but not what lies behind it, counts as read, and each session has its own minute.
   The fork then goes on without that source and the recorded rows behind it, the log names it, and a message in it can show a second time.
   A rollout of the thread, or of an older thread of the session, that is there only in Codex's compressed form counts as unreadable, since a row that no record names would otherwise show again.
   Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
@@ -169,25 +192,41 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Codex writes on in a rollout that is archived or deleted while its session runs, so the transcript follower leaves its file only for a newer one.
   The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
   Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.
-  A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
+
+- A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
+  So is one that changed but did not grow, since a person can put its first row right in place.
   A broken row of the rollout that the thread writes is passed over, so a message that stands only there counts as not shown.
   A broken row in the part of an older rollout that a later one goes on from makes the thread's records unavailable.
-  Outside a pod the same minute counts for it.
+  Outside a pod, the minute that a fork waits for a source counts for it too.
   A broken first row ends the search for older rollouts at once, since only that row names the one before.
+  The rows behind it are then not missed, but a rollout of the session's own threads that lost a recorded row still holds the mail.
   Only a file that is still at a path can confirm a row.
 
 - `src/codex/codex-whereabouts.ts` alone answers where a message stands now, from the records, a managed role's handoffs, the inbox, the notes of its hooks, Codex's queue and the rollouts.
   It reads the rollouts last, since a message moves from a waiting place to a row and never back.
   Nothing goes to Codex before it has answered, and a place that cannot be read holds the message.
-  After a minute of that, the agent gets one status line with the reason.
+  After a minute of that, the session whose message waits gets one status line with the reason.
+  That session alone hears of the end, also where a person has left it (`outageOf` in `src/codex/codex-server.ts`).
+  A message that goes back to Envoy while such a place cannot be read ends no outage: the place is read on until it answers (`watchUnread` in `src/codex/codex-takes.ts`).
+  A status line waits for the next prompt or tool call of its thread, whichever comes first (`hooks/codex-prompt-hook.ts`, `hooks/codex-tool-hook.ts`).
+  A hook that is killed before its output gives it back: the next hook finds the note of a process that has ended, and shows the line (`returnLostLines` in `src/codex/codex-inbox.ts`).
+  The one about a damaged record file says to repair or remove it, and what a removal loses (`damaged` in `packages/envoy-client/src/host/records.ts`).
+  A whole file of another session, or one with a record that only a newer release can read, gets no such advice.
+  A new line about the records takes the place of one that no hook has shown, and once the records answer that one goes away and nothing is said, so nobody reads advice about a file that was put right (`placeStatusLine` in `src/codex/codex-delivery.ts`).
+  A line that waited while its session was left goes before the next prompt there can show it, except the end of an outage, and what is still true is told again (`discardStatusLines` in `src/codex/codex-inbox.ts`, `sessionChanged` in `packages/envoy-client/src/host/records-outage.ts`).
+  The server reads a move from two files, each at its own time, so a line goes to the inbox of the session that it is about and not of the thread that runs, and it replaces a line of that inbox alone.
+  That is the session at the moment when the line is told, also where the line then waits behind a message (`status` in `src/envoy-channel-server.ts`).
   A message that waits for such a place, for Codex or for the server's own next look lets later mail pass after about ten seconds at the longest.
   `codex queue` tells nobody the client ID of the entry that it makes, so the server knows that entry by its words and the time in its ID.
+  An entry whose ID tells no time counts by its words for a card alone, since a card carries marks and a person can have typed the same words.
   A session that goes on after `/new` or `/resume` outside a pod asks the same about each session that it left in the last 72 hours, but only about what that session had when it was left: what it showed, or what Codex already held for it, does not show in the new one.
-  It asks only about mail that came to it by the move: what the plugin handed on, a role's mail, and mail that the listener handed over with the role (`src/came-by-move.ts`).
+  It asks only about mail that came to it by the move: what the plugin handed on, mail to the session that was left, and the mail of the role that this session held then (`src/came-by-move.ts`).
+  Envoy's own notices in place of such mail are asked about too.
+  The mail of a role that it claims by itself later is its own.
   Mail that is its own from the start, such as a post on a topic that both sessions follow, shows in each of them.
   A session before that cannot be read holds the new one's mail for a minute at most, and the log names it.
   An older thread of a pod's own session has no such limit, since its messages are this session's own.
-  Only a rollout of such a thread that is damaged from its first row does not hold the session: it goes on without what lies behind that rollout, and the log names it.
+  Only a rollout of such a thread that is damaged from its first row, or whose first row names a history that nothing can go on from, does not hold the session: it goes on without what lies behind that rollout, and the log names it.
 
 - A person's words carry no mark in a Codex rollout, so the server records each `codex queue` run of them before the run starts.
   A run without Codex's own answer that it stored nothing counts as one that Codex can hold.
@@ -214,10 +253,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A card that has no row stays with a hook that still runs, however long that takes; later mail passes it.
   It goes back at once when the hook ended without the second note, since Codex takes a hook's output only after exit code 0.
   After a finished hook it goes back once that Codex process has ended or has left the thread, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
-  With a shared app server the server does not see that the thread was left, so there one message of a turn that stays open can wait until the app server ends.
+  With a shared app server the note also names the load of the thread, since such a server ends a load and not a process.
+  A turn that a move or a kill left open has ended too, once the thread has begun another turn, also in a later rollout.
   In code mode a tool inside a script stands in no call row and can outlive its turn, so there the card goes back once the turn has ended and the note is ten minutes old, which is Codex's default limit for a hook.
   A server that starts again leaves such a card with its hook too: the card that comes again waits for that take, and does not enter the inbox a second time.
   The notes of a take go once the message has its row, or once it goes back.
+  A take that cannot be looked up keeps its notes for a later look, and holds back no other message (`clearShown` in `src/codex/codex-takes.ts`).
+  A message that goes back from a hook, or that Codex's queue no longer holds and no row shows, says in its last line that it may be a repeat (`mayBeRepeat` in `src/codex/codex-inbox.ts`).
+  A managed worker's message that Codex never admitted comes again without that line, since the handoff journal says that no turn had it.
+  One that was taken unread out of an older thread's queue says so only where the last line of the copy there did, since a message can quote that line, and one that comes from the session before by a move never does, since that is another conversation.
   One case can still show a card twice: in code mode, another plugin's hook on the same tool that has a limit of more than ten minutes and still runs after that time.
 
 - A person's message that Dispatch accepted just before Codex's server died, with no `codex queue` run on record, comes after the restart once, as a card and not as the person's prompt; a managed role keeps the accepted request, so there it comes as the prompt.
@@ -288,6 +332,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   If the worker dies between recording the attempt and recording its reply, the next one looks for the input in Codex's queue and in the rollouts, and gives it to Codex again under the same ID where neither has it.
   The queue reply settles admission, and only exact parent consumption or the message's row in the rollout settles a managed take.
   A delivery key exists only for an authenticated Envoy envelope and is independent of the native message ID.
+  A program's relay delivery key is scoped by its subject (`envoy.program.<subject> <key>`), so its caller-chosen key cannot be mistaken for the daemon's update ask and leave a declared wait standing.
   When the reminder adopts an authenticated daemon owed response, it records the observed wait in the protected thread directory for the active launch generation.
   The bridge writes a private consumption receipt after the native app server reports the exact parent input, preserving the declaration sequence and update acknowledgment version.
   When the sequence is zero, it also copies the same-generation observed wait.
@@ -341,7 +386,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   There the wait begins with the save of the answer, which comes before its post: the process ends as soon as its stop does, so an answer that is still being saved would otherwise wait for the next start.
   A save that the store does not confirm within 1 s of the stop holds the post back no longer, or the process would end with the answer neither saved nor posted.
   An answer that was saved before its post is sent again by the next start where the 3 s end first, in the same words under the same key, and Dispatch holds it once.
+  A refusal is saved in the same way before its post, also one that the end of a visit sends (`oweAnswer` in `src/claude-record-delivery.ts`): so a message that its person was told to send again does not show later, and a command that they read as not sent does not run.
   A side question or a command that still runs then, or whose accept is still at Dispatch, holds back only the close of the records, for at most 6 minutes: while the process lives, its late answer or refusal is posted and recorded.
+  Where a session is left and opened again in one process, a side question that its first visit still answers waits for that answer in the second one (`runningTurns`), and holds up no other message.
+
+- With host records, a Claude Code session saves that it hands a message over before it writes it: a `hand-over` for a card or a side question, the attempt or the row's name for a person's words.
+  The next process reads these at its opening.
+  Where no record and no row shows how such a message ended, it comes again with a last line that says that it may be a repeat (`openHandOvers` in `src/claude-record-delivery.ts`).
+  A failed write in a process that lives adds no line, since that process knows that the message was not shown.
+  A Codex session saves a `hand-over` for a side question only, because the records of its takes decide about each card.
+  A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
+
+- Claude Code answers no side question while a hook still checks a prompt.
+  So one that passes the limit of `model.fork` can have waited, or its answer took that long: its asker reads that no answer came and may ask again, and the log has the link's own reason.
+  Claude Code refuses one with the word `nothing-to-fork` where the session has answered nothing since it was opened, and its asker reads that in plain words.
+
+- With host records, a side question that comes while the session takes no messages, or that comes again after its process ended, is not asked.
+  It shows as a card, unless Dispatch shows an answer to it.
+  Where Dispatch cannot say, the question waits.
+  The card starts a turn in an idle session.
+  A session without records passes such a question over (`passOverLateBtw`).
 
 - Subscribe to the session's relay subject before registering its ID.
   In Claude Code, read the ID from the shared `SessionIdentity` at each use, since `/clear` opens a new session ID.

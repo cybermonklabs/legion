@@ -554,8 +554,11 @@ type daemon struct {
 	noReport bool
 	untaken  bool
 	receipt  string
+	refusal  string
 	answer   agentrun.StartAnswer
+	unsent   string
 	onEnd    func()
+	onReport func()
 	onChange func(agentrun.State)
 	takes    agentrun.Orders
 
@@ -563,6 +566,8 @@ type daemon struct {
 }
 
 var errDown = errors.New("the daemon is down")
+
+const notReadable = `{"code":"SAVED_REPORT_NOT_READABLE","error":"nobody can read it"}`
 
 const receipt = "{\"id\": \"r1\", \"status\": \"historical\"}\n"
 
@@ -655,8 +660,17 @@ func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, s
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.down || d.noReport {
+	if d.onReport != nil {
+		d.onReport()
+	}
+	if d.down || d.noReport || d.unsent != "" && strings.Contains(string(report), d.unsent) {
 		return 0, "", errDown
+	}
+	if _, err := launcherwire.DecodeSavedRequest(report); err != nil {
+		return 400, notReadable, nil
+	}
+	if d.refusal != "" {
+		return 409, d.refusal, nil
 	}
 	return 200, cmp.Or(d.receipt, receipt), nil
 }
