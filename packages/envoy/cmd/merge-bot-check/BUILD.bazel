@@ -6,6 +6,7 @@ go_library(
         "bind.go",
         "build_run.go",
         "build_shadow.go",
+        "build_shadow_groups.go",
         "build_shadow_reader.go",
         "build_shadow_record.go",
         "build_time.go",

@@ -22,24 +22,31 @@ import (
 )
 
 const buildShadowDescription = `Checks the bot's stage-mode groups on the build service from --since to --until, and the merge-bot session's record on them.
-A stage-mode group is a staging that the build service tested (tester "build"), that started at or after --since and before --until, and whose group the bot admitted in stage mode, as Dispatch's groups give the group's mode; it counts even when its work started while the bot drained. A staging of a group in land mode is left out. A staging whose group's mode is unread, is drain (whose work a stage-mode group may owe) or is no mode of the bot's makes the result UNKNOWN. A stage-mode group's outcome is the result Dispatch accepted for its last push that has one recorded before --until: passed or failed. A result recorded at or after --until does not count, and one with no time makes the result UNKNOWN.
-PASS needs all of these. The session's record names at least one group that passed, judges the cause of each failed group as the journal gives it, and links a stack that the bot merged in a test repository with one merge call of its own in that repository's merge journal; the link names a pull request on the GitHub host that build-shadow reads (github.com for --github-api https://api.github.com, else that API's own host). The journal holds each group the session's record names, with that outcome. The bot made no merge call and no merge-bot post for a stage-mode group: no merge journal entry names one, and each merge-bot check run at a member's head that started from the group's start to --until is a sweep of that member or the post of another group's merge journal entry, as its external ID names. An audit row shows that Dispatch's identity (--principal) created each Job of each push. The parts of each accepted run tested the staging commit on its base with the base's files, built or tested each target of an independent list of //... (a target that Bazel tried and failed counts as tried) with no size filter, and named one shared remote cache. Each test target has a report for each member at its tested head, and the reports agree with the Bazel events and test.xml files; in a run that passed, each of those reports holds a result. No GitHub Actions run ran on a push's test branch, and no Actions run created in the window ran on any branch under the test-branch prefix, whether or not the journal holds that branch.
-Evidence: Dispatch's stagings (the bot's journal of its groups) for each day of the window, its groups (with each group's mode) from the day before --since through the day of --until, and its merge journal from the day before --since through the day after --until; the cluster's audit log of the Job creates of each push; the group.exit, part.json, bep.json and test.xml objects of each accepted run under --objects; the base commit's files in the checkout; the bazel query of //... at each staging commit in --query-dir; Dispatch's target reports at each staging commit; GitHub's Actions runs on each push's branch, every Actions run created in the window, and merge-bot check runs at each member's head; and, in the test repository that the session's record links, the stack's pull requests on GitHub and Dispatch's merge journal of the day of their merge and the day before.
-Session's record: ` + sessionRecordHelp + ` The JSON has these keys. Each key is optional, and another key makes the record unreadable:
+The evidence window starts at --since, the first staging start of the first stage-mode group at the first release that holds the full-coverage and shared-cache change, and ends before --until. A group of the bot belongs to the window of its first staging, with its second runs (the stagings that share its group_id) and its split halves (a staging whose half_of names one of its stagings, followed through each half): its stagings are in the window when its first staging started at or after --since and before --until, and none of them is when its first staging started before --since, even a half or a second run that started after --since. The groups whose first staging started before --since are the smoke window: none of them counts, and the session's record names none of them. A stage-mode staging is a staging of a group in the window that the build service tested (tester "build"), that started before --until, and whose group the bot admitted in stage mode, as Dispatch's groups give the group's mode; it counts even when its work started while the bot drained. A staging of a group in land mode is left out. A staging whose group's mode is unread, is drain (whose work a stage-mode group may owe) or is no mode of the bot's makes the result UNKNOWN, as does a staging that is a split half of a staging not read, or whose group formed before the first day of stagings read, as whether its group started before --since is unread. A stage-mode staging's outcome is the result Dispatch accepted for its last push that has one recorded before --until: passed or failed. A result recorded at or after --until does not count, and one with no time makes the result UNKNOWN.
+PASS needs all of these. The session's record puts each stage-mode staging of the window in exactly one of its groups, each group holds the stagings of one of the bot's groups (by group_id and half_of) and no other, and the record names no other staging. For each staging the record gives the journal's commit and outcome and, for a failed staging, the cause the bot gave: the journal's verdict and the members that left the group for their own failure. Each group gives, once each, the members (number and tested head) that its stagings tested. GitHub agrees with each merge the record gives: the pull request is merged at the tested head, its merge commit is "merge_commit" and that commit's first parent is "parent"; and GitHub shows no merge at a tested head that the record gives as not merged. At least 25 groups count, each free of every fault, and the planted fault's group is not one of them. A counted group's last staging by start ended passed or failed; the train merged each member of its passed stagings at its tested head, as GitHub shows; and for each member the train merged, the record gives main's runs at the merge commit and at the parent, each of that commit and with its failures read. A failure at a merge commit is new unless the parent's run has a failure of the same label, both FAILED, and the merge failure's records are some and each of them is among the parent failure's records as many times (R5), so a new failure in a test that already failed at the parent counts. Ordered by GitHub's merge time, a member the train merged has other changes before it when its parent is not the merge commit of the member merged before it. A counted group has no member with a new failure and other changes at or before it, and no member with a new failure that a passed staging tested at that head. A group that does not count gives a reason that the evidence shows: no_result (its last staging has no outcome), runs_missing (a member the train merged lacks a run of main or its failures), not_merged_at_tested_head (GitHub shows a member of a passed staging not merged at its tested head), other_changes (a member with a new failure has other changes at or before it) or planted_fault (the planted fault's group, and only it); a counted group gives no reason. The planted fault names a stage-mode staging of the window; the bot failed its group with the planted cause, the members that left the group for their own failure holding the planted member; and its comment on --record-issue, as Dispatch gives it, is not deleted, was written and last edited before the group's first staging started, and names #<member> and the cause. A comment on --record-issue names the version of the record read, <artifact>@v<version>; its author is a session that Dispatch proves, whose ID is a UUIDv7, and the session started, at the UUIDv7's time, after the newest release of --repo, not a draft, published before the last stage-mode staging of the window ended, the planted fault's included. Any one such comment passes, and the summary names it. The session's record links a stack that the bot merged in a test repository with one merge call of its own in that repository's merge journal; the link names a pull request on the GitHub host that build-shadow reads (github.com for --github-api https://api.github.com, else that API's own host). The bot made no merge call and no merge-bot post for a stage-mode group: no merge journal entry names one, and each merge-bot check run at a member's head that started from the group's start to --until is a sweep of that member or the post of another group's merge journal entry, as its external ID names. An audit row shows that Dispatch's identity (--principal) created each Job of each push. The parts of each accepted run tested the staging commit on its base with the base's files, built or tested each target of an independent list of //... (a target that Bazel tried and failed counts as tried) with no size filter, and named the remote cache, one shared cache across every run of the window. Each test target has a report for each member at its tested head, and the reports agree with the Bazel events and test.xml files; in a run that passed, each of those reports holds a result. No GitHub Actions run ran on a push's test branch, and no Actions run created in the window ran on any branch under the test-branch prefix, whether or not the journal holds that branch.
+Evidence: Dispatch's stagings (the bot's journal of its groups) and its groups (with each group's mode) for each day from the day before --since through the day of --until, and its merge journal from the day before --since through the day after --until; the cluster's audit log of the Job creates of each push; the group.exit, part.json, bep.json and test.xml objects of each accepted run under --objects; the base commit's files in the checkout; the bazel query of //... at each staging commit in --query-dir; Dispatch's target reports at each staging commit; GitHub's Actions runs on each push's branch, every Actions run created in the window, and merge-bot check runs at each member's head; GitHub's pull request of each member that the session's record names or a stage-mode staging tested, the commit GitHub gives as the merge of each member that the record and GitHub give as merged, and the releases of --repo; Dispatch's comment that the planted fault names, and the comments of --record-issue, 200 a page; and, in the test repository that the session's record links, the stack's pull requests on GitHub and Dispatch's merge journal of the day of their merge and the day before.
+Session's record: ` + sessionRecordHelp + ` The JSON has these keys, and another key makes the record unreadable:
   {
-    "passed": ["<staging id>", ...],
-    "failed": [{"staging": "<staging id>", "cause": "<verdict>", "members": [<number>, ...]}, ...],
+    "groups": [{
+      "stagings": [{"id": "<staging id>", "commit": "<staging commit>", "result": "passed|failed", "cause": "<verdict>", "cause_members": [<number>, ...]}, ...],
+      "members": [{"number": <number>, "head": "<tested head>", "merged": true|false, "merge_commit": "<sha>", "parent": "<sha>",
+        "merge_run": {"run": "<run id>", "commit": "<sha>", "failures": [{"label": "<target>", "status": "FAILED|TIMEOUT|FAILED_TO_BUILD", "records": ["<record>", ...]}, ...]},
+        "parent_run": {"run": "<run id>", "commit": "<sha>", "failures": [...]}}, ...],
+      "counted": true|false,
+      "reason": "no_result|runs_missing|not_merged_at_tested_head|other_changes|planted_fault"
+    }, ...],
+    "planted": {"staging": "<staging id>", "member": <number>, "cause": "<verdict>", "comment": "<Dispatch comment id>"},
     "merged_stack": "https://github.com/<owner>/<repo>/pull/<number>",
     "train_merges": {"YYYY-MM-DD": ["<RFC 3339 time>", ...], ...}
   }
-"passed" names the groups that passed. "failed" judges the cause of each failed group: "cause" is the verdict the bot gave the group, as the journal holds it (such as leaves or splits), and "members" are the pull requests the cause names, those that left the group for their own failure. "merged_stack" links a pull request of the stack that the bot merged in a test repository, on the GitHub host that build-shadow reads. "train_merges" gives the times of the merge train's merges for each UTC day, from the train's own log: writer reads them, and build-shadow does not.
-FAIL is a fault in any of the above. UNKNOWN is a record that cannot be read, no stage-mode group in the window, or evidence that a judgment needs and that was not read.`
+"groups" lists the record's groups: "stagings" every staging of one of the bot's groups (its first staging, its second runs and its split halves), "members" each member a staging of it tested, and "counted" whether it counts. A group gives "stagings", "members" and "counted"; a staging gives "id" and "commit", "result" when it has one, and "cause" and "cause_members" (the members the cause names) for a failed staging only; a member gives "number", "head" and "merged" (whether the train merged that head), and for a merge "merge_commit", "parent" (its first parent) and main's full runs at both, "merge_run" and "parent_run". A run's "failures" absent or null means they were not read, and [] that the run has none; each failure gives the target's "label", its "status" and the "records" of its failed-test file. "reason" is given only by a group that does not count. A failure with no label, two failures of one label, a status other than FAILED, TIMEOUT and FAILED_TO_BUILD, or a reason other than the five codes leaves that group unread. "planted" names one staging of the planted fault's group, the member the fault is in, the cause the bot must give and the Dispatch comment that gave them. "merged_stack" links a pull request of the stack that the bot merged in a test repository, on the GitHub host that build-shadow reads. "train_merges" gives the times of the merge train's merges for each UTC day, from the train's own log: writer reads them, and build-shadow does not.
+FAIL is a fault in any of the above. UNKNOWN is a record that cannot be read, no stage-mode group in the window, a --session file (which has no Dispatch version for a reader's comment to name), or evidence that a judgment needs and that was not read.`
 
 func buildShadowCommand() subcommand {
 	command := newSubcommand("build-shadow", buildShadowDescription, collectBuildShadow, checkBuildShadow)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		buildManagerFlags(fs, o)
-		fs.StringVar(&o.since, "since", "", "the start of the first stage-mode group on the build service, RFC 3339")
+		fs.StringVar(&o.since, "since", "", "the first staging start of the first stage-mode group at the first release that holds the full-coverage and shared-cache change, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "the cutover's time, RFC 3339: the window ends before it")
 		sessionRecordFlags(fs, o)
 		fs.StringVar(&o.objects, "objects", "", "the gs:// prefix of the Job objects")
@@ -52,7 +59,7 @@ func buildShadowCommand() subcommand {
 		until, untilErr := time.Parse(time.RFC3339, o.until)
 		switch {
 		case sinceErr != nil:
-			return errors.New("--since must be the start of the first stage-mode group on the build service, RFC 3339")
+			return errors.New("--since must be the first staging start of the first stage-mode group at the first release that holds the full-coverage and shared-cache change, RFC 3339")
 		case untilErr != nil:
 			return errors.New("--until must be the cutover's time, RFC 3339")
 		case !since.Before(until):
@@ -114,12 +121,11 @@ func buildShadowCommand() subcommand {
 	return failingFirst(command)
 }
 
-// shadowSession is the merge-bot session's record: the groups it names as passed, its judged cause
-// of each failed group and the link to the stack the bot merged in a test repository.
+// shadowSession is the merge-bot session's record: its groups, each with the stagings, members,
+// merges and runs of main it compares and whether it counts; the planted fault; and the link to
+// the stack the bot merged in a test repository.
 type shadowSession struct {
 	closedObject
-	Passed      []string            `json:"passed,omitempty"`
-	Failed      []shadowFailedGroup `json:"failed,omitempty"`
 	Groups      []shadowRecordGroup `json:"groups,omitempty"`
 	Planted     *shadowPlanted      `json:"planted,omitempty"`
 	MergedStack string              `json:"merged_stack,omitempty"`
@@ -127,13 +133,6 @@ type shadowSession struct {
 	// train's own log, kept as the record gives them: writer judges them, and reads a day that is
 	// not a list of times as unreadable.
 	TrainMerges map[string]json.RawMessage `json:"train_merges,omitempty"`
-}
-
-type shadowFailedGroup struct {
-	closedObject
-	Staging string `json:"staging"`
-	Cause   string `json:"cause,omitempty"`
-	Members []int  `json:"members,omitempty"`
 }
 
 // shadowStaging is a staging as the build-service readers read it, with the members that left it
@@ -253,53 +252,145 @@ func readShadowSession(path string) (shadowSession, error) {
 	return session, nil
 }
 
-// groupModeDays are the days whose groups build-shadow reads: from the day before --since, since a
-// group formed before midnight can stage after it, through the day of --until.
+// groupModeDays are the days whose stagings and groups build-shadow reads: from the day before
+// --since, since a group formed before midnight can stage after it and a group's first staging
+// decides its window, through the day of --until.
 func groupModeDays(since, until time.Time) (from, through time.Time) {
 	return utcDay(since).AddDate(0, 0, -1), utcDay(until)
 }
 
-// stageGroups returns the stagings the build service tested that started in the window and whose
-// group the bot admitted in stage mode, as the bot's groups give each group's mode. Such a staging
-// counts whatever mode the bot was in when it started, as a stage group's work can start while the
-// bot drains; a staging whose group the bot admitted in land mode does not count, even at the same
-// head. A drain-mode group may hold the work a stage-mode group owes, and the record does not say
-// whose, so it is unread. stageGroups also counts the stagings left out by their group's mode, and
-// names each staging whose group's mode the record does not give, gives as drain, or gives as no
-// mode the bot has.
-func stageGroups(r *buildShadowRecord) (groups []shadowStaging, left map[string]int, unread []string) {
+// shadowWindow is the evidence window as the stagings read give it. A group of the bot belongs to
+// the window of its first staging, with its second runs and split halves: stage holds the
+// stagings the build service tested of the groups whose first staging started at or after --since
+// and before --until, that started before --until and whose group the bot admitted in stage mode.
+type shadowWindow struct {
+	stage []shadowStaging
+	// left counts the window's build-service stagings left out by their group's mode, and smoke
+	// the build-service stagings of groups whose first staging started before --since.
+	left   map[string]int
+	smoke  int
+	unread []string
+	// root names the bot's group of each staging read, and first that group's first staging.
+	root  map[string]string
+	first map[string]shadowStaging
+}
+
+// shadowBotGroups joins the stagings of one group of the bot: those that share a group_id, and a
+// split half with the staging it split from, followed through each half. It gives each staging's
+// group a key, and the group's first staging by start.
+func shadowBotGroups(stagings []shadowStaging) (root map[string]string, first map[string]shadowStaging) {
+	parent := make(map[string]string, len(stagings))
+	for _, s := range stagings {
+		parent[s.ID] = s.ID
+	}
+	find := func(id string) string {
+		for parent[id] != id {
+			parent[id] = parent[parent[id]]
+			id = parent[id]
+		}
+		return id
+	}
+	join := func(a, b string) {
+		if ra, rb := find(a), find(b); ra != rb {
+			parent[rb] = ra
+		}
+	}
+	byGroup := map[string]string{}
+	for _, s := range stagings {
+		if s.GroupID != "" {
+			if other, ok := byGroup[s.GroupID]; ok {
+				join(other, s.ID)
+			} else {
+				byGroup[s.GroupID] = s.ID
+			}
+		}
+		if s.HalfOf != nil && *s.HalfOf != "" {
+			if _, read := parent[*s.HalfOf]; read {
+				join(*s.HalfOf, s.ID)
+			}
+		}
+	}
+	earliest := map[string]shadowStaging{}
+	root = make(map[string]string, len(stagings))
+	for _, s := range stagings {
+		key := find(s.ID)
+		root[s.ID] = key
+		if e, ok := earliest[key]; !ok || s.StartedAt.Before(e.StartedAt) {
+			earliest[key] = s
+		}
+	}
+	first = make(map[string]shadowStaging, len(stagings))
+	for _, s := range stagings {
+		first[s.ID] = earliest[root[s.ID]]
+	}
+	return root, first
+}
+
+// stageGroups reads the window. A stage-mode staging counts whatever mode the bot was in when it
+// started, as a stage group's work can start while the bot drains; a staging whose group the bot
+// admitted in land mode does not count, even at the same head. A drain-mode group may hold the
+// work a stage-mode group owes, and the record does not say whose, so it is unread. A staging of
+// a group whose first staging may lie before the days read (a split half of a staging not read,
+// or a group formed before the first day read) leaves its group's window unread, as does a
+// staging whose group's mode the record does not give, gives as drain, or gives as no mode the
+// bot has.
+func stageGroups(r *buildShadowRecord) shadowWindow {
 	modes := map[string]shadowGroupMode{}
 	for _, g := range r.GroupModes {
 		modes[g.ID] = g
 	}
 	from, through := groupModeDays(r.Since, r.Until)
-	left = map[string]int{}
+	w := shadowWindow{left: map[string]int{}}
+	w.root, w.first = shadowBotGroups(r.Stagings)
+	read := make(map[string]bool, len(r.Stagings))
 	for _, s := range r.Stagings {
-		if s.Tester != "build" || !within(s.StartedAt, r.Since, r.Until) {
+		read[s.ID] = true
+	}
+	for _, s := range r.Stagings {
+		start := w.first[s.ID].StartedAt
+		if start.Before(r.Since) {
+			if s.Tester == "build" {
+				w.smoke++
+			}
 			continue
 		}
-		g, read := modes[s.GroupID]
+		if !start.Before(r.Until) || !s.StartedAt.Before(r.Until) {
+			continue
+		}
+		g, known := modes[s.GroupID]
+		switch {
+		case s.HalfOf != nil && *s.HalfOf != "" && !read[*s.HalfOf]:
+			w.unread = append(w.unread, fmt.Sprintf("staging %s is a split half of staging %s, which the bot's stagings read from %s do not hold, so whether its group started before --since is unread",
+				s.ID, *s.HalfOf, from.Format(time.DateOnly)))
+			continue
+		case known && s.GroupID != "" && g.PassAt.Before(from):
+			w.unread = append(w.unread, fmt.Sprintf("staging %s's group %s formed at %s, before %s, the first day of the bot's stagings read, so whether its group started before --since is unread",
+				s.ID, s.GroupID, g.PassAt.UTC().Format(time.RFC3339), from.Format(time.DateOnly)))
+			continue
+		case s.Tester != "build":
+			continue
+		}
 		switch {
 		case s.GroupID == "":
-			unread = append(unread, fmt.Sprintf("staging %s names no group, so whether it is a stage-mode group is unread", s.ID))
-		case !read:
-			unread = append(unread, fmt.Sprintf("staging %s's group %s is not among the groups Dispatch gave from %s through %s, so whether it is a stage-mode group is unread",
+			w.unread = append(w.unread, fmt.Sprintf("staging %s names no group, so whether it is a stage-mode group is unread", s.ID))
+		case !known:
+			w.unread = append(w.unread, fmt.Sprintf("staging %s's group %s is not among the groups Dispatch gave from %s through %s, so whether it is a stage-mode group is unread",
 				s.ID, s.GroupID, from.Format(time.DateOnly), through.Format(time.DateOnly)))
 		case g.Mode == "":
-			unread = append(unread, fmt.Sprintf("group %s of staging %s records no mode, so whether it is a stage-mode group is unread", g.ID, s.ID))
+			w.unread = append(w.unread, fmt.Sprintf("group %s of staging %s records no mode, so whether it is a stage-mode group is unread", g.ID, s.ID))
 		case g.Mode == mergebot.ModeStage:
-			groups = append(groups, s)
+			w.stage = append(w.stage, s)
 		case g.Mode == mergebot.ModeLand:
-			left[g.Mode]++
+			w.left[g.Mode]++
 		case g.Mode == mergebot.ModeDrain:
-			unread = append(unread, fmt.Sprintf("group %s of staging %s records mode %s, and the record does not give the group whose work it holds, so whether it is a stage-mode group is unread",
+			w.unread = append(w.unread, fmt.Sprintf("group %s of staging %s records mode %s, and the record does not give the group whose work it holds, so whether it is a stage-mode group is unread",
 				g.ID, s.ID, g.Mode))
 		default:
-			unread = append(unread, fmt.Sprintf("group %s of staging %s records mode %q, which is not %s or %s, so whether it is a stage-mode group is unread",
+			w.unread = append(w.unread, fmt.Sprintf("group %s of staging %s records mode %q, which is not %s or %s, so whether it is a stage-mode group is unread",
 				g.ID, s.ID, g.Mode, mergebot.ModeStage, mergebot.ModeLand))
 		}
 	}
-	return groups, left, unread
+	return w
 }
 
 func acceptedResult(p buildPush) bool {
@@ -356,7 +447,10 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 	if source.Issue != "" {
 		r.SessionSource = &source
 	}
-	if r.Stagings, err = c.shadowStagings(ctx, r.Repo, r.Since, r.Until); err != nil {
+	// A group belongs to the window of its first staging, so the stagings are read from the day
+	// before --since, as the bot's groups are.
+	from, through := groupModeDays(r.Since, r.Until)
+	if r.Stagings, err = c.shadowStagings(ctx, r.Repo, from, through); err != nil {
 		return err
 	}
 	if r.GroupModes, err = c.shadowGroupModes(ctx, r.Repo, r.Since, r.Until); err != nil {
@@ -369,8 +463,8 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 	reports := map[string][]targetReportBatch{}
 	// Only stage-mode groups get evidence. A staging whose group's mode is unread gets none, and the
 	// check reads UNKNOWN for it.
-	groups, _, _ := stageGroups(r)
-	for _, s := range groups {
+	w := stageGroups(r)
+	for _, s := range w.stage {
 		for _, m := range s.Members {
 			if _, read := r.Checks[m.Head]; read {
 				continue
@@ -394,8 +488,11 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 		return err
 	}
 	r.GitHubHost = githubWebHost(c.github)
-	r.TestStack, err = c.readShadowStack(ctx, session.MergedStack, r.GitHubHost)
-	return err
+	if r.TestStack, err = c.readShadowStack(ctx, session.MergedStack, r.GitHubHost); err != nil {
+		return err
+	}
+	r.RecordIssue, r.RecordArtifact = o.recordIssue, o.recordArtifact
+	return c.readShadowRecordEvidence(ctx, r, w)
 }
 
 // githubWebHost is the host of the GitHub web pages for the REST API at api: github.com for
@@ -452,9 +549,10 @@ func (c *apiClient) windowActionsRuns(ctx context.Context, repo string, since, u
 	return runs, nil
 }
 
-func (c *apiClient) shadowStagings(ctx context.Context, repo string, since, until time.Time) ([]shadowStaging, error) {
+// shadowStagings reads Dispatch's stagings of repo for each day from from through through.
+func (c *apiClient) shadowStagings(ctx context.Context, repo string, from, through time.Time) ([]shadowStaging, error) {
 	stagings := []shadowStaging{}
-	for d := utcDay(since); !d.After(utcDay(until)); d = d.AddDate(0, 0, 1) {
+	for d := utcDay(from); !d.After(utcDay(through)); d = d.AddDate(0, 0, 1) {
 		date := d.Format(time.DateOnly)
 		raw, err := c.dispatchDayRaw(ctx, "staging", repo, date)
 		if err != nil {
@@ -681,19 +779,24 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 		return out
 	}
 	window := fmt.Sprintf("from %s to %s", r.Since.UTC().Format(time.RFC3339), r.Until.UTC().Format(time.RFC3339))
-	groups, left, unread := stageGroups(r)
-	if len(left) > 0 {
+	w := stageGroups(r)
+	groups := w.stage
+	if len(w.left) > 0 {
 		total, parts := 0, []string{}
-		for _, mode := range slices.Sorted(maps.Keys(left)) {
-			total += left[mode]
-			parts = append(parts, fmt.Sprintf("%d in %s mode", left[mode], mode))
+		for _, mode := range slices.Sorted(maps.Keys(w.left)) {
+			total += w.left[mode]
+			parts = append(parts, fmt.Sprintf("%d in %s mode", w.left[mode], mode))
 		}
 		out.summary = append(out.summary, fmt.Sprintf("%d build-service stagings %s left out, as their groups are not in stage mode: %s", total, window, strings.Join(parts, ", ")))
 	}
-	// A staging the session's record names could be a stage-mode group whose mode is unread, so no
-	// judgment of the record holds while one is unread.
-	if len(unread) > 0 {
-		for _, reason := range unread {
+	if w.smoke > 0 {
+		out.summary = append(out.summary, fmt.Sprintf("%d build-service stagings left out, as their groups started before --since %s, in the smoke window",
+			w.smoke, r.Since.UTC().Format(time.RFC3339)))
+	}
+	// A staging the session's record names could be a stage-mode group whose mode or window is
+	// unread, so no judgment of the record holds while one is unread.
+	if len(w.unread) > 0 {
+		for _, reason := range w.unread {
 			out.unread("%s", reason)
 		}
 		return out
@@ -719,7 +822,9 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	}
 	out.summary = append(out.summary, fmt.Sprintf("%d stage-mode groups on the build service %s: %d passed, %d failed, %d with no accepted result",
 		len(groups), window, counts["passed"], counts["failed"], counts[""]))
-	checkShadowSession(&out, r.Session, groups, outcomes, window)
+	checkShadowRecordGroups(&out, r, w, outcomes, window)
+	checkShadowPlanted(&out, r, w, outcomes, window)
+	checkShadowReader(&out, r, w)
 	checkShadowJournal(&out, r.Journal, outcomes)
 	checkShadowPosts(&out, r, groups, outcomes)
 	checkShadowRuns(&out, r, groups)
@@ -753,49 +858,6 @@ func shadowCause(verdict string, members []int) string {
 		return verdict
 	}
 	return verdict + " " + listed(numbers)
-}
-
-func checkShadowSession(out *result, session *shadowSession, groups []shadowStaging, outcomes map[string]string, window string) {
-	held := func(id, as string) (string, bool) {
-		outcome, ok := outcomes[id]
-		if !ok {
-			out.fail("the session's record names %s as %s, but the journal holds no stage-mode group %s on the build service %s", id, as, id, window)
-		}
-		return outcome, ok
-	}
-	if len(session.Passed) == 0 {
-		out.fail("the session's record names no group that passed")
-	}
-	for _, id := range session.Passed {
-		if outcome, ok := held(id, "a group that passed"); ok && outcome != "passed" {
-			out.fail("the session's record names %s as a group that passed, but the journal records its run %s", id, describeOutcome(outcome))
-		}
-	}
-	judged := map[string]shadowFailedGroup{}
-	for _, f := range session.Failed {
-		if _, twice := judged[f.Staging]; twice {
-			out.unread("the session's record judges failed group %s twice", f.Staging)
-		}
-		judged[f.Staging] = f
-		if outcome, ok := held(f.Staging, "a failed group"); ok && outcome != "failed" {
-			out.fail("the session's record names %s as a failed group, but the journal records its run %s", f.Staging, describeOutcome(outcome))
-		}
-	}
-	for _, s := range groups {
-		if outcomes[s.ID] != "failed" {
-			continue
-		}
-		f, ok := judged[s.ID]
-		evidence := shadowCause(s.Verdict, leftForOwnFailure(s))
-		switch {
-		case !ok || strings.TrimSpace(f.Cause) == "":
-			out.fail("the session's record judges no cause of failed group %s", s.ID)
-		case s.Verdict == "":
-			out.unread("the journal holds no verdict of failed group %s, so its judged cause cannot be compared", s.ID)
-		case shadowCause(f.Cause, f.Members) != evidence:
-			out.fail("the session's record judges the cause of failed group %s as %s, but the journal gives %s", s.ID, shadowCause(f.Cause, f.Members), evidence)
-		}
-	}
 }
 
 func checkShadowJournal(out *result, journal []dispatchJournalEntry, groups map[string]string) {
