@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
@@ -36,7 +37,9 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //     (copyWaitsForIntentAttempt) - an attempt naming it, or an unpinned attempt of a role target
 //     this session may hold - returns errIntentCopyWaits, so the copy waits for the mention's
 //     outcome rather than going under the event's own key;
-//   - if, of the attempts it read that are of this event (ofEventSQL), the newest for one of those
+//   - if an attempt of a role's mention of this event (ofEventSQL) had a try whose answer was lost
+//     (mayHaveArrived), returns that mention's key, whichever session the attempt names now;
+//   - if, of the attempts it read that are of this event, the newest for one of those
 //     mentions failed - one naming sessionID, one of a session:<sessionID> target, or one of a role
 //     that names no session - returns the key under which sessionID got that mention
 //     (mentionAttempt.heldKey) as dedupeKey, so a host that already holds the mention drops the copy;
@@ -53,16 +56,20 @@ func decidePostIntentCopy(
 	if len(named) == 0 {
 		return false, "", nil
 	}
-	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, named, ` and (`+model.MentionSessionSQL("d")+` = $4
-			       or (d.session_id is null and d.target like 'role:%'
-			           and d.state not in `+model.DeliveryTakenStatesSQL+`))`, sessionID)
+	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, named)
 	if err != nil {
 		return false, "", err
 	}
 	seenOfEvent := map[string]bool{}
 	taken, pending := false, false
-	var failed mentionAttempt
+	var lost, failed mentionAttempt
 	for _, read := range attempts {
+		if read.mayHaveArrived && read.ofEvent && lost.target == "" {
+			lost = read.mentionAttempt
+		}
+		if !read.canName(sessionID) {
+			continue
+		}
 		if model.DeliveryTaken(read.state) {
 			taken = true
 		}
@@ -81,6 +88,8 @@ func decidePostIntentCopy(
 		return true, "", nil
 	case pending:
 		return false, "", errIntentCopyWaits
+	case lost.target != "":
+		return false, lost.heldKey(deps, commentID, sessionID), nil
 	case failed.target != "":
 		return false, failed.heldKey(deps, commentID, sessionID), nil
 	}
@@ -134,29 +143,29 @@ const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.po
 
 // readCopyAttempts reads the attempts of comment commentID's mentions of targets that decide a copy
 // of event eventID, each target's newest first, less each one that waits for the later release
-// (model.MentionLeftToLaterReleaseSQL). filter is a further condition on the row d, over args from
-// $4 on.
+// (model.MentionLeftToLaterReleaseSQL).
 func readCopyAttempts(
-	ctx context.Context, deps Deps, commentID string, eventID int64, targets []string, filter string, args ...any,
+	ctx context.Context, deps Deps, commentID string, eventID int64, targets []string,
 ) (attempts []intentCopyAttempt, err error) {
 	err = deps.lanes.statement(func() error {
 		rows, err := deps.Store.Pool.Query(ctx, `
 			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, `+model.MentionSessionSQL("d")+`,
-			       `+model.MentionAbandonedSQL("d")+`, `+ofEventSQL("$3")+`, `+model.MentionAttemptStandsSQL("d")+`
+			       `+model.MentionAbandonedSQL("d")+`, `+ofEventSQL("$3")+`, `+model.MentionAttemptStandsSQL("d")+`,
+			       $4 and d.target like 'role:%' and coalesce(i.last_error = any($5), false)
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join `+attemptIntentSQL+`
 			where d.comment_id = $1 and d.target = any($2)
-			  and not `+model.MentionLeftToLaterReleaseSQL("d")+filter+`
+			  and not `+model.MentionLeftToLaterReleaseSQL("d")+`
 			order by d.target, d.attempt desc
-		`, append([]any{commentID, targets, eventID}, args...)...)
+		`, commentID, targets, eventID, deps.RoleSender != nil, rolesend.PossiblyDeliveredCauses)
 		if err != nil {
 			return err
 		}
 		attempts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
 			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.sessionID,
-				&read.abandoned, &read.ofEvent, &read.stands)
+				&read.abandoned, &read.ofEvent, &read.stands, &read.mayHaveArrived)
 		})
 		return err
 	})
@@ -166,15 +175,26 @@ func readCopyAttempts(
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's attempt
 // and the key its sends go under (mentionAttempt), the attempt's state, the session it names, nil
 // where it names none yet, whether it reads abandoned (model.MentionAbandonedSQL), which ends the
-// wait for every attempt, whether it is of the copy's event (ofEventSQL), and whether no later
-// attempt stands in its place (model.MentionAttemptStandsSQL).
+// wait for every attempt, whether it is of the copy's event (ofEventSQL), whether no later
+// attempt stands in its place (model.MentionAttemptStandsSQL), and whether it is of a role's mention
+// whose answer from the role service was lost: a session can then have the mention that the attempt
+// does not name.
 type intentCopyAttempt struct {
 	mentionAttempt
-	state     string
-	sessionID *string
-	abandoned bool
-	ofEvent   bool
-	stands    bool
+	state          string
+	sessionID      *string
+	abandoned      bool
+	ofEvent        bool
+	stands         bool
+	mayHaveArrived bool
+}
+
+// canName is whether the attempt names sessionID, or is of a role's mention that nobody took yet.
+func (a intentCopyAttempt) canName(sessionID string) bool {
+	if a.sessionID != nil {
+		return *a.sessionID == sessionID
+	}
+	return strings.HasPrefix(a.target, "role:") && !model.DeliveryTaken(a.state)
 }
 
 func (a intentCopyAttempt) goesBeforeTheCopy() bool {
@@ -297,18 +317,26 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //   - otherwise the copy goes out carrying, for each session a mention of the comment named, the
 //     key of that session's settled mention (mentionAttempt.heldKey,
 //     contracts.Envelope.MentionDedupeKeys), a failed one only where it is of the copy's own event
-//     (ofEventSQL): a delivered mention beats a failed one, and of two of one kind the lowest target
+//     (ofEventSQL). holder gets the key of a role's mention of the event whose answer was lost too,
+//     whoever that mention named in the end (mayHaveArrived). A delivered mention beats one whose
+//     answer was lost, that one a failed one, and of two of one kind the lowest target
 //     wins (settledMention.beats). The session that claims the role next drops the copy when its
 //     host already holds that mention.
 func decideRoleIntentCopy(
 	ctx context.Context, deps Deps, commentID string, eventID int64, role, holder string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {
-	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, targets, "")
+	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, targets)
 	if err != nil {
 		return false, nil, err
 	}
 	settledKeys = map[string]string{}
 	chosen := map[string]settledMention{}
+	choose := func(session string, read intentCopyAttempt, outcome mentionOutcome) {
+		settled := settledMention{target: read.target, outcome: outcome}
+		if current, ok := chosen[session]; !ok || settled.beats(current) {
+			chosen[session], settledKeys[session] = settled, read.heldKey(deps, commentID, session)
+		}
+	}
 	pending := false
 	for _, read := range attempts {
 		taken := model.DeliveryTaken(read.state)
@@ -319,15 +347,16 @@ func decideRoleIntentCopy(
 			read.sessionID = &holder
 		}
 		pending = pending || read.state == model.DeliveryStatePending && read.goesBeforeTheCopy() && !read.abandoned
-		if read.sessionID == nil || (!taken && (read.state != model.DeliveryStateFailed || !read.ofEvent)) {
-			continue
+		if holder != "" && read.mayHaveArrived && read.ofEvent {
+			choose(holder, read, mentionLost)
 		}
-		settled := settledMention{target: read.target, delivered: taken}
-		if current, ok := chosen[*read.sessionID]; ok && !settled.beats(current) {
-			continue
+		switch {
+		case read.sessionID == nil:
+		case taken:
+			choose(*read.sessionID, read, mentionDelivered)
+		case read.state == model.DeliveryStateFailed && read.ofEvent:
+			choose(*read.sessionID, read, mentionFailed)
 		}
-		chosen[*read.sessionID] = settled
-		settledKeys[*read.sessionID] = read.heldKey(deps, commentID, *read.sessionID)
 	}
 	if pending {
 		return false, nil, errIntentCopyWaits
@@ -335,19 +364,29 @@ func decideRoleIntentCopy(
 	return false, settledKeys, nil
 }
 
+// mentionOutcome orders the mentions of a comment by how sure it is that a session has one, the surest
+// first.
+type mentionOutcome int
+
+const (
+	mentionDelivered mentionOutcome = iota
+	mentionLost
+	mentionFailed
+)
+
 type settledMention struct {
-	target    string
-	delivered bool
+	target  string
+	outcome mentionOutcome
 }
 
 // beats reports whether this mention names the session's settled key in place of current. A
-// mention that delivered wins over one that only failed: its key is the one that session's host
-// claimed when the send landed, while the key of a mention that never landed is one no host has
-// claimed. Of two mentions of one kind the lowest target wins, so one reading of a comment names
+// mention that delivered wins: its key is the one that session's host claimed when the send landed.
+// One whose answer was lost may have landed, while the key of a mention that never landed is one no
+// host has claimed. Of two mentions of one kind the lowest target wins, so one reading of a comment names
 // one key per session.
 func (m settledMention) beats(current settledMention) bool {
-	if m.delivered != current.delivered {
-		return m.delivered
+	if m.outcome != current.outcome {
+		return m.outcome < current.outcome
 	}
 	return m.target < current.target
 }

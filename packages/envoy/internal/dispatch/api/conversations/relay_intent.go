@@ -488,7 +488,7 @@ func (s *Server) settleRelayIntentAttempt(
 			return model.IntentOutcome{}, err
 		}
 	}
-	if intentState == model.IntentQueued && lastError == nil && routeRole(intent.Target) != "" {
+	if (intentState == model.IntentQueued || intentState == model.IntentSent) && lastError == nil && routeRole(intent.Target) != "" {
 		if cause := rolesend.LastingCause(earlierCause(intent)); cause != "" {
 			lastError = &cause
 		}

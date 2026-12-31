@@ -194,7 +194,6 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 	mentionOf := func(target string) string { return comment + ":" + target + ":steer" }
 	sessionsKey := map[string]string{session: "agent." + session + "." + mentionOf("session:"+session)}
 	rolesKey := map[string]string{session: "envoy.role.forward.publish." + mentionOf(other)}
-	type mention struct{ target, session, outcome string }
 	through := &toldRoles{}
 	for _, row := range []struct {
 		name     string
@@ -243,6 +242,17 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		{name: "through the role service, the Retry's stored key names the failed mention", sender: through, holder: session,
 			mentions: []mention{{roleTarget, "", "failed"}, {roleTarget, "", "failed"}}, want: unsent,
 			keys: map[string]string{session: "envoy.role.forward.publish." + mentionOf(roleTarget) + ":2"}},
+		{name: "through the role service, an earlier answer to a mention that reached another session was lost", sender: through, holder: holder,
+			mentions: []mention{{other, session, "sent"}}, arrange: lostAnswer, want: unsent,
+			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]}},
+		{name: "through the role service, an earlier answer to a mention that was kept was lost", sender: through, holder: holder,
+			mentions: []mention{{other, "", "kept"}}, arrange: lostAnswer, want: unsent, keys: map[string]string{holder: rolesKey[session]}},
+		{name: "through the role service, the lost answer comes before the holder's failed mention", sender: through, holder: holder,
+			mentions: []mention{{"role:a-failed", holder, "failed"}, {other, session, "sent"}}, arrange: lostAnswer, want: unsent,
+			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]}},
+		{name: "through the role service, the lost answer is of a mention of another event", sender: through, holder: holder,
+			mentions: []mention{{other, session, "sent"}}, want: unsent, keys: rolesKey,
+			arrange: lostAnswerOfAnother},
 		{name: "through the role service, a later release alone sends the mention", sender: through, holder: holder,
 			mentions: []mention{{"session:" + session, session, "pending"}}, want: unsent,
 			arrange: `
@@ -305,6 +315,53 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if state, send = decide(); state != unsent || !maps.Equal(send.dest.forward.settledKeys, row.settled) {
 				t.Fatalf("once the mention settled, the role's copy is decided %v with the mention keys %v, want it sent with %v",
 					state, send.dest.forward.settledKeys, row.settled)
+			}
+		})
+	}
+}
+
+type mention struct{ target, session, outcome string }
+
+const (
+	lostAnswer          = `update delivery_intents set last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1 and target = 'role:other'`
+	lostAnswerOfAnother = `update delivery_intents set last_error = '` + rolesend.UnconfirmedCause + `', event_id = event_id + 1 where post_id = $1 and target = 'role:other'`
+)
+
+func TestASessionsCopyOfACommentAfterALostAnswerToARolesMention(t *testing.T) {
+	t.Parallel()
+	const comment, other, reader, next = "00000000-0000-0000-0009-000000000003", "role:other", "s-reader", "s-next"
+	keyOf := func(target string) string { return "envoy.role.forward.publish." + comment + ":" + target + ":steer" }
+	event := model.Event{ID: 9103, IssueKey: new("T-1"), Project: "T", Seq: 1, Type: "comment.created",
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, CreatedAt: fixtureTime}
+	for _, row := range []struct {
+		name     string
+		mentions []mention
+		arrange  string
+		skip     bool
+		key      string
+	}{
+		{name: "the mention reached another session", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer, key: keyOf(other)},
+		{name: "the mention failed, naming another session", mentions: []mention{{other, next, "failed"}}, arrange: lostAnswer, key: keyOf(other)},
+		{name: "beside a mention of the reader that failed", mentions: []mention{{"role:a-failed", reader, "failed"}, {other, next, "sent"}}, arrange: lostAnswer, key: keyOf(other)},
+		{name: "beside a mention that the reader got", mentions: []mention{{other, next, "sent"}, {"role:z-read", reader, "sent"}}, arrange: lostAnswer, skip: true},
+		{name: "of another event's mention", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswerOfAnother},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			var targets []string
+			for _, mentioned := range row.mentions {
+				seedDelivery(t, database, comment, mentioned.target, mentioned.session, mentioned.outcome)
+				targets = append(targets, mentioned.target)
+			}
+			seedIntents(t, database, event, comment)
+			if _, err := database.Pool.Exec(t.Context(), row.arrange, comment); err != nil {
+				t.Fatalf("record the lost answer: %v", err)
+			}
+			skip, key, err := decidePostIntentCopy(t.Context(), Deps{Store: database, RoleSender: &toldRoles{}}, comment, event.ID, reader, targets)
+			if err != nil || skip != row.skip || key != row.key {
+				t.Errorf("the copy for %s is skipped: %t, with the key %q (%v), want %t with %q", reader, skip, key, err, row.skip, row.key)
 			}
 		})
 	}
@@ -689,9 +746,7 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 
-	tracer := &statementTracer{}
 	deps := rig.deps(t)
-	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.runRelayOn(t, deps, nil)
 	awaitIntentSettled(t, rig.database, intent.ID)
 	waitFor(t, "the comment's event published", func() bool {
@@ -701,13 +756,15 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 	if copies := countOfCopies(listener.lanes.of(claimant), envelopeKey(created)); copies != 1 {
 		t.Fatalf("%s's subject holds %d copies of the comment's event, want the one it is owed", claimant, copies)
 	}
-	asked := map[any]int{}
-	for _, read := range tracer.matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id") {
-		asked[read.args[3]]++
-	}
-	if asked[mentioned] == 0 || len(asked) != 1 {
-		t.Fatalf("the copy decisions asked the attempts for %v, want for %s alone: no mention of this comment can "+
-			"name %s", asked, mentioned, claimant)
+	for session, want := range map[string]int{mentioned: 1, claimant: 0} {
+		tracer := &statementTracer{}
+		deps.Store = tracedStore(t, rig.database, tracer)
+		if _, _, err := decidePostIntentCopy(t.Context(), deps, comment, created, session, []string{"session:" + mentioned}); err != nil {
+			t.Fatalf("decide the copy for %s: %v", session, err)
+		}
+		if reads := len(tracer.matching("from comment_deliveries d")); reads != want {
+			t.Errorf("the decision for %s read the comment's attempts %d times, want %d: they can name %s alone", session, reads, want, mentioned)
+		}
 	}
 }
 

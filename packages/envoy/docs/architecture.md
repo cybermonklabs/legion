@@ -4297,8 +4297,9 @@ refusal of the role service. A refusal of the listener stays on the delivery lin
 (`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
-So the intent of a post
-that Envoy keeps holds the cause of a lost answer until the copy ends, and a first try with no
+So the intent of a role's post
+that Envoy took still holds the cause of a lost answer, whether a session has the post or Envoy keeps it,
+and a first try with no
 recorded outcome, which a stopped process leaves, counts as one that may have arrived.
 No comment is written where the post, its
 mention or its document is gone, or where another attempt of it for the role is on its way or
@@ -4322,12 +4323,17 @@ A send that never leaves clears only the first-try time it wrote, and only while
 A process that lost the hold leaves the time, since the next holder may have sent under it.
 An untried post that crosses its first day keeps its 72-hour window, except a message meant only for a running session, which ends at 24 hours.
 While the publisher hold remains valid, a send stopped by its earlier limit waits only its lane.
+The role sender asks for that limit once the send has its place, and again right before the request leaves.
 The listener client asks the relay whether that limit has passed after obtaining its identity token before every HTTP try, including a retry after an identity refusal or an `identity_unchecked` wait.
 The relay judges the limit on its process clock; the client's own clock governs only its request window and retry waits.
 It leaves an already-started request its answer window, since ending it at the send limit would make delivery uncertain.
 
 Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), comments,
 messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
+The role service chooses the holder, so a read of Dispatch's own that refused one decides nothing there: the attempt keeps neither its error nor its session, and an error on an attempt is always one that ended a try.
+After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
+Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
+That holds for a mention of the copy's own event alone, since an edit's copy has another text.
 A message with a check tied to its resolved session is the exception.
 It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 `internal/dispatch/rolesend` holds the rules that both sides follow.

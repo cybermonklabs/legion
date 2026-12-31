@@ -28,6 +28,7 @@ func TestARoleMessageArrivesOnce(t *testing.T) {
 	p := startOncePrograms(t)
 	t.Run("answer-lost", p.answerLost)
 	t.Run("answer-lost-and-the-holder-gone", p.answerLostAndHolderGone)
+	t.Run("answer-lost-and-the-role-given-up", p.answerLostAndRoleGivenUp)
 	t.Run("older-build", p.olderBuild)
 	t.Run("two-ways", p.twoWays)
 	t.Run("kept-again", p.keptAgain)
@@ -214,6 +215,58 @@ func (p *oncePrograms) answerLostAndHolderGone(t *testing.T) {
 	}
 	if delivery := d.requireDelivery(t, comment, target, model.DeliveryStateFailed); delivery.error != rolesend.UnconfirmedCause {
 		t.Errorf("the comment's delivery reads %q, want %q", delivery.error, rolesend.UnconfirmedCause)
+	}
+}
+
+// answerLostAndRoleGivenUp: a session has read a mention whose answer was lost, and its role is another's
+// before the second send. The mention's delivery then does not name the session, which gets the comment
+// once more for another reason.
+func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
+	d := p.openDatabase(t)
+	dispatch := startDispatch(t, d, true)
+	for _, row := range []struct {
+		name           string
+		free, claimant bool
+	}{
+		{"the-reader-holds-the-issues-role-and-another-session-the-mentioned-one", false, false},
+		{"the-reader-holds-the-issues-role-and-nobody-the-mentioned-one", true, false},
+		{"the-reader-works-on-the-issue-and-another-session-holds-the-mentioned-role", false, true},
+		{"the-reader-works-on-the-issue-and-nobody-holds-the-mentioned-role", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue, reader, next := d.issue(t), p.newSession(t), p.newSession(t)
+			target := "role:" + issue.role
+			p.takeRole(t, reader, issue.role)
+			if row.claimant {
+				d.exec(t, `update issues set claimed_by = jsonb_build_object('kind', 'session', 'id', $1::text), claimed_at = now() where key = $2`, reader.id, issue.key)
+			} else {
+				d.route(t, issue, issue.other)
+				p.takeRole(t, reader, issue.other)
+			}
+			comment := dispatch.comment(t, issue, target)
+			dispatch.passLosing(t)
+			requireShownOnce(t, p.shown(t, reader), comment)
+			d.requireDelivery(t, comment, target, model.DeliveryStatePending)
+
+			p.takeRole(t, next, issue.role)
+			state := model.DeliveryStateSent
+			if row.free {
+				p.leave(t, next)
+				state = model.DeliveryStateQueued
+			}
+			dispatch.pass(t)
+			dispatch.pass(t)
+			if delivery := d.requireDelivery(t, comment, target, state); delivery.session == reader.id {
+				t.Fatalf("the mention's delivery reads %+v, want it to name the reader no more", delivery)
+			}
+			p.logHeld(t, issue.other, reader)
+			if again := contentsOf(t, p.shown(t, reader)); len(again) != 0 {
+				t.Errorf("the reader was shown %q again", again)
+			}
+			if !row.free {
+				requireShownOnce(t, p.shown(t, next), comment)
+			}
+		})
 	}
 }
 
