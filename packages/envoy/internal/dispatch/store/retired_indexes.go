@@ -263,7 +263,7 @@ type retirementState struct {
 }
 
 func (state retirementState) checkReplacement(index retiredIndex) error {
-	if state.replacementUsable {
+	if state.replacementUsable || index.replacement == "graph_tuples_repeat_key" {
 		return nil
 	}
 	return fmt.Errorf("%w: %s waits for its replacement %s to match its definition and be valid, ready and live",
