@@ -261,9 +261,7 @@ func (c *Client) switchRetention(ctx context.Context, js servedJetStream, retire
 		return nil
 	}
 	retained := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if current.Config.Retention == nats.InterestPolicy ||
-			!ofThisBuild(current) ||
-			len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 {
+		if current.Config.Retention == nats.InterestPolicy || !ofThisBuild(current) {
 			return nats.StreamConfig{}, false
 		}
 		update := current.Config
