@@ -613,7 +613,16 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
           stripped,
         });
       }
+      const listed = page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === "/api/v2/broadcasts"
+      );
       await page.goto("/agents/broadcasts");
+      expect(
+        (await (await listed).text()).includes('"body_tree":'),
+        `the broadcasts list the page draws carries body trees (stripped: ${stripped})`
+      ).toBe(!stripped);
       const body = page
         .locator(".dispatch-markdown")
         .filter({ hasText: form.block?.text ?? "" })
