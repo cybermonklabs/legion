@@ -613,7 +613,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				}
 				observed = append(observed, destination)
 			},
-			OnAnswered: func() { answered++ },
+			FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 		}
 		outcome, err := api.ServerBackgroundForTest(served).RelayIntent(context.Background(), intents[0], nil, fence)
 		if err != nil || !outcome.Settled {
@@ -664,7 +664,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					t.Errorf("destination = %q, want session", destination)
 				}
 			},
-			OnAnswered: func() { answered++ },
+			FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 		})
 		if !errors.Is(err, refusal) || observations != 1 || answered != 1 {
 			t.Fatalf("RelayIntent: err=%v observations=%d answered=%d, want settlement refusal and one of each callback", err, observations, answered)
@@ -787,10 +787,10 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					}
 					observed = append(observed, destination)
 				},
-				OnAnswered: func() {
+				FenceHooks: model.FenceHooks{OnAnswered: func() {
 					answered++
 					fake.Set(intents[0].DayEnd().Add(time.Minute))
-				},
+				}},
 			}
 			fake.Set(intents[0].DayEnd().Add(-time.Minute))
 			if tc.settleErr != nil {
@@ -907,7 +907,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				OnDelivered: func(destination string) {
 					observed = append(observed, destination)
 				},
-				OnAnswered: func() { answered++ },
+				FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 			}
 			if _, err := api.ServerBackgroundForTest(served).RelayIntent(context.Background(), intents[0], nil, fence); err != nil {
 				t.Fatalf("%s: RelayIntent: %v", tc.name, err)
