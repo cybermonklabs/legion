@@ -53,6 +53,7 @@ What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#lible
 Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
 Every scratch Postgres gets `--cpus 2 --memory 2g`.
 A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g` ([Containers a test starts](../../../docs/testing/containers-a-test-starts.md)).
+Only `host-records-pod-kind.sh`'s PostgreSQL publishes a host port that Docker chooses, on loopback, because its stack takes only a loopback DSN ([its page](./host-records-pod-kind.md#selectors-and-pod-cases) says why).
 NATS gets `--cpus 1` `--memory 512m`, except the sealed credential proof's NATS helpers, which get `--cpus 2` `--memory 512m`.
 `single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, whose file gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and whose NATS volume `docker compose down -v` removes when the run ends.
 `dispatch-compose-credential.sh` and `//scripts:dispatch_compose_credential_live_test` apply a proof-only Compose override from `lib/dispatch-compose-credential.sh` that gives the proof `dispatch` service `cpus: 2` and `mem_limit: 2g` without adding production defaults to `dispatch.compose.yml`; the sealed live proof also bounds its helper containers, and its PostgreSQL is the server its Bazel target declares, not a container.
@@ -68,6 +69,8 @@ The exceptions are kind's node container, which `kind create cluster` starts ([`
 The node container has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
 The first two driver containers get `--cpus 4 --memory 8g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it, which 2g does not hold.
 `claude-plugin-layout-kind.sh`'s driver container gets `--cpus 4 --memory 6g`: its driver boots the daemon twice and runs NATS and the listener beside it.
+`first-message-pod-kind.sh`'s cleanup container, which gives the run's files back to the caller with `chown` before the script removes them, gets `--cpus 1 --memory 512m`.
+`host-records-pod-kind.sh`'s short reads of the candidate worker image, its `legion version`, Oh My Pi's version and the files that name its plugins' build commits and Claude Code pin, get `--cpus 1 --memory 512m` too.
 `burstable-kind.sh`'s pods declare memory limits of 8 Gi and 32 Gi, which the kubelet admits against the host's memory;
 a smaller cap on the node lets the kernel kill pod processes below their own limits, and the kubelet does not see why.
 

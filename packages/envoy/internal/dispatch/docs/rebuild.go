@@ -295,15 +295,6 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if open(artifactID) {
 		return roomowner.Claim{}, roomOpenHere, nil
 	}
-	live, err := processes.Live(ctx, tx)
-	if err != nil {
-		return roomowner.Claim{}, "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
-	}
-	for _, process := range live {
-		if process.Commit != s.buildCommit {
-			return roomowner.Claim{}, roomOtherBuild, nil
-		}
-	}
 	standing, err := roomowner.Read(ctx, tx, artifactID)
 	if err != nil {
 		return roomowner.Claim{}, "", fmt.Errorf("%w: read the document's owner: %v", ErrServiceUnavailable, err)
@@ -311,11 +302,11 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if s.awarenessRelay.hearsRemote(artifactID) {
 		return roomowner.Claim{}, roomOpenElsewhere, nil
 	}
-	querying, cancel := s.clock.WithTimeout(ctx, s.roomQueries.answerWait())
+	querying, cancel := s.clock.WithTimeout(ctx, s.roomAnswerWait())
 	defer cancel()
 	answers, err := s.askRoomOwner(querying, standing, roombus.QueryHolds)
 	for _, answer := range answers {
-		if answer.holds || answer.hearsRemote {
+		if answer.Holds || answer.HearsRemote {
 			return roomowner.Claim{}, roomOpenElsewhere, nil
 		}
 	}
@@ -383,11 +374,9 @@ const (
 	readAgainFirst      = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"
 	closeThenUpload     = "Close it in every browser, then upload again after two minutes"
 	uploadAfterAnswer   = "Upload again after two minutes"
-	uploadAfterDeploy   = "Upload again once the deploy has ended, in a few minutes"
 	readThenUpload      = "Read the document again, then upload again"
 	closeThenEdit       = "Close it in every browser, then edit again after two minutes"
 	editAfterAnswer     = "Edit again after two minutes"
-	editAfterDeploy     = "Edit again once the deploy has ended, in a few minutes"
 	readThenEdit        = "Read the document again, then edit again"
 )
 
