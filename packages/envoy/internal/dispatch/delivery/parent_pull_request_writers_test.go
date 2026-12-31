@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -365,6 +366,18 @@ func (r *writerRig) readThrough(p writerPull) error {
 	return err
 }
 
+// storeTestCommitKeys stores the keys messages name on repo#number's row at head and base, as a
+// read of the pull request's commit list stores them (storeCommitKeys). A row at another head or
+// base stores nothing, and fails the test.
+func storeTestCommitKeys(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, head, base string, messages ...string) {
+	t.Helper()
+	keys := readCommitKeys(commitHead{sha: head, base: base, baseRead: true}, messages)
+	tag, err := pool.Exec(ctx, storeCommitKeys, repo, number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the commit keys of %s#%d at %s on %s: %d rows, %v; want 1 row", repo, number, head, base, tag.RowsAffected(), err)
+	}
+}
+
 func (r *writerRig) closeStep(p writerPull) error {
 	_, _, err := NewAttributor().FreshPullRequestHead(r.ctx, r.pool, r.client, events.NewBroker(), p.repo, p.number, time.Now())
 	return err
@@ -489,7 +502,8 @@ func TestEveryWriterOfAParentPullRequestHoldsItsCreditToTheHeadRepository(t *tes
 }
 
 // TestAForkPullRequestThatStopsNamingItsIssueCreditsNobody is row A2: the kept issue counts only
-// while the pull request still names it.
+// while the pull request still names it. The refresh pages no commit list of the fork's head:
+// main's refresh of a row keyed under the parent paged none.
 func TestAForkPullRequestThatStopsNamingItsIssueCreditsNobody(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
@@ -499,7 +513,7 @@ func TestAForkPullRequestThatStopsNamingItsIssueCreditsNobody(t *testing.T) {
 	if err := r.refresh(p); err != nil {
 		t.Fatal(err)
 	}
-	r.check("A2", p, writerWant{headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
+	r.check("A2", p, writerWant{headRepo: forkRepo, headRepoID: writerForkID, commits: 0})
 }
 
 func renamedFork(r *writerRig, number int, headRef string, commits ...string) writerPull {
@@ -521,14 +535,18 @@ func TestARenamedForkNamedByItsBranchKeepsItsIssue(t *testing.T) {
 	}
 }
 
+// TestARenamedForkNamedByACommitMentionKeepsItsIssue holds row A3 by a commit mention: the
+// commit keys a read of the fork's commit list stored at the head credit the renamed fork's issue,
+// and the refresh pages no commit list of its own.
 func TestARenamedForkNamedByACommitMentionKeepsItsIssue(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
 	p := renamedFork(r, 203, "popup-fix", "Tidy the popup for "+r.issue)
+	storeTestCommitKeys(t, r.ctx, r.pool, p.repo, p.number, p.sha(), "main", p.commits...)
 	if err := r.refresh(p); err != nil {
 		t.Fatal(err)
 	}
-	r.check("A3 by a commit mention", p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 1})
+	r.check("A3 by a commit mention", p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
 }
 
 func TestEveryWriterOfAParentPullRequestKeepsItsCreditByRepositoryId(t *testing.T) {
@@ -539,7 +557,7 @@ func TestEveryWriterOfAParentPullRequestKeepsItsCreditByRepositoryId(t *testing.
 		if err := r.refresh(p); err != nil {
 			t.Fatal(err)
 		}
-		r.check("A4", p, writerWant{headRepo: writerRenamed, headRepoID: writerForkID, commits: 1})
+		r.check("A4", p, writerWant{headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
 	})
 	t.Run("row before the column", func(t *testing.T) {
 		for _, seed := range []writerSeed{{headRepo: forkRepo, issue: r.issue}, {issue: r.issue}} {
@@ -784,14 +802,14 @@ func TestANameChangeWithNoIdChangesNothing(t *testing.T) {
 
 // TestAParentsOwnEventCreditsTheIssueItsHeadsCommitsName holds rows A17 and A18: the parent's own
 // event, in an envelope with no head_repo_id, credits the issue its head's commits name by the
-// fork's head and not by its title (F2), from the commit keys the read of the parent's pull
-// request stored with the parent's token, and reads no commit list of its own.
+// fork's head and not by its title (F2), from the commit keys the read-through of the fork's commit
+// stored, paged from the parent with the parent's token, and reads no commit list of its own.
 func TestAParentsOwnEventCreditsTheIssueItsHeadsCommitsName(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
 	t.Run("envelope with no head_repo_id", func(t *testing.T) {
 		p := r.serve(writerPull{number: 407, headRepo: forkRepo, headID: writerForkID, headRef: "popup-fix", title: "Fix the popup", commits: []string{"Draw it\n\nDispatch: " + r.issue}})
-		if err := r.refresh(p); err != nil {
+		if err := r.readThrough(p); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.eventThrough(r.client, p, false, writerLaterAt); err != nil {
@@ -801,7 +819,7 @@ func TestAParentsOwnEventCreditsTheIssueItsHeadsCommitsName(t *testing.T) {
 	})
 	t.Run("control", func(t *testing.T) {
 		p := r.serve(writerPull{number: 408, headRepo: forkRepo, headID: writerForkID, headRef: "popup-fix", title: "Fix " + r.issue, commits: []string{"Draw it"}})
-		if err := r.refresh(p); err != nil {
+		if err := r.readThrough(p); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.eventThrough(r.client, p, false, writerLaterAt); err != nil {
@@ -892,15 +910,19 @@ func TestADeletedForkEditKeepsCreditFromCommitTrailers(t *testing.T) {
 		incomplete bool
 	}{
 		{name: "stored commit keys", repo: parentRepo, baseRef: "main", credited: true},
-		{name: "missing commit keys for the new base", repo: parentRepo, baseRef: "release", credited: true, incomplete: true},
+		{name: "missing commit keys for the new base", repo: parentRepo, baseRef: "release"},
 		{name: "deletion without a verified fork clears credit", repo: forkRepo, baseRef: "main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, true)
 			p := r.serve(writerPull{repo: tc.repo, number: 1608, headRepo: forkRepo, headID: writerForkID,
 				headRef: "popup-fix", title: "Fix the popup", commits: []string{"Draw it\n\nDispatch: " + r.issue}})
-			if err := r.refresh(p); err != nil {
-				t.Fatalf("refresh the live head of %s: %v", p.key(), err)
+			read := r.refresh
+			if p.repo != p.headRepo {
+				read = r.readThrough
+			}
+			if err := read(p); err != nil {
+				t.Fatalf("read the live head of %s: %v", p.key(), err)
 			}
 			requirePullProviderIDs(t, r.ctx, r.pool, p.repo, p.number, testRepositoryID(p.repo), p.githubID())
 			if row := r.row(p.repo, p.number); row.issue != r.issue || row.source != string(sourceCommitMessage) ||
@@ -1537,6 +1559,11 @@ func TestTheStoredPassJudgesAParentPullRequestByItsHeadRepository(t *testing.T) 
 	}
 }
 
+// TestTheStoredPassKeepsVerifiedForkCreditWithAnUnknownProjectRepositoryID holds row S1 while the
+// fork's project repository id is unknown: the stored pass alone keeps the verified fork's credit
+// (the control, #1604), and a refresh of the parent's row, which pages no commit list and which no
+// source it holds credits while the id is unknown, gives main's verdict: no issue, and no wait for
+// the id (holdNone), so no read of the row follows once the id is recorded.
 func TestTheStoredPassKeepsVerifiedForkCreditWithAnUnknownProjectRepositoryID(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
@@ -1553,10 +1580,10 @@ func TestTheStoredPassKeepsVerifiedForkCreditWithAnUnknownProjectRepositoryID(t 
 	if err := r.refresh(p); err != nil {
 		t.Fatalf("refresh S1 while the project repository ID is unknown: %v", err)
 	}
-	r.storedCredits("S1 after refresh with an unknown project repository ID", p, r.issue, r.issue)
+	r.storedCredits("S1 after refresh with an unknown project repository ID", p, "", "")
 
 	r.storedPass()
-	r.storedCredits("S1 after the stored pass with an unknown project repository ID", p, r.issue, r.issue)
+	r.storedCredits("S1 after the stored pass with an unknown project repository ID", p, "", "")
 
 	control := p
 	control.number = 1604

@@ -232,6 +232,9 @@ func TestIndependentRefreshCannotRestoreTheIssueLostAtItsLock(t *testing.T) {
 			newCredit := seedHeadIssue(t, r.ctx, r.pool, 5)
 			p := r.serve(writerPull{number: 701, headRepo: writerRenamed, headID: writerForkID, headRef: "popup-fix", commits: []string{"Do the work\n\nDispatch: " + r.issue}})
 			r.seed(p, writerSeed{headRepo: writerRenamed, headRepoID: writerForkID, issue: r.issue})
+			// The keys a read of the fork's commit list stored decide: the refresh pages no list of a
+			// row keyed under the parent, as main's paged none.
+			storeTestCommitKeys(t, r.ctx, r.pool, p.repo, p.number, p.sha(), "main", p.commits...)
 			attributor := NewAttributor().WithMergeWindow([]string{p.repo})
 			r.overtake(p, func(tx pgx.Tx) {
 				if changes {
@@ -241,10 +244,10 @@ func TestIndependentRefreshCannotRestoreTheIssueLostAtItsLock(t *testing.T) {
 				return attributor.RefreshPullRequestHead(r.ctx, r.pool, r.client, events.NewBroker(), nil, p.repo, p.number, time.Now())
 			})
 			if !changes {
-				r.check("unchanged row still holds the issue named by the whole history", p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 1})
+				r.check("unchanged row still holds the issue named by the whole history", p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
 				return
 			}
-			r.check("the locked row no longer holds the named issue after the rename", p, writerWant{issue: newCredit, headRepo: writerRenamed, headRepoID: writerForkID, incomplete: true, commits: 1})
+			r.check("the locked row no longer holds the named issue after the rename", p, writerWant{issue: newCredit, headRepo: writerRenamed, headRepoID: writerForkID, incomplete: true, commits: 0})
 			var deferred bool
 			if err := r.pool.QueryRow(r.ctx, `
 				select due_at > clock_timestamp() from pull_request_link_reads where repo = lower($1) and number = $2`,

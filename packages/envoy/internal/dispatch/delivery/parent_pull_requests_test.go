@@ -249,7 +249,10 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 
 // TestAnInstalledParentsPullRequestIsReadWithTheParentsToken shows that the history read of a
 // parent's pull request the App is installed on, and the refresh of its row, use the parent's
-// installation token: the parent is installation 2, the fork installation 1.
+// installation token: the parent is installation 2, the fork installation 1. The refresh pages no
+// commit list where the read-through stored the head's commit keys, which credit the issue, and
+// pages it with the parent's token where the read-through stored none, as main's refresh of the
+// row it kept under the fork paged it.
 func TestAnInstalledParentsPullRequestIsReadWithTheParentsToken(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -298,32 +301,41 @@ func TestAnInstalledParentsPullRequestIsReadWithTheParentsToken(t *testing.T) {
 	if row, stored := readParentRow(t, ctx, pool, parentRepo, 22416); !stored || row.readVia != nil || row.headRepoText() != forkRepo {
 		t.Fatalf("(%s, 22416) = %+v (stored %v), want it stored with no read_via and head_repo %s, whose branch its head is", parentRepo, row, stored, forkRepo)
 	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null where repo = $1 and number = 22416`, parentRepo); err != nil {
-		t.Fatalf("leave (%s, 22416) unread: %v", parentRepo, err)
+	refresh := func(step, clear, wantPulls, wantCommits string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null`+clear+` where repo = $1 and number = 22416`, parentRepo); err != nil {
+			t.Fatalf("%s: leave (%s, 22416) unread: %v", step, parentRepo, err)
+		}
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, parentRepo, 22416, time.Now()); err != nil {
+			t.Fatalf("%s: refresh (%s, 22416): %v", step, parentRepo, err)
+		}
+		mu.Lock()
+		pulls, commits, forkCommits := fmt.Sprint(reads["pull"]), fmt.Sprint(reads["commits"]), reads["fork commits"]
+		mu.Unlock()
+		if pulls != wantPulls || commits != wantCommits {
+			t.Fatalf("%s: the parent's #22416 was read with installations %s and its commits with %s, want %s and %s: the parent's token",
+				step, pulls, commits, wantPulls, wantCommits)
+		}
+		if len(forkCommits) != 0 {
+			t.Fatalf("%s: the fork's commits route of #22416 was read with installations %v, want never", step, forkCommits)
+		}
+		if row, _ := readParentRow(t, ctx, pool, parentRepo, 22416); creditedTo(row.issueKey) != issue ||
+			row.source != string(sourceCommitMessage) || row.readVia != nil || row.headRepoText() != forkRepo {
+			t.Fatalf("%s: (%s, 22416) = %q by %q, read via %q, head %q; want %s by its commit trailer, no read_via, head %s",
+				step, parentRepo, creditedTo(row.issueKey), row.source, row.readViaText(), row.headRepoText(), issue, forkRepo)
+		}
 	}
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, parentRepo, 22416, time.Now()); err != nil {
-		t.Fatalf("refresh (%s, 22416): %v", parentRepo, err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if pulls, commits := fmt.Sprint(reads["pull"]), fmt.Sprint(reads["commits"]); pulls != "[2]" || commits != "[2 2]" {
-		t.Fatalf("the refresh read the parent's #22416 with installations %s and its commits with %s, want [2] and [2 2]: the parent's token", pulls, commits)
-	}
-	if ids := reads["fork commits"]; len(ids) != 0 {
-		t.Fatalf("the fork's commits route of #22416 was read with installations %v, want never", ids)
-	}
-	if row, _ := readParentRow(t, ctx, pool, parentRepo, 22416); creditedTo(row.issueKey) != issue ||
-		row.source != string(sourceCommitMessage) || row.readVia != nil || row.headRepoText() != forkRepo {
-		t.Fatalf("after the refresh (%s, 22416) = %q by %q, read via %q, head %q; want %s by its commit trailer, no read_via, head %s",
-			parentRepo, creditedTo(row.issueKey), row.source, row.readViaText(), row.headRepoText(), issue, forkRepo)
-	}
+	refresh("the refresh at the read-through's commit keys", "", "[2]", "[2]")
+	refresh("the refresh after a read-through that stored no commit keys",
+		", commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null", "[2 2]", "[2 2]")
 }
 
 // TestAReadThroughAskedUnderTheParentKeepsTheForksCredit shows that a read of a commit asked under
 // the parent, whose pull request's head is the fork a stored row holds as its head repository,
-// answers the attribution held to that fork, for the writer and for the read-only caller alike.
-// Control: a row whose stored head repository has another GitHub id is another repository's, and
-// the same answer credits nobody (row A6).
+// answers the attribution held to that fork from the commit keys a read of the fork's commits
+// stored at the head, for the writer and for the read-only caller alike, and pages no commit list:
+// main's read asked under the parent paged none. Control: a row whose stored head repository has
+// another GitHub id is another repository's, and the same answer credits nobody (row A6).
 func TestAReadThroughAskedUnderTheParentKeepsTheForksCredit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -342,6 +354,7 @@ func TestAReadThroughAskedUnderTheParentKeepsTheForksCredit(t *testing.T) {
 			parentRepo, number, forkRepo, id); err != nil {
 			t.Fatalf("hold (%s, %d) by its head repository: %v", parentRepo, number, err)
 		}
+		storeTestCommitKeys(t, ctx, pool, parentRepo, number, sha, "main", "Draw the popup\n\nDispatch: "+issue)
 	}
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/upstream/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
@@ -350,7 +363,9 @@ func TestAReadThroughAskedUnderTheParentKeepsTheForksCredit(t *testing.T) {
 			parentPullJSON(22421, "Fix the popup", "popup-fix", sha, "open"),
 		})
 	})
+	var commitReads atomic.Int32
 	fake.handle("GET /repos/upstream/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
 		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "Draw the popup\n\nDispatch: " + issue}}})
 	})
 	client := fake.newTestClient()
@@ -381,6 +396,9 @@ func TestAReadThroughAskedUnderTheParentKeepsTheForksCredit(t *testing.T) {
 	}
 	if row, _ := readParentRow(t, ctx, pool, parentRepo, 22421); row.issueKey != nil {
 		t.Fatalf("control: after the writer's read (%s, 22421) = %q, want nobody", parentRepo, creditedTo(row.issueKey))
+	}
+	if reads := commitReads.Load(); reads != 0 {
+		t.Fatalf("the reads asked under the parent paged a commit list %d times, want none", reads)
 	}
 }
 
