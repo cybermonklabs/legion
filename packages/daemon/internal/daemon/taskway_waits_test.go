@@ -206,6 +206,61 @@ func TestAShortTurnBetweenTwoLooksEndsTheWaitBeforeIt(t *testing.T) {
 	rig.wantHeard(t, "idle without a wait", 1, 0)
 }
 
+type lateWaits struct {
+	dispatch.TaskWaitClient
+	rig *taskNoticeRig
+}
+
+func (l lateWaits) AttemptLaunch(context.Context, string, string, uint64) (store.SavedTaskLaunch, bool, error) {
+	return startTaskLaunchRow(l.rig.token, startTaskSession, l.rig.generation), true, nil
+}
+
+func (l lateWaits) DeclareTaskWait(_ context.Context, _, id string, in report.TaskWaitDeclaration) (report.TaskWait, error) {
+	wait := report.TaskWait{ID: id, Task: in.Task, Attempt: in.Attempt, Launch: in.Launch, Session: in.Session, WaitingOn: in.WaitingOn, Current: true}
+	l.rig.board.People.Waits = append(l.rig.board.People.Waits, dispatch.WorkflowWait{TaskWait: &wait})
+	return wait, nil
+}
+
+func (l lateWaits) KeepTakenWait(_ context.Context, id string, ownJob bool) error {
+	l.rig.ends.taken[id] = ownJob
+	return nil
+}
+
+func TestTheDaemonLooksAgainWhenItTakesAWaitLate(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		then  func(*taskNoticeRig)
+		waits []string
+		rests []bool
+	}{
+		"while the agent rests":       {func(*taskNoticeRig) {}, []string{savedWaitKey}, []bool{false, true}},
+		"while its next turn runs":    {func(rig *taskNoticeRig) { rig.beginsTurn("turn-2") }, nil, nil},
+		"after its next turn is over": {func(rig *taskNoticeRig) { rig.endsTurn("turn-2", nil) }, nil, []bool{false, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAskedRig(t)
+			late, runs := lateWaits{rig: rig}, newTaskwayRuns()
+			runs.sends(savedReports{})
+			runs.declares(savedWaits{launches: late, dispatch: late, taken: late, log: quietLogger()})
+			runs.tellAgain(rig.notices.shorten)
+			rig.endsTurn("turn-1", func(end *shimwire.LauncherTurnEnd) { end.Saved = []string{savedWaitKey} })
+			tc.then(rig)
+			rig.passes(20 * time.Second)
+			status, body, err := runs.SendReport(t.Context(), rig.token, savedWaitFile(t, func(saved *launcherwire.SavedWait) {
+				saved.Issue, saved.Attempt, saved.Launch = startTaskIssue, startTaskAttempt, 1
+			}))
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("got the status %d, the body %q and the error %v, want that Dispatch took the wait", status, body, err)
+			}
+			rig.wantWaits(t, "when the daemon has taken the wait", savedWaitKey)
+			rig.passes(20 * time.Second)
+			rig.wantWaits(t, name, tc.waits...)
+			rig.wantRests(t, name, tc.rests...)
+		})
+	}
+}
+
 func TestAWaitThatCameAnotherWayStaysUntilItsTime(t *testing.T) {
 	t.Parallel()
 	rig := newAskedRig(t)
