@@ -1,8 +1,10 @@
 package supervise
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -614,5 +616,95 @@ func TestABareRootRestartAfterADaemonEndStartsTheArchitectUnlessNativeCustodyHol
 					stored.LastStartRow, roster.Load(), wantRow, tc.roster)
 			}
 		})
+	}
+}
+
+// A paced release restart records its start row in the write that admits it, so a daemon that stops while the
+// restart's turn waits keeps the row: the claim the next daemon rebuilds holds it, with no process started.
+func TestAPacedReleaseRestartKeepsItsStartRowThroughAStopWhileItsTurnWaits(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	h.pace = pacedDeps(wakeRate)
+	h.pace(&h.deps)
+	h.restart()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	released := h.claim()
+	start := ReleaseStart{Generation: released.Generation, Row: released.LastStartRow + 12}
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &start})
+	h.wantWaitingWake(WakeLaunch)
+	h.wantStarts(h.token, 1)
+	kept := h.store.load(h.token)
+	if kept.LastStartRow != start.Row || !kept.ProjectReleaseStopped || kept.Generation != released.Generation ||
+		kept.Locator != nil || !bytes.Equal(kept.BootTokenHash, released.BootTokenHash) {
+		t.Fatalf("while the turn waits the store holds %+v, want the released claim at generation %d with start row %d and no new launch try",
+			kept, released.Generation, start.Row)
+	}
+	h.restart()
+	if rebuilt := h.claim(); rebuilt.LastStartRow != start.Row {
+		t.Fatalf("the daemon that stopped while the turn waited rebuilt %+v, want start row %d", rebuilt, start.Row)
+	}
+}
+
+// A paced release restart that native custody refuses at its turn writes back the start row its admission
+// replaced, in the write that queues the claim for the task roster. A person's stop from before the restart then
+// holds again, so the roster is given a claim whose stop holds, and it starts nothing of the stopped task.
+func TestAReleaseRestartRefusedAtItsTurnGivesBackItsStartRowAndAPersonsStopHoldsAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	h.pace = pacedDeps(wakeRate)
+	h.pace(&h.deps)
+	var held atomic.Bool
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+		return token == h.token && held.Load(), nil
+	}
+	var mu sync.Mutex
+	var handed []Claim
+	h.deps.TaskStartDue = func(c Claim) {
+		if c.Token == h.token {
+			mu.Lock()
+			defer mu.Unlock()
+			handed = append(handed, c)
+		}
+	}
+	h.restart()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	stopped := h.store.load(h.token)
+	stopped.StoppedStartRow = stopped.LastStartRow + 7
+	if _, err := h.store.PutClaim(h.ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	h.pace = nil
+	h.restart()
+	before := h.claim()
+	if !before.ProjectReleased() || !before.StopHolds() {
+		t.Fatalf("fixture: the claim is %+v, want it released with a person's stop holding", before)
+	}
+	start := ReleaseStart{Generation: before.Generation, Row: before.StoppedStartRow + 5}
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &start})
+	h.wantWaitingWake(WakeLaunch)
+	if waiting := h.store.load(h.token); waiting.LastStartRow != start.Row || waiting.StopHolds() {
+		t.Fatalf("while the turn waits the store holds start row %d with the stop holding: %t, want the restart's row %d, written after the stop",
+			waiting.LastStartRow, waiting.StopHolds(), start.Row)
+	}
+	if err := h.m.ReserveTaskClaim(func(Claim) error {
+		held.Store(true)
+		return nil
+	}); err != nil {
+		t.Fatalf("reserve the native launch while the release restart waits: %v", err)
+	}
+	h.advance(h.deps.WakePace.Interval + wakePart)
+	h.wantStarts(h.token, 1)
+	after := h.store.load(h.token)
+	if !after.ProjectReleased() || after.Generation != before.Generation || after.LastStartRow != before.LastStartRow ||
+		after.StoppedStartRow != before.StoppedStartRow || !after.StopHolds() {
+		t.Fatalf("the restart custody refused at its turn left %+v, want it released at generation %d with start row %d and the stop at %d holding",
+			after, before.Generation, before.LastStartRow, before.StoppedStartRow)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(handed) != 1 || !handed[0].StopHolds() || handed[0].LastStartRow != before.LastStartRow {
+		t.Fatalf("the roster was given %+v, want one claim whose stop holds at start row %d", handed, before.LastStartRow)
 	}
 }
