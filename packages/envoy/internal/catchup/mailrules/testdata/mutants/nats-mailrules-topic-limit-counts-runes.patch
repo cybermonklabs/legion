@@ -1,0 +1,10 @@
+# nats-mailrules-topic-limit-counts-runes: a multibyte topic is bounded by runes instead of bytes.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTopicSubjectLimitCountsBytes/utf8_at_4033
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -111,3 +111,3 @@
+ func validTopic(topic string) bool {
+-	if topic == "" || len(topic) > native.SubjectMaxBytes {
++	if topic == "" || len([]rune(topic)) > native.SubjectMaxBytes {
+ 		return false

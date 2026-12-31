@@ -383,8 +383,21 @@ func TestAKeptProblemShowsItsStepsAndNoIssueThatItsCallerMayNotSee(t *testing.T)
 		model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true})
 	const noReason = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + core.KeptRefusalTextForTest + `","invocation_steps":[{"key":"note"}]}`
 	const wrote = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"It stays todo.","invocation_steps":[{"key":"%s"}]}`
+	whole := func(refusal string) string {
+		problem, err := apirefusal.ProblemOf("STATUS_WRITE_NOT_PERMITTED", "Not permitted", http.StatusConflict, []byte(refusal))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(problem)
+	}
+	const named = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"%s stays todo.","invocation_steps":[{"key":"note"}]}`
+	withoutStatus := func(problem string) string {
+		return strings.TrimSpace(strings.Replace(problem, `"status":409,`, "", 1))
+	}
 	for _, row := range []struct{ name, kept, want string }{
-		{"its text names a hidden issue", `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + hidden + ` stays todo.","invocation_steps":[{"key":"note"}]}`, noReason},
+		{"its text names a hidden issue", fmt.Sprintf(named, hidden), noReason},
+		{"its text names a hidden issue, stored as a whole problem", whole(fmt.Sprintf(named, hidden)), whole(noReason)},
+		{"its text names a hidden issue, stored as a problem with no status", withoutStatus(whole(fmt.Sprintf(named, hidden))), withoutStatus(whole(noReason))},
 		{"the steps of the refused write name a hidden issue", `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"It stays todo.","steps":[{"detail":"` + hidden + ` stays todo."}],"invocation_steps":[{"key":"note"}]}`, noReason},
 		{"the key of a step of its invocation names a hidden issue", fmt.Sprintf(wrote, hidden), fmt.Sprintf(wrote, hidden)},
 	} {
@@ -735,17 +748,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				}
 				checkConflict := func(response *httptest.ResponseRecorder, keys ...string) {
 					t.Helper()
-					apitest.RequireTaken(t, "parent status conflict", response, http.StatusConflict)
-					answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
-					if answer.Code != tc.code || len(answer.Issues) != len(keys) {
-						t.Errorf("wrong conflict shape: %s", response.Body)
-					}
-					for _, key := range keys {
-						if !slices.ContainsFunc(answer.Issues, func(issue core.ParentStatusConflictIssueForTest) bool { return issue.Key == key }) ||
-							!strings.Contains(answer.Error, key) {
-							t.Errorf("conflict lost the visible issue %s: %s", key, response.Body)
-						}
-					}
+					requireConflict(t, "the conflict", response, tc.code, keys...)
 					if kept.v2 {
 						requireConflictProblem(t, "the conflict", response)
 					}
@@ -780,6 +783,108 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				requireNoneOf(t, scopedReplay, hidden, hiddenTitle, "in_progress")
 			})
 		}
+	}
+}
+
+func TestARepeatedOutageRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject}})
+	rig.Broker.Says("daemon", testserver.LiveDaemonToken(rig.Caller.Jkt))
+	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/legion-outages"
+	send := func(key string, body map[string]any) *httptest.ResponseRecorder {
+		request := rig.Caller.Presenting(t, http.MethodPost, path, "daemon", body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+	end := func(key string) *httptest.ResponseRecorder {
+		return send(key, map[string]any{"action": "end", "item": 1, "effect": 2})
+	}
+	checkConflict := func(what string, response *httptest.ResponseRecorder, keys ...string) {
+		t.Helper()
+		requireConflict(t, what, response, "PARENT_STATUS_CONFLICT", keys...)
+		requireConflictProblem(t, what, response)
+	}
+
+	opened := send("join", apitest.OutageJoin(1, 1, "dispatch", "start failed"))
+	apitest.RequireTaken(t, "open the outage", opened, http.StatusOK)
+	outage := apitest.DecodeBody[core.LegionOutageRecordForTest](t, opened).Issue
+	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible open child", map[string]any{"parent": outage})
+	const hiddenTitle = "Open child whose project closes"
+	hidden := rig.Issue(t, apitest.PrivateTestProject, hiddenTitle, map[string]any{"parent": outage})
+	closed := rig.Issue(t, apitest.PrivateTestProject, "Closed child whose project closes", map[string]any{"parent": outage})
+	below := rig.Issue(t, apitest.BrokerTestProject, "Visible issue below the closed child", map[string]any{"parent": closed})
+	apitest.SetIssueStatus(t, rig.Handler, closed, "done")
+	checkConflict("the refused end", end("end"), visible, hidden, below)
+
+	rig.MakePrivate(t)
+	checkConflict("a new end", end("new-end"), visible, below)
+	repeat := end("end")
+	if repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatalf("the end did not replay its kept refusal: %s", repeat.Body)
+	}
+	checkConflict("the repeat", repeat, visible, below)
+	requireNoneOf(t, repeat, hidden, hiddenTitle, closed)
+}
+
+func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
+	rig.MakePrivate(t)
+	kept := map[string]string{
+		"issues":  `{"code":"PARENT_STATUS_CONFLICT","error":"` + hidden + ` is open.","issues":[{"key":"` + hidden + `","title":"Private issue","status":"todo","relation":"child"}]}`,
+		"changed": `{"code":"ISSUE_CHANGED","error":"The issue changed.","changed":[{"key":"` + hidden + `","status":"todo","parent":null,"previous_last_seq":1}]}`,
+	}
+	namesIssuesIn := func(body any, member string) bool {
+		declared := reflect.TypeOf(body)
+		if declared == nil || declared.Kind() != reflect.Struct {
+			return false
+		}
+		return slices.ContainsFunc(reflect.VisibleFields(declared), func(field reflect.StructField) bool {
+			return field.Tag.Get("json") == member
+		})
+	}
+	checked := map[string]int{}
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		if !core.KeyedMethodForTest(route) {
+			continue
+		}
+		mounted := core.NewMountForTest(core.MountFieldsForTest{Route: &route})
+		ctx := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, mounted),
+			model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true})
+		for _, refusal := range slices.Concat(route.Shape.Refusals, route.Shape.Also) {
+			for member, body := range kept {
+				if refusal.Status < http.StatusBadRequest || !namesIssuesIn(refusal.Body, member) {
+					continue
+				}
+				checked[member]++
+				got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, []byte(body), apirefusal.V2)
+				if err != nil || strings.Contains(string(got), hidden) {
+					t.Errorf("%s %s repeats its kept %d %T as %s (%v), want no word of %s", route.Method, route.Pattern, refusal.Status, refusal.Body, got, err, hidden)
+				}
+			}
+		}
+	}
+	if len(checked) != len(kept) {
+		t.Fatalf("the refusals that name issues, by member: %v, want some for each of %d members", checked, len(kept))
+	}
+}
+
+func requireConflict(t *testing.T, what string, response *httptest.ResponseRecorder, code string, keys ...string) {
+	t.Helper()
+	apitest.RequireTaken(t, what, response, http.StatusConflict)
+	answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
+	named := make([]string, 0, len(answer.Issues))
+	for _, issue := range answer.Issues {
+		named = append(named, issue.Key)
+		if !strings.Contains(answer.Error, issue.Key) {
+			t.Errorf("%s does not name %s in its text: %s", what, issue.Key, response.Body)
+		}
+	}
+	slices.Sort(named)
+	slices.Sort(keys)
+	if answer.Code != code || !slices.Equal(named, keys) {
+		t.Errorf("%s = %s over %q, want %s over %q", what, answer.Code, named, code, keys)
 	}
 }
 
@@ -818,7 +923,9 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 	if !strings.Contains(conflict.Error, hidden) || conflict.Issues[0].Key == hidden {
 		t.Fatal("the generated fixture must carry the hidden address only in its reason")
 	}
-	route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{Response: core.IssuePatchAnswerForTest{}}}})})
+	route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{
+		Refusals: []core.RouteAnswerForTest{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
+	}}})})
 	ctx := context.WithValue(t.Context(), core.MountKeyForTest{}, route)
 	for _, authorized := range []bool{true, false} {
 		sees := []string{apitest.BrokerTestProject}
