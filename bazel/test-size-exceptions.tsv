@@ -1016,7 +1016,6 @@
 //packages/envoy/loadtest:loadtest_ref_seed_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_replay_archive_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_restart_test	medium	moderate	-
-//packages/envoy/loadtest:vm_test	small	short	60
 //packages/envoy/modelreplay/deliverypromise:deliverypromise_test	medium	moderate	-
 //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	medium	moderate	300
 //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct	medium	moderate	300

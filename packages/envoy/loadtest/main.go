@@ -308,17 +308,6 @@ func init() {
 			run:         runCurves,
 		},
 		{
-			name:     "step-check",
-			synopsis: "<step dir>",
-			description: "one step directory judged against acceptance A3 of dispatch://INFRA-988: the\n" +
-				"step's own targets within 5% of the fixed rates of R5 (the loop's times the\n" +
-				"step's factor), every offered rate of R5 and the unit sessions within 5% of\n" +
-				"those targets, no proposal past 30 unit sessions at once, every measurement of\n" +
-				"R6 present and a pass for each criterion of R8 that applies to the load; exit 1\n" +
-				"on a failed clause or a step set aside",
-			run: runStepCheck,
-		},
-		{
 			name:     "server-latency",
 			synopsis: "[flags]",
 			description: "the server's time per route from a step's dispatch.log request lines, in a time\n" +

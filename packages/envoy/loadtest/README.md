@@ -95,7 +95,8 @@ Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this chec
 
 Dispatch no longer runs ten one-time fills of earlier releases.
 A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on the seed of a build that has dropped the fills' tables it cannot start, and on another newer seed it would run them inside the window.
-The stack and the cluster copy refuse a seed that lacks a retired fill's creating migration that the build holds, and a build that lacks a migration the seed holds.
+The stack and the cluster copy refuse a seed that lacks a retired fill's creating migration that the build holds.
+The stack also refuses a build that lacks a migration the seed holds; the cluster copy does not.
 Nothing checks that an older build's fills ended on its own seed: run the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed` first; it must answer `0`.
 On another answer, run that Dispatch on the template itself: after `stack.sh reset`, run `stack.sh stop dispatch`, set `dispatch_db` to `dispatch_seed` in `stack.json`, and run `stack.sh start-dispatch`; once the query answers `0`, stop Dispatch again before the steps.
 
@@ -119,6 +120,34 @@ So interleave at least five runs of each build on one quiet machine in one sessi
 
 Writes, reads and editor updates are open-loop Poisson from the RNG seed, so two runs of a step offer the same arrivals.
 A `--schedule` varies the load over the window; the recovery after its last drop is judged in 10 s windows (99% of reads 2xx, 95% of writes committed, read p99 at most twice the reference).
+
+### The spec loop
+
+The second population needs a seed of its own, and `run-step.sh` passes none, so call `loadgen` itself.
+Seed in this order:
+
+1. `loop-seed-plan` plans the seed; `-rehearsal <n>` plans the first n proposals alone.
+
+2. `loop-seed-write -plan <plan>` writes it through Dispatch's API, and resumes where it stopped.
+
+3. `loop-seed-check -plan <plan>` compares the database with the plan.
+
+4. `loop-seed-export -plan <plan>` writes the `loopseed.seed.json` that a run reads.
+
+5. `seed` writes the baseline population's seed.
+
+6. `seed-finish` waits until Dispatch has indexed both.
+
+A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
+At factor 2 that is:
+
+```bash
+loadgen run -name 2x -out <step dir> -seed <seed.json> -loop-seed <loopseed.seed.json> -loop-factor 2 \
+  -baseline-events 4 -events 11 -baseline-requests 60 -requests 137 -unit-starts 3.5 -sessions 400 \
+  -loop-listeners <url>,<url> -route-mix routes-spec-loop-2026-11-03.txt -generator-role <role>
+```
+
+`loadgen curves -series loop` judges the steps, and voids a step that names no `-generator-role`.
 
 ### Route mixes
 
@@ -310,7 +339,6 @@ Its floors (editors under 90% of their rate, under 1,000 paired markers, no stor
 Delivery latency times a write's first event to each session that gets it: from the client's send, from its arrival in Dispatch's socket (so the queue before the commit counts), and from its commit (`pg_xact_commit_timestamp`), which needs `loadgen` and Postgres on one clock; `clock_anomalies` above 0 says they disagree.
 A write that timed out but committed counts as committed.
 Percentiles are the lower nearest rank; `server-latency` and `accesslog` take the nearest rank.
-`loadgen step-check` judges one spec-loop step from its own files and exits 1 on a failed or set-aside step.
 
 ## Replay
 
