@@ -102,6 +102,7 @@ const (
 	docsBlockRowStatement        = "insert into document_blocks ("
 	docsTieRowStatement          = "insert into block_refs ("
 	docsTieRowDropStatement      = "with p as materialized ( select $1::uuid as owner_id, named.*"
+	docsLinkDropStatement        = "with p as materialized ( select $1::text as from_kind, $2::text as from_id, named.*"
 	docsAskRowStatement          = "insert into asks ("
 	docsEventStatement           = "with appended as ( insert into events ("
 	docsTupleStatement           = "with written as ("

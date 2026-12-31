@@ -190,7 +190,6 @@ go_test(
         "loader_read_cost_test.go",
         "loaders_main_c38ec898_test.go",
         "lock_waits_test.go",
-        "long_write_work_test.go",
         "moment_seams_test.go",
         "node_access_test.go",
         "node_loads_one_trip_test.go",
@@ -246,6 +245,7 @@ go_test(
         "window_enqueue_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
+        "write_work_test.go",
         "writes_mention_test.go",
     ],
     args = [
