@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -198,6 +199,48 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 				requireStoredOnceInOrder(t, pair.server.AdminURL, "T-1", []model.Event{interrupted, next})
 			})
 		}
+	}
+}
+
+const gatedCopyHandOverBound = 10 * time.Second
+
+func TestAGatedCopyWhoseCommitIsCutReachesItsHolderOnceInOrder(t *testing.T) {
+	t.Parallel()
+	for _, loss := range []struct {
+		name, machine string
+		handOver      bool
+	}{
+		{name: "a blip the connection comes back from", machine: "outbox-reads-commit-blip"},
+		{name: "a cut that lasts", machine: "outbox-reads-commit-cut", handOver: true},
+	} {
+		t.Run(loss.name, func(t *testing.T) {
+			t.Parallel()
+			pair := startOutboxReadsPair(t, loss.machine, true)
+			t.Cleanup(pair.outbox.Restore)
+			seedRoleHolder(t, pair.admin, readsHolder, readsHost, readsRole)
+			commit := pair.outbox.Withhold(contracts.LegacyAgentSubject(readsHolder), "")
+			t.Cleanup(commit.Drop)
+			interrupted := pair.write(t, "first")
+			testwait.Receive(t, "the gated copy's commit held on the outbox's connection", commit.Held())
+			cut := time.Now()
+			pair.outbox.Cut()
+			commit.Drop()
+			if loss.handOver {
+				awaitPublishing(t, "the standby taking the publisher hold", pair.second)
+				if took := time.Since(cut); took > gatedCopyHandOverBound {
+					t.Errorf("the standby took the publisher hold %s after the cut in the gated copy's commit, past the %s bound", took, gatedCopyHandOverBound)
+				}
+			} else {
+				pair.outbox.Restore()
+			}
+			next := pair.write(t, "next")
+			pair.awaitPublished(t, interrupted, next)
+			pair.requireHolderSent(t, "after "+loss.name, interrupted, next)
+			requireStoredOnceInOrder(t, pair.server.AdminURL, "T-1", []model.Event{interrupted, next})
+			if first, second := pair.first.outboxPublisher.Publishing(), pair.second.outboxPublisher.Publishing(); first == loss.handOver || second != loss.handOver {
+				t.Fatalf("publishing: the process whose commit was cut %t, the standby %t; want the standby alone %t", first, second, loss.handOver)
+			}
+		})
 	}
 }
 

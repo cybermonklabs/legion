@@ -179,14 +179,15 @@ func publishAutomaticCopy(ctx context.Context, deps Deps, holder, subject string
 				return
 			}
 		}
+		locked := bus.WithLockHeld(ctx)
 		if fenced, ok := publisher.(interface {
 			PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, bus.Keep, func() time.Time) (bus.StoredAck, error)
 		}); ok {
-			_, err := fenced.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, messageID, bus.Keep{}, deps.holdDeadline)
+			_, err := fenced.PublishAutomaticEnvelopeUntil(locked, holder, subject, item, messageID, bus.Keep{}, deps.holdDeadline)
 			answer <- err
 			return
 		}
-		_, err := publisher.PublishAutomaticEnvelope(ctx, holder, subject, item, messageID, bus.Keep{})
+		_, err := publisher.PublishAutomaticEnvelope(locked, holder, subject, item, messageID, bus.Keep{})
 		answer <- err
 	}()
 	return answer
