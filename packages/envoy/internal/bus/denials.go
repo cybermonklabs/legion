@@ -166,6 +166,10 @@ func (c *Client) openPipelined(conn *nats.Conn, subjects []string) *pendingSend 
 	return c.openSendAs(conn, false, true, subjects, nil)
 }
 
+func (c *Client) openLazy(conn *nats.Conn, subjects func() []string) *pendingSend {
+	return c.openSendAs(conn, false, false, nil, func(subject string) bool { return slices.Contains(subjects(), subject) })
+}
+
 const unreadReconnects = ^uint64(0)
 
 func sendState(conn *nats.Conn) (connState, bool) {
@@ -795,7 +799,7 @@ func refusedAfterConn[T any](owner *Client, conn *nats.Conn, subjects func() []s
 	if owner == nil {
 		return send()
 	}
-	sent := owner.openSend(conn, false, subjects(), nil)
+	sent := owner.openLazy(conn, subjects)
 	value, err := send()
 	return value, owner.sentAnswer(sent, subjects, err)
 }
@@ -811,7 +815,7 @@ func refusedByContextOn[T any](owner *Client, conn *nats.Conn, ctx context.Conte
 	if owner == nil {
 		return send(ctx)
 	}
-	sent := owner.openSend(conn, false, subjects(), nil)
+	sent := owner.openLazy(conn, subjects)
 	sendCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if told := sent.refused(); told != nil {

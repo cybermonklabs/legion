@@ -167,7 +167,10 @@ func (kv KeyValue) keySubjects(key string) func() []string {
 func (kv KeyValue) getSubjects(key string) func() []string {
 	return func() []string {
 		stream := "KV_" + kv.Bucket()
-		if readsDirect(kv.legacy) {
+		switch {
+		case countsItsReads(kv.legacy):
+			return nil
+		case readsDirect(kv.legacy):
 			return []string{jsAPI("DIRECT.GET", stream, "$KV."+kv.Bucket()+"."+key)}
 		}
 		return []string{jsAPI("STREAM.MSG.GET", stream)}
@@ -176,10 +179,18 @@ func (kv KeyValue) getSubjects(key string) func() []string {
 
 func (kv KeyValue) revisionSubjects() []string {
 	stream := "KV_" + kv.Bucket()
-	if readsDirect(kv.legacy) {
+	switch {
+	case countsItsReads(kv.legacy):
+		return nil
+	case readsDirect(kv.legacy):
 		return []string{jsAPI("DIRECT.GET", stream)}
 	}
 	return []string{jsAPI("STREAM.MSG.GET", stream)}
+}
+
+func countsItsReads(legacy nats.KeyValue) bool {
+	reads, ok := legacy.(streamMessageReads)
+	return ok && reads.owner != nil
 }
 
 var natsPackage = reflect.TypeFor[nats.Conn]().PkgPath()
