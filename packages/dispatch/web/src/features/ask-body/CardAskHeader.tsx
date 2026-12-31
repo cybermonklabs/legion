@@ -162,13 +162,9 @@ export function CardAskHeader({
     </span>
   );
   const control = (name: ReactNode) => (
-    <AskAsker
-      ask={ask}
-      label={askerName(name)}
-      onOpenChange={setAskerOpen}
-      open={askerOpen}
-      thread={thread}
-    />
+    <AskAsker ask={ask} onOpenChange={setAskerOpen} open={askerOpen} thread={thread}>
+      {askerName(name)}
+    </AskAsker>
   );
   const sessionParts =
     "[&>[data-agent-name]>button]:min-w-min [&>[data-agent-name]>a]:shrink-0 [&>[data-agent-name]>[data-agent-attribution]]:min-w-3 [&>[data-agent-name]>[data-agent-attribution]]:line-clamp-1 [&>[data-agent-name]>[data-agent-attribution]]:whitespace-pre-wrap";

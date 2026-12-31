@@ -52,7 +52,7 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
-import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
+import { AskAnswerArea, AskAnswerNotes, type AskAnswerParts } from "../inbox/AskAnswerArea";
 import { AskReaches } from "../inbox/AskRecipients";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
@@ -529,7 +529,7 @@ export function AskBody({
   const answerActions = ({
     reasonId,
     refusedPress,
-  }: AskAnswerActions<AnswerRefusalName>): ReactNode => {
+  }: Pick<AskAnswerParts<AnswerRefusalName>, "reasonId" | "refusedPress">): ReactNode => {
     askBackRefusedRef.current = refusedPress.askBack;
     return choiceShown ? (
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
@@ -747,36 +747,7 @@ export function AskBody({
     >
       {(answerText) => (
         <AskAnswerArea
-          actions={answerClosed ? () => null : answerActions}
           draft={answerText}
-          field={(props) => (
-            <MentionField
-              {...props}
-              askAnswer={true}
-              fieldRef={answerFieldRef}
-              held={refusing}
-              issueKey={displayedAsk.issue_key ?? undefined}
-              label={
-                askBackBox
-                  ? ASK_FORM_WORDS.placeholder.ask_back
-                  : reasonRequired
-                    ? ASK_FORM_WORDS.reason_required
-                    : isApproval
-                      ? boxPlaceholder
-                      : ASK_FORM_WORDS.your_answer
-              }
-              labelHidden={askBackBox || !reasonRequired}
-              look={outline ? OUTLINE_FIELD : undefined}
-              onKeyDown={props.onKeyDown}
-              pickerFloats={outline}
-              pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-              placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
-              project={askDocumentProject(displayedAsk, askOwner)}
-              sharedDraft={sharedDraft}
-              start={inFoot ? "line" : props.start}
-              writing={dispatchWritingBox("ask-answer", "ask-answer")}
-            />
-          )}
           keySends={choiceShown || answerClosed ? undefined : menu.asksBack ? "askBack" : "answer"}
           onDraftChange={(text) => {
             words.set(text);
@@ -805,7 +776,39 @@ export function AskBody({
           upload={upload}
           uploadDraft={ask.id}
           uploadOwner={uploadOwner}
-        />
+        >
+          {({ field, notes, reasonId, refusedPress }: AskAnswerParts<AnswerRefusalName>) => (
+            <>
+              <MentionField
+                {...field}
+                askAnswer={true}
+                fieldRef={answerFieldRef}
+                held={refusing}
+                issueKey={displayedAsk.issue_key ?? undefined}
+                label={
+                  askBackBox
+                    ? ASK_FORM_WORDS.placeholder.ask_back
+                    : reasonRequired
+                      ? ASK_FORM_WORDS.reason_required
+                      : isApproval
+                        ? boxPlaceholder
+                        : ASK_FORM_WORDS.your_answer
+                }
+                labelHidden={askBackBox || !reasonRequired}
+                look={outline ? OUTLINE_FIELD : undefined}
+                pickerFloats={outline}
+                pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
+                placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
+                project={askDocumentProject(displayedAsk, askOwner)}
+                sharedDraft={sharedDraft}
+                start={inFoot ? "line" : field.start}
+                writing={dispatchWritingBox("ask-answer", "ask-answer")}
+              />
+              <AskAnswerNotes {...notes} />
+              {answerClosed ? null : answerActions({ reasonId, refusedPress })}
+            </>
+          )}
+        </AskAnswerArea>
       )}
     </AnswerBox>
   );
