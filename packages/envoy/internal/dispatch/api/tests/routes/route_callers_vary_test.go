@@ -144,7 +144,7 @@ var callerValueChecks = []callerValueCheck{
 			send.body, send.raw = map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1}, nil
 			return v.Send(t, send, v.built.target)
 		}},
-	{code: apicode.SettleNotPermitted, check: "settleNode (maySettle)",
+	{code: apicode.SettleNotPermitted, check: "settleNodeFrom (maySettle)",
 		value: "the proposal the path names", why: "a caller who is not a person settles only a proposal whose stored author it proves",
 		witness: callerMounted{mount: "POST /api/v1/issues/{key}/nodes/{id}/settle"},
 		vary: func(t *testing.T, v callerVary) callerReply {
