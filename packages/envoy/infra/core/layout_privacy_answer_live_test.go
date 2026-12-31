@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -79,4 +80,49 @@ func TestAHostForgesNoReadOfThePrivacyAnswerAcrossAccounts(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(listener.Close)
 	require.Zero(t, bustest.RequireNoForgedPrivacyAnswer(t, listener, static(t, s.url, rigHost, h.seeds[rigHost]).Conn, stored), "forged answers that nats.go's own request took")
+}
+
+func TestAHostsReplyCannotInsertAWaitingItemAcrossAccounts(t *testing.T) {
+	t.Parallel()
+	const item = "$KV.envoy_waiting_items.receiver.opaque"
+	const wildcard = "$KV.envoy_waiting_items.>"
+	for _, row := range []struct {
+		name, imported string
+		inserted       bool
+	}{
+		{"declared wildcard import", wildcard, false},
+		{"literal import control", item, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newRigHub(t, natslayout.StepContainment)
+			layout := h.layout(t, nil)
+			clients := layoutAccount(t, &layout, natslayout.ClientsAccount)
+			index := slices.IndexFunc(clients.ServiceImports, func(entry natslayout.ServiceImport) bool { return entry.Subject == wildcard })
+			require.GreaterOrEqual(t, index, 0)
+			clients.ServiceImports[index].Subject = row.imported
+			waiting, interests := kvStream(bus.WaitingItemsBucket), kvStream(bus.InterestBucket)
+			sides, added := storeSides(t, layout, waiting, interests)
+			server := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, layout), added...))
+			h.startCallout(t, []string{server.url}, "")
+			waitingSide := static(t, server.url, sides[waiting].name, sides[waiting].seed)
+			stream := createIn(t, waitingSide.Conn, waiting, wildcard)
+			createIn(t, static(t, server.url, sides[interests].name, sides[interests].seed).Conn, interests, "$KV."+bus.InterestBucket+".>")
+			host := static(t, server.url, rigHost, h.seeds[rigHost])
+			own := "$KV." + bus.InterestBucket + ".forged"
+			requireAPIAnswer(t, host.Conn, own, []byte("host-chosen text"))
+			get := "$JS.API.DIRECT.GET." + interests + "." + own
+			body := []byte(`{"no_hdr":true}`)
+			require.NoError(t, host.PublishRequest(get, item, body))
+			requireAPIAnswer(t, host.Conn, get, body)
+			storeOn(t, waitingSide.Conn, "$KV."+bus.WaitingItemsBucket+".later", "stored after the copy")
+			held, err := stream.GetLastMsgForSubject(rigContext(t), item)
+			if row.inserted {
+				require.NoError(t, err)
+				require.Equal(t, "host-chosen text", string(held.Data))
+			} else {
+				require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
+			}
+		})
+	}
 }

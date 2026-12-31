@@ -6,6 +6,7 @@ import {
   DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
   isNoRoute,
   refusedForGood,
   signInNotAccepted,
@@ -40,6 +41,7 @@ interface DispatchAnswerSend {
   readonly signal: AbortSignal;
   readonly tell: (notice: AnswerNotice) => Promise<void> | void;
   readonly log?: ((line: string) => void) | undefined;
+  readonly mayBeStored?: boolean | undefined;
 }
 
 export type DispatchAnswerEnd =
@@ -58,11 +60,15 @@ export async function sendDispatchAnswer({
   signal,
   tell,
   log,
+  mayBeStored,
 }: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
   let wait = FIRST_WAIT_MS;
   let waitingSince: number | undefined;
   let waitTold = false;
-  let unsettled: unknown;
+  let unsettled: unknown =
+    mayBeStored === true
+      ? new DispatchWriteUnsettledError(new Error("an earlier process sent it"), 1, result.key)
+      : undefined;
   const { target } = delivery.replyFields;
   const answer = `${delivery.resource} ${delivery.id}`;
   const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
