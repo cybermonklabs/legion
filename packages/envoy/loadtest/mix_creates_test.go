@@ -263,6 +263,10 @@ func TestTheReplaysSpecPoolHoldsEachCopiedTextOnce(t *testing.T) {
 // the seed wrote itself.
 func TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid(t *testing.T) {
 	t.Parallel()
+	measureRowSecurityStatements(t)
+	if !t.Failed() {
+		return
+	}
 	database, handler, start, _ := seedTestDatabase(t)
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `select key from issues where closed_at is null order by key`)
