@@ -864,7 +864,7 @@ const deliveredPosts = apitest.DeliveredPosts
 // statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
@@ -922,7 +922,7 @@ const askedQuestions = apitest.AskedQuestions
 // of a database that already holds as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
@@ -1027,20 +1027,8 @@ const askedOnEachIssue = `
 		false, at, at
 	from ask`
 
-// unindexedWriteTriggers are the AFTER triggers of asks, comments and messages that only queue a
-// new row for search (search_items_queue, search_term_queue), name it as an owner of meaning
-// vectors (meaning_vectors_owner_changed) or add it to its readers' threads (user_threads). No
-// read of the tests that lengthen through unindexedWrites scans any of those tables, nor what the
-// search and meaning workers build from the queues: the relations of their read plans are
-// access_group_members, artifacts, asks, comments, events, issues, people, project_access, projects
-// and session_projects_filled (the open asks); artifact_deletions, artifact_retirements,
-// artifact_version_forms, artifact_versions, artifacts, asks, document_block_texts,
-// document_indexed_versions, events, issues and people (a document's text); and artifacts, asks,
-// comment_deliveries, comment_mentions, comments, events, graph_nodes, issues,
-// message_deliveries, messages, people, post_body_history, projects and schema_migrations (comments
-// and answers). The rows these reads scan are so the same with these triggers off. Every other
-// trigger stays on: the BEFORE triggers, the owed refs and item blocks, the scope marks and the
-// watermarks keep what a read does scan.
+var unindexedWriteRelations = []string{"search_items_queue", "search_term_queue", "user_threads", "meaning_vectors_owner_repairs"}
+
 var unindexedWriteTriggers = map[string][]string{
 	"asks":     {"asks_search_items_queue", "asks_search_term_queue", "meaning_vectors_ask_insert", "user_threads_ask"},
 	"comments": {"comments_search_items_queue", "comments_search_term_queue", "meaning_vectors_comment_insert", "user_threads_comment"},
@@ -1104,7 +1092,7 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 // already holds thousands of each.
 func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
 	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
