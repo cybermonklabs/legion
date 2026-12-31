@@ -72,6 +72,7 @@ type j2Own struct {
 	agent   *j2Agent
 	words   string
 	entry   int64
+	start   int64
 	refused bool
 }
 
@@ -95,6 +96,7 @@ type j2Orders struct {
 	lose     int
 	refuse   error
 	noLook   map[*j2Agent]bool
+	half     map[int64]bool // starts that ran and whose end was never written
 	approved int
 	latest   int
 	words    int
@@ -110,7 +112,7 @@ func j2New(t *testing.T, seed uint64, withChild bool) *j2Orders {
 	}
 	r := newNewsPathRig(t, 4, members...)
 	o := &j2Orders{newsPathRig: r, seed: seed, rnd: rand.New(rand.NewPCG(seed, 8609)), news: map[claim.Token][]byte{},
-		noLook: map[*j2Agent]bool{}, approved: 4, latest: 4, logs: &syncBuffer{}}
+		noLook: map[*j2Agent]bool{}, half: map[int64]bool{}, approved: 4, latest: 4, logs: &syncBuffer{}}
 	r.runner.log = slog.New(slog.NewTextHandler(o.logs, nil))
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
@@ -408,6 +410,12 @@ func (o *j2Orders) personStops(a *j2Agent) {
 		return
 	}
 	o.note("a person stops the %s, which is %s", a.name, c.State)
+	for _, own := range o.own {
+		if _, _, queued := rowUnder(o.t, o.pool, own.start); own.agent == a && o.half[own.start] && queued {
+			o.note("    the claim counts as given entry %d, and the stop drops the start that still has to store its words", own.entry)
+			own.refused = true
+		}
+	}
 	if err := machine.Handle(o.ctx, supervise.RequestStop{Claim: a.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
 		o.note("    the stop is refused: %v", err)
 	}
@@ -525,7 +533,7 @@ func (o *j2Orders) architectStarts() {
 	o.architectRow(a.entry, words)
 	id := enqueueID(o.t, o.pool, o.records, mustOutboxRow(o.t, pathRoot, record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: a.role,
 		Generation: 1, Entry: a.entry, Task: words}, time.Now()))
-	o.own = append(o.own, &j2Own{agent: a, words: words, entry: a.entry})
+	o.own = append(o.own, &j2Own{agent: a, words: words, entry: a.entry, start: id})
 	o.note("start %d of the architect at entry %d is queued with %q", id, a.entry, words)
 }
 
@@ -587,6 +595,7 @@ func (o *j2Orders) breaksTheNextFinish() {
 			o.personStops(target)
 		}
 		if fails {
+			o.half[row.ID] = row.Kind == record.OutboxKindSupervise
 			return errors.New("the daemon ended before the end was written")
 		}
 		return nil
