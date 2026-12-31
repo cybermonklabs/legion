@@ -1,16 +1,28 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"hash/crc32"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +45,25 @@ func writeCacheToken(t *testing.T, body string) string {
 
 func (v *issueVolume) cacheArgs() []string {
 	return []string{"cache", "--repo", winitRepo, "--root", v.root, "--listen", "127.0.0.1:0"}
+}
+
+func waitForCacheAddress(t *testing.T, stdout, stderr *lockedBuffer) string {
+	t.Helper()
+	var address netip.AddrPort
+	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
+		lines := strings.Split(stdout.String(), "\n")
+		for _, line := range lines[:len(lines)-1] {
+			candidate, err := netip.ParseAddrPort(line[strings.LastIndexByte(line, ' ')+1:])
+			if err == nil && candidate.Addr().IsLoopback() && candidate.Port() != 0 {
+				address = candidate
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("cache did not report a loopback address: stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+	return address.String()
 }
 
 func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
@@ -205,17 +236,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		exited <- v.runContext(ctx, v.cacheArgs(), &stdout, &stderr)
 	}()
 
-	address := ""
-	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
-		for _, line := range strings.Split(stdout.String(), "\n") {
-			if found, ok := strings.CutPrefix(line, "workspace-init cache: serving acme/widgets on "); ok {
-				address = found
-			}
-		}
-		return address != ""
-	}) {
-		t.Fatalf("cache never said where it serves: stdout %q, stderr %q", stdout.String(), stderr.String())
-	}
+	address := waitForCacheAddress(t, &stdout, &stderr)
 	var health repocache.Health
 	wait := testwait.Remaining(t)
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), wait)
@@ -402,4 +423,193 @@ func requireBucketManifest(t *testing.T, v *issueVolume, body []byte, planted st
 		}
 	}
 	return manifest.Objects
+}
+
+func TestWorkspaceInitFillsFromS3WithoutReadingTar(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	remote := v.env["WINIT_REMOTE"]
+	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/main", "planted.txt", "from the cached history\n")
+	head := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/main")
+	v.git(t, "--git-dir="+remote, "repack", "-a", "-d", "--quiet")
+
+	var damagedPack atomic.Bool
+	var damagedReads atomic.Int32
+	s3 := newWorkspaceS3StandIn(t, &damagedPack, &damagedReads)
+	v.provisionEnv()
+	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cmd := exec.CommandContext(ctx, buildLegion(t), append([]string{"workspace-init"}, v.cacheArgs()...)...)
+	cmd.Env = append(v.process().environ,
+		repocache.BucketEnv+"=s3://"+cmdTestBucket,
+		"AWS_REGION=us-west-2",
+		"AWS_ACCESS_KEY_ID=cache-writer",
+		"AWS_SECRET_ACCESS_KEY=stand-in-key",
+		"AWS_SESSION_TOKEN=",
+		"AWS_ENDPOINT_URL_S3="+s3.URL,
+	)
+	var cacheOut, cacheErr lockedBuffer
+	cmd.Stdout, cmd.Stderr = &cacheOut, &cacheErr
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = cmd.Wait()
+	})
+
+	address := waitForCacheAddress(t, &cacheOut, &cacheErr)
+	target, err := url.Parse("http://" + address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		status, _, _ := cacheGet(t, ctx, target.JoinPath("packs").String(), cmdCacheToken)
+		return status == http.StatusOK
+	}) {
+		t.Fatalf("cache never served an authenticated pack manifest: stdout %q, stderr %q", cacheOut.String(), cacheErr.String())
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var tarReads atomic.Int32
+	var allowTar atomic.Bool
+	cache := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/tar" {
+			tarReads.Add(1)
+			if !allowTar.Load() {
+				http.Error(w, "/tar is unavailable", http.StatusBadGateway)
+				return
+			}
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(cache.Close)
+	v.env[cacheURLEnv] = cache.URL
+	code, stdout, stderr := v.answered(t, "workspace-init provision from S3", v.args("LEGION-42"))
+	if code != 0 || tarReads.Load() != 0 || !strings.Contains(stdout, "source=bucket") {
+		t.Fatalf("workspace fill did not use S3: exit %d, /tar requests %d, stdout %q, stderr %q; cache stdout %q, stderr %q",
+			code, tarReads.Load(), stdout, stderr, cacheOut.String(), cacheErr.String())
+	}
+	got := v.git(t, "--git-dir="+filepath.Join(v.clone(), ".git"), "rev-parse", "refs/remotes/origin/main")
+	if got != head {
+		t.Errorf("origin/main = %s, want %s from the cached history", got, head)
+	}
+	body, err := os.ReadFile(filepath.Join(v.workspace("LEGION-42"), "planted.txt"))
+	if err != nil || string(body) != "from the cached history\n" {
+		t.Errorf("checked-out planted.txt = %q, %v", body, err)
+	}
+
+	t.Run("a damaged S3 pack falls back to tar", func(t *testing.T) {
+		allowTar.Store(true)
+		damagedPack.Store(true)
+		fresh := newIssueVolume(t)
+		fresh.provisionEnv()
+		fresh.env["WINIT_REMOTE"] = remote
+		fresh.env[repocache.CacheTokenFileEnv] = v.env[repocache.CacheTokenFileEnv]
+		fresh.env[cacheURLEnv] = cache.URL
+		code, stdout, stderr := fresh.answered(t, "workspace-init provision after damaged S3 download", fresh.args("LEGION-43"))
+		if code != 0 || damagedReads.Load() == 0 || tarReads.Load() != 1 || !strings.Contains(stdout, "source=/tar") {
+			t.Fatalf("workspace did not recover from a damaged S3 download: exit %d, damaged reads %d, /tar requests %d, stdout %q, stderr %q",
+				code, damagedReads.Load(), tarReads.Load(), stdout, stderr)
+		}
+	})
+}
+
+func newWorkspaceS3StandIn(t *testing.T, damagedPack *atomic.Bool, damagedReads *atomic.Int32) *httptest.Server {
+	t.Helper()
+	const bucketPath = "/example-legion-packs"
+	const prefix = "acme/widgets/objects/pack/"
+
+	type storedPack struct {
+		body   []byte
+		digest string
+		crc    string
+	}
+	var mu sync.Mutex
+	objects := map[string]storedPack{}
+	standIn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		query := r.URL.Query()
+		if r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == bucketPath &&
+			query.Get("list-type") == "2" && query.Get("prefix") == prefix {
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>example-legion-packs</Name><Prefix>acme/widgets/objects/pack/</Prefix><KeyCount>0</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>`)
+			return
+		}
+		name, inBucket := strings.CutPrefix(r.URL.Path, bucketPath+"/")
+		if !inBucket || !strings.HasPrefix(name, prefix) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		object, present := objects[name]
+		switch r.Method {
+		case http.MethodPut:
+			if r.Header.Get("If-None-Match") != "*" || !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=cache-writer/") {
+				http.Error(w, "want an authenticated create-only request", http.StatusBadRequest)
+				return
+			}
+			if present {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			sum := sha256.Sum256(body)
+			crc := crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli))
+			checksum := base64.StdEncoding.EncodeToString([]byte{byte(crc >> 24), byte(crc >> 16), byte(crc >> 8), byte(crc)})
+			digest := hex.EncodeToString(sum[:])
+			if r.Header.Get("X-Amz-Meta-Sha256") != digest || r.Header.Get("X-Amz-Checksum-Crc32c") != checksum {
+				http.Error(w, "wrong object's checksums", http.StatusBadRequest)
+				return
+			}
+			objects[name] = storedPack{body, digest, checksum}
+			if strings.HasSuffix(name, ".idx") {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = io.WriteString(w, `<Error><Code>PreconditionFailed</Code><Message>Another writer created the index first.</Message></Error>`)
+				return
+			}
+			w.Header().Set("X-Amz-Checksum-Crc32c", checksum)
+			w.Header().Set("ETag", `"`+digest[:32]+`"`)
+		case http.MethodHead, http.MethodGet:
+			if !present {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(object.body)))
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if r.Header.Get("X-Amz-Checksum-Mode") == "ENABLED" {
+				w.Header().Set("X-Amz-Checksum-Crc32c", object.crc)
+			}
+			w.Header().Set("X-Amz-Meta-Sha256", object.digest)
+			w.Header().Set("ETag", `"`+object.digest[:32]+`"`)
+			if r.Method == http.MethodGet {
+				if r.Header.Get("Authorization") != "" || query.Get("X-Amz-Signature") == "" ||
+					!strings.HasPrefix(query.Get("X-Amz-Credential"), "cache-writer/") {
+					w.Header().Del("Content-Length")
+					w.WriteHeader(http.StatusForbidden)
+					_ = xml.NewEncoder(w).Encode(struct {
+						XMLName xml.Name `xml:"Error"`
+						Code    string
+					}{Code: "SignatureDoesNotMatch"})
+					return
+				}
+				body := object.body
+				if damagedPack.Load() && strings.HasSuffix(name, ".pack") {
+					damagedReads.Add(1)
+					body = bytes.Clone(body)
+					body[len(body)/2] ^= 1
+				}
+				_, _ = w.Write(body)
+			}
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(standIn.Close)
+	return standIn
 }

@@ -182,7 +182,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	pool := s.Deps.Store.Pool
 	var err error
 	if opts.includeBlocks {
-		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			return stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
 		})
 	} else {

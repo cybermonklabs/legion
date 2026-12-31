@@ -20,9 +20,9 @@ import (
 )
 
 // TestEachCommittedDocumentChangeSendsItsSignals: a transaction that announces a change of a
-// document's stored state on the legacy channels sends the same change on the room bus once it has
-// committed. A head signal carries the generation and the head that doc_room_state then holds. A
-// prune commits twice and announces twice. A transaction that rolls back sends nothing.
+// document's stored state sends the change on the room bus once it has committed. A head signal
+// carries the generation and the head that doc_room_state then holds. A prune commits twice and
+// announces twice. A transaction that rolls back sends nothing.
 func TestEachCommittedDocumentChangeSendsItsSignals(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -152,6 +152,25 @@ func TestEachCommittedDocumentChangeSendsItsSignals(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("the joined removal: %v", err)
 				}
+			},
+		},
+		{
+			name: "a removal that no ledger knows", seed: written, changes: []roombus.Change{roombus.ChangeRemoved},
+			write: func(t *testing.T, artifactID string) {
+				ctx := testwait.Context(t)
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the removal: %v", err)
+				}
+				defer tx.Rollback(ctx)
+				removed, err := AnnounceDocumentRemoved(ctx, tx, artifactID)
+				if err != nil {
+					t.Fatalf("announce the removal: %v", err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit the removal: %v", err)
+				}
+				service.PublishRoomSignals(removed)
 			},
 		},
 		{

@@ -42,7 +42,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
 			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
-			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
+			"resolves to no repository), repository_unreadable (Dispatch's GitHub reader cannot read the repository: GitHub refused it, or a broker-backed reader serves another repository), " +
+			"no_github_reader (Dispatch holds no GitHub reader: no GitHub App key and no broker-backed reader, so it read nothing), " +
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no attributed or linked merge into a default branch), " +
 			"or no_pull_request_on_branches (no pull request of the issue is on a branch a before_merge check applies to: " +
@@ -78,8 +79,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"conflicting verdict give unknown for same_recorded_time. A result left unknown for read_failed by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +
+			"Where Dispatch holds no GitHub reader, it makes no discovery read, so no discovery fails, and a " +
+			"linked repository it could not read gives no_github_reader in place of repository_unreadable. " +
 			"Each result carries commit_stands " +
-			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
+			"(at_basis, other_commit, or unknown with a reason: repository_unreadable, no_github_reader or read_failed). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
 			"an after_merge or default_branch one by that repository's default branch and required merge. " +
 			"A linked basis, or an other_commit or unknown answer decided there, names that repository as repo, so a reader can " +

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-var markReaderHeaders = []string{"Nats-Msg-Id"}
+var msgIDAlone = []string{"Nats-Msg-Id"}
 
 func TestParseStoredHeaderBlockVectors(t *testing.T) {
 	t.Parallel()
@@ -29,10 +29,10 @@ func TestParseStoredHeaderBlockVectors(t *testing.T) {
 
 func TestCheckStoredHeaderBlockVectors(t *testing.T) {
 	t.Parallel()
-	rows := readHeaderBlockVectors(t, "MarkSource").Rows
-	requireBothAnswers(t, "MarkSource", rows)
+	rows := readHeaderBlockVectors(t, "AllowedHeaders").Rows
+	requireBothAnswers(t, "AllowedHeaders", rows)
 	for _, row := range rows {
-		allowed := markReaderHeaders
+		allowed := msgIDAlone
 		if row.Allowed != nil {
 			allowed = row.Allowed
 		}
@@ -43,17 +43,6 @@ func TestCheckStoredHeaderBlockVectors(t *testing.T) {
 		}
 		if !row.Refused && !maps.EqualFunc(header, row.Header, slices.Equal) {
 			t.Errorf("%s: CheckStoredHeaderBlock(%q) answers %q, want %q", row.Name, row.Block, header, row.Header)
-		}
-	}
-}
-
-func TestCheckOwnerEndKeyVectors(t *testing.T) {
-	t.Parallel()
-	rows := readHeaderBlockVectors(t, "OwnerEndKey").Rows
-	requireBothAnswers(t, "OwnerEndKey", rows)
-	for _, row := range rows {
-		if err := listenerwire.CheckOwnerEndKey([]byte(row.Block)); (err != nil) != row.Refused {
-			t.Errorf("%s: CheckOwnerEndKey(%q) = %v, want refused %t", row.Name, row.Block, err, row.Refused)
 		}
 	}
 }
@@ -80,7 +69,7 @@ func writtenCanonically(lines []listenerwire.HeaderLine) []byte {
 }
 
 func FuzzStoredHeaderBlock(f *testing.F) {
-	for _, name := range []string{"StoredBlock", "MarkSource", "OwnerEndKey", "OperatorEndKey", "MoveBackSender"} {
+	for _, name := range []string{"StoredBlock", "AllowedHeaders", "OperatorEndKey", "MoveBackSender"} {
 		vectors := readHeaderBlockVectors(f, name)
 		for _, rows := range [][]headerBlockRow{vectors.Rows, vectors.Sender} {
 			for _, row := range rows {
@@ -90,12 +79,11 @@ func FuzzStoredHeaderBlock(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, block []byte) {
 		lines, err := listenerwire.ParseStoredHeaderBlock(block)
-		header, checkErr := listenerwire.CheckStoredHeaderBlock(block, markReaderHeaders)
-		ownerErr := listenerwire.CheckOwnerEndKey(block)
+		header, checkErr := listenerwire.CheckStoredHeaderBlock(block, msgIDAlone)
 		operatorErr := listenerwire.CheckOperatorEndKey(block)
 		if err != nil {
-			if checkErr == nil || ownerErr == nil || operatorErr == nil {
-				t.Fatalf("ParseStoredHeaderBlock refuses %q (%v), and the checks on it answer %v, %v, %v; want each refused", block, err, checkErr, ownerErr, operatorErr)
+			if checkErr == nil || operatorErr == nil {
+				t.Fatalf("ParseStoredHeaderBlock refuses %q (%v), and the checks on it answer %v, %v; want both refused", block, err, checkErr, operatorErr)
 			}
 			return
 		}
