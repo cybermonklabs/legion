@@ -694,6 +694,37 @@ func TestAnAPIV2ListAtACutPagesAtOneInstant(t *testing.T) {
 		http.StatusBadRequest, "POSITION_INVALID")
 }
 
+func TestADocumentsCommentsAtACutGoOutUnderAnETagOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	const project = "ASDE"
+	world, takeCut := testserver.NewAsOfThreadWorld(t, project)
+	handler := world.Handler
+	target := "/api/v2/artifacts/" + apitest.AsOfUpload(t, handler, "/api/v2/projects/"+project, "handbook.md", "# Handbook\n").ID + "/comments"
+	withdrawn := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, target, map[string]any{"body": "A remark its author withdraws later: walrus."}, "alice")).ID
+	present := testserver.ListRead(t, handler, target, apitest.ListReadOptions{})
+	presentETag := apitest.ListETagOf(t, present, "the document's comments before the cut")
+	cut := takeCut()
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time())
+	past := testserver.WithAsOf(t, target, cut)
+
+	then := testserver.ListRead(t, handler, past, apitest.ListReadOptions{Etag: presentETag})
+	pastETag := then.Header().Get("ETag")
+	if then.Code != http.StatusOK || !strings.Contains(then.Body.String(), "walrus") || pastETag == "" || pastETag == presentETag {
+		t.Fatalf("the comments as of the cut, holding the present's ETag %q: status=%d ETag=%q body=%s, want 200 with the comment under an ETag of its own",
+			presentETag, then.Code, pastETag, apitest.AbbreviateAnswer(then.Body.Bytes()))
+	}
+	if again := testserver.ListRead(t, handler, past, apitest.ListReadOptions{Etag: pastETag}); again.Code != http.StatusNotModified {
+		t.Errorf("the comments as of the cut, holding their own ETag: status=%d, want 304", again.Code)
+	}
+
+	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+withdrawn, nil, "alice")
+	after := testserver.ListRead(t, handler, past, apitest.ListReadOptions{Etag: pastETag})
+	if after.Code != http.StatusOK || strings.Contains(after.Body.String(), "walrus") {
+		t.Errorf("the comments as of the cut, holding the ETag from before their withdrawal: status=%d body=%s, want 200 without the withdrawn words",
+			after.Code, apitest.AbbreviateAnswer(after.Body.Bytes()))
+	}
+}
+
 // TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that holds an ask block, on an
 // issue or on a project alone, shows its ask, open as it was then, though the ask was answered since.
 // The text of a document that copies the block names the ask it copies.
