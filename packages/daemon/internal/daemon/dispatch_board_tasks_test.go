@@ -30,6 +30,12 @@ type liveTaskWork struct {
 	attempts []*liveTaskAttempt
 	requests map[string]liveTaskRequest
 	reads    int
+	takes    int
+	// childChanges holds, for each child of the issue, the issue's read count at the child's latest custody change.
+	childChanges map[string]int
+	// waitsOnChildren makes the board fail the test on a take of a task of the issue while a child its plan
+	// delegates to is open (failTakesWhileChildOpen).
+	waitsOnChildren bool
 }
 
 // liveTaskSlot is one workflow_task_slots row: its readiness revision, the attempt that holds it and its release.
@@ -94,6 +100,48 @@ func (b *liveDispatch) selectTaskPlan(key string, tasks []dispatch.WorkflowTask)
 	b.taskWork[key] = work
 }
 
+// failTakesWhileChildOpen makes the board fail the test on each take of a task of key it receives while a child that
+// key's plan delegates to is open, whenever the take comes (serveTaskWork), and says whether the board holds a task
+// plan of key at all.
+func (b *liveDispatch) failTakesWhileChildOpen(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	work := b.taskWork[key]
+	if work == nil {
+		return false
+	}
+	work.waitsOnChildren = true
+	return true
+}
+
+// taskTakes counts every take request the board received for a task of key, granted or refused.
+func (b *liveDispatch) taskTakes(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if work := b.taskWork[key]; work != nil {
+		return work.takes
+	}
+	return 0
+}
+
+// readSinceChildChanges says whether the board answered a read of key's workflow after the latest custody change of
+// each of children. Each such change sends key a task dependency wake (publishLocked), on which the daemon reloads key.
+// A child whose custody never changed has no such read.
+func (b *liveDispatch) readSinceChildChanges(key string, children []string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	work := b.taskWork[key]
+	if work == nil {
+		return false
+	}
+	for _, child := range children {
+		if at, changed := work.childChanges[child]; !changed || work.reads <= at {
+			return false
+		}
+	}
+	return true
+}
+
 // liveTaskSlotKey keys a task's slot as Dispatch does (envoy dispatch/workflowstore/task_plan.go:43-51 PlanTask.TaskKey)
 // and the daemon reads it (task_workflow_import.go:833-835 importedTaskKey): by its block, else "default/" and its ID.
 // The board's plans hold no slot key of their own.
@@ -140,6 +188,16 @@ func (b *liveDispatch) childOpenLocked(child string) bool {
 	return !held || issue.status != record.DoneStatus
 }
 
+// openChildLocked names the first child that work's plan delegates to and that is still open, or "".
+func (b *liveDispatch) openChildLocked(work *liveTaskWork) string {
+	for _, task := range work.plan.Tasks {
+		if task.ChildIssue != "" && b.childOpenLocked(task.ChildIssue) {
+			return task.ChildIssue
+		}
+	}
+	return ""
+}
+
 // needsMetLocked says whether each task a slot needs stands: a delegation once its child closed. The board holds no
 // task reports, so a task that needs another role's task waits.
 func (b *liveDispatch) needsMetLocked(work *liveTaskWork, slot *liveTaskSlot) bool {
@@ -183,13 +241,20 @@ func (b *liveDispatch) custodyChangedLocked(key string, work *liveTaskWork, chan
 	b.announceTaskChangeLocked(key, changed.task.ID, map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)})
 }
 
-// announceTaskChangeLocked appends the workflow.task.changed event of key's task by actor and publishes it as
-// Dispatch's outbox does.
+// announceTaskChangeLocked appends the workflow.task.changed event of key's task by actor, publishes it as Dispatch's
+// outbox does, and notes the change for key's parent, to which the event sends a task dependency wake
+// (readSinceChildChanges).
 func (b *liveDispatch) announceTaskChangeLocked(key, task string, actor map[string]string) {
 	_, raw, id := b.writeEventLocked(key, b.lastSeq(key)+1, report.TaskChangedEvent, actor, func() map[string]any {
 		return map[string]any{"task": task}
 	})
 	b.publishLocked(b.t, key, report.TaskChangedEvent, raw, id)
+	if parent := b.taskWork[b.issues[key].parent]; parent != nil {
+		if parent.childChanges == nil {
+			parent.childChanges = map[string]int{}
+		}
+		parent.childChanges[key] = parent.reads
+	}
 }
 
 // publishLocked sends the event id of key, raw, through the board's publish hook as Dispatch's outbox sends a stored
@@ -357,6 +422,11 @@ func (b *liveDispatch) serveTaskWork(key string, w http.ResponseWriter, req *htt
 	if rest, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/"); ok && req.Method == http.MethodPost {
 		// A task key may hold a slash, as "default/<id>" does, so the operation is read from the end of the path.
 		if task, take := strings.CutSuffix(rest, "/take"); take {
+			work.takes++
+			if child := b.openChildLocked(work); work.waitsOnChildren && child != "" {
+				b.t.Errorf("Dispatch request = take of %s task %s while its child %s is open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
+					key, task, child)
+			}
 			b.takeTaskLocked(key, work, task, w, req)
 		} else if task, closing := strings.CutSuffix(rest, "/release/close"); closing {
 			b.closeTaskLocked(key, work, task, w, req)
