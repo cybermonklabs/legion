@@ -439,6 +439,36 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 	}
 }
 
+func TestAV2DecisionSendsTheBrokerScopesForAnApprovalAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, wantBody string
+		wantStatus           int
+	}{
+		{"an approval that names scopes", `{"state":"approved","scopes":["person","approve"]}`, `{"approver":"alice","scopes":["person","approve"]}`, http.StatusOK},
+		{"an approval of no scope", `{"state":"approved","scopes":[]}`, `{"approver":"alice","scopes":[]}`, http.StatusOK},
+		{"an approval with null scopes", `{"state":"approved","scopes":null}`, `{"approver":"alice"}`, http.StatusOK},
+		{"a denial with null scopes", `{"state":"denied","scopes":null}`, `{"approver":"alice"}`, http.StatusOK},
+		{"a denial that names scopes", `{"state":"denied","scopes":["person"]}`, "", http.StatusBadRequest},
+		{"a denial with an empty list", `{"state":"denied","scopes":[]}`, "", http.StatusBadRequest},
+		{"a dismissal that names scopes", `{"state":"dismissed","scopes":["person"]}`, "", http.StatusBadRequest},
+		{"an approval whose scopes are no list", `{"state":"approved","scopes":"person"}`, "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := apitest.NewFakeBrokerRig(t)
+			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/credential-requests/rec1/state", json.RawMessage(tc.body), "Alice")
+			if response.Code != tc.wantStatus || rig.LastBody != tc.wantBody {
+				t.Fatalf("PUT %s answered %d %s and sent the broker %q, want %d and %q",
+					tc.body, response.Code, response.Body.String(), rig.LastBody, tc.wantStatus, tc.wantBody)
+			}
+			if tc.wantBody == "" && rig.Calls != 0 {
+				t.Fatalf("PUT %s was refused after %d broker calls, want none", tc.body, rig.Calls)
+			}
+		})
+	}
+}
+
 func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewCredentialTestHandler(t, "http://"+testport.Refused(t))

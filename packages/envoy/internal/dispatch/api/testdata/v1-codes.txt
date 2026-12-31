@@ -369,9 +369,6 @@ PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its 
 PROJECT_ACCESS_INPUT 400 # INFRA-7414, owners and admins manage who sees a project
 PROJECT_OWNER_REQUIRED 403 # INFRA-7414, owners and admins manage who sees a project
 PROOF_STORE_UNAVAILABLE 503 # #6834, a broker token's proof that Dispatch's proof store could not record is refused 503 naming that store
-PUSH_ENDPOINT_REFUSED 400 # #11507, a push subscription names an allowed push service
-PUSH_OFF 404 # #11507, push notifications are off on this deployment
-PUSH_SUBSCRIPTION_NOT_FOUND 404 # #11507, a push subscription is the caller's own
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READER_WORDS_FORBIDDEN 403 # a person reads their own recorded words alone
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
@@ -435,4 +432,7 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # DEFINE_NO_MODEL 503 # #18060, the four definition routes are under /api/v2 alone
 # DEFINITION_INPUT 400 # #18060, the four definition routes are under /api/v2 alone
 # DEFINITION_NOT_FOUND 404 # #18060, the four definition routes are under /api/v2 alone
+# PUSH_ENDPOINT_REFUSED 400 # INFRA-10470, a browser turns push on and off under /api/v2 alone
+# PUSH_OFF 404 # INFRA-10470, a browser turns push on and off under /api/v2 alone
+# PUSH_SUBSCRIPTION_NOT_FOUND 404 # INFRA-10470, a browser turns push on and off under /api/v2 alone
 # SEARCH_ITEMS_NOT_FILLED 503 # #14158 removed the search_items fill, so no search of the present waits for it

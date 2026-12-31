@@ -1973,6 +1973,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		{"the ask on v1", "/api/v1/asks/" + fixture.Ask, "/api/v1/asks/" + fixture.Ask},
 		{"the ask on v2", "/api/v2/asks/" + fixture.Ask, "/api/v1/asks/" + fixture.Ask},
 		{"the comment thread on v1", "/api/v1/comments/" + fixture.Comment, "/api/v2/comments/" + fixture.Comment + "/followers"},
+		{"the comment thread on v2", "/api/v2/comments/" + fixture.Comment, "/api/v2/comments/" + fixture.Comment + "/followers"},
 	} {
 		path := followed.path + "/followers/" + session
 		follows := func(t *testing.T) bool {
