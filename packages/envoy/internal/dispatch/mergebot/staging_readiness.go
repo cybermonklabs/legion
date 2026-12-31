@@ -17,11 +17,6 @@ type stagingConclusion struct {
 	coveragePending        bool
 }
 
-func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
-	r := b.notReadyAtConclusion(ctx, s, 0, nil)
-	return r.ready, r.judged
-}
-
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, ownCI stagingOwnCI) stagingConclusion {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {

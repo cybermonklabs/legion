@@ -3,6 +3,7 @@ import { lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { meQuery } from "../../api/queries";
+import { PageTitle } from "../../components/PageHeader";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { GrantsSection } from "../credentials/GrantsSection";
 import { credentialPendingQuery } from "../credentials/pending";
@@ -87,7 +88,7 @@ export function SettingsPage(): ReactNode {
   return (
     <section>
       <header className="mb-6">
-        <h1 className={`text-2xl font-semibold ${textPrimaryOnCanvas}`}>Settings</h1>
+        <PageTitle>Settings</PageTitle>
         <p className={`mt-1 ${textSecondaryOnCanvas}`}>
           Manage the projects, the agent tokens and the settings of this Dispatch.
         </p>
