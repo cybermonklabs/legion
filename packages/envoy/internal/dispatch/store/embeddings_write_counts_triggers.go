@@ -134,6 +134,16 @@ func EmbeddingsWriteCountsTriggersInstalled(ctx context.Context, pool *Pool) (co
 // lock holds writes of embeddings, never its reads, for the catalog writes; no statement reads a
 // row of embeddings.
 func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (coverageStart time.Time, created bool, err error) {
+	for range 4 {
+		coverageStart, created, err = installEmbeddingsWriteCountsTriggersOnce(ctx, pool)
+		if !errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld) {
+			break
+		}
+	}
+	return coverageStart, created, err
+}
+
+func installEmbeddingsWriteCountsTriggersOnce(ctx context.Context, pool *Pool) (coverageStart time.Time, created bool, err error) {
 	if present, start, err := writeCountsTriggers(ctx, pool); err != nil || complete(present, start) {
 		return start, false, err
 	}
