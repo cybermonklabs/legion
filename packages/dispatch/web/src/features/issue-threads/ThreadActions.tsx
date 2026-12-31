@@ -141,7 +141,7 @@ export function useThreadActions(
   useLayoutEffect(() => {
     latest.current = queue;
   });
-  const pressed = useRef<CommentAction>(undefined);
+  const pressed = useRef(new Map<string, CommentAction>());
   const root = read.data?.comment;
   const pending = root !== undefined && queue.pendingActionIds.has(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
@@ -152,7 +152,7 @@ export function useThreadActions(
       const pin = <CardPin onPin={togglePin} pinned={pinned} />;
       if (root === undefined || closed || turn.id !== root.id) return pin;
       const act = (kind: CommentAction) => {
-        pressed.current = kind;
+        pressed.current.set(root.id, kind);
         latest.current.mutateItem({ id: root.id, kind });
       };
       const suggestion = root.suggestion;
@@ -217,7 +217,9 @@ export function useThreadActions(
               onDiscard={(discard) => {
                 const acts = discard.closest("[data-inbox-turn-refusal]")?.parentElement;
                 const present =
-                  acts?.querySelector<HTMLElement>(`[data-thread-act="${pressed.current}"]`) ??
+                  acts?.querySelector<HTMLElement>(
+                    `[data-thread-act="${pressed.current.get(root.id)}"]`
+                  ) ??
                   acts?.querySelector<HTMLElement>("[data-thread-act]") ??
                   discard.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
                 present?.focus();
