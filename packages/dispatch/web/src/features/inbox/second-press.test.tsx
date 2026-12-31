@@ -170,6 +170,45 @@ test("a question that a press just opened is sent at once from another spot", as
   expect(sent).toEqual(["second"]);
 });
 
+test.each([
+  ["click", press, [300, 277, 302]],
+  ["tap", tap, [300, 210, 312]],
+] as const)(
+  "a refused %s beside the one that sent does not let the next through",
+  async (_, pressOn, [sending, beside, back]) => {
+    const { sent, show } = onePlace();
+    await pressOn("Answer first", { ...SPOT, clientX: sending });
+    show("second");
+    await tick(150);
+    await pressOn("Answer second", { ...SPOT, clientX: beside });
+    await tick(150);
+    await pressOn("Answer second", { ...SPOT, clientX: back });
+    expect(sent).toEqual(["first"]);
+  }
+);
+
+test("a refused click beside the one that opened a question does not let the next through", async () => {
+  const { sent, show } = onePlace();
+  show(undefined);
+  await userOnFakeClock().pointer([
+    { coords: { ...SPOT, clientX: 300 }, keys: "[MouseLeft]", target: document.body },
+  ]);
+  show("second");
+  await press("Answer second", { ...SPOT, clientX: 277 });
+  await press("Answer second", { ...SPOT, clientX: 302 });
+  expect(sent).toEqual([]);
+});
+
+test("a second tap is measured from the tap that sent, not from an earlier one near it", async () => {
+  const { sent, show } = onePlace();
+  await tap("Cancel first");
+  await tick(1_100);
+  await tap("Answer first", { ...SPOT, clientX: SPOT.clientX + 80 });
+  show("second");
+  await tap("Answer second", { ...SPOT, clientX: SPOT.clientX + 110 });
+  expect(sent).toEqual(["first"]);
+});
+
 test("a second press on Cancel never sends the question of its own card", async () => {
   const { sent } = onePlace();
   await press("Cancel first");
@@ -260,7 +299,7 @@ test("Enter pressed twice or held never sends the question that took the place o
   expect(sent).toEqual(["first", "second"]);
 });
 
-test("Ctrl let go while Enter is held does not end the hold", async () => {
+test("a modifier key pressed alone or let go while Enter is held does not end the hold", async () => {
   const { sent, show } = onePlace();
   screen.getByRole("button", { name: "Answer first" }).focus();
   await pressKeys("{Control>}{Enter}{/Control}");
@@ -270,8 +309,20 @@ test("Ctrl let go while Enter is held does not end the hold", async () => {
   await tick(900);
   next.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", repeat: true }));
   await tick(900);
+  await pressKeys("{AltGraph}");
   await pressKeys("{Control>}{Enter}{/Control}");
   expect(sent).toEqual(["first"]);
+});
+
+test("Space held a little long after the second has passed sends the next question", async () => {
+  const { sent, show } = onePlace();
+  screen.getByRole("button", { name: "Answer first" }).focus();
+  await pressKeys("[Space]");
+  show("second");
+  screen.getByRole("button", { name: "Answer second" }).focus();
+  await tick(1_100);
+  await pressKeys("[Space>3/]");
+  expect(sent).toEqual(["first", "second"]);
 });
 
 test("Enter between two presses of Ctrl+Enter lets the next question be sent at once", async () => {

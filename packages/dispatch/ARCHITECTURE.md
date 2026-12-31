@@ -158,6 +158,7 @@ Each concern goes through one module (paths under `web/src/`):
   For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
   An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
   Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
+  In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
   The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
