@@ -189,7 +189,7 @@ func startCorpusPostgres(t *testing.T, fixture *corpusFixture) *store.Store {
 		"PG_SNAPSHOT_TAR="+runfile(fixture.Tar), "PG_SNAPSHOT_ARCHIVE="+filepath.Join(fixture.directory, "postgres.tar.zst"),
 	)
 	procgroup.Prepare(command)
-	command.WaitDelay = testwait.CleanupShare
+	command.WaitDelay = testwait.CleanupShare()
 	postgres := cmdtest.Start(t, "the restored corpus PostgreSQL", command)
 	postgres.WaitForOutput(t, "database system is ready to accept connections")
 	dsn := url.URL{
