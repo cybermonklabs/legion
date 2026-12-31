@@ -249,7 +249,7 @@ module role_epoch {
     pastEveryEpoch <= MAX_CLOCK,
     store' = backup,
     backup' = backup,
-    phase' = RESTORED,
+    phase' = SERVING,
     raises' = raises,
     given' = given,
     answered' = answered,
