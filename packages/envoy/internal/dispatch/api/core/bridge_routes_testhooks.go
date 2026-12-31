@@ -14,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
 var AnswerNotModifiedForTest = AnswerNotModified
 
 var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
@@ -208,7 +211,7 @@ const PriorityLevelsForTest = priorityLevels
 
 type PrioritySideForTest = PrioritySide
 
-const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
+const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
 
 const QuestionMapETagPrefixForTest = QuestionMapETagPrefix
 
