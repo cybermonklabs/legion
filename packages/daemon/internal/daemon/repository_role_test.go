@@ -2,14 +2,17 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -41,10 +45,13 @@ type roleFileGitHub struct {
 	heads                 map[string]string
 	trees, blobs          map[string]string
 	refStatus, fileStatus int
+	refHeaders            func() http.Header
+	refBody               string
 	blobStatus            int
 	defaultBranch         string
 	headReads             []string
 	reads                 []roleFileRead
+	answers               []int
 	treeReads, blobReads  []string
 	duringHeadRead        func()
 	unserved              map[string]int
@@ -66,6 +73,9 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		answered := &roleFileAnswer{ResponseWriter: w, status: http.StatusOK}
+		defer func() { g.answers = append(g.answers, answered.status) }()
+		w = answered
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
 			_, _ = io.WriteString(w, `{"full_name":"acme/widgets","default_branch":"`+g.defaultBranch+`"}`)
@@ -80,8 +90,11 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 			}
 			switch {
 			case g.refStatus != http.StatusOK:
+				if g.refHeaders != nil {
+					maps.Copy(w.Header(), g.refHeaders())
+				}
 				w.WriteHeader(g.refStatus)
-				_, _ = io.WriteString(w, `{"message":"Server Error"}`)
+				_, _ = io.WriteString(w, cmp.Or(g.refBody, `{"message":"Server Error"}`))
 			case !held:
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
@@ -151,6 +164,34 @@ func (g *roleFileGitHub) answer(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refStatus, g.fileStatus = status, status
+	g.refHeaders, g.refBody = nil, ""
+}
+
+func (g *roleFileGitHub) refuseHeads(status int, headers func() http.Header, body string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refStatus, g.refHeaders, g.refBody = status, headers, body
+}
+
+func (g *roleFileGitHub) requests() (charged, total int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, status := range g.answers {
+		if status != http.StatusNotModified {
+			charged++
+		}
+	}
+	return charged, len(g.answers)
+}
+
+type roleFileAnswer struct {
+	http.ResponseWriter
+	status int
+}
+
+func (a *roleFileAnswer) WriteHeader(status int) {
+	a.status = status
+	a.ResponseWriter.WriteHeader(status)
 }
 
 func (g *roleFileGitHub) answerFiles(status int) {
@@ -278,6 +319,170 @@ func TestRepeatedRoleLaunchesUseTheKeptHeadAndFile(t *testing.T) {
 	}
 	if heads, contents := len(github.branchReads()), len(github.contentsReads()); heads != 1 || contents != 1 {
 		t.Fatalf("two launches on the same head asked GitHub for %d heads and %d files, want one of each", heads, contents)
+	}
+}
+
+const secondaryLimitBody = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+
+func TestHeldStartRetriesSendOneHeadReadPerRateLimitPeriod(t *testing.T) {
+	t.Parallel()
+	const text = "Use the repository's test commands.\n"
+	retryAfter := func() http.Header { return http.Header{"Retry-After": {"600"}} }
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers func() http.Header
+		body    string
+		reads   int
+	}{
+		{name: "a 403 with Retry-After", status: http.StatusForbidden, headers: retryAfter, body: secondaryLimitBody, reads: 1},
+		{name: "a 429 with Retry-After", status: http.StatusTooManyRequests, headers: retryAfter, body: secondaryLimitBody, reads: 1},
+		{name: "a 502", status: http.StatusBadGateway, reads: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newRoleFileGitHub(t, map[string]string{"/repos/acme/widgets/contents/.legion/roles/tester.md": text})
+			files := newTestRoleFiles(github, nil, &bytes.Buffer{})
+			now := time.Now()
+			files.now = func() time.Time { return now }
+			widgets := ghrepo.MustParse("acme/widgets")
+			launch := func() {
+				t.Helper()
+				if role, err := files.read(t.Context(), widgets, "main", claim.RoleTester); err != nil || role.Text != text {
+					t.Fatalf("launch role = %q, %v; want the kept %q", role.Text, err, text)
+				}
+			}
+			heads := func() int { return len(github.branchReads()) }
+
+			launch()
+			now = now.Add(30 * time.Minute)
+			github.refuseHeads(tc.status, tc.headers, tc.body)
+			before := heads()
+			for range 10 {
+				launch()
+				now = now.Add(30 * time.Second)
+			}
+			if got := heads() - before; got != tc.reads {
+				t.Fatalf("10 held-start retries 30 s apart while GitHub answers %d sent %d head reads, want %d", tc.status, got, tc.reads)
+			}
+			if tc.reads > 1 {
+				return
+			}
+
+			_, err := files.read(t.Context(), widgets, "main", claim.RoleImplementer)
+			var refused *githubrest.Answer
+			if !errors.As(err, &refused) || refused.Status != tc.status {
+				t.Fatalf("a launch with no earlier copy during the Retry-After period = %v, want GitHub's %d", err, tc.status)
+			}
+			if got := heads() - before; got != 1 {
+				t.Fatalf("a launch with no earlier copy during the Retry-After period brought the head reads to %d, want 1", got)
+			}
+			now = now.Add(300 * time.Second)
+			launch()
+			if got := heads() - before; got != 2 {
+				t.Fatalf("the retry at the end of the Retry-After period brought the head reads to %d, want 2", got)
+			}
+			now = now.Add(30 * time.Second)
+			launch()
+			if got := heads() - before; got != 2 {
+				t.Fatalf("a retry inside the next Retry-After period brought the head reads to %d, want 2", got)
+			}
+			github.answer(http.StatusOK)
+			now = now.Add(570 * time.Second)
+			launch()
+			now = now.Add(30 * time.Second)
+			launch()
+			if got := heads() - before; got != 3 {
+				t.Fatalf("two retries after GitHub answers again brought the head reads to %d, want 3", got)
+			}
+			if reads := github.contentsReads(); len(reads) != 1 {
+				t.Fatalf("GitHub was asked for the role file %d times, want once: %+v", len(reads), reads)
+			}
+		})
+	}
+}
+
+func TestAnHourOfHeldStartRetriesSendsNoMoreGitHubRequestsThanMain(t *testing.T) {
+	t.Parallel()
+	const text = "Use the repository's test commands.\n"
+	headers := func(pairs ...string) func() http.Header {
+		return func() http.Header {
+			header := http.Header{}
+			for i := 0; i < len(pairs); i += 2 {
+				header.Set(pairs[i], pairs[i+1])
+			}
+			return header
+		}
+	}
+	resetIn := func(wait time.Duration) func() http.Header {
+		return func() http.Header {
+			return headers("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(wait).Unix(), 10))()
+		}
+	}
+	type refusal struct {
+		status  int
+		headers func() http.Header
+		body    string
+	}
+	for _, tc := range []struct {
+		name    string
+		cold    bool
+		refuse  *refusal
+		answers time.Duration
+		main    int
+	}{
+		{name: "a launch on an empty cache", cold: true, main: 2},
+		{name: "steady state: GitHub answers", main: 2},
+		{name: "a 403 with Retry-After: 60", refuse: &refusal{http.StatusForbidden, headers("Retry-After", "60"), secondaryLimitBody}, main: 120},
+		{name: "a 403 with no requests left until a reset 20 minutes away", refuse: &refusal{http.StatusForbidden, resetIn(20 * time.Minute),
+			`{"message":"API rate limit exceeded for installation ID 7."}`}, main: 120},
+		{name: "a 403 for a secondary limit naming no time", refuse: &refusal{http.StatusForbidden, nil, secondaryLimitBody}, main: 120},
+		{name: "a 403 naming the limit in its body alone", refuse: &refusal{http.StatusForbidden, headers("X-RateLimit-Remaining", "14671"),
+			`{"message":"API rate limit exceeded for installation ID 7."}`}, main: 120},
+		{name: "a 502", refuse: &refusal{http.StatusBadGateway, nil, ""}, main: 120},
+		{name: "a 429 with Retry-After: 600, then answers", refuse: &refusal{http.StatusTooManyRequests, headers("Retry-After", "600"), secondaryLimitBody},
+			answers: 10 * time.Minute, main: 22},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newRoleFileGitHub(t, map[string]string{"/repos/acme/widgets/contents/.legion/roles/tester.md": text})
+			files := newTestRoleFiles(github, nil, &bytes.Buffer{})
+			now := time.Now()
+			files.now = func() time.Time { return now }
+			widgets := ghrepo.MustParse("acme/widgets")
+			launch := func() {
+				t.Helper()
+				if role, err := files.read(t.Context(), widgets, "main", claim.RoleTester); err != nil || role.Text != text {
+					t.Fatalf("launch role = %q, %v; want %q", role.Text, err, text)
+				}
+			}
+
+			if !tc.cold {
+				launch()
+				now = now.Add(30 * time.Minute)
+			}
+			warmCharged, warmTotal := github.requests()
+			if tc.refuse != nil {
+				github.refuseHeads(tc.refuse.status, tc.refuse.headers, tc.refuse.body)
+			}
+			retries := 120
+			if tc.cold {
+				retries = 1
+			}
+			for retry := range retries {
+				if tc.answers > 0 && time.Duration(retry)*30*time.Second == tc.answers {
+					github.answer(http.StatusOK)
+				}
+				launch()
+				now = now.Add(30 * time.Second)
+			}
+			charged, total := github.requests()
+			charged, total = charged-warmCharged, total-warmTotal
+			t.Logf("%s: %d charged and %d total GitHub requests in %d launches 30 s apart; main sends %d of each", tc.name, charged, total, retries, tc.main)
+			if charged > tc.main || total > tc.main {
+				t.Errorf("%s: %d charged and %d total GitHub requests, more than main's %d", tc.name, charged, total, tc.main)
+			}
+		})
 	}
 }
 
