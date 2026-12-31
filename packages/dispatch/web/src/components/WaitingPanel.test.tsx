@@ -162,6 +162,47 @@ test("a press in another control ends the wait as it begins, and one that begins
   expect(elsewhere).toHaveFocus();
 });
 
+for (const [how, begin] of Object.entries({
+  "drags over the page": async (user: UserEvent) => {
+    await user.pointer([{ keys: "[MouseLeft>]", target: document.body }]);
+    await user.pointer({ target: document.body, coords: { x: 40, y: 40 } });
+  },
+  "presses a control that takes no focus": (user: UserEvent, elsewhere: HTMLElement) => {
+    elsewhere.addEventListener("mousedown", (event) => event.preventDefault());
+    return user.pointer({ keys: "[MouseLeft>]", target: elsewhere });
+  },
+  "presses the page itself": (user: UserEvent) =>
+    user.pointer({ keys: "[MouseLeft>]", target: document.body }),
+})) {
+  test(`a reader who ${how} and has not let go as the code comes gets no panel in the middle of it`, async () => {
+    const { elsewhere, trigger, user } = openPage();
+    await user.click(trigger);
+    await begin(user, elsewhere);
+
+    await arrives();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+}
+
+test("a reader who presses another control with a screen reader before the code has come gets no panel", async () => {
+  const { elsewhere, trigger, user } = openPage();
+  await user.click(trigger);
+  act(() => elsewhere.click());
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+  await arrives();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a press held on the button while the code comes leaves its panel open", async () => {
+  const { trigger, user } = openPage();
+  await user.click(trigger);
+  await user.pointer({ keys: "[MouseLeft>]", target: trigger });
+  await arrives();
+  expect(screen.getByRole("dialog", { name: "Columns" })).toBeVisible();
+});
+
 test("a second press of the button before the code has come closes the panel", async () => {
   const { trigger, user } = openPage();
   await user.click(trigger);
@@ -246,12 +287,14 @@ function Picker({
   fromRow = false,
   ownerFocuses = false,
   picks = [],
+  restoreFocusTo,
 }: {
   closings: ListClosing[];
   focusOnOpen?: boolean;
   fromRow?: boolean;
   ownerFocuses?: boolean;
   picks?: string[];
+  restoreFocusTo?: () => HTMLElement;
 }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLDivElement>(null);
@@ -289,6 +332,7 @@ function Picker({
         onPick={(person) => picks.push(person)}
         open={open}
         options={["alice", "bob", "bobby"]}
+        restoreFocusTo={restoreFocusTo}
         searchLabel="Search people"
         triggerAriaLabel="Assignee"
       />
@@ -601,6 +645,36 @@ for (const [how, leave] of Object.entries({
     if (how !== "press") expect(opener).toHaveFocus();
     await arrives();
     expect(screen.queryByRole("combobox")).toBeNull();
+  });
+}
+
+for (const [how, leave] of Object.entries({
+  escape: (user: UserEvent) => user.keyboard("{Escape}"),
+  press: (user: UserEvent) =>
+    user.click(screen.getByRole("button", { name: "Keeps the focus where it is" })),
+  tab: (user: UserEvent) => user.tab(),
+})) {
+  test(`a list that waits for its code and that ${how} closes gives the focus back to what its page names`, async () => {
+    const user = userEvent.setup();
+    const closings: ListClosing[] = [];
+    const named = () => screen.getByRole("button", { name: "Row" });
+    let asked = 0;
+    const restoreFocusTo = () => {
+      asked += 1;
+      return named();
+    };
+    render(<Picker closings={closings} restoreFocusTo={restoreFocusTo} />, {
+      wrapper: MemoryRouter,
+    });
+    await user.click(screen.getByRole("button", { name: "Assignee" }));
+    expect(searchPeople()).toHaveFocus();
+    await leave(user);
+    expect(closings.map(String)).toEqual([how]);
+    expect(named()).toHaveFocus();
+    await arrives();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(named()).toHaveFocus();
+    expect(asked).toBe(1);
   });
 }
 

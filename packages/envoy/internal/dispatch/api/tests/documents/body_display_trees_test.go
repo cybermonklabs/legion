@@ -189,7 +189,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	})
 
 	t.Run("a document keeps the comment", func(t *testing.T) {
-		answer := apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", true)
+		answer := apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", true)
 		tree, held := apitest.ValueAt(t, answer, "markdown_tree")
 		if !held {
 			t.Fatalf("the document's text carries no markdown_tree:\n\t%s", answer.Body.String())
