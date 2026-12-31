@@ -85,7 +85,6 @@ func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	f := newSignInFixture(t)
 	key := newKey(t)
 	before := f.count(t, "launcher_credentials")
-	uses := f.count(t, "oauth_token_facts")
 
 	form := signInForm(
 		f.personToken(t, person, deviceAudience, true, signInDomain),
@@ -102,9 +101,6 @@ func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	}
 	if after := f.count(t, "launcher_credentials"); after != before {
 		t.Errorf("the refused sign-in left %d launcher credentials, want the %d it started with", after, before)
-	}
-	if after := f.count(t, "oauth_token_facts"); after != uses {
-		t.Errorf("the refused sign-in left %d rows of the session-use record, want the %d it started with", after, uses)
 	}
 	if got := f.signIns(); len(got) != 0 {
 		t.Errorf("the exchange recorded %+v, and a refused trade records no sign-in", got)

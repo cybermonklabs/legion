@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  The secrets broker's numbered record of what each session's credentials were issued for is removed. As in release 65.7.0, the broker keeps what a token was issued for once the token is deleted. It sends Dispatch no session uses, and no credential waits for Dispatch to confirm one. The three `broker_session_use_*` metrics, the member `session_use` of an introspection answer and `ciphertoken.Caller.SessionUse` are gone.
+
+  Migration 0078 now changes nothing. An update from release 65.7.0 or earlier needs no backup for it, and no request waits for it.
+
+  A database on which release 65.8.0 or 65.9.0 ran keeps the tables, functions and triggers that 0078 made there. The new broker works on it, but each credential that it issues still writes to them under one lock. Only a database that is made anew is without them.
+
+  Do not go back from this release to 65.8.0 or 65.9.0. On a database that took the new 0078 they do not start, and log `migrations refused, none applied`.
+time: 2026-12-31T02:05:00Z
+custom:
+  Issue: INFRA-10021
