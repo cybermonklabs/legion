@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -213,7 +213,7 @@ func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Metrics: registry})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 0"; sample != want {
+	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 0"; sample != want {
 		t.Fatalf("after a first upload the counter reads %q, want %q: no replacement counted", sample, want)
 	}
 
@@ -245,7 +245,7 @@ func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T
 		t.Fatalf("the replacement naming the live token = %d (want 201), body=%s", guarded.Code, guarded.Body.String())
 	}
 
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 2"; sample != want {
+	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 2"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the two replacements naming no token, and not the one naming a token", sample, want)
 	}
 }
