@@ -1,0 +1,3 @@
+v1 v2 REQUEST_TOO_LARGE 413, v1 REQUEST_TOO_LARGE 413	413	application/json	{}	{"code":"REQUEST_TOO_LARGE","error":"m"}
+v2 problem v2 REQUEST_TOO_LARGE 413, v1 REQUEST_TOO_LARGE 413	413	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_too_large","title":"Request Entity Too Large","status":413,"detail":"m","code":"REQUEST_TOO_LARGE","error":"m"}
+v2 v2 REQUEST_TOO_LARGE 413, v1 REQUEST_TOO_LARGE 413	413	application/json	{}	{"code":"REQUEST_TOO_LARGE","error":"m"}

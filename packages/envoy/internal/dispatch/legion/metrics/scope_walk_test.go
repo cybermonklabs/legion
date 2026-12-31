@@ -261,7 +261,7 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the control's transaction: %v", err)
 		}
-		if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
+		if _, err := tx.Exec(ctx, `drop index if exists legion_current_tree_above`); err != nil {
 			t.Fatalf("drop legion_current_tree_above for the control: %v", err)
 		}
 		control := explaintest.AnalyzedPlanUnder(t, ctx, tx, statement.sql, []string{"set local enable_seqscan = off"}, args...)
@@ -285,7 +285,7 @@ func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
 			t.Fatalf("begin the control's transaction: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
+		if _, err := tx.Exec(ctx, `drop index if exists legion_current_tree_above`); err != nil {
 			t.Fatalf("drop legion_current_tree_above for the control: %v", err)
 		}
 		if _, err := tx.Exec(ctx, `create index legion_current_tree_above on legion_current (project, (value #>> '{}')) where field = 'tree'`); err != nil {

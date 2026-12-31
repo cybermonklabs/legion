@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -86,7 +85,7 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 		}
 	}
 	roster := startV1Roster(t, v1SessionRoutes(t, database))
-	server := startV1ListServer(t, database.Pool.Config().ConnString(), head, roster)
+	server := startV1ListServer(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: head}, roster)
 	project := v1Query("project", corpus.LargestProject)
 	label := mostCarriedLabel(t, database)
 	forms := []v1ListForm{
@@ -159,9 +158,9 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 			}
 			roster := startV1Roster(t, v1SessionRoutes(t, database))
 			pair := v1ListPair{corpus: profile.String(), report: report}
-			for side, binary := range []string{head, base} {
+			for side, build := range []dispatchOptions{{Binary: head}, {Binary: base, EarlierBuild: true}} {
 				pair.proxies[side] = startV1Proxy(t, loadgen, database)
-				pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, binary, roster)
+				pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, build, roster)
 			}
 			tenfold := profile == issuelistseed.Tenfold
 			small := 200
@@ -332,10 +331,10 @@ func (proxy v1Proxy) roundTrips(t *testing.T) float64 {
 	return *counts.RoundTrips
 }
 
-func startV1ListServer(t *testing.T, databaseURL, binary string, roster *v1Roster) *dispatchProcess {
+func startV1ListServer(t *testing.T, databaseURL string, build dispatchOptions, roster *v1Roster) *dispatchProcess {
 	t.Helper()
-	server := startDispatchProcessWith(t, databaseURL,
-		dispatchOptions{Binary: binary, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
+	build.SigningKey, build.Env = v1CompareSigningKey, map[string]string{"ENVOY_URL": roster.server.URL}
+	server := startDispatchProcessWith(t, databaseURL, build)
 	server.waitHealthy(t)
 	return server
 }
@@ -420,15 +419,14 @@ func readV1List(t *testing.T, server *dispatchProcess, query, agent string) v1Li
 	read.wholeMS = since()
 	testwait.Until(t, "the access line of "+agent, func() (string, bool) {
 		for _, line := range accesslogtest.Lines(server.Output.String()) {
-			if named, _ := horizontest.Field(line, "user_agent"); named == agent {
+			if accesslogtest.Field(line, "user_agent") == agent {
 				read.access = line
 				return "", true
 			}
 		}
 		return "no line yet", false
 	})
-	field, _ := horizontest.Field(read.access, "db_ms")
-	if read.databaseMS, err = strconv.ParseFloat(field, 64); err != nil {
+	if read.databaseMS, err = strconv.ParseFloat(accesslogtest.Field(read.access, "db_ms"), 64); err != nil {
 		t.Fatalf("db_ms of %q: %v", read.access, err)
 	}
 	return read

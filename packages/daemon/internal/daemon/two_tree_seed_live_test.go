@@ -48,8 +48,10 @@ func (r *lateCompletionLive) seedLateCompletionFixture() {
 		if _, err := r.st.Migrate(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+		r.seed()
+	} else {
+		r.seedTheReleaseBeforeLeft()
 	}
-	r.seed()
 	listed := r.dispatch.issue(r.unrelatedKey)
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: r.unrelatedKey, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,

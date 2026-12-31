@@ -1,0 +1,3 @@
+v1 v2 COMMENT_NOT_FOUND 404, v1 COMMENT_NOT_FOUND 404	404	application/json	{}	{"code":"COMMENT_NOT_FOUND","error":"m"}
+v2 problem v2 COMMENT_NOT_FOUND 404, v1 COMMENT_NOT_FOUND 404	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#comment_not_found","title":"Not Found","status":404,"detail":"m","code":"COMMENT_NOT_FOUND","error":"m"}
+v2 v2 COMMENT_NOT_FOUND 404, v1 COMMENT_NOT_FOUND 404	404	application/json	{}	{"code":"COMMENT_NOT_FOUND","error":"m"}

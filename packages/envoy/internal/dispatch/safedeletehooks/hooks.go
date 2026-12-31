@@ -1,9 +1,11 @@
+//go:build testhooks
+
 // Package safedeletehooks holds the switches a test turns off one check of a document's safe
-// delete with, or slows, pauses or fails a step with, to show what that check stops. cmd/dispatch
-// builds one Switches for a server with its test hooks on (DISPATCH_TEST_HOOKS=1), and hands the
-// same one to the API and to the document service; a test sets it through PUT
-// /api/v1/artifacts/_test/safe-delete. Production builds none: a nil *Switches reads every check
-// on, no delay, no pause and no failure.
+// delete with, or slows, pauses or fails a step with, to show what that check stops. dispatchd-test
+// (cmd/dispatch built with -tags testhooks) builds one Switches, and hands the same one to the API
+// and to the document service; a test sets it through PUT
+// /api/v1/artifacts/_test/safe-delete. A nil *Switches reads every check on, no delay, no pause and
+// no failure, as the production build's struct{} Switches (nohooks.go) always does.
 package safedeletehooks
 
 import (
@@ -30,7 +32,7 @@ type Switches struct {
 }
 
 // Settings is every switch at once, with the names PUT /api/v1/artifacts/_test/safe-delete takes.
-// Its zero value is production's: every check on, no delay and no failure.
+// Its zero value is a nil Switches' answers: every check on, no delay and no failure.
 type Settings struct {
 	CapabilityCheckOff    bool   `json:"capability_check_off"`
 	DeleteCountFenceOff   bool   `json:"delete_count_fence_off"`
@@ -46,8 +48,7 @@ type Settings struct {
 
 // Set replaces every switch with settings, so a member settings leaves out turns its check back on.
 // Each switch is stored on its own, so a reader that runs during Set can see some switches changed
-// and others not: set them while no check they steer runs. s is a test's switches, never
-// production's nil.
+// and others not: set them while no check they steer runs. s is a test's switches, never nil.
 func (s *Switches) Set(settings Settings) {
 	s.capabilityCheckOff.Store(settings.CapabilityCheckOff)
 	s.deleteCountFenceOff.Store(settings.DeleteCountFenceOff)
@@ -82,7 +83,7 @@ func (s *Switches) GenerationCheckOn() bool { return s == nil || !s.generationCh
 // FailNextAppend reports whether the append of the document artifactID's edits that asks is to
 // fail (Settings.FailNextAppend). Only the first append of the document the switch names to ask
 // after it is set is answered true, and the switch names none once it has been; another
-// document's append leaves it set. Never for production's nil.
+// document's append leaves it set. Never for a nil Switches.
 func (s *Switches) FailNextAppend(artifactID string) bool {
 	if s == nil {
 		return false
@@ -92,7 +93,7 @@ func (s *Switches) FailNextAppend(artifactID string) bool {
 }
 
 // StoreDelay is how long each store of a room's edits waits before it runs
-// (Settings.StoreDelayMS): none for production's nil.
+// (Settings.StoreDelayMS): none for a nil Switches.
 func (s *Switches) StoreDelay() time.Duration {
 	if s == nil {
 		return 0
@@ -101,7 +102,7 @@ func (s *Switches) StoreDelay() time.Duration {
 }
 
 // ObserverDelay is how long a room's persistence observer waits after the room applies an update
-// (Settings.ObserverDelayMS): none for production's nil.
+// (Settings.ObserverDelayMS): none for a nil Switches.
 func (s *Switches) ObserverDelay() time.Duration {
 	if s == nil {
 		return 0
@@ -111,7 +112,7 @@ func (s *Switches) ObserverDelay() time.Duration {
 
 // HoldOn reports whether the sockets of the document artifactID wait for its edits to be stored
 // before they receive a document message (Settings.HoldOffArtifact): every document but the one
-// the switch names, and every document for production's nil.
+// the switch names, and every document for a nil Switches.
 func (s *Switches) HoldOn(artifactID string) bool {
 	if s == nil {
 		return true
@@ -121,13 +122,13 @@ func (s *Switches) HoldOn(artifactID string) bool {
 }
 
 // EarlierPageClosedWith4410 reports whether a delete's close of its document's room closes an
-// earlier page's socket with 4410 rather than 4412 (Settings.EarlierPageClose4410): never for
-// production's nil.
+// earlier page's socket with 4410 rather than 4412 (Settings.EarlierPageClose4410): never for a nil
+// Switches.
 func (s *Switches) EarlierPageClosedWith4410() bool { return s != nil && s.earlierPage4410.Load() }
 
 // AwaitSettlementCommit waits while the switch names the document artifactID
 // (Settings.SettlementCommitPause), or until ctx ends: it returns at once for every other document
-// and for production's nil.
+// and for a nil Switches.
 func (s *Switches) AwaitSettlementCommit(ctx context.Context, artifactID string) {
 	if s == nil {
 		return
@@ -137,7 +138,7 @@ func (s *Switches) AwaitSettlementCommit(ctx context.Context, artifactID string)
 
 // AwaitParkedAppend waits while the switch names the document artifactID
 // (Settings.ParkedAppendPause), or until ctx ends: it returns at once for every other document and
-// for production's nil.
+// for a nil Switches.
 func (s *Switches) AwaitParkedAppend(ctx context.Context, artifactID string) {
 	if s == nil {
 		return

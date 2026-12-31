@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -270,15 +271,11 @@ func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
 			}
 			shims = append(shims, struct{ pid, uid int }{current.pid, uids[1]})
 		} else {
-			children, err := r.readProc(fmt.Sprintf("/proc/%d/task/%d/children", current.pid, current.pid))
+			children, err := procchildren.Read(current.pid, r.readProc, r.listProc)
 			if err != nil {
 				return err
 			}
-			for _, word := range strings.Fields(string(children)) {
-				pid, err := strconv.Atoi(word)
-				if err != nil || pid <= 0 {
-					return fmt.Errorf("the children of process %d hold %q, which is no pid", current.pid, word)
-				}
+			for _, pid := range children {
 				child, err := r.childOf(current.pid, pid)
 				if err != nil {
 					return err

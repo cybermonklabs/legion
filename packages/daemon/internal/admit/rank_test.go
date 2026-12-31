@@ -46,7 +46,7 @@ func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+		_, err := a.Reconcile(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -572,6 +572,9 @@ func TestRankExpiredHiddenInputsAskAgainAndStillOrderTheLine(t *testing.T) {
 
 func rankRuleHiddenExpiry(t *testing.T, revisions bool) {
 	pool, a := migratedPool(t), quiet(t, 1)
+	// The daemon always publishes state events, and with them every pass that admits takes the
+	// judgement its next rank ask is made from.
+	a.store = publishingStore()
 	seedSlotted(t, pool, "LEGION-9", "A")
 	seedWaiting(t, pool, rankFirst, "B")
 	rankBoot(t, pool, a)
@@ -608,7 +611,7 @@ func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
 	a.UseRankReads(func() { wakes++ })
 	rollback := errors.New("roll back the listing")
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {
+		if _, err := a.Reconcile(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{}); err != nil {
 			return err
 		}
 		if ask, ok := a.TakeRankAsk(); ok || wakes != 0 {

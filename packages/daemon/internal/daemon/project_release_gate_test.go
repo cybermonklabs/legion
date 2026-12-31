@@ -326,8 +326,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		},
 		record.OutboxKindControllerNotice: {
 			{"a controller notice", record.ControllerNotice{}, true},
-			{"a project-paused notice", record.ControllerNotice{Kind: record.ProjectPausedNotice}, true},
-			{"a project-resumed notice", record.ControllerNotice{Kind: record.ProjectResumedNotice}, true},
 			{"an architect's escalation", record.ControllerNotice{Kind: record.ArchitectEscalationNotice}, true},
 			{"the alert of a stalled worker", record.ControllerNotice{Kind: "worker-stalled"}, false},
 			{"the alert of a stall watch that stopped", record.ControllerNotice{Kind: record.StallStoppedNotice}, false},
@@ -371,6 +369,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCorePoint:                {{"a point of an obligation the workflow core keeps", record.CorePoint{}, false}},
 		record.OutboxKindGatewayClass:             {{"a gateway-class mark that starts no role", record.GatewayClass{}, false}},
 		record.OutboxKindGoalCheckDue:             {{"a goal check's time, whose notice the release holds", record.GoalCheckDue{}, false}},
+		record.OutboxKindSelectedClaimRefresh:     {{"the time to refresh a selected worker, which starts no role", record.SelectedClaimRefresh{}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {

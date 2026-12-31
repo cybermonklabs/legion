@@ -29,12 +29,25 @@ let sessionID = "";
 let heartbeatPass: (() => void) | undefined;
 let ticking: Timer | undefined;
 const { entries, handlers, messages, pi, tools, userMessages } = createStandInHost();
+const journal: object[] = [];
+const appendEntry = pi.appendEntry;
+const entryHost: { appendEntry: typeof appendEntry } = pi;
+entryHost.appendEntry = (customType, data) => {
+  appendEntry(customType, data);
+  journal.push({
+    type: "custom",
+    id: `entry-${journal.length}`,
+    timestamp: new Date().toISOString(),
+    customType,
+    data,
+  });
+};
 
 const sessionManager = {
   getSessionId: () => sessionID,
   getSessionName: () => undefined,
-  getBranch: (): readonly unknown[] => entries,
-  getEntries: (): readonly unknown[] => entries,
+  getBranch: (): readonly unknown[] => journal,
+  getEntries: (): readonly unknown[] => journal,
   getSessionFile: () => undefined,
   ensureOnDisk: async (): Promise<void> => undefined,
 };
@@ -68,6 +81,12 @@ const host: { sendMessage: typeof recordCard } = pi;
 host.sendMessage = (message, options) => {
   recordCard(message, options);
   queueMicrotask(() => {
+    journal.push({
+      ...message,
+      type: "custom_message",
+      id: `entry-${journal.length}`,
+      timestamp: new Date().toISOString(),
+    });
     void handlers.get("message_end")?.(
       { message: { role: "custom", ...message, timestamp: Date.now() } },
       context
@@ -83,12 +102,16 @@ function setBranch(
 ): void {
   if (roles === undefined && branch === undefined) return;
   entries.length = 0;
+  journal.length = 0;
   if (branch !== undefined) {
     entries.push(...branch);
+    journal.push(...branch);
     return;
   }
   for (const role of roles ?? []) {
-    entries.push({ type: "custom", customType: ROLE_CLAIM_ENTRY, data: { role } });
+    const entry: BranchEntry = { type: "custom", customType: ROLE_CLAIM_ENTRY, data: { role } };
+    entries.push(entry);
+    journal.push(entry);
   }
 }
 

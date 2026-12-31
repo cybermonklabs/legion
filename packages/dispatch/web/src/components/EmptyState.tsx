@@ -8,14 +8,14 @@ import {
 } from "../theme/shell-classes";
 
 export function EmptyState({
-  action,
+  children,
   elementTiming,
   label,
   marks,
   message,
   tabIndex,
 }: {
-  action?: ReactNode;
+  children?: ReactNode;
   elementTiming?: string;
   label: string;
   marks?: Readonly<Record<`data-${string}`, string>>;
@@ -28,11 +28,11 @@ export function EmptyState({
     <section
       {...marks}
       aria-label={label}
-      className={`rounded-xl border border-dashed px-4 py-6 text-center text-sm ${borderStrong} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}${focusRing}`}
+      className={`rounded-lg border border-dashed px-4 py-6 text-center text-sm ${borderStrong} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}${focusRing}`}
       tabIndex={tabIndex}
     >
       <p {...{ elementtiming: elementTiming }}>{message}</p>
-      {action === undefined ? null : <div className="mt-3">{action}</div>}
+      {children === undefined ? null : <div className="mt-3">{children}</div>}
     </section>
   );
 }

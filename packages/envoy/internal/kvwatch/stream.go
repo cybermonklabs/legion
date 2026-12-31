@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -18,6 +19,7 @@ const streamConfirmMaxAge = 4 * time.Second
 
 func (w *Watcher) Check() error {
 	stream, err := w.KV().ReadStreamState(context.Background())
+	eventline.APIError("Watcher.Check", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
@@ -54,6 +56,7 @@ func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState
 	w.mu.Unlock()
 	sent := w.now()
 	state, err := kv.ReadStreamState(context.Background())
+	eventline.APIError("Watcher.confirmStream", "STREAM.INFO", err)
 	gone := errors.Is(err, nats.ErrStreamNotFound)
 	w.mu.Lock()
 	w.confirming--
@@ -117,10 +120,7 @@ func (w *Watcher) unread(generation uint64, sent time.Time) bool {
 
 func (w *Watcher) armProbe(generation uint64) {
 	w.clearProbeArm()
-	if w.probeInterval <= 0 {
-		return
-	}
-	w.probeTimer = w.after(w.probeInterval, func() { w.probe(generation) })
+	w.probeTimer = w.probeAfter(w.probeInterval, func() { w.probe(generation) })
 }
 
 func (w *Watcher) probe(generation uint64) {
@@ -157,12 +157,5 @@ func (w *Watcher) confirmation(generation uint64) (wait <-chan struct{}, send bo
 	if w.confirmDone != nil {
 		return w.confirmDone, false
 	}
-	return nil, w.attemptedAt.IsZero() || now.Sub(w.attemptedAt) > w.confirmInterval()
-}
-
-func (w *Watcher) confirmInterval() time.Duration {
-	if w.probeInterval > 0 {
-		return w.probeInterval
-	}
-	return streamProbeInterval
+	return nil, w.attemptedAt.IsZero() || now.Sub(w.attemptedAt) > w.probeInterval
 }

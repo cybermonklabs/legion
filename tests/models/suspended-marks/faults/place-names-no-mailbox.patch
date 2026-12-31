@@ -1,7 +1,7 @@
 A place is a number alone, so nobody sees that it belongs to a lost mailbox.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -100,7 +100,7 @@
+@@ -105,7 +105,7 @@
      if (isBroken) { ...x, broken: x.broken.union(Set(property)) } else x
    pure def sees(x: World, situation: str, isReached: bool): World =
      if (isReached) { ...x, seen: x.seen.union(Set(situation)) } else x

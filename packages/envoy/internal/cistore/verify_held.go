@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -39,7 +40,7 @@ func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision u
 	return marked, err
 }
 
-// VerifyPlace is where a verify request stands in the verify loop's queue (Writer.VerifyPlaces).
+// VerifyPlace is a verify request's queue position and whether its exact revision was answered.
 type VerifyPlace struct {
 	// Request is the request the place is of: the request asked about where the process's watch of
 	// the verify requests holds it or no longer holds its key, and the one the watch holds at the
@@ -53,7 +54,8 @@ type VerifyPlace struct {
 	// record's verify_held_at where its verify_held_rev and verify_held_stream are the request's
 	// revision and stream, and the zero time where no hold of the request is known or the watch
 	// holds another request at the key.
-	Held time.Time
+	Held     time.Time
+	Answered bool
 }
 
 // At is when the request last waited on a look: its last held answer where one is known, and
@@ -71,7 +73,8 @@ func (p VerifyPlace) At() time.Time {
 // by its write, with no read. Current requests' records are refreshed, unknown first and then least
 // recently refreshed first, in request order for ties, within one shared RecordWait. Successful
 // refreshes advance a process-local ordinal, so later batches reach the unread tail even when
-// clock values tie. A read failure ends the reads; a record that does not decode is passed over.
+// clock values tie. A read failure ends the reads; a record that does not decode, or that the
+// stream's leader lists and cannot read, is passed over, since it stays first among the unread.
 // Each request not refreshed keeps its last known place, or its write where nothing is known.
 // The result retains input order, and the error is the first read or decoding failure.
 func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]VerifyPlace, error) {
@@ -105,25 +108,32 @@ func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerify
 		request := requests[next.index]
 		record := next.key[len(verifyKeyPrefix)+1:]
 		learned := verifyHold{revision: request.Revision, stream: request.Stream}
-		entry, err := kv.GetFromLeader(read, record)
+		entry, err := kv.GetListedFromLeader(read, record)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			failed = cmp.Or(failed, err)
+			continue
 		case err != nil:
 			failed = cmp.Or(failed, err)
 			return places, failed
 		default:
-			var held struct {
-				Rev    uint64 `json:"verify_held_rev"`
-				Stream int64  `json:"verify_held_stream"`
-				At     int64  `json:"verify_held_at"`
+			var stamp struct {
+				HeldRev        uint64 `json:"verify_held_rev"`
+				HeldStream     int64  `json:"verify_held_stream"`
+				HeldAt         int64  `json:"verify_held_at"`
+				VerifiedRev    uint64 `json:"verified_rev"`
+				VerifiedStream int64  `json:"verified_stream"`
 			}
-			if err := json.Unmarshal(entry.Value(), &held); err != nil {
+			if err := json.Unmarshal(entry.Value(), &stamp); err != nil {
 				failed = cmp.Or(failed, fmt.Errorf("cistore: the record of %s does not decode: %w", record, err))
 				continue
 			}
-			if held.Rev == request.Revision && held.Stream == request.Stream && held.At != 0 {
-				learned.at = time.UnixMilli(held.At)
+			if stamp.HeldRev == request.Revision && stamp.HeldStream == request.Stream && stamp.HeldAt != 0 {
+				learned.at = time.UnixMilli(stamp.HeldAt)
 			}
+			places[next.index].Answered = request.Revision != 0 && stamp.VerifiedRev == request.Revision &&
+				stamp.VerifiedStream == request.Stream && stamp.VerifiedRev < entry.Revision()
 		}
 		w.requests.learnHold(next.key, learned)
 		_, _, _, hold, _ := w.requests.place(next.key, request)

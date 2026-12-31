@@ -1,0 +1,2 @@
+v2 problem v2 DECIDE_ON_BROKER_PAGE 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#decide_on_broker_page","title":"Forbidden","status":403,"detail":"m","code":"DECIDE_ON_BROKER_PAGE","error":"m"}
+v2 v2 DECIDE_ON_BROKER_PAGE 403, v1 none	403	application/json	{}	{"code":"DECIDE_ON_BROKER_PAGE","error":"m"}

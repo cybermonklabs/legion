@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
+  stamp=$LEGION_ACTION_DEADLINE_MS
+  if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
+    echo "runner.sh: LEGION_ACTION_DEADLINE_MS='$stamp' is not epoch milliseconds: decimal digits with no sign and no leading zero" >&2
+    exit 2
+  fi
+  [[ $TEST_TIMEOUT =~ ^-?(0|[1-9][0-9]*)$ ]] ||
+    { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
+  export LEGION_DEADLINE_END=$((stamp / 1000 - 4)) LEGION_DEADLINE_BUDGET=$((TEST_TIMEOUT > 0 ? TEST_TIMEOUT : 0))
+fi
+
 bun="$TEST_SRCDIR/$1"
 install=$2
 directory=$3
@@ -164,6 +175,7 @@ else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
+  chmod -R u+w "$ws"
   for relative in "${overlays[@]}"; do
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done

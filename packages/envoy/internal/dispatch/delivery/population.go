@@ -19,8 +19,6 @@ type RawPullRequest struct {
 
 var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)
 
-var revertTitle = regexp.MustCompile(`(?i)^revert\b`)
-
 // IsPopulationPR reports whether pr belongs to LEGION-294's population: pr.Repo is not one of
 // settings.ExcludedRepos, pr.Author is one of settings.PopulationAuthors (exact string match --
 // the caller is responsible for passing author strings in GitHub's own form, [bot] suffix
@@ -81,11 +79,4 @@ func IsTaskPR(repo string, number int, labels []string, settings DeliverySetting
 
 func IsRework(title string) bool {
 	return fixTitle.MatchString(strings.TrimSpace(title))
-}
-
-func RevertKind(title string) string {
-	if revertTitle.MatchString(strings.TrimSpace(title)) {
-		return "revert"
-	}
-	return "fix"
 }

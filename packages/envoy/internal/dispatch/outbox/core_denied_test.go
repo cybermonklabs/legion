@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -29,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const roleTopic = "notifications.role.reviewer"
+var roleTopic = subjectnamestest.RoleTopic("reviewer")
 
 func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.Conn, *testnats.NkeyGrant) {
 	t.Helper()
@@ -87,7 +88,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.role.>", "_INBOX.>", "$JS.API.>")
-	received := subscribe(t, subscriber, roleTopic)
+	received := subscribe(t, subscriber, contracts.RoleTopicPrefix+">")
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -95,7 +96,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"}},
 	})
 	stop := runRetriesHeld(t, outboxOn(database, client, broker))
 	defer stop()
@@ -108,7 +109,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	if at := publishedAt(t, database, event.ID); at != nil {
 		t.Fatalf("event marked published at %s with destinations %v, though NATS denied its role forward", at, destinations)
 	}
-	if slices.Contains(destinations, roleTopic) {
+	if strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
 		t.Fatalf("published_destinations = %v records the denied role route", destinations)
 	}
 	issueTopic := "notifications.dispatch.issue.T-1.message.created"
@@ -119,7 +120,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 		t.Fatalf("attempt_count = %d, want the one backed-off attempt", attempts)
 	}
 	flushSubscriber(t, subscriber)
-	for subject, arrived := range map[string]<-chan *natsgo.Msg{roleTopic: received, holderSubject: forwarded} {
+	for subject, arrived := range map[string]<-chan *natsgo.Msg{contracts.RoleTopicPrefix + ">": received, holderSubject: forwarded} {
 		select {
 		case message := <-arrived:
 			t.Fatalf("%s received %q through a denied forward", subject, message.Data)
@@ -168,7 +169,7 @@ func TestRunDeliversTheGrantedRoutesOfAnEventWhoseRoleForwardNATSDenies(t *testi
 	if !slices.Contains(destinations, authorTopic) {
 		t.Fatalf("published_destinations = %v after the first attempt, want the granted author route %s", destinations, authorTopic)
 	}
-	if slices.Contains(destinations, roleTopic) || publishedAt(t, database, event.ID) != nil || attempts != 1 {
+	if strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) || publishedAt(t, database, event.ID) != nil || attempts != 1 {
 		t.Fatalf("published_destinations = %v, attempts %d, published %v: want the denied role route left for a retry",
 			destinations, attempts, publishedAt(t, database, event.ID))
 	}
@@ -223,7 +224,7 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 	t.Parallel()
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", holderSubject, "_INBOX.>", "$JS.API.>")
-	received := subscribe(t, subscriber, roleTopic)
+	received := subscribe(t, subscriber, contracts.RoleTopicPrefix+">")
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -231,7 +232,7 @@ func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"}},
 	})
 	stop := run(t, database, client, broker)
 	defer stop()
@@ -271,7 +272,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Only the issue topic"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Only the issue topic"}},
 	})
 	registry := metrics.New()
 	stop := runRetriesHeld(t, New(Deps{
@@ -344,7 +345,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"title": "A person renamed the issue"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Title: "A person renamed the issue"}},
 	})
 	if !event.Notify {
 		t.Fatalf("the appended event does not notify, so it has no session route and proves nothing: %#v", event)
@@ -393,6 +394,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 }
 
 type holdPassingDuringAcknowledgement struct {
+	unfenced
 	*envoybustest.Client
 	sends   int64
 	written atomic.Int64
@@ -423,6 +425,14 @@ func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return answer
 }
 
+func (w passingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+	return relayBatch(w.Sender.PublishBatchAsync(ctx, items), func(envoybustest.BatchOutcome) {
+		if w.hold.written.Add(int64(len(items))) >= w.hold.sends {
+			w.hold.passed.Store(true)
+		}
+	})
+}
+
 func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
@@ -440,11 +450,11 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	agent := model.Actor{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}
 	first := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: agent,
-		Payload: map[string]any{"id": "comment-1", "body": "The first of two comments."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: "comment-1", Body: "The first of two comments."}},
 	})
 	second := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "comment.created", Actor: agent,
-		Payload: map[string]any{"id": "comment-2", "body": "The second, a moment later."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: "comment-2", Body: "The second, a moment later."}},
 	})
 	registry := metrics.New()
 	stop := runRetriesHeld(t, New(Deps{
@@ -491,6 +501,57 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	}
 }
 
+func TestADenialDuringALaneBatchBacksOffOnlyTheDeniedEvent(t *testing.T) {
+	t.Parallel()
+	client, subscriber, _ := grantedNATS(t,
+		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
+		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
+		"_INBOX.>", "$JS.API.>")
+	envoybustest.SetStreamAllowsBatches(t, subscriber, true)
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	var lane []model.Event
+	for index := range 3 {
+		lane = append(lane, model.Event{
+			IssueKey: new("T-1"), Type: "message.created", Actor: alice,
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("granted-message-%d", index), IssueKey: new("T-1"), Body: "Granted"}},
+		})
+	}
+	lane = append(lane, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: "denied-comment", Body: "Denied"}},
+	})
+	written := appendEvents(t, database, broker, lane...)
+	registry := metrics.New()
+	publisher := &laneRecordingPublisher{Publisher: client}
+	holding(t, withHeldRoles(Deps{
+		Store: database, Publisher: publisher, Broker: broker, LaneWindow: 200,
+		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
+			"Destinations of an outbox publish attempt that did not reach NATS"),
+	})).scan(t.Context(), unfenced{})
+
+	if calls, _ := publisher.snapshot(); len(calls) != 1 || len(calls[0].items) != 8 || !calls[0].answered || calls[0].outcome.Sent == 0 {
+		t.Fatalf("batches %+v, want the lane's 8 topic sends handed to one fast batch that sent to NATS", calls)
+	}
+	for _, event := range written[:3] {
+		if row := readRefusedRow(t, database, event.ID); row.publishedAt == nil || row.attempts != 0 {
+			t.Fatalf("granted event %d has published_at %v and attempt_count %d, want it published with no attempt",
+				event.ID, row.publishedAt, row.attempts)
+		}
+	}
+	if row := readRefusedRow(t, database, written[3].ID); row.publishedAt != nil || row.attempts != 1 || row.nextAttempt == nil {
+		t.Fatalf("denied event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it backed off once",
+			written[3].ID, row.publishedAt, row.attempts, row.nextAttempt)
+	}
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if body := response.Body.String(); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="denied"} 1`) || strings.Contains(body, `reason="failed"`) {
+		t.Fatalf("/metrics body = %q, want the denied send counted once as a denial and nothing as a failure", body)
+	}
+}
+
 func TestAPublishFailureThatEndsTheAttemptIsCountedOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -498,7 +559,7 @@ func TestAPublishFailureThatEndsTheAttemptIsCountedOnce(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "NATS is unreachable"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "NATS is unreachable"}},
 	})
 	registry := metrics.New()
 	publisher := &countingPublisher{fail: fmt.Errorf("bus: %w", envoybustest.ErrUnavailable)}

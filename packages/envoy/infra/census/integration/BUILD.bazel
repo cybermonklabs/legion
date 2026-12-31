@@ -1,15 +1,6 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//bazel/go:static_binaries.bzl", "static_binaries")
 
 # gazelle:build_tags censusautomation
-
-# keep
-static_binaries(
-    name = "hubruletest_binaries",
-    testonly = True,
-    binaries = {"//packages/envoy/infra/census/integration/operatorcensus": "operatorcensus"},
-    configuration_tags = ["hubruletest"],
-)
 
 # keep
 go_test(
@@ -23,9 +14,9 @@ go_test(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
-        ":hubruletest_binaries",  # keep
         "//packages/envoy/infra/census:files_testdata_cli_envelopes_any",  # keep
         "//packages/envoy/infra/census/integration/operatorcensus",  # keep
+        "//packages/envoy/infra/census/integration/operatorcensus:operatorcensus_hubruletest",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep
@@ -49,7 +40,7 @@ go_test(
                             "-tags",
                             "hubruletest",
                         ],
-                        "path": "$(rlocationpath :hubruletest_binaries)/operatorcensus",
+                        "path": "$(rlocationpath //packages/envoy/infra/census/integration/operatorcensus:operatorcensus_hubruletest)",
                     },
                 ],
                 "command": "operatorcensus",

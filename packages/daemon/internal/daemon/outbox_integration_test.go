@@ -193,7 +193,7 @@ func mustOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, now
 
 func enqueueOutbox(t *testing.T, pool *store.Pool, records record.Store, row record.OutboxRow) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(context.Background(), tx, row) }); err != nil {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(ctx, tx, row) }); err != nil {
 		t.Fatalf("enqueue outbox row: %v", err)
 	}
 }
@@ -274,9 +274,6 @@ func (d *blockingDispatch) ProjectEvent(_ context.Context, project string, id in
 }
 func (d *blockingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
-}
-func (d *blockingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
 }
 func (d *blockingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
@@ -468,9 +465,6 @@ func (d *refusingDispatch) ProjectEvent(_ context.Context, project string, id in
 func (d *refusingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *refusingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *refusingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
@@ -552,9 +546,6 @@ func (d *boardDispatch) ProjectEvent(_ context.Context, project string, id int64
 func (d *boardDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *boardDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *boardDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
 func (d *boardDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
@@ -626,8 +617,8 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 			if len(tc.statuses) > 0 && client.at != reread.LastSeq {
 				t.Fatalf("the retry wrote at sequence %d, want the re-read's %d", client.at, reread.LastSeq)
 			}
-			if wakes := triageWakes(t, pool, tc.key); wakes != 0 {
-				t.Fatalf("triage wakes queued for the controller = %d, want none: the retry applies nothing of its read", wakes)
+			if notices := controllerNoticesOf(t, pool, tc.key); notices != 0 {
+				t.Fatalf("controller notices queued = %d, want none: the retry applies nothing of its read", notices)
 			}
 			if lines := loggedLines(t, logs.String(), dropped); len(lines) != tc.logged {
 				t.Fatalf("logged %q %d times, want %d: %s", dropped, len(lines), tc.logged, logs.String())
@@ -648,76 +639,6 @@ func (d *approvalStatusDispatch) SetStatusAtKeyed(ctx context.Context, issue dis
 	d.writeKey = key
 	_, err := d.SetStatusAt(ctx, issue, status)
 	return d.issue, err
-}
-
-// TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo drives the approval through the outbox
-// and its echo through the regular route. Only the write the outbox matched to the person's current
-// approval of the root's primary spec carries that person's authority; a daemon todo no approval
-// asked for, an approval of another document, a stale approval sequence, and an approval a later
-// status change overtook all leave the person's stop in place. Each write starts as the handover the
-// engine queued for the approval, so the gate's approvalSeq and the outbox's reading of it are
-// checked together; each row then names its own approval sequence.
-func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
-	t.Parallel()
-	const key, spec, person = "LEGION-208", "the-spec", "smoke"
-	for _, tc := range []struct {
-		name, reviewed string
-		approval       int64
-		moved          bool
-		writes, clears bool
-	}{
-		{name: "the root's primary spec", reviewed: spec, approval: 3, writes: true, clears: true},
-		{name: "another document", reviewed: "some-notes", approval: 3},
-		{name: "a status change after approval", reviewed: spec, approval: 3, moved: true},
-		{name: "a stale approval sequence", reviewed: spec, approval: 2},
-		{name: "a daemon todo no approval asked for", reviewed: spec, writes: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			pool, records := isolatedOutboxPool(t), record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
-				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
-				Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-			applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "backlog",
-				Title: key, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, PersonActor: person, StatusChanged: true, StatusMoveSeq: 2}, engine)
-			if got := readIssue(t, pool, key); got.StoppedBy != key {
-				t.Fatalf("the person stopped %s but its record names %q", key, got.StoppedBy)
-			}
-			board := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
-			write := queuedHandover(t, pool, records, engine, key, spec, person)
-			if write.ApprovalSeq != 3 {
-				t.Fatalf("premise: the handover that the approval at sequence 3 queued carries approvalSeq %d, want 3", write.ApprovalSeq)
-			}
-			write.ApprovalSeq = tc.approval
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(),
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatal(err)
-			}
-			var wantWrites []string
-			if tc.writes {
-				wantWrites = []string{"todo"}
-			}
-			if !slices.Equal(board.statuses, wantWrites) {
-				t.Fatalf("writes after %s = %v, want %v", tc.name, board.statuses, wantWrites)
-			}
-			if tc.clears {
-				if wantKey := fmt.Sprintf("legion:outbox:%d", row.ID); board.writeKey != wantKey {
-					t.Fatalf("the approval's write used key %q, want %q", board.writeKey, wantKey)
-				}
-			}
-			if tc.writes {
-				applyFact(t, pool, "dispatch", "todo", intake.DispatchIssue{Key: key, Seq: board.issue.LastSeq, Type: "issue.updated", Status: board.issue.Status,
-					Title: key, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, DaemonActor: true,
-					StatusChanged: true, StatusMoveSeq: board.issue.LastSeq}, engine)
-			}
-			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
-				t.Fatalf("stop after %s is %q, want it cleared: %t", tc.name, got.StoppedBy, tc.clears)
-			}
-		})
-	}
 }
 
 // approvalBoard is the Dispatch the approval test reads: the root at backlog after its person's stop,
@@ -999,14 +920,50 @@ func (d *refusedOnceDispatch) SetStatusAt(ctx context.Context, issue dispatch.Is
 	return d.outboxDispatch.SetStatusAt(ctx, issue, status)
 }
 
-func triageWakes(t *testing.T, pool *store.Pool, issue string) int {
+func controllerNoticesOf(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
-	var wakes int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
-		string(record.OutboxKindControllerNotice), issue, string(record.TriageNotice)).Scan(&wakes); err != nil {
-		t.Fatalf("count the triage wakes queued for %s: %v", issue, err)
+	var notices int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2`,
+		string(record.OutboxKindControllerNotice), issue).Scan(&notices); err != nil {
+		t.Fatalf("count the controller notices queued for %s: %v", issue, err)
 	}
-	return wakes
+	return notices
+}
+
+// An earlier release queued controller notices of kinds this one no longer sends. The lane settles
+// each without sending it, so a row left by that release neither waits on a retry nor fails.
+func TestAQueuedControllerNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T) {
+	t.Parallel()
+	const settled = "outbox: a queued controller notice of a kind this daemon no longer sends is settled unsent"
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	clock := microClock()
+	var logs syncBuffer
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: &outboxDispatch{}, log: slog.New(slog.NewJSONHandler(&logs, nil)),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	kinds := []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+		"pod-wait-held", "update-stalled", "memory-guard-kill", "production-check-held", "core-obligation-controller", "tree-stalled"}
+	for _, kind := range kinds {
+		if _, err := pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION', jsonb_build_object('kind', $2::text), 0, $3, '')`,
+			string(record.OutboxKindControllerNotice), kind, clock.Now().Add(-time.Minute)); err != nil {
+			t.Fatalf("queue the %s controller notice an earlier release wrote: %v", kind, err)
+		}
+	}
+	runLanes(t, runner, clock)
+	runner.wake("LEGION", record.OutboxKindControllerNotice)
+	testwait.Eventually(t, "every controller notice of a retired kind settled", func() bool { return controllerNoticesOf(t, pool, "LEGION") == 0 })
+	lines := loggedLines(t, logs.String(), settled)
+	var logged []string
+	for _, line := range lines {
+		kind, _ := line["notice_kind"].(string)
+		logged = append(logged, kind)
+	}
+	slices.Sort(logged)
+	slices.Sort(kinds)
+	if !slices.Equal(logged, kinds) {
+		t.Fatalf("logged %q for the kinds %v, want one line for each of %v: %s", settled, logged, kinds, logs.String())
+	}
 }
 
 func TestOutboxRunSurvivesAFailedClaimAndAFailedFinish(t *testing.T) {

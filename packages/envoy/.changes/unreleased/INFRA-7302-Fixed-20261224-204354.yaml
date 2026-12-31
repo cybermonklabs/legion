@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  Every statement a search runs ends on the server by a time that the search sets, with no cancel
+  from the client. On a connection that has not prepared the statement yet, Postgres parses it
+  first, and a parse that waits for a table lock ends at the role's own limit of 30 s. The time
+  left is counted before a read waits for a free connection, so on a full pool a read can end later
+  by the length of that wait. A search
+  fixes its deadline as it starts: its statement bound and its fallback's, or at a past time the
+  cut's bound, or its caller's own deadline where the caller set one. Each read before the
+  search's keyword and meaning transactions (the query's reading, the index catalog, the issues a
+  number names, the fill cursor at a past time) runs read-only under a statement_timeout of what
+  is left of that deadline. The reads after the page (the posts' marks, the asks' states and
+  answers, the hits' authors, the asks' reads at a past time and the stored display trees) get
+  what the deadline leaves, and at least 5 s from the moment the page is there, so a search whose
+  meaning statement and keyword fallback used the whole deadline still answers the fallback's
+  page. A read with no time left is not sent, and one that passes its time answers `503
+  SEARCH_TIMEOUT` naming the search's bound. All the reads after the page but the display trees'
+  run in one snapshot on one connection, which reads the reader's access again, so an item of a
+  project that the reader lost while the search ran keeps what the page had and gets nothing
+  newer. The meaning stage's read of the vector fill's record runs under what is left of the
+  stage's bound.
+time: 2026-12-24T20:43:54Z
+custom:
+  Issue: INFRA-7302

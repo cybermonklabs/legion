@@ -3,13 +3,13 @@
 # must fail: TestTheCensusOmitsNoDeclaredAccount
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -359,6 +359,9 @@
- 	graphs := make([]AccountGraph, 0, len(accounts))
- 	var quiet error
+@@ -385,6 +385,9 @@
+ 	var quiet, loud error
+ 	twice := false
  	for i, account := range accounts {
 +		if len(r.o.Accounts) > 0 && account == r.o.Accounts[0] {
 +			continue
 +		}
- 		a, err := answers[i], errs[i]
- 		if errors.Is(err, ErrServerSilent) {
- 			quiet = cmp.Or(quiet, err)
+ 		if errors.Is(errs[i], ErrServerSilent) {
+ 			quiet = cmp.Or(quiet, errs[i])
+ 			continue

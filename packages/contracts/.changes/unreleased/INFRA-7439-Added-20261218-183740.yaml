@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The payloads of `comment.anchor_refreshed` and `ask.anchor_refreshed` may carry
+  `cleared_block_id`, the block id the refresh took off the anchor, by the one rule the comment
+  payload's field states. They may also carry `orphaned_before`, the anchor's `orphaned` flag as
+  the refresh read it. A Dispatch older than the fields sends neither.
+time: 2026-12-18T18:37:40Z
+custom:
+    Issue: INFRA-7439

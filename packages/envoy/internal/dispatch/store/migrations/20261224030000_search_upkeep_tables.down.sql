@@ -1,0 +1,9 @@
+drop table public.search_upkeep_window_slots;
+drop table public.search_upkeep_window_ages;
+drop table public.search_upkeep_state;
+drop table public.search_upkeep_enqueues;
+drop table public.search_upkeep_mark_texts;
+drop table public.search_upkeep_issues;
+drop table public.search_upkeep_counts;
+drop table public.search_upkeep_marks;
+drop table public.embedding_queue;

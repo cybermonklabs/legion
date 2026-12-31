@@ -26,6 +26,8 @@ import (
 )
 
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run string, settings api.Settings) error {
+	w.selectedClaims = installSelectedClaimPublication(st, w.dispatchProject, w.projectID, w.clockNow)
+	w.selectedClaims.worker = w
 	var reset record.GateReset
 	var schemaVersion int64
 	startedAt := time.Now().UTC()
@@ -150,7 +152,7 @@ const taskCustodyTerminalLine = "legion daemon leaves the terminal facts of clai
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
 	var terminal []supervise.Claim
 	for _, c := range claims {
-		if (c.State != supervise.StateReady && c.State != supervise.StateFailed) || c.Role == claim.RoleController {
+		if (c.State != supervise.StateReady && !supervise.IsGone(c.State)) || c.Role == claim.RoleController {
 			continue
 		}
 		terminal = append(terminal, c)
