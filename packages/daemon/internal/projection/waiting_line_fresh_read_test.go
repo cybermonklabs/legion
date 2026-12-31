@@ -166,3 +166,41 @@ func TestTheWaitingLineExplainsReadyTasksInDispatchRank(t *testing.T) {
 		}
 	}
 }
+
+func TestTheWaitingLineExplainsWhatGoesAheadOfANewStart(t *testing.T) {
+	t.Parallel()
+	const owed, fresh, task = "LEGION-30", "LEGION-20", "LEGION-10"
+	owedAt := projectedAt.Add(-time.Hour)
+	ready := treeRoot(task, "in_progress", phase.Testing)
+	ready.LastDispatchSeq = 4
+	store := projectionStore{
+		issues: []record.Issue{
+			treeRoot(owed, "in_progress", phase.Implementing),
+			treeRoot(fresh, "todo", phase.Admitted),
+			ready,
+		},
+		lifecycles: []string{owed, task},
+		owed:       []record.OwedStart{{Issue: owed, ID: 1, CreatedAt: owedAt}},
+		visible:    map[string]record.VisibleBlockers{task: {Revision: 4, ReadyTaskWork: true}},
+		rank: record.RankState{Decision: &record.RankDecision{
+			Project: "LEGION", Setting: record.BoardRankAlone, ReadAt: projectedAt,
+			Committed: &record.CommittedOrder{Revision: 1, Keys: []string{fresh, task, owed}},
+		}},
+	}
+	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("project the ranked line: %v", err)
+	}
+	if got, want := state.Admission.Waiting, []string{owed, fresh, task}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("waiting line = %v, want %v", got, want)
+	}
+	line := state.Issues[owed].WaitingLine
+	if line == nil || line.Place != 1 || line.Length != 3 {
+		t.Fatalf("owed issue's waiting line = %+v, want place 1 of 3", line)
+	}
+	want := "Its work came back at " + owedAt.UTC().Format(time.RFC3339) +
+		". It is 1st of 2 issues whose work came back, and it takes a free slot before the issues that have not started."
+	if line.Reason != want {
+		t.Errorf("owed issue's waiting line explains %q, want %q", line.Reason, want)
+	}
+}
