@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
@@ -80,7 +82,7 @@ func (startup *startupState) prepareServices() {
 		Rooms:       startup.connectRooms(signingKey),
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
-	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
+	specForm, err := documents.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
 		startup.exitBoot()
@@ -304,7 +306,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
-	built.GoingRunEvents = api.NewGoingRunEventSignal()
+	built.GoingRunEvents = going.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
