@@ -1,6 +1,7 @@
 import "../agent-view/interrupt-write";
 import "../agents/broadcast-queue";
 import "../conversation/held-sends";
+import "../conversation-tree/tree-text-writes";
 import "../inbox/compose-broadcast-kind";
 import "../inbox/define-write";
 import "../inbox/unfollow-write";

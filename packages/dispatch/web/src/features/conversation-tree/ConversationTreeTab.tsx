@@ -163,12 +163,15 @@ function ReadersTree({
   const { drop, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
+  const wroteBack = useRef<(row: string, text: string) => boolean>(() => false);
+  const writeBack = useCallback((row: string, text: string) => wroteBack.current(row, text), []);
   const acts = useNodeActs({
     forget,
     issueKey,
     login: reader,
     onUndone: setCameBack,
     treeNow,
+    writeBack,
   });
   created.current = (key, stored) =>
     acts.remember({
@@ -571,6 +574,16 @@ function ReadersTree({
     },
     [leaveLine]
   );
+  wroteBack.current = (id, text) => {
+    const row = treeNow.current.rows.get(id);
+    const line = row === undefined ? undefined : rowLine(row);
+    if (line === undefined) return false;
+    stepped.current.add(line.key);
+    writeLine(line, text);
+    if (liveNow.current !== line.key) leaveLine(line.key);
+    setCameBack(id);
+    return true;
+  };
   const leaveOpen = useRef(() => {});
   leaveOpen.current = () => {
     if (editingRow !== undefined) leaveRow(editingRow);

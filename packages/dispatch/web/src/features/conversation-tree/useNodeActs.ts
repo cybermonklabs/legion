@@ -19,7 +19,6 @@ import {
   sendNodeOperations,
 } from "./conversation-wire";
 import {
-  editRequest,
   type FrozenEdit,
   type LineKind,
   refusalWords,
@@ -157,12 +156,14 @@ export function useNodeActs({
   treeNow,
   forget,
   onUndone,
+  writeBack,
 }: {
   readonly issueKey: string;
   readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
   readonly onUndone?: (row: string) => void;
+  readonly writeBack?: (row: string, text: string) => boolean;
 }): NodeActs {
   const client = useQueryClient();
   const [notes, setNotes] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -390,15 +391,8 @@ export function useNodeActs({
       note(rows, undefined);
       if (!remember) return;
       const was = edit.over[0]?.text ?? "";
-      const back = editRequest(stored, was);
       setUndoSteps((before) => [
-        {
-          addresses: [storedAddress(issueKey, stored)],
-          kind: "text",
-          rows,
-          text: was,
-          ...(back === undefined ? {} : { request: back }),
-        },
+        { addresses: [storedAddress(issueKey, stored)], kind: "text", rows, text: was },
         ...before,
       ]);
     },
@@ -453,6 +447,13 @@ export function useNodeActs({
       });
       return;
     }
+    if (step.kind === "text") {
+      const [row] = step.rows;
+      if (row === undefined || writeBack?.(row, step.text ?? "") !== true) {
+        note(step.rows, TREE_WORDS.notes.undoChanged);
+      }
+      return;
+    }
     if (step.kind === "move" && step.place !== undefined) {
       const address = step.addresses[0];
       if (address === undefined) return;
@@ -468,12 +469,10 @@ export function useNodeActs({
       return;
     }
     const ops: NodeOperation[] = step.addresses.map((address) =>
-      step.kind === "text"
-        ? withRevision({ node: address, op: "text", text: step.text ?? "" })
-        : withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
+      withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
     );
     send({ act: "undo", ops, rows: step.rows, undone: step });
-  }, [forget, note, placeOps, send, takeBack, undoSteps, withRevision]);
+  }, [forget, note, placeOps, send, takeBack, undoSteps, withRevision, writeBack]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
