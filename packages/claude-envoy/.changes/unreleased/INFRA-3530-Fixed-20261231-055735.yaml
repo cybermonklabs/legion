@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Claude Code TaskCreate or TaskUpdate result now shows its change to the task list in every replay and earlier page. The session reads the task rows before it in the transcript, in one pass per replay or page. Before, the change came only from the live view's record of the last 256 tool results, so a replay answered before the session had read its transcript, or a page older than those 256 results, showed the result with no change.
+time: 2026-12-31T05:57:35Z
+custom:
+  Issue: INFRA-3530

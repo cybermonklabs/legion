@@ -32,13 +32,13 @@ import {
 } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
-import { claudeToolDescriber, claudeToolRecord, claudeToolRecords } from "./claude-tool-kinds"
+import { claudeToolDescriber, claudeToolRecords } from "./claude-tool-kinds"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
   type ClaudeTranscriptFollower,
   followClaudeTranscriptEvents,
 } from "./claude-transcript-events"
-import { ClaudeWork, isSubagentRow } from "./claude-work"
+import { ClaudeWork } from "./claude-work"
 import { controlSubscription } from "./control-subscription"
 import type { waitForTranscript } from "./legion-claim"
 import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
@@ -429,10 +429,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       },
       row: (row) => {
         if (!current()) return
-        work.row(row)
-        const record = isSubagentRow(row)
-          ? undefined
-          : claudeToolRecord(row, (id) => work.planUpdate(id))
+        const record = work.row(row)
         if (record !== undefined) toolRecords.keep(record)
         children?.follow(work.followed())
       },

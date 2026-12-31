@@ -22,6 +22,8 @@ import {
   type StreamInput,
   writtenCardText,
 } from "./agent-stream-claude"
+import { rememberBoundedEntry } from "./bounded-set"
+import { ClaudePlan, claudePromptTurn, PLAN_TOOLS, type PlanView } from "./claude-plan"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
 import { type ClaudeToolRecord, claudeToolRecord } from "./claude-tool-kinds"
@@ -373,6 +375,7 @@ interface NativeRow extends RowRange {
   readonly eventOrigin?: string
   readonly compact?: true
   readonly summaryFor?: string
+  readonly turnStart?: true
 }
 
 interface ResponseGroup {
@@ -534,7 +537,16 @@ function describeNativeRow(
       : typeof logicalParentUuid === "string"
         ? logicalParentUuid
         : undefined
-  const row = { ...range, digest: rowDigest(body), parent, takesPlace, time, uuid }
+  const turnStart = claudePromptTurn(data)?.turn === "started"
+  const row = {
+    ...range,
+    digest: rowDigest(body),
+    parent,
+    takesPlace,
+    time,
+    uuid,
+    ...(turnStart && { turnStart: true as const }),
+  }
   if (compaction === "boundary") {
     return [uuid, { ...row, compact: true, eventOrigin: "Claude Code compaction" }]
   }
@@ -959,11 +971,74 @@ async function assistantParts(
   return content
 }
 
+const PLAN_EDITS: ReadonlySet<string | undefined> = new Set(["TaskCreate", "TaskUpdate"])
+const PLAN_ANSWERS_KEPT = AGENT_STREAM_LIMITS.historyMessages + 2
+
+interface PlanRows {
+  readonly rows: readonly NativeRow[]
+  readonly at: ReadonlyMap<NativeRow, number>
+}
+
+function planRows(native: JsonlIndex<NativeRow>): PlanRows {
+  const calls = new Set<string>()
+  const rows: NativeRow[] = []
+  const at = new Map<NativeRow, number>()
+  for (const row of native.rows.values()) {
+    let planned = row.turnStart === true
+    for (const [id, name] of row.assistant?.calls ?? []) {
+      if (name === undefined || !PLAN_TOOLS.has(name)) continue
+      calls.add(id)
+      planned = true
+    }
+    for (const { toolCallId } of row.append?.results ?? []) {
+      if (calls.delete(toolCallId)) planned = true
+    }
+    if (!planned) continue
+    at.set(row, rows.length)
+    rows.push(row)
+  }
+  return { at, rows }
+}
+
+function planFold(file: FileHandle, native: JsonlIndex<NativeRow>) {
+  let listed: PlanRows | undefined
+  let plan = new ClaudePlan()
+  let next = 0
+  let answers = new Map<string, PlanView | null>()
+  const answer = (id: string, view: PlanView | undefined): void =>
+    rememberBoundedEntry(answers, id, view ?? null, PLAN_ANSWERS_KEPT)
+  return async (row: NativeRow, toolCallId: string): Promise<PlanView | undefined> => {
+    listed ??= planRows(native)
+    const target = listed.at.get(row)
+    if (target === undefined) return undefined
+    if (target < next && !answers.has(toolCallId)) {
+      plan = new ClaudePlan()
+      next = 0
+      answers = new Map()
+    }
+    for (; next <= target; next += 1) {
+      const planned = listed.rows[next]
+      if (planned === undefined) break
+      if (planned.turnStart === true) {
+        plan.turnStarted()
+        continue
+      }
+      plan.row(await readRow(file, planned), answer)
+      for (const { toolCallId: id } of planned.append?.results ?? []) {
+        if (!answers.has(id)) answer(id, undefined)
+      }
+    }
+    return answers.get(toolCallId) ?? undefined
+  }
+}
+
 function indexedBodies(
   file: FileHandle,
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
+  native: JsonlIndex<NativeRow>,
 ) {
+  const planned = options.child === undefined ? planFold(file, native) : undefined
   let lastAppend:
     | {
         readonly row: NativeRow
@@ -1017,7 +1092,14 @@ function indexedBodies(
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
-      lastAppend = { event: input.event, record: claudeToolRecord(data), row }
+      const view =
+        message.role === "toolResult" && planned !== undefined && PLAN_EDITS.has(message.toolName)
+          ? await planned(row, message.toolCallId)
+          : undefined
+      const record = claudeToolRecord(data, (id) =>
+        message.role === "toolResult" && id === message.toolCallId ? view : undefined,
+      )
+      lastAppend = { event: input.event, record, row }
     }
     let event: ClaudeAppendEvent = lastAppend.event
     if (message.role === "toolResult") {
@@ -1302,7 +1384,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
             if (!sameFile(await file.stat(), snapshot.stamp)) return rejectSnapshot()
             const before = await stateAcrossAppends(source, snapshot, wait, file)
             if (before !== "current") return refuseSnapshot(before)
-            const result = await use(indexedBodies(file, options, tagOf))
+            const result = await use(indexedBodies(file, options, tagOf, snapshot))
             if (annotations !== undefined) {
               const state = await stateAcrossAppends(index, annotations, wait)
               if (state === "stale") return undefined

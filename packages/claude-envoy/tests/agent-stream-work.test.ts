@@ -6,6 +6,7 @@ import { join } from "node:path"
 import {
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  type AgentStreamPlanChange,
   type AgentStreamPlanEntry,
   type AgentStreamPlanFrame,
   type AgentStreamReplay,
@@ -22,6 +23,7 @@ import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
 import { processStartedAt } from "../src/codex/codex-process-reads"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { waitForTranscript } from "../src/legion-claim"
 import {
   CLEARED,
   historyRequest,
@@ -562,6 +564,35 @@ test("a watched Claude Code fork states its sources before publishing the to-do 
   }
 })
 
+const TASK_CHANGES: [string, AgentStreamPlanChange[]][] = [
+  ["toolu_msg_001_1", [{ content: "Write the summary", to: "pending" }]],
+  ["toolu_msg_002_1", [{ content: "Write the summary", from: "pending", to: "blocked" }]],
+  [
+    "toolu_msg_007_0",
+    [
+      { content: "Read the notes", from: "in_progress", to: "completed" },
+      { content: "Write the summary", from: "blocked", to: "pending" },
+    ],
+  ],
+  ["toolu_msg_015_0", [{ content: "Drop this one", from: "pending" }]],
+  ["toolu_msg_019_1", [{ content: "Write the summary", from: "pending", to: "in_progress" }]],
+  ["toolu_msg_020_1", [{ content: "Write the summary", from: "in_progress", to: "completed" }]],
+]
+
+function taskChanges(frames: readonly AgentStreamFrame[]) {
+  return frames.flatMap((frame) =>
+    frame.kind === "tool-result" &&
+    (frame.result.toolName === "TaskCreate" || frame.result.toolName === "TaskUpdate")
+      ? [
+          [
+            frame.result.toolCallId,
+            frame.result.view?.kind === "plan" ? frame.result.view.changes : undefined,
+          ],
+        ]
+      : [],
+  )
+}
+
 test("each Claude Code TaskCreate and TaskUpdate result of a recorded session carries its change to the list", async () => {
   const configDir = await claudeConfig(claudeRows())
   const live = running(undefined, SESSION, {
@@ -574,36 +605,169 @@ test("each Claude Code TaskCreate and TaskUpdate result of a recorded session ca
     const answer = (await until("the replay", () =>
       live.answered("_INBOX.tasks"),
     )) as AgentStreamReplay
-    const changes = answer.frames.flatMap((frame) =>
-      frame.kind === "tool-result" &&
-      (frame.result.toolName === "TaskCreate" || frame.result.toolName === "TaskUpdate")
-        ? [
-            [
-              frame.result.toolCallId,
-              frame.result.view?.kind === "plan" ? frame.result.view.changes : undefined,
-            ],
-          ]
-        : [],
-    )
-    expect(changes).toEqual([
-      ["toolu_msg_001_1", [{ content: "Write the summary", to: "pending" }]],
-      ["toolu_msg_002_1", [{ content: "Write the summary", from: "pending", to: "blocked" }]],
-      [
-        "toolu_msg_007_0",
-        [
-          { content: "Read the notes", from: "in_progress", to: "completed" },
-          { content: "Write the summary", from: "blocked", to: "pending" },
-        ],
-      ],
-      ["toolu_msg_015_0", [{ content: "Drop this one", from: "pending" }]],
-      ["toolu_msg_019_1", [{ content: "Write the summary", from: "pending", to: "in_progress" }]],
-      ["toolu_msg_020_1", [{ content: "Write the summary", from: "in_progress", to: "completed" }]],
-    ])
+    expect(taskChanges(answer.frames)).toEqual(TASK_CHANGES)
     const listed = answer.frames.find(
       (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "toolu_msg_009_0",
     )
     expect(listed?.kind === "tool-result" && listed.result.view).toMatchObject({ kind: "plan" })
     expect(listed?.kind === "tool-result" && listed.result.view).not.toHaveProperty("changes")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code TaskCreate and TaskUpdate result carries its change to the list when the replay comes before the transcript follower reads it", async () => {
+  const configDir = await claudeConfig(claudeRows())
+  const found = Promise.withResolvers<void>()
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: {
+      configDir,
+      discover: async (...args) => {
+        await found.promise
+        return await waitForTranscript(...args)
+      },
+      sessionId: SESSION,
+    },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.early")
+    const early = (await until("the replay before the follower", () =>
+      live.answered("_INBOX.early"),
+    )) as AgentStreamReplay
+    found.resolve()
+    await until(
+      "the follower's finished list",
+      () =>
+        JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) ===
+        JSON.stringify(FINISHED_PLAN),
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.late")
+    const late = (await until("the replay after the follower", () =>
+      live.answered("_INBOX.late"),
+    )) as AgentStreamReplay
+    expect({ early: taskChanges(early.frames), late: taskChanges(late.frames) }).toEqual({
+      early: TASK_CHANGES,
+      late: TASK_CHANGES,
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+function sessionRow(uuid: string, parentUuid: string | null, at: number, body: object): string {
+  return JSON.stringify({
+    isSidechain: false,
+    parentUuid,
+    sessionId: SESSION,
+    timestamp: new Date(at).toISOString(),
+    uuid,
+    ...body,
+  })
+}
+
+function toolRows(index: number, parent: string, name: string, input: object, outcome: object) {
+  const at = AFTER_ROWS + index * 10
+  const id = `toolu_${index}`
+  return [
+    sessionRow(`call-${index}`, parent, at, {
+      message: {
+        content: [{ id, input, name, type: "tool_use" }],
+        id: `msg_${index}`,
+        model: "standin-model",
+        role: "assistant",
+        type: "message",
+      },
+      type: "assistant",
+    }),
+    sessionRow(`result-${index}`, `call-${index}`, at + 1, {
+      message: {
+        content: [{ content: "done", tool_use_id: id, type: "tool_result" }],
+        role: "user",
+      },
+      toolUseResult: outcome,
+      type: "user",
+    }),
+  ]
+}
+
+test("a Claude Code TaskUpdate result more than 256 tool results back carries its change to the list in an earlier page", async () => {
+  const lines = [
+    sessionRow("prompt", null, AFTER_ROWS - 10, {
+      message: { content: "Track the work.", role: "user" },
+      promptSource: "sdk",
+      turnOrigin: "sdk",
+      type: "user",
+    }),
+    ...toolRows(
+      0,
+      "prompt",
+      "TaskCreate",
+      { subject: "Write the summary" },
+      {
+        task: { id: "1", subject: "Write the summary" },
+      },
+    ),
+    ...toolRows(
+      1,
+      "result-0",
+      "TaskUpdate",
+      { status: "in_progress", taskId: "1" },
+      {
+        success: true,
+        taskId: "1",
+        updatedFields: ["status"],
+      },
+    ),
+  ]
+  for (let index = 2; index < 302; index += 1) {
+    lines.push(
+      ...toolRows(
+        index,
+        `result-${index - 1}`,
+        "Bash",
+        { command: `echo ${index}` },
+        {
+          stderr: "",
+          stdout: `${index}`,
+        },
+      ),
+    )
+  }
+  const configDir = await claudeConfig(`${lines.join("\n")}\n`)
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the follower's list",
+      () =>
+        JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) ===
+        JSON.stringify([{ content: "Write the summary", status: "in_progress" }]),
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.replay")
+    const replay = (await until("the replay", () =>
+      live.answered("_INBOX.replay"),
+    )) as AgentStreamReplay
+    const frames = [...replay.frames]
+    let cursor = replay.earlier
+    for (let page = 0; typeof cursor === "string"; page += 1) {
+      await live.control(SESSION, historyRequest(cursor), `_INBOX.page${page}`)
+      const answer = (await until(`page ${page}`, () =>
+        live.answered(`_INBOX.page${page}`),
+      )) as AgentStreamHistoryPage
+      frames.push(...answer.frames)
+      cursor = answer.earlier
+    }
+    expect(Object.fromEntries(taskChanges(frames))).toEqual({
+      toolu_0: [{ content: "Write the summary", to: "pending" }],
+      toolu_1: [{ content: "Write the summary", from: "pending", to: "in_progress" }],
+    })
   } finally {
     live.runner.stop()
     live.mod.close()

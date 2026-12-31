@@ -1279,12 +1279,16 @@ other. A call also carries what its own input names, such as a command, a path, 
 it looks, an address, a subagent's title and type, a question with its choices, or a to-do list. A
 result carries the end time of its own row, so a live view and a later replay give one time, its
 status, and what its row's `toolUseResult` names: an edit's changed lines from `structuredPatch`,
-TodoWrite's list with what changed in it, or TaskList's list. A call that the row records as
-denied (`toolDenialKind`) is incomplete; one whose result is an error is failed, and no status is
-read from the words of a result. A call carries no start time and no running state, because
-Claude Code records neither. When a result's record reaches the view only after that result was
-sent, as when Claude Code writes a later row first, the result carries no view, a denied one
-reads failed, and its end time is the one the stream itself saw, until the page is built again.
+TodoWrite's list with what changed in it, or TaskList's list. A TaskCreate or TaskUpdate result
+carries the task list after it and what it changed there. Its row does not hold the list, so a
+replay or a page reads the task rows before it in the transcript, in one pass per read
+(`src/claude-plan.ts`), and the live view folds the same rows as it follows the transcript. A
+call that the row records as denied (`toolDenialKind`) is incomplete; one whose result is an error
+is failed, and no status is read from the words of a result. A call carries no start time and no
+running state, because Claude Code records neither. When a result's record reaches the view only
+after that result was sent, as when Claude Code writes a later row first, the result carries no
+view, a denied one reads failed, and its end time is the one the stream itself saw, until the page
+is built again.
 
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id

@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from "bun:test"
 import {
   appendFileSync,
+  readdirSync,
+  readFileSync,
   renameSync,
   statSync,
   truncateSync,
@@ -30,6 +32,7 @@ import {
   type ClaudeAgentStreamDeps,
   createClaudeAgentStream,
 } from "./agent-stream-claude"
+import type { ClaudeToolRecord } from "./claude-tool-kinds"
 import {
   type ClaudeTranscriptRead,
   createClaudeTranscript,
@@ -38,6 +41,7 @@ import {
   type TranscriptClock,
 } from "./claude-transcript"
 import { claudeTimelineRow, SLOTS_PER_MS, timelineStep } from "./claude-transcript-events"
+import { ClaudeWork } from "./claude-work"
 import { paneCardText } from "./legion-inbox"
 import { modSession } from "./mod-session"
 import { createUserTurnRouter } from "./user-turn-router"
@@ -2958,4 +2962,229 @@ test.each([
     expect(timelineStep(chain, kept, takesPlace, time)).toEqual(expected)
   },
   150_000,
+)
+
+function planReader(configDir: string, warnings: string[] = []) {
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, record: () => undefined })
+  return createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      warnings.push(warning)
+    },
+  })
+}
+
+function toolPair(index: number, parent: string, name: string, input: object, outcome: object) {
+  const id = `toolu_${index}`
+  return [
+    assistant(`call-${index}`, parent, `msg_${index}`, 0, { id, input, name, type: "tool_use" }),
+    native(`result-${index}`, `call-${index}`, {
+      message: {
+        content: [{ content: "done", tool_use_id: id, type: "tool_result" }],
+        role: "user",
+      },
+      sourceToolAssistantUUID: `call-${index}`,
+      toolUseResult: outcome,
+      type: "user",
+    }),
+  ]
+}
+
+function taskRows(pairs: number): object[] {
+  const rows: object[] = [user("u0", null, "track the work")]
+  for (let index = 0; index < pairs; index += 1) {
+    const parent = index === 0 ? "u0" : `result-${index - 1}`
+    rows.push(
+      ...(index === 0
+        ? toolPair(
+            0,
+            parent,
+            "TaskCreate",
+            { subject: "Write the summary" },
+            {
+              task: { id: "1", subject: "Write the summary" },
+            },
+          )
+        : toolPair(
+            index,
+            parent,
+            "TaskUpdate",
+            {
+              status: index % 2 === 1 ? "in_progress" : "pending",
+              taskId: "1",
+            },
+            { success: true, taskId: "1" },
+          )),
+    )
+  }
+  return rows
+}
+
+async function writeRows(rows: readonly object[]): Promise<{ configDir: string; path: string }> {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const path = join(project, `${SESSION}.jsonl`)
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  return { configDir, path }
+}
+
+function resultDetails(body: unknown): ClaudeToolRecord | undefined {
+  return typeof body === "object" && body !== null && "details" in body
+    ? (body.details as ClaudeToolRecord | undefined)
+    : undefined
+}
+
+test("a page of TaskUpdate results reads each plan row of the transcript once, however many results it holds", async () => {
+  const rows = taskRows(1_025)
+  const { configDir, path } = await writeRows(rows)
+  const planStarts = new Set<number>()
+  let start = 0
+  for (const row of rows) {
+    const bytes = Buffer.byteLength(JSON.stringify(row)) + 1
+    if ((row as { uuid: string }).uuid !== "u0") planStarts.add(start)
+    start += bytes
+  }
+  const read = await planReader(configDir).read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  const page = read.messages.slice(-50)
+  const probe = await fs.open(path, "r")
+  const handle = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => unknown }
+  await probe.close()
+  const spy = spyOn(handle, "read")
+  try {
+    const counted = await read.withMessageBodies(async (body) => {
+      const from = spy.mock.calls.length
+      const views = []
+      for (const message of page.toReversed()) {
+        const drawn = await body(message)
+        if (message.role === "toolResult") views.push(resultDetails(drawn)?.view)
+      }
+      const reads = spy.mock.calls.slice(from).filter((args) => planStarts.has(args[3] as number))
+      return { reads: reads.length, views }
+    })
+    expect(counted?.views).toHaveLength(25)
+    expect(counted?.views.slice(0, 2)).toMatchObject([
+      { changes: [{ content: "Write the summary", from: "in_progress", to: "pending" }] },
+      { changes: [{ content: "Write the summary", from: "pending", to: "in_progress" }] },
+    ])
+    expect(counted?.reads).toBeGreaterThanOrEqual(planStarts.size)
+    expect(counted?.reads).toBeLessThanOrEqual(planStarts.size + page.length)
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+test("a TaskUpdate result whose earlier plan row changes during the read gives no body", async () => {
+  const rows = taskRows(2)
+  const { configDir, path } = await writeRows(rows)
+  const warnings: string[] = []
+  const read = await planReader(configDir, warnings).read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  const update = read.messages.findLast((message) => message.role === "toolResult")
+  if (update === undefined) throw new Error("Expected the TaskUpdate result")
+  const lines = rows.map((row) => `${JSON.stringify(row)}\n`)
+  const created = lines.findIndex((line) => line.includes('"uuid":"result-0"'))
+  const before = Buffer.byteLength(lines.slice(0, created).join(""))
+  const at =
+    before + Buffer.byteLength(lines[created]?.split('"subject":"Write the summary"')[0] ?? "")
+  let served: unknown
+  const answered = await read.withMessageBodies(async (body) => {
+    const file = await fs.open(path, "r+")
+    try {
+      await file.write(Buffer.from('"subject":"Write the summarY"'), 0, undefined, at)
+    } finally {
+      await file.close()
+    }
+    served = await body(update)
+    return served
+  })
+  expect({ answered, served }).toEqual({ answered: undefined, served: undefined })
+})
+
+const WORK_FIXTURES = join(import.meta.dir, "..", "tests", "fixtures", "claude")
+
+function workFixture(name: string): object[] {
+  return readFileSync(join(WORK_FIXTURES, name), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => {
+      const row = JSON.parse(line) as Record<string, unknown>
+      if ("sessionId" in row) row["sessionId"] = SESSION
+      return row
+    })
+}
+
+const CLEARED_TURN = [
+  user("u0", null, "track the work"),
+  ...toolPair(
+    0,
+    "u0",
+    "TaskCreate",
+    { subject: "Read the notes" },
+    {
+      task: { id: "1", subject: "Read the notes" },
+    },
+  ),
+  ...toolPair(
+    1,
+    "result-0",
+    "TaskUpdate",
+    { status: "completed", taskId: "1" },
+    {
+      success: true,
+      taskId: "1",
+    },
+  ),
+  user("u1", "result-1", "now write the summary"),
+  ...toolPair(
+    2,
+    "u1",
+    "TaskCreate",
+    { subject: "Write the summary" },
+    {
+      task: { id: "2", subject: "Write the summary" },
+    },
+  ),
+]
+
+const TASK_EDITS: Readonly<Record<string, number>> = {
+  "a list cleared by a new turn": 3,
+  "work-2.1.311-tasks.jsonl": 6,
+}
+
+test.each([
+  ...readdirSync(WORK_FIXTURES)
+    .filter((name) => name.startsWith("work-") && name.endsWith(".jsonl"))
+    .map((name) => [name, workFixture(name)] as const),
+  ["a list cleared by a new turn", CLEARED_TURN] as const,
+])(
+  "each tool result of %s has the same record in a page as the live follower gave it",
+  async (name, rows) => {
+    const { configDir } = await writeRows(rows)
+    const work = new ClaudeWork({ publish: () => undefined, startedAt: AT })
+    const live = new Map<string, ClaudeToolRecord>()
+    for (const row of rows as Record<string, unknown>[]) {
+      if (row["sessionId"] !== SESSION) continue
+      const record = work.row(row)
+      if (record !== undefined) live.set(record.toolCallId, record)
+    }
+    const read = await planReader(configDir).read()
+    if (read === undefined) throw new Error("Expected the native transcript")
+    const paged = await read.withMessageBodies(async (body) => {
+      const records = new Map<string, ClaudeToolRecord | undefined>()
+      for (const message of read.messages) {
+        if (message.role === "toolResult")
+          records.set(message.toolCallId, resultDetails(await body(message)))
+      }
+      return records
+    })
+    if (paged === undefined) throw new Error("Expected the page's bodies")
+    const edits = [...paged.values()].filter((record) => record?.group === "taskEdits")
+    expect(edits).toHaveLength(TASK_EDITS[name] ?? 0)
+    expect(paged).toEqual(new Map([...paged.keys()].map((id) => [id, live.get(id)])))
+  },
 )

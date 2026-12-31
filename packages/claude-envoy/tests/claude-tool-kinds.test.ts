@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamFrame, AgentStreamReplay } from "@legion/contracts"
+import { agentStreamPlanUpdate } from "@legion/pi-shared/agent-stream-tools"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { ModEvent } from "../hooks/mod-protocol"
@@ -669,7 +670,8 @@ test("a task edit's record holds its change to the list, and a page's row-local 
   const before = [{ content: "Read the notes", status: "pending" as const }]
   const after = [{ content: "Read the notes", status: "completed" as const }]
   const change = [{ content: "Read the notes", from: "pending", to: "completed" }]
-  const live = claudeToolRecord(row, (id) => (id === "toolu_task" ? { after, before } : undefined))
+  const view = agentStreamPlanUpdate(before, after)
+  const live = claudeToolRecord(row, (id) => (id === "toolu_task" ? view : undefined))
   expect(live).toMatchObject({ group: "taskEdits", view: { changes: change, kind: "plan" } })
   const local = claudeToolRecord(row)
   expect(local).not.toHaveProperty("view")

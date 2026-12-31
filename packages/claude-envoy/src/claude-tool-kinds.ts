@@ -17,7 +17,7 @@ import {
 } from "@legion/pi-shared/agent-stream-tools"
 import { type Fields, fields, firstLine, text } from "./agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
-import { type PlanUpdate, taskList, taskPlan, todoList } from "./claude-work"
+import { type PlanView, taskList, taskPlan, todoList } from "./claude-plan"
 
 export const CLAUDE_TOOL_RECORDS_MAX = 256
 
@@ -257,7 +257,7 @@ export interface ClaudeToolRecord {
 
 export function claudeToolRecord(
   row: Fields,
-  planUpdate?: (toolCallId: string) => PlanUpdate | undefined,
+  planView?: (toolCallId: string) => PlanView | undefined,
 ): ClaudeToolRecord | undefined {
   const content = fields(row["message"])?.["content"]
   const results = Array.isArray(content)
@@ -275,10 +275,8 @@ export function claudeToolRecord(
       break
     }
   }
-  const update = described === undefined ? planUpdate?.(toolCallId) : undefined
-  if (update !== undefined) {
-    described = { group: "taskEdits", view: agentStreamPlanUpdate(update.before, update.after) }
-  }
+  const view = described === undefined ? planView?.(toolCallId) : undefined
+  if (view !== undefined) described = { group: "taskEdits", view }
   const stamp = text(row["timestamp"])
   const endedAt = stamp === undefined ? Number.NaN : Date.parse(stamp)
   return {

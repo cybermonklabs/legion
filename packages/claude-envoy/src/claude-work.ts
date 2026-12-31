@@ -1,13 +1,8 @@
 import { createHash } from "node:crypto"
-import type {
-  AgentStreamPlanEntry,
-  AgentStreamSubagent,
-  AgentStreamSubagentState,
-} from "@legion/contracts"
+import type { AgentStreamSubagent, AgentStreamSubagentState } from "@legion/contracts"
 import {
   type Fields,
   fields,
-  planFinished,
   type SubagentStart,
   Subagents,
   text,
@@ -16,38 +11,16 @@ import {
   type WorkDeps,
 } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { ClaudePlan, claudePromptTurn, type PlanView, toolResults } from "./claude-plan"
+import { type ClaudeToolRecord, claudeToolRecord } from "./claude-tool-kinds"
 import { claudeResponseRow } from "./claude-transcript-events"
-
-type TaskStatus = "pending" | "in_progress" | "completed"
-
-const TASK_STATUSES: readonly TaskStatus[] = ["pending", "in_progress", "completed"]
-
-export interface Task {
-  readonly subject: string
-  readonly status: TaskStatus
-  readonly blockedBy: readonly string[]
-}
-
-export interface PlanUpdate {
-  readonly before: readonly AgentStreamPlanEntry[]
-  readonly after: readonly AgentStreamPlanEntry[]
-}
 
 interface Call {
   readonly name: string
   readonly input: Fields | undefined
 }
 
-const WATCHED_TOOLS = new Set([
-  "Agent",
-  "SendMessage",
-  "Task",
-  "TaskCreate",
-  "TaskList",
-  "TaskStop",
-  "TaskUpdate",
-  "TodoWrite",
-])
+const WATCHED_TOOLS = new Set(["Agent", "SendMessage", "Task", "TaskStop"])
 
 const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
   ["completed", "completed"],
@@ -61,32 +34,12 @@ const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
 const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
-const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
 const CLOSED_BY_CLAUDE =
   /^(\[(Request interrupted|Tool call (interrupted|did not complete|skipped|not completed|result not in this copy))|The user doesn't want to take this action right now)/
 const SYNTHETIC_MODEL = "<synthetic>"
-const COMMAND_OPEN = "<command-name>"
-
-function taskStatus(value: unknown): TaskStatus | undefined {
-  return TASK_STATUSES.find((status) => status === value)
-}
 
 function count(value: unknown): number | undefined {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined
-}
-
-function ids(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((id): id is string => text(id) !== undefined) : []
-}
-
-function promptText(content: unknown): string | undefined {
-  if (typeof content === "string") return text(content)
-  if (!Array.isArray(content)) return undefined
-  const texts = content.flatMap((block) => {
-    const part = fields(block)
-    return part?.["type"] === "text" && typeof part["text"] === "string" ? [part["text"]] : []
-  })
-  return texts.length === 0 ? undefined : texts.join("\n")
 }
 
 function rowTexts(content: unknown): string[] {
@@ -113,46 +66,6 @@ function childRuns(row: Fields): boolean {
   return texts !== undefined && !texts.every((words) => CLOSED_BY_CLAUDE.test(words.trim()))
 }
 
-export function todoList(value: unknown): AgentStreamPlanEntry[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const entries: AgentStreamPlanEntry[] = []
-  for (const item of value) {
-    const todo = fields(item)
-    const content = text(todo?.["content"])
-    const status = taskStatus(todo?.["status"])
-    if (content === undefined || status === undefined) return undefined
-    entries.push({ content, status })
-  }
-  return entries
-}
-
-export function taskList(value: unknown): Map<string, Task> | undefined {
-  if (!Array.isArray(value)) return undefined
-  const listed = new Map<string, Task>()
-  for (const item of value) {
-    const task = fields(item)
-    const id = text(task?.["id"])
-    const subject = text(task?.["subject"])
-    const status = taskStatus(task?.["status"])
-    if (id === undefined || subject === undefined || status === undefined) return undefined
-    listed.set(id, { blockedBy: ids(task?.["blockedBy"]), status, subject })
-  }
-  return listed
-}
-
-export function taskPlan(tasks: ReadonlyMap<string, Task>): AgentStreamPlanEntry[] {
-  const open = (id: string): Task | undefined => {
-    const task = tasks.get(id)
-    return task === undefined || task.status === "completed" ? undefined : task
-  }
-  return [...tasks.values()].map(({ blockedBy, status, subject }) => {
-    const blockers = status === "pending" ? blockedBy.flatMap((id) => open(id)?.subject ?? []) : []
-    return blockers.length === 0
-      ? { content: subject, status }
-      : { blocker: blockers.join(", "), content: subject, status: "blocked" }
-  })
-}
-
 export interface ClaudeWorkDeps extends WorkDeps {
   readonly transcriptCursor?: (agentId: string) => string | undefined
 }
@@ -172,11 +85,8 @@ export class ClaudeWork {
   readonly #notices = new Set<string>()
   readonly #launches = new Map<string, Omit<SubagentStart, "at">>()
   readonly #halted = new Set<string>()
-  readonly #planUpdates = new Map<string, PlanUpdate>()
+  #plan = new ClaudePlan()
   #stoppedAt: number | undefined
-  #tasks = new Map<string, Task>()
-  #todos: readonly AgentStreamPlanEntry[] = []
-  #family: "tasks" | "todos" = "tasks"
   #changed = false
 
   constructor(deps: ClaudeWorkDeps) {
@@ -184,9 +94,14 @@ export class ClaudeWork {
     this.#subagents = new Subagents(deps.startedAt)
   }
 
-  row(raw: Fields): void {
+  row(raw: Fields): ClaudeToolRecord | undefined {
     const row = fields(raw)
-    if (row === undefined || isSubagentRow(row)) return
+    if (row === undefined || isSubagentRow(row)) return undefined
+    const views = new Map<string, PlanView>()
+    const planned = this.#plan.row(row, (id, view) => {
+      if (view !== undefined) views.set(id, view)
+    })
+    this.#mark(planned)
     const at = timeOf(row["timestamp"])
     switch (row["type"]) {
       case "assistant":
@@ -213,13 +128,15 @@ export class ClaudeWork {
         if (row["operation"] === "remove") this.#notified(text(row["content"]) ?? "", at)
         break
     }
-    if (!this.#changed) return
-    this.#changed = false
-    this.publish()
+    if (this.#changed) {
+      this.#changed = false
+      this.publish()
+    }
+    return claudeToolRecord(row, (id) => views.get(id))
   }
 
   publish(): void {
-    this.#deps.publish(this.#plan(), this.#subagentRows())
+    this.#deps.publish(this.#plan.entries(), this.#subagentRows())
   }
 
   #subagentRows(): AgentStreamSubagent[] {
@@ -295,21 +212,10 @@ export class ClaudeWork {
     this.#halted.clear()
     this.#stoppedAt = undefined
     this.#launches.clear()
-    this.#planUpdates.clear()
-    this.#tasks = new Map()
-    this.#todos = []
-    this.#family = "tasks"
+    this.#plan = new ClaudePlan()
     this.#subagents.clear(startedAt)
     this.#changed = false
     this.publish()
-  }
-
-  planUpdate(toolUseId: string): PlanUpdate | undefined {
-    return this.#planUpdates.get(toolUseId)
-  }
-
-  #plan(): readonly AgentStreamPlanEntry[] {
-    return this.#family === "todos" ? this.#todos : taskPlan(this.#tasks)
   }
 
   #mark(changed: boolean): void {
@@ -340,34 +246,19 @@ export class ClaudeWork {
   }
 
   #user(row: Fields, at: number | undefined): void {
-    const content = fields(row["message"])?.["content"]
-    const results = Array.isArray(content)
-      ? content.flatMap((block) => {
-          const part = fields(block)
-          return part?.["type"] === "tool_result" ? [part] : []
-        })
-      : []
+    const results = toolResults(row)
     if (results.length > 0) {
       const outcome = results.length === 1 ? fields(row["toolUseResult"]) : undefined
       const denied = results.length === 1 && text(row["toolDenialKind"]) !== undefined
       for (const result of results) this.#result(result, outcome, denied, at)
       return
     }
-    if (row["isMeta"] === true || row["isCompactSummary"] === true) return
-    const prompt = promptText(content)
-    if (prompt === undefined) return
-    if (INTERRUPTION.test(prompt.trim())) {
-      this.#subagents.turnEnded()
-      return
-    }
-    if (row["turnOrigin"] === undefined && prompt.trimStart().startsWith(COMMAND_OPEN)) return
+    const prompted = claudePromptTurn(row)
+    if (prompted === undefined) return
     this.#subagents.turnEnded()
-    this.#notified(prompt, at)
+    if (prompted.turn === "interrupted") return
+    this.#notified(prompted.prompt, at)
     this.#mark(this.#subagents.turnStarted())
-    if (!planFinished(this.#plan())) return
-    if (this.#family === "todos") this.#todos = []
-    else this.#tasks = new Map()
-    this.#changed = true
   }
 
   #attachment(row: Fields, at: number | undefined): void {
@@ -395,23 +286,8 @@ export class ClaudeWork {
     }
     if (failed) return
     switch (call.name) {
-      case "TaskCreate":
-      case "TaskUpdate": {
-        const before = taskPlan(this.#tasks)
-        if (call.name === "TaskCreate") this.#created(outcome)
-        else this.#updated(call.input, outcome)
-        const update = { after: taskPlan(this.#tasks), before }
-        rememberBoundedEntry(this.#planUpdates, id, update, WORK_ROWS_MAX)
-        break
-      }
-      case "TaskList":
-        this.#listed(outcome)
-        break
       case "TaskStop":
         this.#stopped(call.input, outcome, at)
-        break
-      case "TodoWrite":
-        this.#wrote(outcome)
         break
       case "SendMessage":
         this.#resumed(id, outcome, at)
@@ -497,60 +373,5 @@ export class ClaudeWork {
     this.#mark(
       this.#subagents.start(id, { ...launch, at }, record) || this.#subagents.run(id, at, record),
     )
-  }
-
-  #created(outcome: Fields | undefined): void {
-    const task = fields(outcome?.["task"])
-    const id = text(task?.["id"])
-    const subject = text(task?.["subject"])
-    if (id === undefined || subject === undefined) return
-    rememberBoundedEntry(
-      this.#tasks,
-      id,
-      { blockedBy: [], status: "pending", subject },
-      WORK_ROWS_MAX,
-    )
-    this.#family = "tasks"
-    this.#changed = true
-  }
-
-  #updated(input: Fields | undefined, outcome: Fields | undefined): void {
-    if (outcome?.["success"] !== true) return
-    const id = text(input?.["taskId"]) ?? text(outcome["taskId"])
-    const task = id === undefined ? undefined : this.#tasks.get(id)
-    if (id === undefined || task === undefined) return
-    this.#family = "tasks"
-    this.#changed = true
-    if (input?.["status"] === "deleted") {
-      this.#tasks.delete(id)
-      return
-    }
-    const blockedBy = new Set([...task.blockedBy, ...ids(input?.["addBlockedBy"])])
-    this.#tasks.set(id, {
-      blockedBy: [...blockedBy],
-      status: taskStatus(input?.["status"]) ?? task.status,
-      subject: text(input?.["subject"]) ?? task.subject,
-    })
-    for (const blocked of ids(input?.["addBlocks"])) {
-      const other = this.#tasks.get(blocked)
-      if (other === undefined || other.blockedBy.includes(id)) continue
-      this.#tasks.set(blocked, { ...other, blockedBy: [...other.blockedBy, id] })
-    }
-  }
-
-  #listed(outcome: Fields | undefined): void {
-    const listed = taskList(outcome?.["tasks"])
-    if (listed === undefined) return
-    this.#tasks = listed
-    this.#family = "tasks"
-    this.#changed = true
-  }
-
-  #wrote(outcome: Fields | undefined): void {
-    const todos = todoList(outcome?.["newTodos"])
-    if (todos === undefined) return
-    this.#todos = todos
-    this.#family = "todos"
-    this.#changed = true
   }
 }
