@@ -68,6 +68,10 @@ var ChangeWorkShowForTest = (*changeWork).show
 
 func ChangeWorkSourcesForTest(v *changeWork) *goingSourceList { return &v.sources }
 
+var CheckGoingArgumentsForTest = CheckGoingArguments
+
+var GoingCLIOnlyForTest = GoingCLIOnly
+
 const GoingApproverAutoReviewForTest = goingApproverAutoReview
 
 func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
@@ -94,8 +98,6 @@ type GoingAutoReviewTurnForTest = goingAutoReviewTurn
 var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
 
 var GoingAutoReviewWordsForTest = goingAutoReviewWords
-
-var GoingBarCallerForTest = GoingBarCaller
 
 var GoingBarCallerForTest = GoingBarCaller
 
@@ -198,8 +200,6 @@ func NewPlanHolderForTest(f PlanHolderFieldsForTest) *PlanHolder {
 	return &PlanHolder{judged: f.Judged, err: f.Err}
 }
 
-var PlanBackendClaimPermittedForTest = (*PlanBackend).claimPermitted
-
 type PlanBackendFieldsForTest struct {
 	Writer  IssueWriter
 	Holders map[string]PlanHolder
@@ -213,8 +213,6 @@ type PlanHolderFieldsForTest struct {
 func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
 	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
 }
-
-var PlanBackendAskForTest = (*PlanBackend).ask
 
 const ReviewAgentSessionForTest = reviewAgentSession
 

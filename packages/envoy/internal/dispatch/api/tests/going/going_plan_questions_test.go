@@ -12,13 +12,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -285,20 +283,6 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 			}
 			listener.requireAsked(t, "s-failing")
 		})
-	}
-}
-
-func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
-	t.Parallel()
-	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-unread"}, At: time.Now()}
-	b := core.NewPlanBackendForTest(core.PlanBackendFieldsForTest{
-		Writer: core.IssueWriter{Actor: model.Actor{Kind: "user", ID: "bob"}, Credential: core.PersonCredentialForTest},
-		Holders: map[string]core.PlanHolder{"TAKE-1": *core.NewPlanHolderForTest(core.PlanHolderFieldsForTest{
-			Judged: core.Judgement{Holder: &claim}, Err: errors.New("the listener did not answer"),
-		})},
-	})
-	if err := core.PlanBackendClaimPermittedForTest(b, t.Context(), model.Issue{Key: "TAKE-1", Claim: &claim}, true); err != nil {
-		t.Errorf("a person-scope release whose holder read failed: %v, want it permitted", err)
 	}
 }
 

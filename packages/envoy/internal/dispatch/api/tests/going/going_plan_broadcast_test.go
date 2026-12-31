@@ -16,7 +16,7 @@ import (
 func TestACommandBarBroadcastIsOneRowThatSendsOneBroadcast(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
-	w := newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	const words = "Stand down and report status."
 	broadcasts := func() int {
 		t.Helper()
