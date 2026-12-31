@@ -99,6 +99,17 @@ const PLAN_GONE = "The plan you were reading is gone: Continue asks for it again
 
 const ANSWER_OR_SAY = "Answer, or say what to change…";
 
+const ASKS_BACK = /\?[*_)"”’`]*(?:\s|$)/u;
+
+function asksBack(reply: string): boolean {
+  const last =
+    reply
+      .trim()
+      .split(/\n\s*\n/u)
+      .at(-1) ?? "";
+  return ASKS_BACK.test(last);
+}
+
 const WORDS_WAIT_WHILE_LANDING =
   "Dispatch is making the changes. Your words wait in the box until it is done.";
 
@@ -1572,6 +1583,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     worked: run?.used.working_ms,
     writing: local.writing,
   };
+  const asks = shownPhase === "question" && asksBack(model.status);
   const earlier = above.map((one, at) => (
     <EarlierTurn
       id={one}
@@ -1600,9 +1612,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     },
     box: {
       hint,
-      label: shownPhase === "question" ? "Answer, or say what to change" : "Say what to change",
+      label: asks ? "Answer, or say what to change" : "Say what to change",
       onChange: setDraft,
-      placeholder: shownPhase === "question" ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,
+      placeholder: asks ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,
       value: draft,
     },
     foot: undefined,

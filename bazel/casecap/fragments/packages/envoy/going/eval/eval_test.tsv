@@ -1,6 +1,7 @@
 ["TestAChangeTaskFailsOnAChangeItDidNotAskFor"]	300
 ["TestAChartShowsItsPriorityRowsByTheNumberItDraws"]	300
 ["TestAChartShowsItsRowsByTheWeeksItDraws"]	300
+["TestALineReportCountsACaseRightOnlyWhenEachTryIsRight"]	300
 ["TestASeededClaimNamesItsHolderByTitle"]	300
 ["TestAStatusCountIsReadByItsValueOrThePagesWord"]	300
 ["TestASuggestionInsideAWordOrTiedIsGradedTheSameWhateverItsID"]	300
@@ -21,4 +22,5 @@
 ["TestTheCheckerMatchesAWriteToTheRequestThatMadeIt"]	300
 ["TestTheCheckerReportsAMessageNoApprovedRowMade"]	300
 ["TestTheEvalSetHasItsShape"]	300
+["TestTheLineCasesHoldEveryKindWithAThirdHeldOut"]	300
 ["TestTheSeededStoreHoldsTheSeed"]	300

@@ -68,18 +68,7 @@ func (s *server) goingRunFor(ctx context.Context, run goingrun.Run, caller model
 		return goingRunWithPlan{}, err
 	}
 	if plan != nil {
-		reader, err := s.GoingPlanReader(ctx, pool, caller)
-		if err == nil {
-			err = reader.Release(ctx, plan)
-		}
-		if err == nil {
-			err = reader.TellForAPI(ctx, plan)
-		}
-		var refused goingplan.Refusal
-		switch {
-		case errors.As(err, &refused):
-			plan = nil
-		case err != nil:
+		if plan, err = s.releasedGoingPlan(ctx, caller, plan); err != nil {
 			return goingRunWithPlan{}, err
 		}
 	}
@@ -104,6 +93,39 @@ func (s *server) goingRunFor(ctx context.Context, run goingrun.Run, caller model
 	}
 	reply, plan, err := s.readableGoingWords(ctx, caller, &run, plan)
 	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable, Reversals: reversals}, err
+}
+
+func (s *server) releasedGoingPlan(ctx context.Context, caller model.Actor, plan *goingplan.Plan) (*goingplan.Plan, error) {
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+	if err == nil {
+		err = reader.Release(ctx, plan)
+	}
+	if err == nil {
+		err = reader.TellForAPI(ctx, plan)
+	}
+	var refused goingplan.Refusal
+	switch {
+	case errors.As(err, &refused):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return plan, nil
+}
+
+func (s *server) refusedGoingPlans(ctx context.Context, caller model.Actor, runs []string) (map[string]bool, error) {
+	refused := make(map[string]bool, len(runs))
+	for _, run := range runs {
+		plan, err := goingplan.PlanOf(ctx, s.Deps.Store.Pool, run, model.CanonicalLogin(caller.ID))
+		if err == nil && plan != nil {
+			plan, err = s.releasedGoingPlan(ctx, caller, plan)
+		}
+		if err != nil {
+			return nil, err
+		}
+		refused[run] = plan == nil
+	}
+	return refused, nil
 }
 
 func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run *goingrun.Run, plan *goingplan.Plan) (string, *goingplan.Plan, error) {
@@ -133,7 +155,7 @@ func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run
 		run.StopReason = nil
 	}
 	if sight.Hidden {
-		plan = planWithoutWords(plan)
+		plan = s.planWithoutWords(plan)
 	}
 	if sight.Listed && sight.Hidden && len(replies) > 0 {
 		return core.GoingWordsHidden, plan, nil
@@ -153,19 +175,9 @@ func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run
 	return strings.Join(told, "\n\n"), plan, nil
 }
 
-func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
+func (s *server) planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
 	if plan == nil {
 		return nil
 	}
-	without := *plan
-	without.Summary, without.Titles = core.GoingPlanSummaryWords, nil
-	without.Rows = slices.Clone(plan.Rows)
-	for at := range without.Rows {
-		row := &without.Rows[at]
-		row.Arguments, row.Before, row.After = core.WithoutWords(row.Arguments), core.WithoutWords(row.Before), core.WithoutWords(row.After)
-		if row.Reason != "" {
-			row.Reason = core.GoingWordsHidden
-		}
-	}
-	return &without
+	return core.PlanWithoutWords(s.GoingAPI, plan)
 }

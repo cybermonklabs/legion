@@ -254,7 +254,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return denied("a required earlier row has not run")
 		}
 	}
-	worded := !goingplan.SameValue(row.Arguments, WithoutWords(row.Arguments))
+	worded := goingRowWorded(a.S.GoingAPI, row.Arguments)
 	if worded {
 		lost, err := a.S.HidesRunWords(ctx, caller.Actor, request.Run)
 		if err != nil {

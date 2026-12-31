@@ -48,12 +48,47 @@ export const commentCall = callRow(
   "POST",
   "/api/v2/issues/DEMO-1/comments",
   [
-    { editable: false, in: "path", name: "key", type: "string", value: "DEMO-1" },
-    { editable: true, in: "body", name: "body", type: "string", value: "The ferry is late." },
+    { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-1" },
+    {
+      editable: true,
+      in: "body",
+      label: "comment",
+      name: "body",
+      type: "string",
+      value: "The ferry is late.",
+    },
   ],
   {
     issue: "DEMO-1",
-    says: "Post a comment on an issue: key DEMO-1; body The ferry is late.",
+    says: "Comment on: issue DEMO-1; comment The ferry is late.",
+  }
+);
+
+export const documentEditCall = callRow(
+  0,
+  "POST",
+  "/api/v2/artifacts/a-spec/edits",
+  [
+    {
+      editable: false,
+      in: "path",
+      label: "document",
+      name: "id",
+      shown: "the spec of DEMO-7",
+      type: "string",
+      value: "a-spec",
+    },
+    {
+      editable: false,
+      in: "body",
+      label: "change",
+      name: "ops",
+      shown: "at the end: “Column order is saved for each person.”",
+      value: [{ after: "end", markdown: "Column order is saved for each person.", op: "insert" }],
+    },
+  ],
+  {
+    says: "Edit: document the spec of DEMO-7; change at the end: “Column order is saved for each person.”",
   }
 );
 

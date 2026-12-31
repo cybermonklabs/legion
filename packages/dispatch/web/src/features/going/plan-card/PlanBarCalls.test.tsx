@@ -114,7 +114,7 @@ test("a comment call row shows its body to edit, and the edited body goes with t
   try {
     await planSeen(bar, changePlan([commentCall]));
     const body = within(planRowElement(0)).getByRole<HTMLTextAreaElement>("textbox", {
-      name: "Body",
+      name: "Comment",
     });
     expect(body.value).toBe("The ferry is late.");
     await bar.user.clear(body);

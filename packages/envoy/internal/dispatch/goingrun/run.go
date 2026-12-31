@@ -20,7 +20,8 @@ const (
 	AskShape = 1
 	// AutoReviewShape is the shape of a run in Auto-review: a plan of it can hold rows Auto-review
 	// approved beside rows that wait for the person, which a build that claims only AskShape runs
-	// would end as done, so only a build that knows Auto-review claims it.
+	// would end as done, so only a build that knows Auto-review claims it. It is below
+	// store.GoingRunShapeWithSources, since no server notes the sources of a run yet.
 	AutoReviewShape = 2
 )
 

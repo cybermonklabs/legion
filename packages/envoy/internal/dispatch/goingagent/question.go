@@ -73,7 +73,7 @@ func (w *Work) settle(ctx context.Context) (string, question.Settled, error) {
 	if line == agentwire.LineAsk {
 		return line, question.Settled{Answers: true}, nil
 	}
-	return line, question.Settled{Answers: reading.Asks != nil && *reading.Asks, ThenPlan: true}, nil
+	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
 }
 
 func (w *Work) survive(doing, _ string, then func()) {

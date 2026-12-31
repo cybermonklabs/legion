@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,6 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"value other than true or false is 400 INVALID_QUERY. " + core.IncludedPageLimitText(core.V2ArtifactList, artifactListV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&server{Server: s}).listIssueArtifactsV2,
+		Going:    goingapi.Declared{Of: "/artifacts/{id}", Noun: "document", Label: "name"},
 		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:         artifactListV2Query{},
 		List:          core.V2ArtifactList,

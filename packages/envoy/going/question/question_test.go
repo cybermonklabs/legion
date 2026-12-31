@@ -380,27 +380,64 @@ func TestASessionsTitleIsOneNameLinkedWholeToItsPage(t *testing.T) {
 	}
 }
 
-func TestTheFirstLineFollowsWhatTheWordsAskAndIsAskWithoutTheAnswerItNeeds(t *testing.T) {
-	yes, no := true, false
-	for _, row := range []struct {
+func wanting(line string, probability float64, change func(*Asked)) *Asked {
+	read := &Asked{Wants: map[string]float64{LineAsk: 0, LineDo: 0, LineFile: 0, LineSearch: 0}, Acts: 0.1, Finds: 0.05, Phrased: 0.9, More: 0.1}
+	read.Wants[line] = probability
+	for other := range read.Wants {
+		if other != line {
+			read.Wants[other] = (1 - probability) / 3
+		}
+	}
+	if change != nil {
+		change(read)
+	}
+	return read
+}
+
+func TestTheFirstLineIsTheLineTheWordsWantWithinTheBoundsOfFile(t *testing.T) {
+	create, change := &Writes{Create: true}, &Writes{Change: true}
+	for name, row := range map[string]struct {
 		reading Reading
 		line    string
 		decided bool
 	}{
-		{Reading{Writes: &Writes{Change: true}}, LineDo, true},
-		{Reading{Writes: &Writes{Change: true, Create: true}, Asks: &yes}, LineDo, true},
-		{Reading{Writes: &Writes{Create: true}, Asks: &yes, Alone: &yes}, LineDo, true},
-		{Reading{Writes: &Writes{Create: true}, Asks: &no, Alone: &yes}, LineFile, true},
-		{Reading{Writes: &Writes{Create: true}, Asks: &no, Alone: &no}, LineDo, true},
-		{Reading{Writes: &Writes{Create: true}, Asks: &no}, LineDo, true},
-		{Reading{Writes: &Writes{Create: true}}, LineDo, true},
-		{Reading{Writes: &Writes{}, Asks: &yes}, LineAsk, true},
-		{Reading{Writes: &Writes{}, Asks: &no}, LineSearch, true},
-		{Reading{Writes: &Writes{}}, LineAsk, false},
-		{Reading{Asks: &no}, LineAsk, false},
+		"one new issue alone":                         {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, LineFile, true},
+		"file at its bound":                           {Reading{Writes: create, Asked: wanting(LineFile, 0.6, nil)}, LineFile, true},
+		"file under its bound":                        {Reading{Writes: create, Asked: wanting(LineFile, 0.55, nil)}, LineDo, true},
+		"file and a doubt of more":                    {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.More = 0.5 })}, LineDo, true},
+		"file and a change in the writes":             {Reading{Writes: change, Asked: wanting(LineFile, 0.9, nil)}, LineDo, true},
+		"file and words to find":                      {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Finds = 0.5 })}, LineDo, true},
+		"file and words that are a name":              {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Phrased = 0.5 })}, LineSearch, true},
+		"file as likely as do":                        {Reading{Writes: create, Asked: wanting(LineFile, 0.45, func(a *Asked) { a.Wants[LineDo] = 0.45 })}, LineDo, true},
+		"do":                                          {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.7, nil)}, LineDo, true},
+		"an answer":                                   {Reading{Writes: change, Asked: wanting(LineAsk, 0.7, nil)}, LineAsk, true},
+		"an answer to words that are an instruction":  {Reading{Writes: &Writes{}, Asked: wanting(LineAsk, 0.7, func(a *Asked) { a.Acts, a.Wants[LineDo] = 0.65, 0.25 })}, LineDo, true},
+		"an answer to an instruction do does not fit": {Reading{Writes: &Writes{}, Asked: wanting(LineAsk, 0.7, func(a *Asked) { a.Acts, a.Wants[LineDo] = 0.9, 0.2 })}, LineAsk, true},
+		"an answer to words that may instruct":        {Reading{Writes: &Writes{}, Asked: wanting(LineAsk, 0.7, func(a *Asked) { a.Acts, a.Wants[LineDo] = 0.6, 0.25 })}, LineAsk, true},
+		"a thing to find":                             {Reading{Writes: create, Asked: wanting(LineSearch, 0.7, nil)}, LineSearch, true},
+		"words that find":                             {Reading{Finds: true}, LineSearch, true},
+		"no writes":                                   {Reading{Asked: wanting(LineFile, 0.9, nil)}, LineAsk, false},
+		"nothing asked":                               {Reading{Writes: create}, LineAsk, false},
 	} {
 		if line, decided := FirstLine(row.reading); line != row.line || decided != row.decided {
-			t.Errorf("writes %+v and asks %v give %s (decided %v), want %s (decided %v)", row.reading.Writes, row.reading.Asks, line, decided, row.line, row.decided)
+			t.Errorf("%s gives %s (decided %v), want %s (decided %v)", name, line, decided, row.line, row.decided)
+		}
+	}
+}
+
+func TestOnePhraseInQuotationMarksIsWordsToFind(t *testing.T) {
+	for words, quoted := range map[string]bool{
+		`"connection reset by peer"`:                                     true,
+		`issue titled "remove legacy auth middleware"`:                   true,
+		`“Delete stale preview environments”`:                            true,
+		`"archive stale sandbox issues automatically" ticket`:            true,
+		`the issue called "Add retry to webhook delivery"`:               false,
+		`rename DEMO-26 to "Board: remember the last filter"`:            false,
+		`Split DEMO-6 into two issues: “Keyboard: move”, “Keyboard: go”`: false,
+		`close DEMO-4`: false,
+	} {
+		if Quoted(words) != quoted {
+			t.Errorf("Quoted(%s) = %v, want %v", words, !quoted, quoted)
 		}
 	}
 }
@@ -1177,31 +1214,40 @@ func TestAFollowUpToAGeneralAnswerIsReadWithTheEarlierTurns(t *testing.T) {
 	}
 }
 
-func TestANewIssueIsAloneOnlyWhenEveryQuestionOfMoreSaysNo(t *testing.T) {
+func TestTheAskedQuestionsReadTheHighestQuestionOfMoreAndNothingWhenOneIsUnanswered(t *testing.T) {
 	t.Parallel()
-	more := []string{"several", "from", "also", "other"}
 	answers := func() map[string]agentloop.Decision {
 		found := map[string]agentloop.Decision{}
-		for id := range AsksQuestions() {
-			found[id] = agentloop.Decision{Noul: 0.05}
+		for id, asked := range AsksQuestions() {
+			if asked.Type == "choice" {
+				found[id] = agentloop.Decision{Type: "choice", Choice: LineFile, Probabilities: map[string]float64{LineFile: 0.9, LineDo: 0.1}}
+				continue
+			}
+			found[id] = agentloop.Decision{Type: "noul", Noul: 0.05}
 		}
 		return found
 	}
-	if !Alone(answers()) {
-		t.Error("a new issue is not alone though each question of more says no")
+	read := ReadAsked(answers())
+	if read == nil || read.Wants[LineFile] != 0.9 || read.More != 0.05 {
+		t.Fatalf("the answers read as %+v, want file at 0.9 and more at 0.05", read)
 	}
-	for _, id := range more {
-		if _, asked := AsksQuestions()[id]; !asked {
-			t.Errorf("AsksQuestions does not ask %q", id)
+	for _, id := range []string{"several", "from", "also", "other"} {
+		doubtful := answers()
+		doubtful[id] = agentloop.Decision{Type: "noul", Noul: 0.45}
+		if read := ReadAsked(doubtful); read == nil || read.More != 0.45 {
+			t.Errorf("%q at 0.45 reads as %+v, want more at 0.45", id, read)
 		}
-		doubtful, unread := answers(), answers()
-		doubtful[id] = agentloop.Decision{Noul: 0.45}
+	}
+	for id := range AsksQuestions() {
+		unread := answers()
 		delete(unread, id)
-		if Alone(doubtful) {
-			t.Errorf("a new issue is alone though %q says 0.45", id)
+		if read := ReadAsked(unread); (read == nil) != (id != asksID && id != Drafts) {
+			t.Errorf("without an answer to %q the answers read as %+v", id, read)
 		}
-		if Alone(unread) {
-			t.Errorf("a new issue is alone though %q has no answer", id)
-		}
+	}
+	noChance := answers()
+	noChance[wantsID] = agentloop.Decision{Type: "choice", Choice: LineFile}
+	if read := ReadAsked(noChance); read != nil {
+		t.Errorf("a choice without its probabilities reads as %+v, want no answer", read)
 	}
 }
