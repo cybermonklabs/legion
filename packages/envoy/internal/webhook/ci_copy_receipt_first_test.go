@@ -394,14 +394,15 @@ func TestCICopyKeepsTheBodyAtTheRelayLimit(t *testing.T) {
 	rig := newCILaneRig(t, nil)
 	epoch := addCopyStream(t, rig.js, 12*time.Hour)
 	body := recordedJob(t, "completed")
+	copied := projectedCopy(t, "workflow_job", body)
 	example := uuid.NewString()
 	handler := receiptFirstHandler(rig.client, func() int64 { return epoch })
 	if result := serveSigned(handler, "workflow_job", example, body, "", ""); result.Code != http.StatusOK {
 		t.Fatalf("measure an uncapped copy: HTTP %d: %s", result.Code, result.Body)
 	}
 	copies := rig.copiesOf(t, example)
-	if len(copies) != 1 || envelopeOf(t, copies[0]).Payload != string(body) {
-		t.Fatalf("the uncapped delivery stored %d copies, want one with the whole body", len(copies))
+	if len(copies) != 1 || envelopeOf(t, copies[0]).Payload != copied {
+		t.Fatalf("the uncapped delivery stored %d copies, want one with the copied fields", len(copies))
 	}
 	limit := len(copies[0].Data) + bus.RelayFrameHeaderBytes(copies[0].Subject)
 	client, err := bus.Connect([]string{rig.client.Connection().ConnectedUrl()}, bus.WithMaxPayloadCap(int64(limit)))
@@ -415,7 +416,7 @@ func TestCICopyKeepsTheBodyAtTheRelayLimit(t *testing.T) {
 		t.Fatalf("copy with payload limit %d: HTTP %d: %s", limit, result.Code, result.Body)
 	}
 	copies = rig.copiesOf(t, delivery)
-	if len(copies) != 1 || envelopeOf(t, copies[0]).Payload != string(body) {
-		t.Fatalf("at the relay's byte limit %d the delivery stored %d copies, want one with the whole body", limit, len(copies))
+	if len(copies) != 1 || envelopeOf(t, copies[0]).Payload != copied {
+		t.Fatalf("at the relay's byte limit %d the delivery stored %d copies, want one with the copied fields", limit, len(copies))
 	}
 }
