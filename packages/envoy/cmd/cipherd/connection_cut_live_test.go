@@ -36,6 +36,27 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			s.requireLogged(t, "session/"+p.name, "path_changed", "n3")
 		})
 	})
+	t.Run("a-changed-path-of-a-session-on-native", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
+			p, _ := s.legacySession(t, "ses_changed_on_native_"+transport)
+			there := s.nextMove()
+			s.moved(t, p.name, there)
+			token, told, problem := p.token(t, s.brokers[0])
+			if told != "native" || problem != "" {
+				t.Fatalf("a token of %s names the path %q and the problem %q, want native and none", p.name, told, problem)
+			}
+			conn := s.in(t, p, url, token)
+			s.nativeMail(t, p, conn).requireFlows(t, p.name)
+			back := s.nextMove()
+			back.From, back.To = there.To, there.From
+			changed := time.Now()
+			number := s.changePath(t, p.name, back)
+			requireCutInTime(t, conn, changed, p.name)
+			s.awaitCutOf(t, number)
+			s.requireLogged(t, "session/"+p.name, "path_changed", "n3")
+		})
+	})
 	t.Run("a-move-that-waits-for-the-end-of-the-old-path", func(t *testing.T) {
 		t.Parallel()
 		onEachTransport(t, s.hubs[1], func(t *testing.T, transport, url string) {
