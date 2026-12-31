@@ -3153,7 +3153,7 @@
           "symbol": "TestNodeChangedEventPayloadGolden"
         }
       ],
-      "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, and an edited check with cut text, fields and serves. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, an edited check with cut text, fields and serves, and an ask a move gave a new place at the top of the tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
       "source_commit": "f38974e0a60"
     },
     {

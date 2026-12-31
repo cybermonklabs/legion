@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -147,15 +146,6 @@ func (r *outbox) workflowEngine() (*workflow.Engine, error) {
 func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, write func(context.Context, pgx.Tx) error) error {
 	if err := store.TransactKept(ctx, r.pool, "write a settlement", write); err != nil {
 		return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", row, root, err)
-	}
-	return nil
-}
-
-func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return write(ctx, tx)
-	}); err != nil {
-		return err
 	}
 	return nil
 }
