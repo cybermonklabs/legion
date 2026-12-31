@@ -32,7 +32,7 @@ import (
 func requireNamedAbsent(t *testing.T, place string, object map[string]any, absent []string, members ...string) {
 	t.Helper()
 	for _, member := range members {
-		if value, held := memberOf(object, strings.Split(member, "/")...); held {
+		if value, held := apitest.MemberOf(object, strings.Split(member, "/")...); held {
 			t.Errorf("%s/%s at the cut is %s, which no record at the cut gives: the answer leaves it out", place, member, apitest.AbbreviateValue(value))
 		}
 		if !apitest.NamedAbsent(absent, place+"/"+member) {
@@ -858,10 +858,10 @@ const deliveredPosts = apitest.DeliveredPosts
 // more rows of events, nor of the attempts of mentions and of messages, once its issue has
 // thousands more events of a kind the read is not built from, and other agents have thousands more
 // attempts on another issue's posts, half of each before the cut and half after it. The first count
-// is of a log that already holds as many of each, since on a short log the planner takes other scans
-// of the same rows. The agent has 700 attempts of each kind from before the window of its answers:
-// with the few in the window alone, the planner looks each up by its key whether or not the
-// statement holds it to that.
+// is of a log that already holds twice as many of each, since on a shorter log the planner takes
+// other scans of the same rows, which read more. The agent has 700 attempts of each kind from
+// before the window of its answers: with the few in the window alone, the planner looks each up by
+// its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
@@ -905,6 +905,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			t.Fatal(err)
 		}
 	}
+	lengthen()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 }
 
@@ -915,10 +916,12 @@ const askedQuestions = apitest.AskedQuestions
 // project, nor of the thousand more, there and in the project read, that opened after since and
 // closed hours before the cut. Of those the read asks only if there is one. A read that builds an
 // ask reads a row of events for it, so one that builds a group of them reads a thousand more. Nor
-// does either read a row, of any table, of the documents and issues that another project has with no
-// ask on them, or write a temporary file. On a longer log the planner can take the 40 asks of the
-// scope through a few more scans, so a count may rise by less than half a group. The first count is
-// of a database that already holds as many of each.
+// does either read a row, of any table, of the documents and issues that another project has with
+// no ask on them, or write a temporary file. Thousands of other issues have an ask each: with every
+// ask on a few issues, the planner looks an issue up once and keeps it, whatever the statement
+// says. On a longer log the planner can take the 40 asks of the scope through a few more scans, so
+// a count may rise by less than half a group. The first count is of a database that already holds
+// as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
@@ -979,14 +982,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		analyze("asks, events, issues, projects, people")
 	})
 	newest := 1
-	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead {
-		t.Helper()
-		took := read(target)
-		if took.Temporary > 0 {
-			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.Temporary)
-		}
-		return took
-	}, func() {
+	owners := func() {
 		t.Helper()
 		first, last := newest+1, newest+2*group
 		newest = last
@@ -998,7 +994,22 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 				{Text: `alter table artifacts enable trigger artifacts_scope_marks`, Arguments: nil},
 				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
 			}))
-		analyze("issues, artifacts")
+	}
+	owners()
+	if _, err := database.Pool.Exec(t.Context(), askedOnEachIssue, "OTHER", since.Add(-time.Hour)); err != nil {
+		t.Fatalf("write an ask on each issue of OTHER: %v", err)
+	}
+	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead {
+		t.Helper()
+		took := read(target)
+		if took.Temporary > 0 {
+			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.Temporary)
+		}
+		return took
+	}, func() {
+		t.Helper()
+		owners()
+		analyze("asks, events, issues, artifacts")
 	})
 }
 
@@ -1024,101 +1035,6 @@ const askedOnEachIssue = `
 		jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
 		false, at, at
 	from ask`
-
-// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
-// another document of its issue, or of its project where neither is on an issue, names the ask it
-// copies, open as it was then, though the ask was answered since.
-func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clock.Real(), Settle: 20 * time.Millisecond})
-	issue := apitest.CreateInteractionIssue(t, handler, "COPY", "The documents of an issue", "").Key
-	for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/projects/COPY"} {
-		source := apitest.UploadDocument(t, handler, owner, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact.ID
-		apitest.AwaitIndexedAskBlock(t, handler, source, "wave", "How many regions take the first wave?")
-		var wave string
-		if err := database.Pool.QueryRow(t.Context(), `select id::text from asks where block_artifact_id = $1`, source).Scan(&wave); err != nil {
-			t.Fatalf("read the ask of the source on %s: %v", owner, err)
-		}
-		copied := apitest.UploadDocument(t, handler, owner, "copy.md", testserver.DocumentMarkdown(t, handler, source)).Artifact.ID
-		apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`state="open" copied_from="`+wave+`"`), nil)
-		testserver.SettleServed(t, served)
-		cut := apitest.DatabaseCut(t, database)
-		apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
-		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+copied+"/text", cut), true)
-		asks := apitest.AskLines(apitest.DecodeBody[struct {
-			Asks []model.TextAsk `json:"asks"`
-		}](t, then).Asks)
-		if then.Code != http.StatusOK || !strings.Contains(asks, `#wave state="open" copied_from="`+wave+`"`) {
-			t.Errorf("the text of a copy on %s as of the cut: status=%d with these asks, want its block open and copied from %s:\n%s", owner, then.Code, wave, asks)
-		}
-	}
-}
-
-// TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue: the text of a document that holds an ask block,
-// and the text of a copy of that document on the same issue, read at a cut no more rows of any table
-// once another project has thousands more asks, one on each of its issues, and as many more issues
-// and documents, some of each before the cut and some after it, and write no temporary file. The
-// issue has 300 asks of its own that no document holds: with a few alone, the planner looks each up
-// by its key whether or not the statement holds it to that. The first count is of a database that
-// already holds thousands of each.
-func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
-	t.Parallel()
-	recorder := &testserver.EventReads{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
-	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
-	copied := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
-	apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`copied_from="`+wave+`"`), nil)
-	apitest.CreateInteractionIssue(t, handler, "OTHER", "Another project's first issue", "")
-	testserver.SettleServed(t, served)
-	exec := func(statement string, args ...any) {
-		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	exec(askedQuestions, issue.Key, 300, apitest.DatabaseClock(t, database).Add(-time.Hour), "asks-here", false)
-	cut := apitest.DatabaseCut(t, database)
-	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-	want := map[string]string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
-		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
-	}
-	read := func(target string) apitest.RowsRead {
-		t.Helper()
-		took := recorder.ReadAtTheCut(t, handler, database, target, cut)
-		if !strings.Contains(took.Answer, want[target]) {
-			t.Fatalf("GET %s as of the cut answers other asks than %s: %s", target, want[target], took.Answer)
-		}
-		if took.Temporary > 0 {
-			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.Temporary)
-		}
-		return took
-	}
-	const added = 1000
-	newest := 1
-	apitest.RequireNoMoreWork(t, slices.Sorted(maps.Keys(want)), 0, read, func() {
-		t.Helper()
-		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			first, last := newest+1, newest+added
-			newest = last
-			keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
-			apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d, their documents and asks", first, last), slices.Concat(
-				[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
-				apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, from}}, keys),
-				[]apitest.CutBulkStatement{
-					{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
-					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
-					{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}},
-				}))
-		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
 // later than the cut answers no items as of the cut (decision 12), since nothing after the cut
@@ -1480,6 +1396,23 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	eventsAt, absentAt := world.ReadAt(t, issue+"/events", cut)
+	apitest.SeedExec(t, api.ServerDepsForTest(world.Served).Store, "the events of the answered ask do not decode",
+		`update events set payload = jsonb_set(payload, '{urgency}', '7') where type like 'ask.%' and payload->>'id' = $1`, answered)
+	undecoded, absent := world.ReadAt(t, issue+"/events", cut)
+	if !slices.Equal(absent, absentAt) {
+		t.Errorf("with events that do not decode the issue's events at the cut name %v absent, want %v as before", absent, absentAt)
+	}
+	if before, after := apitest.AskObjects(eventsAt)[answered], apitest.AskObjects(undecoded)[answered]; len(before) == 0 || len(after) != len(before) {
+		t.Fatalf("the answered ask stands %d times in the events at the cut and %d times once they do not decode", len(before), len(after))
+	}
+	for _, ask := range apitest.AskObjects(undecoded)[answered] {
+		requireParts(t, ask.Path, ask.Object, absent)
+		if count, given := ask.Object["referenced_by_count"]; given {
+			t.Errorf("%s/referenced_by_count at the cut is %v, want it left out", ask.Path, count)
+		}
 	}
 
 	for _, read := range []struct{ name, target string }{

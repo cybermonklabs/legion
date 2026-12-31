@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -73,7 +74,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			token := testserver.PersonalTokenHolding(t, database, held...)
 			members := map[string]any{}
 			if arm, union := route.Body.Arms[rule.Value]; union {
-				encoded, err := json.Marshal(arm)
+				encoded, err := json.Marshal(reflect.Zero(arm).Interface())
 				if err != nil {
 					t.Fatal(err)
 				}
