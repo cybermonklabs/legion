@@ -120,8 +120,10 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  "embedding_window_membership_owed",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
+  "meaning_vectors_repeat_queue",
   "embedding_queue",
   "search_upkeep_marks",
   "search_upkeep_mark_texts",
@@ -228,6 +230,7 @@ const tablesIfPresent = [
   "user_agent_unread",
   "question_document_removals",
   "session_tuple_marks",
+  "graph_copies_run",
   "github_repository_observations",
   "pull_request_item_claim_marks",
   "pull_request_item_heads",
@@ -348,7 +351,7 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_assets: keptBuildAssets,
   dashboard_build_assets: keptBuildAssets,
   server_processes:
-    "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+    "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v2/dashboard-builds reads the builds the live ones serve from it",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_fence_protocols:
@@ -361,6 +364,10 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it does search upkeep after the writer's commit (migration 20261224030139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
   search_upkeep_window_slots:
     "one row for each slot that a writer of an issue or a window owner has taken, which it writes to hold the slot until it commits (search_upkeep_touch_slots): the rows name nothing a scenario wrote, and the reset's own deletes take slots again, so emptying them would only add a delete pass",
+  search_upkeep_switched:
+    "the permanent record that search upkeep was activated here, which a trigger writes with search_upkeep_state's activation (search_upkeep_has_switched): it says that an embedding or a coverage count of the older shape can lack later writes, which stays true after a reset, and a trigger writes it once",
+  embedding_window_membership_repair:
+    "the one progress row of the repair of inherited windows, which its migration inserts: the reset deletes each owner and its debt together, so a finished repair stays finished, and emptied, the repair would find no row to read",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
@@ -400,7 +407,15 @@ const kept: Readonly<Record<string, string>> = {
     "the one turn the file text extractor's backlog lanes share, which its migration inserts and the server only updates: without it no lane takes a turn, so no file of the backlog is read (internal/dispatch/store/file_text.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
+  meaning_vectors_residency:
+    "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/core/meaning_vectors_residency.go)",
+  meaning_vectors_stale_sweep:
+    "the one row of the sweep of vector copies an earlier release left unreadable (migration 20261222230009), its cursor and whether it is done, which its migration inserts: without it each maintenance pass's sweep fails on its first read (internal/dispatch/store/meaning_vectors_stale_sweep.go)",
+  meaning_vectors_residency_epochs:
+    "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   session_projects_filled: "marks a fill done",
+  task_run_starts_fill_unreadable:
+    "the versions the task run starts fill could not read, which only that fill and the load-card-corpus command write and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",

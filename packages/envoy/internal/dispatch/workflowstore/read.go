@@ -75,11 +75,31 @@ type IssueFirstRuns struct {
 // The order indexes bound each task's run read before it fetches the node payloads. Group counts,
 // the issue's exact total and the retained nodes come from one statement snapshot. Each task's
 // historical prefix preserves the attempt numbers of IssuesStepReads.
-func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, planned map[string][]string, limit int, native map[string]map[string]int) (map[string]IssueFirstRuns, error) {
+func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, planned map[string][]string, limit int, native map[string]map[string]int, visibleProjects []string) (map[string]IssueFirstRuns, error) {
+	order, groups, counts := "workflow_step_order", "workflow_step_groups", "workflow_step_counts"
+	args := []any{keys, planned, limit, native}
+	visible := ""
+	if visibleProjects != nil {
+		order, groups, counts = "visible_step_order", "visible_step_groups", "visible_step_counts"
+		args = append(args, visibleProjects)
+		visible = `with visible_step_order as not materialized (
+				select o.issue, o.task, o.generation, o.started, o.id
+				from workflow_step_order o join issues i on i.key = o.issue
+				where o.issue = any($1) and ` + listedStepWriterVisible("$5") + `
+			), visible_step_groups as materialized (
+				select distinct on (issue, task) issue, task, generation, started, id,
+					count(*) over (partition by issue, task) as runs
+				from visible_step_order
+				order by issue, task, generation, started, id
+			), visible_step_counts as (
+				select issue, sum(runs)::bigint as runs from visible_step_groups group by issue
+			)`
+	}
 	rows, err := q.Query(ctx, `
 		with selected as materialized (
+			`+visible+`
 			select c.issue, c.runs, chosen.id
-			from workflow_step_counts c
+			from `+counts+` c
 			left join lateral (
 				with planned as materialized (
 					select task, max(place) as place
@@ -89,12 +109,12 @@ func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, p
 					select p.task, g.generation, g.started, g.id, p.place,
 						coalesce(g.runs, 0) + coalesce(($4::jsonb->c.issue->>p.task)::bigint, 0) as runs
 					from planned p left join lateral (
-						select * from workflow_step_groups where issue = c.issue and task = p.task limit 1
+						select * from `+groups+` where issue = c.issue and task = p.task limit 1
 					) g on true
 				), unplanned_groups as (
 					select g.task, g.generation, g.started, g.id, null::bigint as place,
 						g.runs + coalesce(($4::jsonb->c.issue->>g.task)::bigint, 0) as runs
-					from workflow_step_groups g
+					from `+groups+` g
 					where g.issue = c.issue and g.task <> all(array(select task from planned))
 					order by g.generation, g.started, g.id
 					limit greatest(0, $3::bigint - (select coalesce(sum(runs), 0) from planned_groups))
@@ -108,7 +128,7 @@ func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, p
 				select r.id
 				from ranked_groups g
 				cross join lateral (
-					select o.id from workflow_step_order o where o.issue = c.issue and o.task = g.task
+					select o.id from `+order+` o where o.issue = c.issue and o.task = g.task
 					order by o.generation, o.started, o.id
 					limit greatest(0, g.remaining)
 				) r
@@ -123,7 +143,7 @@ func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, p
 			where r.id is not null and kind = '`+KindStep+`' and id = r.id collate "default"
 			limit 1
 		) n on true
-	`, keys, planned, limit, native)
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
 	}

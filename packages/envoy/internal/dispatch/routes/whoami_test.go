@@ -449,12 +449,8 @@ func appendOutOfOrder(t *testing.T, database *store.Store, first, second string)
 	broker := events.NewBroker()
 	appendEvent := func(tx pgx.Tx, project string) model.Event {
 		t.Helper()
-		event, err := broker.Append(ctx, tx, model.Event{
-			ProjectKey: new(project),
-			Type:       "test.concurrent",
-			Actor:      model.Actor{Kind: "session", ID: "seed"},
-			Payload:    map[string]any{},
-		})
+		event, err := broker.Append(ctx, tx, model.ProjectUpdated.New(
+			model.Event{ProjectKey: new(project)}, model.Actor{Kind: "session", ID: "seed"}, model.ProjectUpdatedEventPayload{}))
 		if err != nil {
 			t.Fatalf("append an event of %s: %v", project, err)
 		}

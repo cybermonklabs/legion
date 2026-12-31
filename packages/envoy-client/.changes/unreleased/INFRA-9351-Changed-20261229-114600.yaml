@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  While the hub refuses a session's token since another connection of the session holds another list of
+  projects (`another_list`), the first dial and each redial wait 2 to 4 seconds between two tries, and no
+  longer up to 20. A longer wait that already runs is cut short in the same way. The hub's auth service
+  lets the token in at the first try after it has found no connection with that other list. Every other
+  refusal waits as before.
+time: 2026-12-29T11:46:00Z
+custom:
+    Issue: INFRA-9351

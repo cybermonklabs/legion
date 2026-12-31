@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -74,6 +75,13 @@ func (f StoredFrame) Role() string { return f.role }
 // Marked reports whether a service copy takes its role from the envelope's mark.
 func (f StoredFrame) Marked() bool { return f.marked }
 
+// WithoutRole returns the admitted frame with no role, for a reader that takes none from the
+// envelope's topic or mark on this subject.
+func (f StoredFrame) WithoutRole() StoredFrame {
+	f.role, f.lane, f.marked = "", "", false
+	return f
+}
+
 // RoleFrame returns the admitted frame's raw fields and their decoding result.
 func (f StoredFrame) RoleFrame() (roleframe.Frame, error) { return f.frame, f.err }
 
@@ -82,3 +90,8 @@ func (f StoredFrame) Lane() string { return f.lane }
 
 // Envelope extracts the readable fields from the admitted frame.
 func (f StoredFrame) Envelope() contracts.Envelope { return f.frame.Envelope() }
+
+// Text reads what the admitted frame says of projects, from the frame that the door read.
+func (f StoredFrame) Text() frameprojects.Text {
+	return frameprojects.ReadFrame(f.data, f.frame, f.err)
+}

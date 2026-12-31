@@ -116,7 +116,7 @@ func namesAType(name string) bool {
 func requireTheServedSchemaFollowsTheNodes(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	const danger = ":::callout{#c1 kind=\"danger\" title=\"T\"}\nOnly.\n:::\n"
-	if _, err := pmdoc.ParseForWrite(danger, nil); err == nil {
+	if _, _, _, err := pmdoc.ParseWritten(danger, nil); err == nil {
 		t.Fatalf("a callout of kind danger is accepted before the store declares that choice")
 	}
 	if _, err := pool.Exec(ctx, `
@@ -134,12 +134,12 @@ func requireTheServedSchemaFollowsTheNodes(t *testing.T, ctx context.Context, po
 	if !slices.Contains(choices, "danger") {
 		t.Errorf("the schema the server serves offers callout kinds %v, want the node's own, holding danger", choices)
 	}
-	if _, err := pmdoc.ParseForWrite(danger, nil); err != nil {
+	if _, _, _, err := pmdoc.ParseWritten(danger, nil); err != nil {
 		t.Errorf("a callout of kind danger is refused after the store declares that choice: %v", err)
 	}
 
 	const listed = ":::callout{#c2 kind=\"note\" title=\"T\"}\n- one\n- two\n:::\n"
-	if _, err := pmdoc.ParseForWrite(listed, nil); err != nil {
+	if _, _, _, err := pmdoc.ParseWritten(listed, nil); err != nil {
 		t.Fatalf("a callout holding a list is refused before the store changes the callout's content rule: %v", err)
 	}
 	if content := typeContent(t, decodeSchema(t, pmdoc.SchemaJSON()), "callout"); content != pmdoc.BlockContentBlocks {
@@ -159,7 +159,7 @@ func requireTheServedSchemaFollowsTheNodes(t *testing.T, ctx context.Context, po
 	if content := typeContent(t, decodeSchema(t, pmdoc.SchemaJSON()), "callout"); content != pmdoc.BlockContentParagraphs {
 		t.Errorf("the schema the server serves gives callout the content %q, want the supertag node's own %q", content, pmdoc.BlockContentParagraphs)
 	}
-	if _, err := pmdoc.ParseForWrite(listed, nil); err == nil {
+	if _, _, _, err := pmdoc.ParseWritten(listed, nil); err == nil {
 		t.Errorf("a callout holding a list is accepted after the supertag node's content rule became %q", pmdoc.BlockContentParagraphs)
 	}
 }
