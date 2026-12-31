@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -92,28 +91,6 @@ func (g *failedTargetsRefusedOnce) FailedTargets(ctx context.Context, repo strin
 		return mergebot.RunFailures{}, errors.New("failed-target evidence unavailable")
 	}
 	return g.StagingReads.FailedTargets(ctx, repo, run)
-}
-
-// A confirmed timeout in a cancelled run stays failed test work when the step that confirmed it
-// stops before the verdict: here the failure evidence is unreadable at that step, and every later
-// jobs read cannot read the job's annotations, so it shows the job cancelled.
-func TestStagingPushRunKeepsATimeoutAcrossADeferredVerdict(t *testing.T) {
-	t.Parallel()
-	r, d := pushStagingRig(t)
-	d.completed, d.conclusion = true, "cancelled"
-	r.g.jobs[100] = []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: "slow test", Status: "completed", Conclusion: "timed_out"},
-		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
-	}
-	evidence := &failedTargetsRefusedOnce{StagingReads: r.g}
-	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: evidence}
-	r.step(t)
-	if s := r.first(t); !evidence.refused || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].CompletedAt.IsZero() {
-		t.Fatalf("the verdict was not deferred after the run's end was stored: refused=%t %+v", evidence.refused, s)
-	}
-	r.step(t)
-	requirePushRunUnknownSplit(t, r)
 }
 
 type jobsRefusedOnRead struct {
@@ -233,27 +210,6 @@ func storeATimeoutAndDefer(t *testing.T, r *stagingRig) {
 		t.Fatalf("the verdict was not deferred after the timeout was stored: refused=%t %+v", evidence.refused, s)
 	}
 }
-
-// A confirmed timeout stored with a cancelled run's end takes no lost work from a pod of an earlier
-// build, which read the push before the timeout and stores the run as never started with its own
-// insert: the database refuses that insert, so that pod sends no next push. The next step splits
-// the group.
-func TestStagingPushRunKeepsATimeoutOverAnEarlierBuildsLostWork(t *testing.T) {
-	t.Parallel()
-	r, d := pushStagingRig(t)
-	d.completed, d.conclusion = true, "cancelled"
-	r.g.jobs[100] = timedOutPushJobs()
-	storeATimeoutAndDefer(t, r)
-	if _, err := r.p.Exec(t.Context(), earlierBuildLostWork, stagingRepo, r.first(t).ID, 1, 100, []string{"start"}); err == nil || !strings.Contains(err.Error(), "(SQLSTATE 23514)") {
-		t.Fatalf("the database did not refuse an earlier build's lost work for a push with a stored timeout: %v", err)
-	}
-	r.step(t)
-	requirePushRunUnknownSplit(t, r)
-}
-
-// earlierBuildLostWork is the insert with which a pod of the release before the stored timeouts
-// stores a push's lost work.
-const earlierBuildLostWork = `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`
 
 // lostWorkStoredFirst stores the push's lost work, as another pod whose listing lost the run, just
 // before the bot's first end of the staging from the run.

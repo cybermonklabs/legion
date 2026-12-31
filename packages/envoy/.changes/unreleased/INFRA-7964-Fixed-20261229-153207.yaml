@@ -1,33 +1,15 @@
 kind: Fixed
 body: >-
   The merge bot pushes a build-service staging under `automation/merge-bot-build/<staging>/<n>`, its
-  tester's prefix, and a GitHub staging under `automation/merge-bot/<staging>/<n>`. A build-service
-  staging's push had gone under the GitHub tester's prefix, where it started a run of `ci.yaml`. A
-  restart or a retry pushes the same commit to the next number under the same prefix. The store
-  refuses a push intent whose ref is under another tester's prefix, or whose number is not the next
-  one or is below 1. A GitHub staging run that ends `stale` or `startup_failure` is now, like a
-  cancelled run, no result: the bot blames no member and pushes the same commit again, also when a
-  job of the run failed or GitHub cannot list its jobs. The one exception is a cancelled run with a
-  job that GitHub stopped at its time limit, which stays failed work; the bot stores the jobs that
-  the jobs read confirmed timed out with the run's end, and that stored timeout is the run's result:
-  no later jobs read restarts the run, whatever it shows for those jobs, and a later jobs read that
-  fails or a listing without the run waits. A push holds a stored timeout or stored lost
-  work, never both, so a pod that read the push before another stored its timeout cannot restart
-  it. The database refuses lost work for a push with a stored timeout, so a pod of an earlier build
-  sends no next push for it, and a run end that such a pod stored without the timeout takes the
-  timeout beside it. The bot acts on a
-  no-result end in the step that sees it and stores no completion for it first, so neither a later
-  listing that fails nor a stop before the recovery's write can lose it. A recovery that stopped
-  after it stored its lost work is finished from that stored work, and the next push's reason and
-  the named pull requests stored with it, at the next step, by the build-service tester too. The
-  first lost work stored for a push is its recovery, so a pod that read the push earlier stores no
-  second one, does not end the staging from the run it read, also with an unknown cause, and stores
-  no end of that run, and the store binds no run to that push after it holds the work. Lost work
-  that a pod of an earlier build stores beside the recovery does not stop the recovery: the next
-  step goes on with the recovery as the staging read gives it. A stalled end judged before another
-  pod stored the push's lost work or timeout does not end the staging. The third push of a
-  staging that ends with no result ends it, whatever work named each end, and each member's
-  departure names that end's cause, such as `workflow (startup_failure)`.
+  tester's prefix. It had gone under the GitHub tester's `automation/merge-bot/`, where it started a
+  run of `ci.yaml`. The store refuses a push intent under another tester's prefix or with a number
+  other than the next. A GitHub staging run that ends `stale` or `startup_failure` is now, like a
+  cancelled run, no result: the bot blames no member and pushes the same commit again. A cancelled
+  run with a job that GitHub stopped at its time limit stays failed work, and the bot stores that
+  timeout with the run's end. The first lost work stored for a push is its recovery, so a recovery
+  that stopped is finished from it, and a pod that read the push earlier does not act on the run it
+  read. The third push of a staging that ends with no result ends it, and each member's departure
+  names that end's cause, such as `workflow (startup_failure)`.
 time: 2026-12-29T15:32:07Z
 custom:
   Issue: INFRA-7964
