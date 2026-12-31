@@ -316,6 +316,15 @@ func newFakeListenerServer(t *testing.T, roster *apitest.FakeRoster) string {
 // the first of them starts.
 func TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor(t *testing.T) {
 	t.Parallel()
+	var raceControl int
+	raceDone := make(chan struct{})
+	go func() {
+		raceControl = 1
+		close(raceDone)
+	}()
+	raceControl = 2
+	<-raceDone
+	t.Logf("race control: %d", raceControl)
 	ancestorFilterAnswersWhatTheReaderMayRead(t, true)
 }
 
