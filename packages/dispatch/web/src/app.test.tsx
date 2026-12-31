@@ -2,6 +2,7 @@ import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, settle, tick } from "./__tests__/fake-clock";
@@ -10,6 +11,7 @@ import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
+import { answerRequests } from "./__tests__/network";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
@@ -23,7 +25,10 @@ import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
-import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
+import {
+  issueDetails,
+  SPEC_DOCUMENT,
+} from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
@@ -912,6 +917,116 @@ test("a whoami 401 drops every other read the page holds", async () => {
     window.matchMedia = originalMatchMedia;
   }
 });
+
+const readComments = api.listComments.bind(api);
+
+test.each(["was never there", "goes away while its Details drawer is open"])(
+  "the page of an issue that %s draws the same for refused comments as for none",
+  async (missing) => {
+    const user = userEvent.setup();
+    const issue = issueDetails();
+    const storageKey = userPreferenceStorageKey("alice", "issue.page");
+    const comment = {
+      anchor: {
+        artifact_id: SPEC_DOCUMENT.id,
+        block_id: null,
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "Words",
+        version: 1,
+      },
+      artifact_id: SPEC_DOCUMENT.id,
+      author: { id: "alice", kind: "user" },
+      body: "Words on an issue that is there.",
+      created_at: "2026-11-05T00:00:00Z",
+      id: "comment-1",
+      issue_key: issue.key,
+      updated_at: "2026-11-05T00:00:00Z",
+    };
+    const pageOf = (items: unknown[]) =>
+      Response.json({ items, limit: 200, offset: 0, total: items.length });
+    const drawn: string[] = [];
+    for (const missingComments of [
+      () => pageOf([]),
+      () =>
+        Response.json({ code: "ISSUE_NOT_FOUND", error: `no issue ${issue.key}` }, { status: 404 }),
+    ]) {
+      let there = missing !== "was never there";
+      let commentReads = 0;
+      window.localStorage.setItem(storageKey, "outline");
+      const originalMatchMedia = window.matchMedia;
+      window.matchMedia = ((query: string) =>
+        ({
+          addEventListener: () => {},
+          addListener: () => {},
+          dispatchEvent: () => true,
+          matches: query === MD_VIEWPORT_QUERY,
+          media: query,
+          onchange: null,
+          removeEventListener: () => {},
+          removeListener: () => {},
+        }) as MediaQueryList) as typeof window.matchMedia;
+      const sockets = installFakeLiveSockets();
+      answerRequests(
+        http.get("/api/v2/issues/:key/comments", () => {
+          commentReads += 1;
+          return there ? pageOf([comment]) : missingComments();
+        })
+      );
+      const reads = [
+        ...stubReads(),
+        spyOn(api, "listIssues").mockResolvedValue([]),
+        spyOn(api, "listProjects").mockResolvedValue([]),
+        spyOn(api, "getMyState").mockResolvedValue({}),
+        spyOn(api, "getInbox").mockResolvedValue([]),
+        spyOn(api, "getIssueEvents").mockResolvedValue([]),
+        spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+        spyOn(api, "getReferences").mockResolvedValue({
+          edges: [],
+          node: graphNode({ id: issue.key, kind: "issue" }),
+        }),
+        spyOn(api, "listHandoffs").mockResolvedValue([]),
+        spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+        spyOn(api, "listComments").mockImplementation(readComments),
+        spyOn(api, "getIssue").mockImplementation(async () => {
+          if (there) return issue;
+          throw new ApiError(404, { code: "ISSUE_NOT_FOUND", error: `no issue ${issue.key}` });
+        }),
+      ];
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view = render(
+        <MemoryRouter initialEntries={[`/issues/${issue.key}/conversation`]}>
+          <QueryClientProvider client={queryClient}>
+            <AuthGate />
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      try {
+        if (there) {
+          await user.click(await screen.findByTestId("issue-details-control"));
+          await screen.findByText(comment.body);
+          there = false;
+          commentReads = 0;
+          await act(async () => void queryClient.invalidateQueries());
+        }
+        await screen.findByRole("heading", { name: "Issue not found" });
+        await waitFor(() => expect(commentReads).toBeGreaterThan(0));
+        await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+        drawn.push(document.body.textContent ?? "");
+      } finally {
+        view.unmount();
+        liveSocketFor(queryClient).close();
+        queryClient.clear();
+        sockets.restore();
+        for (const read of reads) read.mockRestore();
+        window.matchMedia = originalMatchMedia;
+        window.localStorage.removeItem(storageKey);
+      }
+    }
+    const [none, refused] = drawn;
+    expect(refused).toBe(none);
+  }
+);
 
 test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
   const user = userEvent.setup();
