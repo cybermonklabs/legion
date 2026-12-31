@@ -42,6 +42,11 @@ func (v *viewer) wantStates(message string, want ...string) {
 
 func (v *viewer) promptOf(message string, texts ...string) string {
 	v.r.t.Helper()
+	return v.sendOf(acp.AgentMethodSessionPrompt, message, texts...)
+}
+
+func (v *viewer) sendOf(method, message string, texts ...string) string {
+	v.r.t.Helper()
 	params := written(v, message, "", nil)
 	var blocks []acp.ContentBlock
 	for _, text := range texts {
@@ -49,7 +54,7 @@ func (v *viewer) promptOf(message string, texts ...string) string {
 	}
 	params["prompt"] = blocks
 	v.asked++
-	v.send(map[string]any{"id": v.asked, "method": acp.AgentMethodSessionPrompt, "params": params})
+	v.send(map[string]any{"id": v.asked, "method": method, "params": params})
 	return fmt.Sprint(v.asked)
 }
 
@@ -102,13 +107,16 @@ func TestOneRowProvesOneMessage(t *testing.T) {
 			a.wantStates("m-82", "dropped")
 		})
 	})
-	for name, late := range map[string]bool{"of an unread one and a later prompt": false, "of an unread one and a later prompt, which the program names at its end": true} {
+	for name, wrap := range map[string]func(agentrun.Program) agentrun.Program{
+		"of an unread one and a later prompt":                                     nil,
+		"of an unread one and a later prompt, which the program names at its end": func(program agentrun.Program) agentrun.Program { return namesWithTheResult{program} },
+		"of an unread one and a later prompt, which the program does not name":    func(program agentrun.Program) agentrun.Program { return namesNoPrompt{program} },
+	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := steered(t)
-				if late {
-					r.wrap = func(program agentrun.Program) agentrun.Program { return namesWithTheResult{program} }
-				}
+				r := newRig(t)
+				r.wrap, r.agent.Steering, r.agent.Unshown = wrap, true, true
+				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() == "Do it." {
@@ -131,11 +139,64 @@ func TestOneRowProvesOneMessage(t *testing.T) {
 				a.wantStates("m-81", "saved")
 				a.wantStates("m-82", "saved")
 				r.dies()
-				wantLines(t, slices.DeleteFunc(r.view("watch").messages(), func(line string) bool { return !strings.Contains(line, "Continue.") }),
-					message("m-82", "Continue.", ben, at+50), message("m-81", "Continue.", ana, at))
+				rows := slices.DeleteFunc(r.view("watch").messages(), func(line string) bool { return !strings.Contains(line, "Continue.") })
+				if strings.HasSuffix(name, "does not name") {
+					if len(rows) != 2 || strings.Contains(rows[0], ana) || strings.Contains(rows[1], ben) {
+						t.Fatalf("after a restart the messages of ben and then of ana are %q", rows)
+					}
+					return
+				}
+				wantLines(t, rows, message("m-82", "Continue.", ben, at+50), message("m-81", "Continue.", ana, at))
 			})
 		})
 	}
+	t.Run("of a prompt whose row comes late, and one in the turn after it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := steered(t)
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+				if turn.Text() == "Continue." {
+					time.AfterFunc(500*time.Millisecond, turn.Show)
+					return agentruntest.Outcome{}
+				}
+				turn.Show()
+				<-turn.Steers()
+				return turn.Hold()
+			}
+			a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+			a.prompt("m-81", "Continue.")
+			pass(100 * time.Millisecond)
+			r.turn("m-2", "Do it.").next()
+			b.steer("m-82", "Continue.", legionacp.OutcomeInjected)
+			pass(time.Minute)
+			wantShown(t, r, "Continue.", 1)
+			a.wantStates("m-81", "saved")
+			a.wantStates("m-82")
+		})
+	})
+	t.Run("whose words a longer one in the same turn ends with", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := steered(t)
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Show()
+				<-turn.Steers()
+				<-turn.Steers()
+				turn.ShowSteered("Do you still want this?", "Yes.")
+				time.Sleep(time.Minute)
+				turn.ShowSteered("Yes.")
+				return agentruntest.Outcome{}
+			}
+			v := r.viewAs(ana, "write")
+			r.turn("m-1", "Do it.").next()
+			v.steer("m-81", "Yes.", legionacp.OutcomeInjected)
+			v.sendOf(legionacp.MethodSteering, "m-82", "Do you still want this?", "Yes.")
+			pass(30 * time.Second)
+			v.wantStates("m-81")
+			v.wantStates("m-82", "saved")
+			pass(time.Hour)
+			v.wantStates("m-81", "saved")
+			wantPrompts(t, r, "Do it.")
+		})
+	})
 	for name, finish := range map[string]func(*agentruntest.Turn) agentruntest.Outcome{
 		"whose words another one ends with": (*agentruntest.Turn).Hold, "whose words another one ends with, in a turn that is over at once": completes,
 	} {
