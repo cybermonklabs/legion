@@ -338,6 +338,7 @@ func TestACommitWhoseClientLeavesAsItClearsStoresNothing(t *testing.T) {
 			request := aborttest.Serve(t, func(ctx context.Context) error { return row.commit(ctx, pool) })
 			testwait.Receive(t, "the close of the evicted preparation before the commit", hold.reached)
 			request.End()
+			testwait.Receive(t, "the deadline that the client's end sets on the connection", hold.ended)
 			hold.letClose()
 			if err := request.Answer(t, "the commit whose client left"); !CommitStoredNothing(err) || !errors.Is(err, context.Canceled) {
 				t.Errorf("the commit whose client left before it was sent answered %v, want the context's error, as one of a commit not sent", err)
@@ -413,13 +414,14 @@ func TestASecondCommitLeavesTheConnectionToItsNextCaller(t *testing.T) {
 type closeHold struct {
 	holding  atomic.Bool
 	reached  chan struct{}
+	ended    chan struct{}
 	letClose func()
 }
 
 func closeHoldingPool(t *testing.T, database *Store, cached int) (*Pool, *closeHold) {
 	t.Helper()
 	let := make(chan struct{})
-	hold := &closeHold{reached: make(chan struct{}, 2), letClose: sync.OnceFunc(func() { close(let) })}
+	hold := &closeHold{reached: make(chan struct{}, 2), ended: make(chan struct{}, 1), letClose: sync.OnceFunc(func() { close(let) })}
 	t.Cleanup(hold.letClose)
 	pool := oneObservedConnection(t, database, cached, func(conn net.Conn) net.Conn {
 		return &statementCloseHold{Conn: conn, hold: hold, let: let}
@@ -432,15 +434,29 @@ func closeHoldingPool(t *testing.T, database *Store, cached int) (*Pool, *closeH
 
 type statementCloseHold struct {
 	net.Conn
-	hold *closeHold
-	let  <-chan struct{}
+	hold    *closeHold
+	let     <-chan struct{}
+	waiting atomic.Bool
 }
 
 func (h *statementCloseHold) Write(b []byte) (int, error) {
 	if len(b) == 0 || b[0] != 'C' || !h.hold.holding.CompareAndSwap(true, false) {
 		return h.Conn.Write(b)
 	}
+	h.waiting.Store(true)
+	defer h.waiting.Store(false)
 	h.hold.reached <- struct{}{}
 	<-h.let
 	return h.Conn.Write(b)
+}
+
+func (h *statementCloseHold) SetDeadline(at time.Time) error {
+	err := h.Conn.SetDeadline(at)
+	if !at.IsZero() && h.waiting.Load() {
+		select {
+		case h.hold.ended <- struct{}{}:
+		default:
+		}
+	}
+	return err
 }
