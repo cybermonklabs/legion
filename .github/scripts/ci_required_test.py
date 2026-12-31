@@ -1578,7 +1578,9 @@ sh_test rule //pkg/new:moved
 
         self.base = head
         self.write('pkg/new')
-        plain = self.commit()
+        self.git('add', '--', 'pkg/new')
+        self.git('commit', '-qm', 'fixture')
+        plain = self.git('rev-parse', 'HEAD')
         build = 'source file //pkg:BUILD.bazel\n'
         workspace = self.comparison(build)
         self.select(plain, build)
