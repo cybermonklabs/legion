@@ -84,12 +84,12 @@ func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID st
 
 // expiryAsk is what a notice rests on beside the record. A registration asks nothing about the consumer. It brings the
 // mark it was heard at, and leaves to their first frames the front reports of relay starts after it. A relay's start
-// brings the position of its restart, and sends its front gap itself.
+// brings its run, the mark it started at and the position of its restart, and sends its front gap itself.
 type expiryAsk struct {
-	confirmed, gone *session.ExpiryKey
-	start           *session.ExpiryAnswer
-	heard           uint64
-	frontReported   func(held []session.ExpiryReport)
+	confirmed, gone  *session.ExpiryKey
+	start            *session.ExpiryAnswer
+	run              *relayRun
+	heard, startedAt uint64
 }
 
 func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, streamID string, ask expiryAsk) (*expiryNotice, error) {
@@ -133,7 +133,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			before := len(expiry.Reports)
 			expiry.ReportFront(m.permitsExpiry(sessionID), *ask.gone, answered)
 			if len(expiry.Reports) > before {
-				ask.frontReported(expiry.Reports)
+				m.frontReported(ask.run, *ask.gone, ask.startedAt, expiry.Reports)
 			}
 		}
 		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision))
@@ -193,13 +193,13 @@ func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID s
 // judgeExpiryStart judges the session's record beside its relay's first pull, from the position that the restart
 // answered. It asks nothing about the consumer: the server would answer only after its search for the first message.
 func (m *sessionRelays) judgeExpiryStart(ctx context.Context, run *relayRun, start bus.SessionConsumerStart, gone *session.ExpiryKey) <-chan *expiryNotice {
-	sessionID, at := run.sessionID, run.startedAt
+	sessionID, startedAt := run.sessionID, run.startedAt
 	judged := make(chan *expiryNotice, 1)
 	answer := &session.ExpiryAnswer{Position: start.ExpiryPosition(), Relay: m.expiryRelay(sessionID, start.StreamID)}
 	m.runs.Go(func() {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
-		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer, frontReported: func(held []session.ExpiryReport) { m.frontReported(run, *gone, at, held) }})
+		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer, run: run, startedAt: startedAt})
 		if err != nil && !errors.Is(context.Cause(ctx), context.Canceled) {
 			m.logger.Warn("session relay could not judge the session's expired mail; its next registration asks again",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
