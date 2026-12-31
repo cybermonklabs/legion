@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -45,6 +46,7 @@ type Ledger struct {
 	versions        []ledgerVersion
 	seeds           map[string]ledgerSeed
 	rebuilds        []string
+	ownerTakes      []roomowner.Held
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
 	owedSettlements []string
@@ -681,7 +683,11 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
+	err := l.service.commitConsuming(ctx, commit, captures, func(err error) {
+		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
+			l.forgetOwnerTakes()
+		}
+		l.ownerTakes = nil
 		l.endRebuilds()
 	})
 	if err == nil {
@@ -842,6 +848,7 @@ func (l *Ledger) release() {
 	l.lockedOwners = nil
 	l.events = nil
 	l.signals = nil
+	l.forgetOwnerTakes()
 	l.endRebuilds()
 }
 
@@ -854,6 +861,20 @@ func (l *Ledger) endRebuilds() {
 		l.service.rebuilding.Delete(artifactID)
 	}
 	l.rebuilds = nil
+}
+
+func (l *Ledger) tookOwnership(tx pgx.Tx, held roomowner.Held) {
+	if l == nil || l.tx != tx {
+		return
+	}
+	l.ownerTakes = append(l.ownerTakes, held)
+}
+
+func (l *Ledger) forgetOwnerTakes() {
+	for _, held := range l.ownerTakes {
+		l.service.roomOwners.ForgetTake(held)
+	}
+	l.ownerTakes = nil
 }
 
 func (l *Ledger) recordVersion(artifactID string, version model.Version, capture authorCapture) {

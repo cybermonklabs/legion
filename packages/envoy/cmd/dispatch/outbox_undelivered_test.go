@@ -90,7 +90,7 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	write := func(body string) model.Event {
 		t.Helper()
 		written := []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}}}
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}}}}
 		appendEvents(t, database, broker, written)
 		testwait.Until(t, "the event published", func() ([]int64, bool) {
 			published := publishedOf(t, database, written)
