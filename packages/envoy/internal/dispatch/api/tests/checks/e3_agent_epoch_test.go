@@ -101,7 +101,7 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 	}
 
 	retryAt := fake.Now().Add(apiMoveAccess.AgentStreamReplayTimeoutForTest)
-	fake.AwaitArmedAt(t, "the end of the replay request before the access notice", retryAt)
+	fake.AwaitArmedAt(t, "the replay request after the access notice", retryAt)
 	fake.Set(retryAt)
 	retry := testwait.Receive(t, "the reader sent to the agent replay retry", source.readers)
 	close(source.answering)
