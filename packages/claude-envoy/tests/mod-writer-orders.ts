@@ -305,7 +305,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
         : !(await attribute({ token, uuid, door: "prompt", submitted: true, phase: "before-next" }))
             .saved
     if (isRefused) {
-      if (claim !== undefined) writer.rowRefused(claim)
+      if (claim !== undefined) {
+        writer.rowRefused(claim, token === undefined ? "refused" : "unsaved")
+      }
       prompt.answer({ drop: "its row was refused" })
       return undefined
     }

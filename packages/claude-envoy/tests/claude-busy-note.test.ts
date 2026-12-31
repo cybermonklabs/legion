@@ -210,7 +210,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     if (token !== undefined) {
       const { saved } = await ask({ token, uuid, door, submitted: true, phase: "before-next" })
       if (!saved) {
-        writer.rowRefused(claim)
+        writer.rowRefused(claim, "unsaved")
         return { drop: "a hook refused the row" }
       }
     }

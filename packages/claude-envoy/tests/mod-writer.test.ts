@@ -94,9 +94,9 @@ function rig(claudeVersion: string, attribute?: Attribute) {
       return claim?.stamp
     },
   }
-  const refuseRow = (text: string): void => {
+  const refuseRow = (text: string, refusal: "refused" | "unsaved" = "unsaved"): void => {
     const claim = written.claimRow([{ type: "text", text }])
-    if (claim !== undefined) written.rowRefused(claim)
+    if (claim !== undefined) written.rowRefused(claim, refusal)
   }
   const write = (
     message: ModCallArguments["session.message"]["message"],
@@ -754,6 +754,28 @@ test.each(["drops the prompt", "keeps the prompt"] as const)(
     writer.claimRow([{ type: "text", text: words }], "row-of-m1")
     submits[1]?.answer({ text: words })
     expect(await again).toEqual({ as: "row", uuid: "row-of-m1", waits: true })
+    await writer.promptEnters()
+    expect(appends).toEqual([])
+  },
+)
+
+test.each(["drops the prompt", "keeps the prompt"] as const)(
+  "a card whose row Claude Code refuses in an idle session goes back to Envoy, where Claude Code %s",
+  async (says) => {
+    const { appends, card, refuseRow, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const words = "The build is green."
+    const written = card(words)
+    await settled()
+    if (says === "keeps the prompt") submits[0]?.answer({ text: words })
+    await settled()
+    refuseRow(words, "refused")
+    submits[0]?.answer({ drop: "its row was refused" })
+    expect(await written).toEqual({ as: "row", deny: "Claude Code refused the message's row" })
+    expect(writer.idle()).toBe(true)
+
+    void card(words)
+    await settled()
+    expect(submits).toHaveLength(2)
     await writer.promptEnters()
     expect(appends).toEqual([])
   },

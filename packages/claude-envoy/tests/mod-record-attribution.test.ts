@@ -158,7 +158,7 @@ test.each(["idle", "in a turn"] as const)(
     await settled()
     const claim = writer.claimRow(content)
     if (claim === undefined) throw new Error("the prompt's row was not claimed")
-    writer.rowRefused(claim)
+    writer.rowRefused(claim, "unsaved")
     expect(await written).toEqual({ as: "prompt", waits: true })
     await settled()
     expect(writer.unread()).toEqual(["person"])

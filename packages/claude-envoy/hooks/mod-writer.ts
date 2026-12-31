@@ -56,6 +56,8 @@ const UNSAVED: MessageResult = {
 
 const ENDED: MessageResult = { ...UNSAVED }
 
+const ROW_REFUSED: MessageResult = { as: "row", deny: "Claude Code refused the message's row" }
+
 const STATUS_OF_AN_ENDED_SESSION: MessageResult = {
   as: "row",
   deny: "the session that this line is for has ended",
@@ -140,7 +142,8 @@ interface StoredPrompt extends SentPrompt {
   readonly name?: WriteName
 }
 
-type PromptRow = { readonly uuid: string } | "refused" | "unseen"
+type RowRefusal = "refused" | "unsaved"
+type PromptRow = { readonly uuid: string } | RowRefusal | "unseen"
 
 export interface RowClaim {
   readonly stamp: RowStamp
@@ -202,7 +205,7 @@ export interface MessageWriter {
   readonly sessionEnded: () => void
   readonly claimRow: (content: readonly ModContentBlock[]) => RowClaim | undefined
   readonly rowStored: (claim: RowClaim, uuid: string) => void
-  readonly rowRefused: (claim: RowClaim) => void
+  readonly rowRefused: (claim: RowClaim, refusal: RowRefusal) => void
   readonly appends: (content: readonly ModContentBlock[]) => boolean
   readonly claimForeignRow: (content: readonly ModContentBlock[]) => boolean
   readonly abortsTurn: () => void
@@ -322,17 +325,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   ): {
     readonly drop: () => void
     readonly isAwaited: () => boolean
-    readonly isRefused: () => boolean
+    readonly refusal: () => RowRefusal | undefined
     readonly settled: Promise<PromptRow>
   } => {
     const { promise, resolve } = Promise.withResolvers<PromptRow>()
-    let isRefused = false
+    let refusal: RowRefusal | undefined
     const waiting: AwaitedRow = {
       ...claim,
       text,
       isForeign: false,
       settle: (row) => {
-        isRefused = row === "refused"
+        if (row === "refused" || row === "unsaved") refusal = row
         resolve(row)
       },
     }
@@ -346,7 +349,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return {
       drop,
       isAwaited: () => awaitedRows.includes(waiting),
-      isRefused: () => isRefused,
+      refusal: () => refusal,
       settled: promise,
     }
   }
@@ -467,7 +470,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       return {
         drop: answer.drop,
         isForeign: session !== sessionsEnded,
-        row: row.isRefused() ? "refused" : "unseen",
+        row: row.refusal() ?? "unseen",
       }
     }
     void sleep(PROMPT_ROW_MS).then(row.drop)
@@ -787,7 +790,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         () => false,
       )
       .then((entered) => {
-        if (entered && !row.isRefused()) {
+        if (entered && row.refusal() === undefined) {
           turnPrompts.delete(prompt)
           if (name !== undefined && row.isAwaited()) enteredKeys.add(name.key)
           void sleep(PROMPT_ROW_MS).then(row.drop)
@@ -799,7 +802,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     void prompt.answered.then(() => keepUnlessStopped(engine, prompt))
     void row.settled.then((end) => {
       if (session !== sessionsEnded || turnPrompts.has(prompt)) return
-      if (end === "refused") holdRow(message, [], name, arrival)
+      if (end === "refused" || end === "unsaved") holdRow(message, [], name, arrival)
       if (end !== "unseen" || name === undefined || !enteredKeys.delete(name.key)) return
       void remember(engine, name, { as: "prompt" })
     })
@@ -858,7 +861,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       })
       const row = await sent.row
       if (session !== sessionsEnded) return FOR_AN_ENDED_SESSION
-      if (row === "refused" || (sent.drop === HOST_STOPPED && !isPerson)) {
+      if (row === "refused") {
+        if (sent.drop === undefined && turn === undefined) stopPrompting()
+        return ROW_REFUSED
+      }
+      if (row === "unsaved" || (sent.drop === HOST_STOPPED && !isPerson)) {
         const uuid = holdRow(message, args.content, name, arrival)
         if (sent.drop === undefined && turn === undefined) stopPrompting()
         return isPerson ? { as: "prompt", waits: true } : { as: "row", uuid, waits: true }
@@ -1237,9 +1244,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (prompt?.session === sessionsEnded) storePrompt(uuid, prompt, name)
       settle?.({ uuid })
     },
-    rowRefused({ name, settle }) {
+    rowRefused({ name, settle }, refusal) {
       if (name !== undefined) enteredKeys.delete(name.key)
-      settle?.("refused")
+      settle?.(refusal)
     },
     appends: (content) => [...appendedRows].some(({ text }) => text === contentText(content)),
     claimForeignRow: (content) => claimAwaited(content, true) !== undefined,
