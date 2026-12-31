@@ -153,8 +153,10 @@ func (m *Machine) armPauseOwedRetry() {
 	if m.owedWrite == nil || m.pauseOwed == 0 {
 		return
 	}
-	if _, armed := m.timers[TimerPause]; armed {
-		return
+	if a, armed := m.timers[TimerPause]; armed {
+		if fired, ok := m.Deciding().(Timer); !ok || fired.Kind != TimerPause || fired.Seq != a.seq {
+			return
+		}
 	}
 	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 }
