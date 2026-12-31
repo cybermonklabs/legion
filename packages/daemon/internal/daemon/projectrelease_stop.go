@@ -632,6 +632,9 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	if !snapshot.Open || !snapshot.Labeled || record.OutOfWorkflow(snapshot.Status) {
 		return false, "", nil
 	}
+	if issue.Key != "" {
+		return false, fmt.Sprintf("mutation: the start of the architect of %s is not known", issue.Key), nil
+	}
 	st := r.taskStore
 	team, err := st.TaskTeamRun(ctx, issue.Key)
 	if err != nil {
