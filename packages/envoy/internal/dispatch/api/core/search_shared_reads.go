@@ -106,7 +106,7 @@ func (s *Server) beginSearchBeside(ctx context.Context, snapshot string, paramet
 	tx, err = s.Deps.Store.Pool.BeginReadBeside(ctx, wait, snapshot)
 	switch {
 	case err == nil:
-		if err := setSearchScan(ctx, tx, searchScanSettings(parameters.readScan(searchMeaningScan), bound)); err != nil {
+		if err := setSearchScanAtACut(ctx, tx, searchScanSettings(parameters.readScan(searchMeaningScan), bound)); err != nil {
 			return nil, searchOutcome(ctx, err), err
 		}
 		return tx, SearchOutcomeOK, nil

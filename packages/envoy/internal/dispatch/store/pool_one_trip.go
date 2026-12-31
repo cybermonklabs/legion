@@ -121,6 +121,7 @@ func pooledTx(tx pgx.Tx, rules func() error) (pgx.Tx, error) {
 		}
 		tx = request.Tx
 	}
+	tx = unwatched(tx)
 	if _, plain := tx.(*pgxpool.Tx); !plain && !onLentConnection {
 		return nil, fmt.Errorf("store: a %T sends no one-trip batch", tx)
 	}

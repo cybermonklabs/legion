@@ -11,6 +11,8 @@
 -- the server removes first, has no end line. A stopped or reaped session has a `lapsed` line beside
 -- its first one where the marker of its record's delete has aged out by the read that decides that
 -- line.
+-- A session whose first registration is stored while the answer to that write is lost has no start
+-- line: its next registration finds the entry and writes none.
 
 SET TimeZone = 'UTC';
 

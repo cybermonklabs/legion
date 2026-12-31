@@ -59,7 +59,7 @@ type command struct {
 var commands = []command{
 	{"result-grant", "agent-secrets result-grant -- COMMAND [ARGS...]", "Prove a GitHub workflow run and run COMMAND with a results-only proxy placeholder.\nThe broker alone holds the access token and signing key; the command receives neither."},
 	{"github-session", "agent-secrets github-session --runtime-dir DIR --profile NAME --target OWNER/REPO --ready-fd FD",
-		"Serve the read-only GitHub CLI pilot over a private Unix socket until stdin closes.\nWrite ready to FD after the socket, configuration and grant are usable."},
+		"Serve the read-only GitHub CLI pilot over a private Unix socket until stdin closes.\nWrite ready to FD once the socket and configuration are usable and the grant is live. GitHub is first\nasked for the token at the first call, which is refused for a repository the App does not reach."},
 	{"keygen", "agent-secrets keygen --out <dir>",
 		"Write a new signing key to <dir>/key.pem and print its thumbprint. A box's launcher runs it\ninside the box before enrolling it."},
 	{"enroll", "agent-secrets enroll --helper --runtime-id <id> --thumbprint <tp> [--session-id <id>] [--projects <keys>] | --pod [--service <name>] [--pod-token-file <file>] [--out <dir>] [--projects <keys>]",
@@ -209,8 +209,8 @@ func runWithSessionAncestors(args []string, stdout, stderr io.Writer, ancestorOw
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
-	if cipherclient.ProxiedLocalhost(brokerBaseURL().Raw()) {
-		fmt.Fprintf(stderr, "agent-secrets: %s %v\n", brokerURLVar, cipherclient.ErrProxiedLocalhost)
+	if err := brokerBaseURL().RefuseProxiedLocalhost(brokerURLVar); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
 	switch args[0] {
@@ -1250,6 +1250,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	reportLeftOut(stderr, values.GitHubLeftOut)
+	reportValueExpiry(stderr, values.ValueExpiresAt)
 
 	var files airlockFiles
 	if values.Airlock != nil {
@@ -1377,6 +1378,12 @@ func reportLeftOut(stderr io.Writer, leftOut map[string]map[string][]string) {
 			fmt.Fprintf(stderr, "agent-secrets: the profile %s left out %s for %s, since the installation there does not hold them\n",
 				redact.OneLine(name), redact.OneLine(strings.Join(leftOut[name][account], ", ")), redact.OneLine(account))
 		}
+	}
+}
+
+func reportValueExpiry(stderr io.Writer, expiresAt map[string]time.Time) {
+	for _, name := range slices.Sorted(maps.Keys(expiresAt)) {
+		fmt.Fprintf(stderr, "agent-secrets: the value of %s expires at %s\n", redact.OneLine(name), expiresAt[name].UTC().Format(time.RFC3339))
 	}
 }
 

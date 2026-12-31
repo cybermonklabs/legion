@@ -53,11 +53,11 @@ func (s *Service) Relayed(ctx context.Context, relay roombus.Relay) {
 	if s.roomOwners.Owns(relay.Room) && (relay.Generation > generation || (relay.Generation == generation && int64(relay.Head) > head)) {
 		s.noteStoredUpdates(relay.Room, int64(relay.Head))
 	}
-	if !instance.catchUp.TryLock() {
+	if !instance.catchUp.TryAcquire(1) {
 		s.catchUps.request(relay.Room, catchUpNotified)
 		return
 	}
-	defer instance.catchUp.Unlock()
+	defer instance.catchUp.Release(1)
 	if s.srv.GetDoc(relay.Room) != live {
 		return
 	}

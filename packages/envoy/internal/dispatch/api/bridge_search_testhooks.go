@@ -34,6 +34,10 @@ const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
 const SearchIndexStepLineForTest = searchIndexStepLine
 
+const SearchIndexVacuumLongForTest = searchIndexVacuumLong
+
+const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
+
 var NewSearchIndexCompactionForTest = newSearchIndexCompaction
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
@@ -42,7 +46,11 @@ var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
-var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
+const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
+
+const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
+
+var FillPacingPauseForTest = FillPacing.pause
 
 var MisnamedAbsentForTest = misnamedAbsent
 
@@ -56,7 +64,17 @@ var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
 
+var RunKeyFillOnForTest = runKeyFillOn
+
 var RunSearchIndexBuildOnForTest = runSearchIndexBuildOn
+
+const SearchIndexBuildDeferredLineForTest = searchIndexBuildDeferredLine
+
+const SearchIndexBuildFailedLineForTest = searchIndexBuildFailedLine
+
+const SearchIndexReadyFailedLineForTest = searchIndexReadyFailedLine
+
+const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 var RunSearchWordCountsFillOnForTest = runSearchWordCountsFillOn
 

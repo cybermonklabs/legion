@@ -101,12 +101,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": "65536"}, "DISPATCH_PPROF_PORT")
 	},
-	"DISPATCH_MAX_LIVE_ROOMS": func(t *testing.T) {
-		documentCapReachesTheService(t, "DISPATCH_MAX_LIVE_ROOMS", func(rooms, _ int) int { return rooms })
-	},
-	"DISPATCH_MAX_DOC_CONNECTIONS": func(t *testing.T) {
-		documentCapReachesTheService(t, "DISPATCH_MAX_DOC_CONNECTIONS", func(_, connections int) int { return connections })
-	},
 	"DISPATCH_SERVER_URL": func(t *testing.T) {
 		if cfg, err := envoyJSON(t, map[string]string{"DISPATCH_SERVER_URL": "https://from-the-table.example"}); err != nil || cfg.Dispatch.ServerURL != "https://from-the-table.example" {
 			t.Errorf("set: %+v, %v; want the variable over envoy.json", cfg, err)
@@ -264,4 +258,15 @@ func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
 		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, refusal)
 	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"},
 		"DISPATCH_POOL_SIZE_OUTBOX: pool is outside the process's roles: pool outbox is not open for roles api")
+
+	for _, env := range []map[string]string{
+		{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "7"},
+		{"DISPATCH_POOL_SIZE_SHARED": "7"},
+	} {
+		for _, words := range []string{"DISPATCH_POOL_SIZE_SHARED: pool shared size 7 is below its floor of 8", "background index builds", "8 or more", "unset it"} {
+			refusedWith(t, env, words)
+		}
+	}
+	resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "8"})
+	resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms", "DISPATCH_POOL_SIZE_SHARED": "2"})
 }

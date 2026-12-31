@@ -599,6 +599,42 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 }
 
+// TestSeedOnTheSchemaBeforeTheFileText seeds a database whose schema has the version form and no
+// file_text, the schema of a release between 20261222010748 and 20261224024523, which the
+// measurement protocol seeds with --no-migrate (Seed). The run reads the catalogue for the table
+// (seedRun.fileText), finds none, and writes each document's item of the search table. As
+// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what 20261224024523 and the
+// migrations after it made of the file text from a database migrated to the head.
+//
+// Negative control: with the seed telling the search items worker's batch that the schema holds
+// file_text whatever it holds, the seed fails on the file_text the database does not hold.
+func TestSeedOnTheSchemaBeforeTheFileText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger artifact_versions_file_text on artifact_versions;
+		drop function artifact_versions_file_text();
+		drop table file_text_backlog_turn, file_text_search_owed, file_text;
+		drop function file_text_search_items_queue()`); err != nil {
+		t.Fatalf("drop what 20261224024523, 20261224024627 and 20261229151922 made: %v", err)
+	}
+	runs := seedAtOnce(t, oldSchemaScale, database)
+	if runs[0].fileText {
+		t.Fatal("the run found file_text in a schema that holds none")
+	}
+	var documents, items int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from document_search d join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.project_key is not null),
+		       (select count(*) from search_items where kind = 'document')`).Scan(&documents, &items); err != nil {
+		t.Fatalf("count the seeded documents and their items: %v", err)
+	}
+	if documents == 0 || items != documents {
+		t.Errorf("the search table holds %d document items, want one for each of the %d seeded documents, and at least one", items, documents)
+	}
+	assertNoOwedWork(t, database, staleExcerptCounts)
+}
+
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -734,7 +770,9 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop table reference_excerpt_freshness`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger zz_row_security_propagate on artifacts;
+		drop table reference_excerpt_freshness`); err != nil {
 		t.Fatalf("drop what 20261204150510 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
@@ -775,6 +813,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
+		drop trigger zz_row_security_propagate on artifacts;
 		drop table reference_excerpt_owed;
 		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)

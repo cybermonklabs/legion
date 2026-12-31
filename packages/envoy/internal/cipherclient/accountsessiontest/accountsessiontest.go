@@ -92,6 +92,7 @@ type Rig struct {
 	trades       int
 	stall        chan struct{}
 	stalled      chan struct{}
+	outages      map[string]func(http.ResponseWriter)
 }
 
 type credential struct {
@@ -216,6 +217,50 @@ func (r *Rig) StallTrades() (taken <-chan struct{}, resume func()) {
 	return stalled, resume
 }
 
+func (r *Rig) StopAnswering(answer func(http.ResponseWriter)) (resume func()) {
+	return r.stopAnswering(everyPath, answer)
+}
+
+func (r *Rig) StopTrades(answer func(http.ResponseWriter)) (resume func()) {
+	return r.stopAnswering(tradePath, answer)
+}
+
+func (r *Rig) StopTunnels(answer func(http.ResponseWriter)) (resume func()) {
+	return r.stopAnswering(http.MethodConnect, answer)
+}
+
+const (
+	everyPath = "/"
+	tradePath = "/v1/oauth/token"
+)
+
+func (r *Rig) stopAnswering(where string, answer func(http.ResponseWriter)) (resume func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.outages == nil {
+		r.outages = map[string]func(http.ResponseWriter){}
+	}
+	r.outages[where] = answer
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.outages, where)
+	}
+}
+
+func (r *Rig) stopped(w http.ResponseWriter, places ...string) bool {
+	for _, where := range places {
+		r.mu.Lock()
+		answer := r.outages[where]
+		r.mu.Unlock()
+		if answer != nil {
+			answer(w)
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Rig) EndSessions() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -321,10 +366,13 @@ func (r *Rig) serveIAM(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
+	if r.stopped(w, everyPath, req.URL.Path) {
+		return
+	}
 	switch path := req.URL.Path; {
 	case req.Method == http.MethodGet && path == "/v1/settings":
 		writeJSON(w, http.StatusOK, map[string]string{"google_exchange_audience": Audience})
-	case req.Method == http.MethodPost && path == "/v1/oauth/token":
+	case req.Method == http.MethodPost && path == tradePath:
 		r.serveTrade(w, req)
 	case req.Method == http.MethodPost && path == "/v1/enrollments":
 		r.serveEnroll(w, req)
@@ -356,7 +404,7 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	thumbprint, err := dpopThumbprint(req.Header.Get("DPoP"), r.BrokerURL+"/v1/oauth/token")
+	thumbprint, err := dpopThumbprint(req.Header.Get("DPoP"), r.BrokerURL+tradePath)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_dpop_proof", "error_description": err.Error()})
 		return
@@ -591,6 +639,9 @@ func (r *Rig) serveRelease(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
+	if r.stopped(w, req.Method) {
+		return
+	}
 	password := proxyPassword(req.Header.Get("Proxy-Authorization"))
 	tunnel := r.placeholderGrant(password)
 	if tunnel != nil && req.Method != http.MethodConnect && req.URL.IsAbs() {

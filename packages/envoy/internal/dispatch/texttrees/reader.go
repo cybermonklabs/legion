@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -216,6 +217,28 @@ func (r *Reader) slotOf(markdown string, mode pmdoc.DisplayMode) *readText {
 }
 
 func (r *Reader) Resolve() {
+	r.resolve(r.storedTrees)
+}
+
+// ResolveInSnapshot reads the registered keys on the caller's connection. The savepoint keeps a
+// failed cache lookup from ending the snapshot used by the rest of the response.
+func (r *Reader) ResolveInSnapshot(tx pgx.Tx) {
+	r.resolve(func(keys []Key) map[Key]json.RawMessage {
+		var stored map[Key]json.RawMessage
+		err := pgx.BeginFunc(r.ctx, tx, func(cache pgx.Tx) error {
+			var err error
+			stored, err = ReadKeysOn(r.ctx, cache, keys)
+			return err
+		})
+		if err != nil {
+			slog.Warn("dispatch: read display trees in the caller's snapshot failed", "texts", len(keys), "error", err)
+			return nil
+		}
+		return stored
+	})
+}
+
+func (r *Reader) resolve(readStored func([]Key) map[Key]json.RawMessage) {
 	if r == nil || len(r.Texts) == 0 {
 		return
 	}
@@ -233,7 +256,7 @@ func (r *Reader) Resolve() {
 	}
 	missing := make([]int, 0, len(ask))
 	if len(ask) > 0 {
-		stored := r.storedTrees(ask)
+		stored := readStored(ask)
 		for index := range r.Texts {
 			slot := &r.Texts[index]
 			if slot.tree != nil {
