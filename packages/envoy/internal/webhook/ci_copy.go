@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -78,15 +79,20 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		return nil, nil
 	}
 	input.EventID, input.TraceID = id.New(), id.New()
-	item, copied := contracts.GithubCICopy(input, raw)
+	item, copied := contracts.GithubCICopy(input, nil)
 	if !copied {
 		return nil, nil
 	}
-	delivery := item
-	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	failed := func(err error, topic string) (*ciCopy, *refusal) {
 		return nil, failures.logFailure(githubPublishAction, err, failedOn{input.Delivery, input.Event, topic})
 	}
+	fields, projectErr := githubbody.ProjectCICopy(input.Event, raw)
+	if projectErr != nil {
+		return failed(fmt.Errorf("project the CI copy: %w", projectErr), item.Topic)
+	}
+	item.Payload = fields
+	delivery := item
+	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	store, ok := publisher.(storedCIPublisher)
 	if !ok || o.readCICopyEpoch == nil {
 		return failed(errors.New("CI copies require a stored publisher and a read of the copy stream's epoch"), item.Topic)
