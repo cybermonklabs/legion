@@ -93,7 +93,7 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 		t.Helper()
 		if response.Code == http.StatusOK {
 			stored, readErr := documentService.Text(context.Background(), issue.PrimaryArtifactID)
-			_, uploadErr := pmdoc.ParseForWrite(stored, nil)
+			_, _, _, uploadErr := pmdoc.ParseWritten(stored, nil)
 			t.Fatalf("%s: edit stored %q (read error %v); an upload returns %v; want 400 INVALID_OP, got %s",
 				what, stored, readErr, uploadErr, response.Body.String())
 		}
@@ -217,7 +217,7 @@ func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+			if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil {
 				t.Fatalf("the browser's text %q has no refused block", before)
 			}
 			edit := func(op map[string]any) *httptest.ResponseRecorder {
@@ -282,7 +282,7 @@ func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
+				if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
 					t.Fatalf("the browser's text %q returned %v, want its refused code language", before, err)
 				}
 				edit := func(with string) *httptest.ResponseRecorder {
@@ -326,7 +326,7 @@ func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+					if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
 						t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
 					}
 					const with = "<div>x</div>"

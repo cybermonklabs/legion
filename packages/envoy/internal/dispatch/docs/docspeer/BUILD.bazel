@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "docspeer",
@@ -7,6 +7,18 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_reearth_ygo//sync",
+    ],
+)
+
+go_test(
+    name = "docspeer_test",
+    size = "small",
+    srcs = ["docspeer_test.go"],
+    embed = [":docspeer"],
+    deps = [
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",

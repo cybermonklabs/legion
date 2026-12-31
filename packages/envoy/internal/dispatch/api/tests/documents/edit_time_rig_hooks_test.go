@@ -532,7 +532,7 @@ func servesEditPage(t *testing.T) bool {
 		t.Fatalf("decode %s: %v", editPageEnv, err)
 	}
 	version := strconv.Itoa(pmdoc.SchemaVersion())
-	peer := docstest.Dial(t, page.URL+"?schema_version="+version, http.Header{"X-Dispatch-User": {"alice"}}, page.Document, crdt.New())
+	peer := docstest.Dial(t, page.URL+"?schema_version="+version+"&schema_creatable="+strconv.Itoa(pmdoc.SchemaCreatable()), http.Header{"X-Dispatch-User": {"alice"}}, page.Document, crdt.New())
 	testcleanup.Add(t, peer.Close)
 	if scope, err := peer.Authenticate(version, math.MaxInt64); err != nil || scope != "read-write" {
 		t.Fatalf("the page's socket is answered the scope %q (%v), want read-write", scope, err)
@@ -605,6 +605,29 @@ func (r *editRig) openPage(t *testing.T, document editedDocument) (closePage fun
 		if err := ended(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestARowIsOverItsLimitByItsMedian(t *testing.T) {
+	t.Parallel()
+	const within, overHold, overRequest = 500 * time.Millisecond, 1100 * time.Millisecond, 1900 * time.Millisecond
+	for name, test := range map[string]struct {
+		hold, request []time.Duration
+		missed        int
+	}{
+		"within both limits":            {[]time.Duration{within, within, within}, []time.Duration{within, within, within}, 0},
+		"one slow run of three":         {[]time.Duration{within, overHold, within}, []time.Duration{within, overRequest, within}, 0},
+		"a median hold that is over":    {[]time.Duration{overHold, within, overHold}, []time.Duration{overHold, within, overHold}, 1},
+		"a median request that is over": {[]time.Duration{within, within, within}, []time.Duration{overRequest, within, overRequest}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cell := editCell{"prose", editChange, situationNone}
+			measure := &editTimeMeasure{cells: []editCell{cell}, times: map[editCell][]editTimes{cell: {{hold: test.hold, request: test.request}}}}
+			if missed := measure.printMedians(); missed != test.missed {
+				t.Fatalf("%d rows are over a limit, want %d", missed, test.missed)
+			}
+		})
 	}
 }
 

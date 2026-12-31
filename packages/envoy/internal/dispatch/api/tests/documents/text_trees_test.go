@@ -240,7 +240,7 @@ func TestThePublishPathReadsEachTextItsEventsCarryOnce(t *testing.T) {
 	const body = "The comment on a **moved** mark, which both of its events carry."
 	payload := model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-0000000000c1", Body: body}}
 	events := []model.Event{
-		{ID: 7, Type: "issue.edited", Payload: map[string]any{"title": "No text to read"}},
+		{ID: 7, Type: "issue.updated", Payload: model.IssueEventPayload{Issue: model.Issue{Title: "No text to read"}}},
 		{ID: 8, Type: "comment.created", Payload: payload},
 		{ID: 9, Type: "comment.anchor_refreshed", Payload: payload},
 		{ID: 10, Type: "ask.edited", Payload: model.AskEditEventPayload{Ask: model.Ask{Question: body}}},
@@ -258,7 +258,7 @@ func TestThePublishPathReadsEachTextItsEventsCarryOnce(t *testing.T) {
 	reader := api.ServerReadDisplayTreesForTest(served, context.Background(), true)
 	core.AttachEventTreesForTest(events, reader)
 	reader.Resolve()
-	wantTree := pmdoc.DisplayJSON(body, pmdoc.DisplayBody)
+	wantTree := pmdoc.DisplayJSONWithout(body, pmdoc.DisplayBody, nil)
 	for _, event := range events[1:3] {
 		if tree := event.Trees["payload.body"]; !bytes.Equal(tree, wantTree) {
 			t.Errorf("%s carries the body tree\n\t%s\nwant\n\t%s", event.Type, tree, wantTree)

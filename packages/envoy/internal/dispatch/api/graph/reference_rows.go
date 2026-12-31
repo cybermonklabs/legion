@@ -18,6 +18,8 @@ import (
 
 var referencedByRowsList = core.ListBoundsForAPI{Default: 20, Max: 200}
 
+var referencedByIncompleteRefusal = apicode.Refusal{Condition: apicode.ReferencedByListingIncomplete, Code: apicode.InvalidQuery}
+
 type referencedByFilter struct {
 	To       string   `query:"to" required:"true"`
 	Surface  string   `query:"surface" enum:"header,details" required:"true"`
@@ -131,7 +133,10 @@ func (s *Server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 	found, count := false, 0
 	_, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if found, err = refs.ReferencedByIssueReadable(ctx, tx, who, listing); err != nil || !found {
+		stop := core.AuthTimeOf(ctx).Span()
+		found, err = refs.ReferencedByIssueReadable(ctx, tx, who, listing)
+		stop()
+		if err != nil || !found {
 			return err
 		}
 		count, err = refs.ReferencedByCount(ctx, tx, who, listing)
