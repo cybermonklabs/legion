@@ -96,7 +96,7 @@ func noteMountedWrites(served *api.ServerForTest) {
 	mountedWrites.tables[table] = true
 	for _, route := range ServedRoutes(served) {
 		if route.Method != http.MethodGet {
-			mountedWrites.routes[route.Method+" "+route.Pattern] = mountedWrite{writesContent: route.WritesContent, testHook: route.TestHook}
+			mountedWrites.routes[route.Method+" "+route.Pattern] = mountedWrite{writesContent: route.WritesContent, testHook: route.TestHook.Marked()}
 		}
 	}
 }

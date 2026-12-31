@@ -23,21 +23,7 @@ func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps)
 	return app.MountForTest(mux, lifetime, deps)
 }
 
-var (
-	composedWithHooks    = sync.OnceValue(func() []app.ComposedRoute { return compose(true) })
-	composedWithoutHooks = sync.OnceValue(func() []app.ComposedRoute { return compose(false) })
-)
-
-// composedOver composes once in a process for each value of hooks: a walk asks for a route of the
-// composition at each request it sends, and one composition takes some ten milliseconds.
 func composedOver(hooks bool) []app.ComposedRoute {
-	if hooks {
-		return composedWithHooks()
-	}
-	return composedWithoutHooks()
-}
-
-func compose(hooks bool) []app.ComposedRoute {
 	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: testHooks(hooks)})
 	if len(faults) > 0 {
 		panic("the composition refused the module list: " + strings.Join(faults, "; "))
