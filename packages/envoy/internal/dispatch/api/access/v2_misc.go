@@ -52,7 +52,8 @@ func (s *Server) seenAgentsPage(ctx context.Context, listed []string, query core
 		if err != nil {
 			return core.Page[string]{}, err
 		}
-		if len(now.Seen) == len(asked) {
+		page.Items = slices.DeleteFunc(page.Items, func(sessionID string) bool { return !now.Seen[sessionID] })
+		if len(page.Items) >= 0 {
 			return page, nil
 		}
 		for _, sessionID := range asked {
