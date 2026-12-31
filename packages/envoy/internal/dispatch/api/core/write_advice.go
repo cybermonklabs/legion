@@ -15,8 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -45,7 +45,7 @@ func (e *adviceQueryError) Unwrap() error {
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
 var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
 }
 
 var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
@@ -332,7 +332,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 			return &adviceQueryError{query: "statement_timeout", err: err}
 		}
 		err := read(tx)
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+		if store.ReadSQLState(err).PgError() != nil {
 			return err
 		}
 		if _, resetErr := tx.Exec(ctx, "set local statement_timeout = default"); resetErr != nil && err == nil {

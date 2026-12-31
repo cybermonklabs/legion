@@ -272,7 +272,7 @@ func testInvalidatedFileListRecovery(t *testing.T, sameMergeBase bool) {
 	}
 	h.Clock.Set(coldRead.Add(time.Second))
 	h.Pass()
-	const coldTitle = "Not judged: changed files or CODEOWNERS data for #1"
+	const coldTitle = "Not judged: #1 waits for changed files or CODEOWNERS data for it"
 	unread, posted := h.GitHub.LatestCheckRun(head)
 	if !posted || unread.Head != head || unread.Name != "merge-window" || unread.Status != "completed" ||
 		unread.Conclusion != "action_required" || unread.Title != coldTitle {

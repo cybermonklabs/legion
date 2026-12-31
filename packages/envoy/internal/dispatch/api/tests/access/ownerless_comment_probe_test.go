@@ -185,3 +185,25 @@ func (tracers bothTracers) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, da
 	tracers.first.TraceQueryEnd(ctx, conn, data)
 	tracers.second.TraceQueryEnd(ctx, conn, data)
 }
+
+// TestAMessagesIDAnsweredAsAMissingCommentNamesItsCodeOnItsLine: a read of a comment by the id of a
+// message no comment holds is answered as a comment that is not there, by the handler run at an id
+// no row holds (answerAsUnheldID), and its access-log line names that answer's code as the line of a
+// truly absent id does.
+func TestAMessagesIDAnsweredAsAMissingCommentNamesItsCodeOnItsLine(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	database := storetest.Open(t)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Logger: logger})
+	message := probeRig{handler: handler, database: database}.DirectMessage(t)
+	for index, id := range []string{message, uuid.NewString()} {
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+id, nil, "alice")
+		code := apitest.RefusalCode(answer.Body.Bytes())
+		if answer.Code != http.StatusNotFound || code != "COMMENT_NOT_FOUND" {
+			t.Fatalf("GET /api/v2/comments/%s answered %d %s, want 404 COMMENT_NOT_FOUND", id, answer.Code, answer.Body.String())
+		}
+		if line := apitest.OneAccessLogLine(t, logged, index); !strings.Contains(line, " code="+code) {
+			t.Errorf("the access-log line of GET /api/v2/comments/%s names no code=%s: %s", id, code, line)
+		}
+	}
+}

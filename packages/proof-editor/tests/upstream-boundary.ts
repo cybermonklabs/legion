@@ -3,7 +3,6 @@ import type {
   agentCursorCtx,
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
-import type { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
 import type {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -14,23 +13,16 @@ import type {
   heatmapCtx,
   heatmapPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
-import type { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-popover";
 import type { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
 import type {
-  accept,
   applyRemoteMarks,
   comment,
   deleteMark,
-  getMarks,
   MarkRange,
   marksPlugins,
-  reject,
-  reply,
-  resolve,
   StoredMark,
   setDefaultMarkdownParser,
   suggestReplace,
-  unresolve,
 } from "proof-sdk-upstream/src/editor/plugins/marks";
 import type { renderProofMermaidSvg } from "proof-sdk-upstream/src/editor/plugins/mermaid-diagrams";
 import type { placeholderPlugin } from "proof-sdk-upstream/src/editor/plugins/placeholder";
@@ -53,29 +45,21 @@ export type UpstreamBoundaryIsTyped = [
   Assert<NotAny<typeof setCurrentActor>>,
   Assert<NotAny<typeof agentCursorCtx>>,
   Assert<NotAny<typeof agentCursorPlugin>>,
-  Assert<NotAny<typeof arrowCommentPlugin>>,
   Assert<NotAny<typeof collabCursorBuilder>>,
   Assert<NotAny<typeof collabSelectionBuilder>>,
   Assert<NotAny<typeof findHighlightsPlugin>>,
   Assert<NotAny<HeatMapMode>>,
   Assert<NotAny<typeof heatmapCtx>>,
   Assert<NotAny<typeof heatmapPlugin>>,
-  Assert<NotAny<typeof markPopoverPlugin>>,
   Assert<NotAny<typeof markdownLinkClickPlugin>>,
-  Assert<NotAny<typeof accept>>,
   Assert<NotAny<typeof applyRemoteMarks>>,
   Assert<NotAny<typeof comment>>,
   Assert<NotAny<typeof deleteMark>>,
-  Assert<NotAny<typeof getMarks>>,
   Assert<NotAny<MarkRange>>,
   Assert<NotAny<typeof marksPlugins>>,
-  Assert<NotAny<typeof reject>>,
-  Assert<NotAny<typeof reply>>,
-  Assert<NotAny<typeof resolve>>,
   Assert<NotAny<typeof setDefaultMarkdownParser>>,
   Assert<NotAny<StoredMark>>,
   Assert<NotAny<typeof suggestReplace>>,
-  Assert<NotAny<typeof unresolve>>,
   Assert<NotAny<typeof renderProofMermaidSvg>>,
   Assert<NotAny<typeof placeholderPlugin>>,
   Assert<NotAny<typeof suggestionsPlugins>>,

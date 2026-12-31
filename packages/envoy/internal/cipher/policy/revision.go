@@ -173,14 +173,14 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	tags := make(map[string]*string, len(set.observed))
-	for id, source := range set.observed {
+	tags, tagsOf := make(map[string]*string, len(set.observed)), loader.observedTags(set)
+	for id := range set.observed {
 		name, ok := NameOfSlug(strings.TrimPrefix(id, loader.Configuration.Prefix))
 		if !ok {
 			continue
 		}
 		tags[name] = nil
-		if value, tagged := source.Tags[TagOneLiveToken]; tagged {
+		if value, tagged := tagsOf(name)[TagOneLiveToken]; tagged {
 			tags[name] = &value
 		}
 	}

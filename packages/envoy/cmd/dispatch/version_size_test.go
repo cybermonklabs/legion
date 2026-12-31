@@ -53,12 +53,11 @@ const versionWritesSettle = 11 * time.Second
 // VERSION_SIZE_RUN (default 300) versions of equal text stores one body, whose middle version reads
 // back through artifact_version_text in one step past the run.
 //
-// This test and the repack command's copy and source-timeout checks, in
-// versions_repack_check_test.go and versions_repack_check_timeouts_test.go, run in an external
-// build Job with the versionmeasure build tag. The Bazel vet targets type-check these files with
-// nogo, but no Bazel target runs them: this measurement exceeds the 60-second case cap, and the
-// repack checks start their own PostgreSQL 18 cluster with pgvector and pg_textsearch. Run each by
-// name from packages/envoy:
+// This test and the repack checks in versions_repack_check_test.go run in an external build Job
+// with the versionmeasure build tag. The Bazel vet targets type-check these files with nogo, but no
+// Bazel target runs them: this measurement exceeds the 60-second case cap, and those repack checks
+// start their own PostgreSQL 18 cluster with pgvector and pg_textsearch. Run each by name from
+// packages/envoy:
 //
 //	go test -tags versionmeasure,testhooks -count=1 -timeout 90m -run '^<name>$' ./cmd/dispatch
 //

@@ -238,7 +238,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		}
 		s.failQueueRead(t)
 		h.Pass()
-		got := x.w.require(t, "after the failed read", patch(x.p), create(r, "action_required", "Not judged: whether #1 holds it; the queue of #1"))
+		got := x.w.require(t, "after the failed read", patch(x.p), create(r, "action_required", "Not judged: #3 waits for whether #1 holds it; the queue of #1"))
 		for _, p := range got {
 			if p.Head == x.p && p.ID != s.run.ID {
 				t.Fatalf("patched run %d at P's head, want %d", p.ID, s.run.ID)
@@ -293,8 +293,8 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		s.failQueueRead(t)
 		s.h.Retarget(1, "feature")
 		s.h.Pass()
-		s.w.require(t, "after the retarget", create(s.p, "action_required", "Not judged: the stack of #1"),
-			create(s.q, "action_required", "Not judged: whether #1 holds it; the stack of #1"))
+		s.w.require(t, "after the retarget", create(s.p, "action_required", "Not judged: #1 waits for its stack"),
+			create(s.q, "action_required", "Not judged: #2 waits for whether #1 holds it; the stack of #1"))
 	})
 }
 

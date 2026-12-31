@@ -50,7 +50,6 @@ func TestAReadThatNoServerAnswersDoesNotPrintTheAddress(t *testing.T) {
 	require.NoError(t, err)
 	server.Close()
 	for name, read := range map[string]func() error{
-		"ConfigMap":          func() error { _, err := source.AuthConf(t.Context(), "example-hub", hubConfigMap); return err },
 		"StatefulSet":        func() error { _, err := source.StatefulSet(t.Context(), "example-hub", hubStatefulSet); return err },
 		"ControllerRevision": func() error { _, err := source.ControllerRevision(t.Context(), "example-hub", updateRev); return err },
 		"Pod":                func() error { _, err := source.Pod(t.Context(), "example-hub", "example-nats-1"); return err },

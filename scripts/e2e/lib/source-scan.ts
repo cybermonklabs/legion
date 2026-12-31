@@ -885,14 +885,30 @@ function sameShell(a: Shell, b: Shell): boolean {
 function runIf(walk: Walk, file: string, text: string, cmd: Node, shell: Shell): void {
   run(walk, file, text, list(cmd, "Cond"), shell);
   const then = copy(shell);
-  run(walk, file, text, list(cmd, "Then"), then);
+  const thenCommands = list(cmd, "Then");
+  run(walk, file, text, thenCommands, then);
   const otherwise = copy(shell);
   const rest = get(cmd, "Else");
   if (rest !== undefined) {
     if (list(rest, "Cond").length > 0) runIf(walk, file, text, rest, otherwise);
     else run(walk, file, text, list(rest, "Then"), otherwise);
   }
-  merge(shell, [then, otherwise]);
+  merge(shell, endsWithExit(thenCommands, then) ? [otherwise] : [then, otherwise]);
+}
+
+function endsWithExit(commands: readonly Node[], shell: Shell): boolean {
+  const last = commands.at(-1);
+  const command = get(last, "Cmd");
+  if (
+    last?.Background === true ||
+    last?.Coprocess === true ||
+    command?.Type !== "CallExpr" ||
+    list(last, "Redirs").length !== 0 ||
+    (shell.functions.get("exit") ?? []).some((fn) => fn !== null)
+  )
+    return false;
+  const args = list(command, "Args");
+  return args.length === 2 && literal(args[0]) === "exit" && literal(args[1]) === "0";
 }
 
 /** The one-line `case` on `${BASH_SOURCE[0]}` that sets NAME to the part before its last `/`,

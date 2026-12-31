@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -421,22 +422,28 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 	t.Parallel()
 	const text = "Alpha paragraph.\n\nBravo paragraph.\n"
 	for _, wait := range []struct {
-		name string
-		want int
-		hold func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) (release func())
+		name     string
+		edits    bool
+		want     int
+		inMemory int
+		hold     func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) (release func())
 	}{
-		{"load", http.StatusCreated, func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, _ func() *httptest.ResponseRecorder) func() {
+		{"load", false, http.StatusCreated, 0, func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, _ func() *httptest.ResponseRecorder) func() {
 			if err := documents.Evict(context.Background(), artifactID); err != nil {
 				t.Fatalf("close the document's room: %v", err)
 			}
 			return versioned.HoldFoldsForTest()
 		}},
-		{"previous writer", http.StatusCreated, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous writer", true, http.StatusOK, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
 			documents.SetWriterWaitForTest(time.Minute, shortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
-		{"previous writer past the wait's limit", http.StatusServiceUnavailable, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous writer past the wait's limit", true, http.StatusServiceUnavailable, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
 			documents.SetWriterWaitForTest(4*shortIdleBound, shortIdleBound/3)
+			return holdPreviousWriter(t, documents, artifactID, write)
+		}},
+		{"previous comment past that limit", false, http.StatusCreated, 1, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+			documents.SetWriterWaitForTest(shortIdleBound, shortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
 	} {
@@ -453,16 +460,46 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 				}, "alice")
 			}
 			release := wait.hold(t, deps.Docs.(*docs.Service), versioned, issue.PrimaryArtifactID, func() *httptest.ResponseRecorder { return comment("Alpha paragraph") })
+			edit := func(added string) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": added}},
+				}, "alice")
+			}
+			send := func() *httptest.ResponseRecorder { return comment("Bravo paragraph") }
+			if wait.edits {
+				send = func() *httptest.ResponseRecorder { return edit("Charlie paragraph.") }
+			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- comment("Bravo paragraph") }()
-			testwait.Quiet(t, "the comment's answer", answered, 2*shortIdleBound, "the wait is what the comment's transaction sits idle for")
-			if wait.want == http.StatusCreated {
+			go func() { answered <- send() }()
+			testwait.Quiet(t, "the write's answer", answered, 2*shortIdleBound, "the wait is what the write's transaction sits idle for")
+			if inMemory := database.Pool.WritersInMemoryForTest(); inMemory != wait.inMemory {
+				t.Errorf("%d writes wait without a connection, want %d", inMemory, wait.inMemory)
+			}
+			if wait.want != http.StatusServiceUnavailable {
 				release()
 			}
-			answer := testwait.Receive(t, "the comment that waited for its document to be answered", answered)
+			answer := testwait.Receive(t, "the write that waited for its document to be answered", answered)
 			release()
 			if answer.Code != wait.want {
-				t.Fatalf("the comment that waited for its document's %s: status=%d body=%s, want %d", wait.name, answer.Code, answer.Body.String(), wait.want)
+				t.Fatalf("the write that waited for its document's %s: status=%d body=%s, want %d", wait.name, answer.Code, answer.Body.String(), wait.want)
+			}
+			if stored := apitest.CommentsNamed(t, database, issue.Key, "On Bravo paragraph"); !wait.edits && stored != 1 {
+				t.Errorf("the comment is stored %d times, want once", stored)
+			}
+			if wait.edits {
+				if next := edit("Delta paragraph."); next.Code != http.StatusOK {
+					t.Fatalf("the next edit, which stands behind any late write of the first: status=%d body=%s", next.Code, next.Body.String())
+				}
+				if err := deps.Docs.(*docs.Service).Evict(context.Background(), issue.PrimaryArtifactID); err != nil {
+					t.Fatalf("close the document's room, so that the next read is of the stored document: %v", err)
+				}
+				text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
+				if !strings.Contains(text, "Delta paragraph.") {
+					t.Errorf("the next edit is not stored: %q", text)
+				}
+				if stored, want := strings.Contains(text, "Charlie paragraph."), wait.want == http.StatusOK; stored != want {
+					t.Errorf("the edit was answered %d, and it is stored: %t, want %t", answer.Code, stored, want)
+				}
 			}
 			requireUsualIdleBound(t, database)
 		})
@@ -568,6 +605,21 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	}
 	if again := w.ReadPlan(t, path); again.State != "waiting" || again.Version != plan.Version {
 		t.Fatalf("the review that ran past its limit left the plan %s at %s, want it waiting at %s", again.State, again.Version, plan.Version)
+	}
+}
+
+func TestAPlanReviewWhoseCommitPostgresRefusedPastItsLimitWroteNothing(t *testing.T) {
+	t.Parallel()
+	server := &api.ServerForTest{Server: &core.Server{}}
+	refused := &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "57014"}
+	past := api.ServerWithinReviewLimitForTest(server, context.Background(), time.Millisecond, func(ctx context.Context) error {
+		<-ctx.Done()
+		return core.CommitMarkingUnknown(ctx, committerFunc(func(context.Context) error { return refused }))
+	})
+	answer := httptest.NewRecorder()
+	api.ServerWriteHandlerErrorForTest(server, answer, httptest.NewRequest(http.MethodPut, "/plan-review", nil), past)
+	if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != apicode.TransactionTimeout.Name() {
+		t.Fatalf("a review whose COMMIT PostgreSQL refused past the limit: status=%d body=%s, want 503 %s", answer.Code, answer.Body.String(), apicode.TransactionTimeout.Name())
 	}
 }
 

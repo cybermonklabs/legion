@@ -40,6 +40,7 @@ packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs i
 packages/envoy/internal/dispatch/legionfacts/*_farm_test.go no job runs it today: measurements behind //go:build farm, which a developer runs from packages/envoy with go test -tags farm,testhooks -run <test> ./internal/dispatch/legionfacts; the touched_scope files fill a database of their own on the server that DISPATCH_TEST_DATABASE_URL names, and the others read the seeded one that DISPATCH_BENCH_DATABASE_URL names
 packages/envoy/cmd/cipher/secret_moto_test.go no job runs it today: packages/envoy/scripts/aws-moto-check.sh runs it by hand against a moto server
 packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
+packages/claude-envoy/tests/codex-shared-real.test.ts no job runs it today: packages/claude-envoy/scripts/check-codex-shared.sh runs it by hand against pinned Codex binaries and the Envoy and Dispatch stacks that it builds
 packages/envoy/cmd/dispatch/attribute_removal_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnApprovalCarriesAcross and the server of that release at $TMPDIR/base-dispatch
 packages/envoy/cmd/dispatch/ci_reads_at_boot_e2e_test.go no job runs it today: it waits more than ten minutes on the real clock, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -timeout 30m -tags e2e,testhooks ./cmd/dispatch -run ^TestTheServerAtBootReadsNoCI
 packages/envoy/cmd/dispatch/one_answer_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnAnswerIsHeldOnce and the server of that release at $TMPDIR/base-dispatch
@@ -49,7 +50,6 @@ packages/envoy/cmd/dispatch/store_census_test.go no job runs it today: it builds
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
 packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job
 packages/envoy/cmd/dispatch/versions_repack_check_test.go the real repack-command before-merge check runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
-packages/envoy/cmd/dispatch/versions_repack_check_timeouts_test.go the repack source-timeout check runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external editor-engine proof job runs the resource limit controls from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external editor-engine proof job runs the isolate lifetime checks from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
@@ -166,13 +166,47 @@ service_shell_binaries = {name for name in service_runners if name in graph.rule
                           and graph.rules[name].kind == "sh_binary"}
 test_file_targets = test_names | service_shell_binaries
 
+tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+BUN_BINARY = "$(rlocationpath @bun//:bun)"
+
+
+def bun_runs(name):
+    """The tracked files a Bun target runs where its own args say which, or None where they are
+    the test files of its data. A bun_script_test (no tag bun-case-cap) that runs Bun is no test
+    run, as a type check: it runs only the files its command names. One that runs a shell script
+    may run the test files of its data, as codegraph-text-test.sh does, so its data counts. A
+    bun_test whose command is `bun test` followed by files alone runs only those. A target whose
+    args are on its service wrapper holds no command, and none of these rules applies to it."""
+    if not graph.listed(name, "tags", rf"\b{BUN_TAG}\b"):
+        return None
+    args = list(graph.values(name, "args"))
+    if BUN_BINARY not in args:
+        return None
+    start = args.index(BUN_BINARY)
+    if "--" not in args[start:]:
+        return None
+    directory = args[start + 2]
+    command = args[args.index("--", start) + 1:]
+    named = [os.path.normpath(os.path.join(directory, word)) for word in command]
+    if not graph.listed(name, "tags", r"\bbun-case-cap\b"):
+        if command[:1] != ["bun"]:
+            return None
+        return {path for path in named if path in tracked}
+    if command[:2] == ["bun", "test"] and named[2:] and all(path in tracked for path in named[2:]):
+        return set(named[2:])
+    return None
+
+
 holders = set()
 for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind in ("sh_test", "sh_binary") else ()):
+    runs = bun_runs(name)
+    data = graph.values(name, "data") if kind in ("sh_test", "sh_binary") and runs is None else ()
+    for label in graph.values(name, "srcs") + data:
         path = path_of(label)
         if path is not None:
             holders.add((path, name))
+    holders.update((path, name) for path in runs or ())
 go_held = {path for path, name in holders if graph.rules[name].kind in ("go_test", "go_test_binary")}
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
@@ -188,7 +222,6 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
             wrappers.write(graph.rules[name].line + "\n")
 
 problems = []
-tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
 
 # One loader owns every package.json this run reads: it opens, reads and shapes each path once,
 # and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and

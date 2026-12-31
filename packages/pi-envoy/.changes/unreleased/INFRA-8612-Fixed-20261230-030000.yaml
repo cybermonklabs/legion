@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A post on a topic that a `task` subagent follows is no longer counted as handled while the
+  subagent's session still saves it. A copy that came during that save was answered as handled, so a
+  crash then lost the post. A subagent that ends before its session has saved the post says so in the
+  log.
+  The notice that a subagent's session cannot save its messages, and the one that it can again, no
+  longer start a turn in an idle subagent, which reads them in its next turn.
+time: 2026-12-30T03:00:00Z
+custom:
+  Issue: INFRA-8612

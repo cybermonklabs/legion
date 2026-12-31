@@ -672,7 +672,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, requeued.Requeued)
 	require.False(t, requeued.Created)
-	pull, err = consumers.Pull(ctx, liveSession, requeued.Name)
+	pull, err = consumers.Pull(ctx, liveSession, requeued.Name, bus.PullRequeued(requeued.Requeued+1))
 	require.NoError(t, err)
 	t.Cleanup(pull.Stop)
 	held, err = pull.Next(ctx)
