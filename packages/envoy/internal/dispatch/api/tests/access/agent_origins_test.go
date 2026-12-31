@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -591,6 +593,68 @@ func TestARefusalAndAWritesAnswerNameAHiddenAgentWithoutItsOrigin(t *testing.T) 
 		} {
 			require(request.name+" "+caller.name, rig.Send(t, caller.token, request.method, request.path, request.body),
 				request.status, request.holder, request.member, request.session, caller.hidden)
+		}
+	}
+}
+
+func TestAThreadsFollowersKeepTheReaderOfTitles(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	followers := "/api/v2/comments/" + rig.comments[agentOfBoth] + "/followers"
+	require := func(when, login string, titled bool) {
+		t.Helper()
+		for _, agent := range []struct{ session, how string }{{agentOfBoth, "writer"}, {agentNamingPrivate, "explicit"}} {
+			want := conversations.CommentThreadFollowerForTest{SessionID: agent.session, How: agent.how}
+			if titled {
+				want.Title = originTitles[agent.session]
+			}
+			followed := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, followers+"/"+agent.session, map[string]any{}, login)
+			apitest.RequireTaken(t, login+" follows for "+agent.session+" "+when, followed, http.StatusOK)
+			if got := apitest.DecodeBody[conversations.CommentThreadFollowerForTest](t, followed); got != want {
+				t.Errorf("%s: the follow answers %+v to %s, want %+v", when, got, login, want)
+			}
+			listed := testserver.ListRead(t, rig.Handler, followers, apitest.ListReadOptions{Login: login})
+			apitest.RequireTaken(t, login+" lists the followers "+when, listed, http.StatusOK)
+			if got := apitest.DecodeBody[conversations.CommentThreadFollowersForTest](t, listed).Followers; !slices.Contains(got, want) {
+				t.Errorf("%s: the list names %+v to %s, want %+v in it", when, got, login, want)
+			}
+		}
+		apitest.RequireTaken(t, login+" ends the follow of an agent that writes nothing there "+when,
+			apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, followers+"/"+agentNamingPrivate, map[string]any{}, login), http.StatusNoContent)
+	}
+	require("while all is public", apitest.UnlistedPerson, true)
+	rig.MakePrivate(t)
+	require("while a project is private", apitest.UnlistedPerson, false)
+	require("while a project is private", apitest.ListedPerson, true)
+}
+
+func TestARepeatedFollowAnswersWhatItsCallerSeesNow(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	type keyedFollow struct{ login, session, key, answer string }
+	follow := func(of keyedFollow) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPut,
+			"/api/v2/comments/"+rig.comments[agentOfBoth]+"/followers/"+of.session, map[string]any{}, of.login, of.key)
+	}
+	var sent []keyedFollow
+	for _, login := range []string{apitest.UnlistedPerson, apitest.ListedPerson} {
+		for _, session := range []string{agentOfBoth, agentNamingPrivate} {
+			first := keyedFollow{login: login, session: session, key: uuid.NewString()}
+			answer := follow(first)
+			if first.answer = answer.Body.String(); answer.Code != http.StatusOK || apitest.Replayed(answer) || !strings.Contains(first.answer, `"title":"`+originTitles[session]+`"`) {
+				t.Fatalf("while all is public, %s follows for %s: %d %s, want 200 with the title", login, session, answer.Code, first.answer)
+			}
+			sent = append(sent, first)
+		}
+	}
+	rig.MakePrivate(t)
+	for _, first := range sent {
+		want := first.answer
+		if first.login == apitest.UnlistedPerson {
+			want = strings.Replace(want, originTitles[first.session], "", 1)
+		}
+		if again := follow(first); again.Code != http.StatusOK || !apitest.Replayed(again) || again.Body.String() != want {
+			t.Errorf("while a project is private, %s repeats the follow for %s: %d %s, want the kept %s", first.login, first.session, again.Code, again.Body.String(), want)
 		}
 	}
 }

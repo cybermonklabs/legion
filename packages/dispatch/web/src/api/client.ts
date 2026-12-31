@@ -13,7 +13,6 @@ import {
   AUTH_NO_IDENTITY,
   answerNotKept,
   DISPATCH_LOGIN_HEADER,
-  everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -59,6 +58,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
+import { noteEndedRoute } from "./event-compatibility";
 import { everyRow } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -105,6 +105,7 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
+import { everyRow as wholeList } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -415,6 +416,10 @@ export function isSpecFormRefusal(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "SPEC_FORM";
 }
 
+export function isReviewVersionMoved(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.code === "REVIEW_VERSION_MOVED";
+}
+
 export function isDecisionBlockInBody(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "DECISION_BLOCK_IN_BODY";
 }
@@ -539,7 +544,10 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 export type ArtifactOwner = { issue: string } | { project: string } | { session: string };
 
-export type CreateArtifactReviewInput = Body<"/api/v1/artifacts/{id}/reviews", "post">;
+export type CreateArtifactReviewInput = Body<
+  "/api/v1/artifacts/{id}/versions/{number}/reviews",
+  "post"
+> & { readonly version: number };
 
 export type DeclineAskInput = Body<"/api/v1/asks/{id}/decline", "post">;
 
@@ -610,8 +618,12 @@ export function declineAskRequest(id: string, input: DeclineAskInput) {
   return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
 }
 
-export function createArtifactReviewRequest(id: string, input: CreateArtifactReviewInput) {
-  return writeRequest("post", "/api/v1/artifacts/{id}/reviews", { id }, input);
+export function createArtifactReviewRequest(
+  id: string,
+  { version, ...input }: CreateArtifactReviewInput
+) {
+  const path = "/api/v1/artifacts/{id}/versions/{number}/reviews";
+  return writeRequest("post", path, { id, number: String(version) }, input);
 }
 
 export function createCommentRequest(
@@ -680,6 +692,29 @@ export function unsubscribeArtifactRequest(id: string, sessionId: string): Write
       session_id: sessionId,
     }),
     underKey: true,
+  };
+}
+
+export function revokeMachineLoginRequest(credentialId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/machine-logins/{id}", { id: credentialId }),
+    underKey: true,
+  };
+}
+
+export function revokeSignInRequest(signInId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/me/signins/{id}", { id: signInId }),
+    underKey: true,
+  };
+}
+
+export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void> {
+  return {
+    method: "POST",
+    path: routeUrl("/api/v1/credential-grants/{id}/revoke", { id: grantId }),
   };
 }
 
@@ -1229,7 +1264,11 @@ export class DispatchApiClient {
         answer.ok ? quiet : undefined,
         init.signal
       );
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const refusal = await errorFrom(response);
+        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        throw refusal;
+      }
       return response;
     };
     const rewriteStream =
@@ -1558,21 +1597,18 @@ export class DispatchApiClient {
   }
   search(
     query: string,
-    options: Omit<Query<"/api/v1/search/results", "get">, "q"> = {},
+    options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},
     init: { signal?: AbortSignal } = {}
   ) {
-    const request = { q: query, ...options };
-    return everyBuildReadsSearch(request)
-      ? this.read("/api/v1/search", {}, request, init)
-      : this.read("/api/v1/search/results", {}, request, init);
+    return this.read("/api/v2/search-results", {}, { q: query, ...options }, init);
   }
 
   reportOpenedHit(
     searchId: string,
-    input: Body<"/api/v1/search-records/{id}/opened-hits", "post">,
+    input: Body<"/api/v2/search-records/{id}/opened-hits", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
+    return this.post("/api/v2/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
   getGoingCapability() {
@@ -1588,11 +1624,17 @@ export class DispatchApiClient {
   }
 
   relatedItems(project: string, title: string, options: { signal?: AbortSignal } = {}) {
-    return this.read(
-      "/api/v1/projects/{key}/related",
-      { key: project },
-      { title },
-      { signal: options.signal }
+    const pattern = "/api/v2/projects/{key}/related-searches";
+    const body: Body<typeof pattern, "post"> = { title };
+    return this.json<Answer<Op<typeof pattern, "post">>>(
+      routeUrl(pattern, { key: project }),
+      {
+        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+        signal: options.signal,
+      },
+      REQUEST_DEADLINE_MS
     );
   }
 
@@ -2516,7 +2558,7 @@ export class DispatchApiClient {
   }
 
   async revokeCredentialGrant(grantId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/credential-grants/{id}/revoke", { id: grantId }, undefined, bounds);
+    await this.send(revokeCredentialGrantRequest(grantId), bounds);
   }
 
   async dismissCredentialRequest(recordId: string, bounds: WriteBounds): Promise<void> {
@@ -2529,19 +2571,25 @@ export class DispatchApiClient {
   }
 
   getMachineLogins() {
-    return this.read("/api/v1/machine-logins", {});
+    return wholeList(
+      (page) => this.read("/api/v2/machine-logins", {}, page),
+      (login) => login.credential_id
+    );
   }
 
   async revokeMachineLogin(credentialId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/machine-logins/{id}/revoke", { id: credentialId }, undefined, bounds);
+    await this.send(revokeMachineLoginRequest(credentialId), bounds);
   }
 
   getSignIns() {
-    return this.read("/api/v1/signins", {});
+    return wholeList(
+      (page) => this.read("/api/v2/me/signins", {}, page),
+      (signIn) => signIn.signin_id
+    );
   }
 
   async revokeSignIn(signInId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/signins/{id}/revoke", { id: signInId }, undefined, bounds);
+    await this.send(revokeSignInRequest(signInId), bounds);
   }
 
   getCredentialCapabilities() {

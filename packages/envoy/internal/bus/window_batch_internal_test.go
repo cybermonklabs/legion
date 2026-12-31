@@ -394,7 +394,7 @@ func TestAKeyedFastBatchIsMeasuredUnderTheMessageIDItStores(t *testing.T) {
 		t.Fatalf("the batch at the limit under its stored ids = %+v, want both stored", outcome)
 	}
 	stored, err := client.NextStoredMessage(testwait.Context(t), items[1].Topic, 2)
-	if err != nil || !canonicalStorageID(stored.MsgID) {
+	if err != nil || !KeyedMessageID(stored.MsgID) {
 		t.Fatalf("the batch stored its second item under %q, %v, want a keyed storage id", stored.MsgID, err)
 	}
 	items[1].Payload += "p"

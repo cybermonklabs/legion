@@ -41,6 +41,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, rewriteAskIDRefusal,
 			{Condition: apicode.RewriteStreamAskMissing, Code: apicode.NotFound},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })
