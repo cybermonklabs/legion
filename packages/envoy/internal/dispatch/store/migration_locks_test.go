@@ -152,6 +152,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261210232943_check_results_id_text": {
 			"check_results": {"ShareUpdateExclusiveLock"},
 		},
+		"20261227145205_asks_anchor_cleared": {
+			"asks": {"ShareUpdateExclusiveLock"},
+		},
+		"20261227145824_comments_anchor_cleared": {
+			"comments": {"ShareUpdateExclusiveLock"},
+		},
 		"20261211023000_refs_result_forms_owed": {},
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
@@ -213,6 +219,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261223003600_github_rate_limits_shared_started_at": {
 			"github_rate_limits": {"AccessExclusiveLock"},
+		},
+		"20261223213700_issues_project_status": {
+			"issues": {"ShareUpdateExclusiveLock"},
 		},
 		"20261224024523_file_text": {
 			"artifacts": {"ShareRowExclusiveLock"},

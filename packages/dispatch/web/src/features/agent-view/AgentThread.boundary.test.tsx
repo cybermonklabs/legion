@@ -393,6 +393,49 @@ test("a notice with no words is its sender alone, with nothing to open", () => {
   expect(within(row).queryByTestId("agent-event-body")).toBeNull();
 });
 
+test("a failed reply draws its words, then the same muted notice line naming the failure, whose press opens the runtime's whole words", async () => {
+  const user = userEvent.setup();
+  const words = ["429 Too Many Requests", "Retry after 30 seconds."].join("\n");
+  const failed = (seq: number, parts: unknown[], failure: unknown) =>
+    ({
+      kind: "message",
+      message: { at: seq * 10, failure, id: `a${seq}`, parts, role: "assistant", streaming: false },
+      seq,
+      v: 1,
+    }) as unknown as AgentStreamFrame;
+  render(
+    <Harness
+      messages={toThreadMessages(
+        applyFrames(EMPTY_CONVERSATION, [
+          failed(1, [{ text: "Reading the relay.", type: "text" }], {
+            title: "Oh My Pi reply failed",
+            words,
+          }),
+          failed(2, [], { title: "Oh My Pi reply failed" }),
+        ])
+      )}
+    />
+  );
+  const [reply, bare] = screen.getAllByTestId("agent-message-assistant");
+  if (reply === undefined || bare === undefined) throw new Error("no failed replies");
+  expect(reply.textContent?.indexOf("Reading the relay.")).toBeLessThan(
+    reply.textContent?.indexOf("Oh My Pi reply failed:") ?? -1
+  );
+  const notice = within(reply).getByTestId("agent-reply-failure");
+  expect(notice).toHaveAttribute("data-event-kind", "notice");
+  expect(notice).toHaveClass("text-ink-muted");
+  const toggle = within(notice).getByTestId("agent-event-toggle");
+  expect(toggle).toHaveAccessibleName("Oh My Pi reply failed: 429 Too Many Requests");
+  expect(within(notice).getByTestId("agent-event-body")).not.toBeVisible();
+  await user.click(toggle);
+  expect(within(notice).getByTestId("agent-event-body").textContent).toBe(words);
+  const quiet = within(bare).getByTestId("agent-reply-failure");
+  expect(within(quiet).getByTestId("agent-event-source").textContent).toBe(
+    "Oh My Pi reply failed:"
+  );
+  expect(within(quiet).queryByRole("button")).toBeNull();
+});
+
 test("a compaction is a divider that names it, and its summary is one press away", async () => {
   const user = userEvent.setup();
   const summary = "What came before.\nThe next step.";

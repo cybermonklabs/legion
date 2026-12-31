@@ -6,21 +6,28 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
@@ -161,7 +168,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	if got := testserver.ChangedOf(t, partial); !reflect.DeepEqual(got, []string{first + " done under " + named}) {
 		t.Fatalf("partial predecessor lost its route members: %s", partial.Body)
 	}
-	steps(partial, []string{"z-note"}, []int{201})
+	steps(partial, []string{"noop", "z-note"}, []int{200, 201})
 	rules.RequireIssue(t, first, "done", named)
 	rules.RequireIssue(t, second, "todo", named)
 
@@ -188,7 +195,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != row.code {
 			t.Fatalf("pre-key %s: %d %s, want 403 %s", row.token, response.Code, response.Body, row.code)
 		}
-		steps(response, []string{"a-partial", "z-note"}, []int{409, 201})
+		steps(response, []string{"a-partial", "noop", "z-note"}, []int{409, 200, 201})
 	}
 	if apitest.CountRows(t, rig.Database, `select count(*) from request_invocation_steps where step_key like 'outer-%'`) != 0 {
 		t.Fatal("pre-key refusals claimed invocation steps")
@@ -197,7 +204,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	if later.Code != http.StatusForbidden {
 		t.Fatalf("later handler refusal: %d %s", later.Code, later.Body)
 	}
-	steps(later, []string{"a-partial", "z-note"}, []int{409, 201})
+	steps(later, []string{"a-partial", "noop", "z-note"}, []int{409, 200, 201})
 	again := invoke(person(http.MethodDelete, target, nil, "alice"), `"handler-refusal"`)
 	if again.Code != refused.Code || !apitest.Replayed(again) || again.Body.String() != refused.Body.String() || again.Header().Get("Idempotency-Key") != `"handler-refusal"` {
 		t.Fatalf("saved refusal replay changed its extension: %d %s headers=%v, want %s", again.Code, again.Body, again.Header(), refused.Body)
@@ -349,7 +356,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 	}
 }
 
-func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
+func TestOnlyAJSONRefusalIsHeldToItsEndOrAFlush(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusCreated, http.StatusTemporaryRedirect, http.StatusInternalServerError} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
@@ -381,7 +388,7 @@ func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
 		answer.WriteHeader(http.StatusForbidden)
 		_, _ = answer.Write([]byte(`{"error":`))
 		if response.Body.Len() != 0 {
-			t.Fatal("a bounded refusal was delivered before it finished")
+			t.Fatal("an unfinished refusal was delivered")
 		}
 		if err := http.NewResponseController(answer).Flush(); err != nil {
 			t.Fatal(err)
@@ -394,7 +401,7 @@ func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
 			t.Fatalf("write after flush corrupted the response: %q", response.Body)
 		}
 	})
-	t.Run("an oversized refusal stops capture", func(t *testing.T) {
+	t.Run("a refusal of any size is held to its end", func(t *testing.T) {
 		response := httptest.NewRecorder()
 		answer := &api.InvocationRefusalWriterForTest{ResponseWriter: response}
 		answer.Header().Set("Content-Type", "application/json")
@@ -403,11 +410,11 @@ func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
 		_, _ = answer.Write([]byte(prefix))
 		chunk := strings.Repeat("x", core.KeyedAnswerKeptForTest)
 		if written, err := answer.Write([]byte(chunk)); err != nil || written != len(chunk) {
-			t.Fatalf("oversized write = %d, %v", written, err)
+			t.Fatalf("a write of %d bytes = %d, %v", len(chunk), written, err)
 		}
 		_, _ = answer.Write([]byte(`"}`))
-		if api.InvocationRefusalWriterHoldingForTest(answer) || len(api.InvocationRefusalWriterBodyForTest(answer)) != 0 || response.Code != http.StatusInternalServerError || response.Body.String() != prefix+chunk+`"}` {
-			t.Fatalf("oversized refusal was retained or corrupted: holding=%t held=%d status=%d length=%d", api.InvocationRefusalWriterHoldingForTest(answer), len(api.InvocationRefusalWriterBodyForTest(answer)), response.Code, response.Body.Len())
+		if !api.InvocationRefusalWriterHoldingForTest(answer) || string(api.InvocationRefusalWriterBodyForTest(answer)) != prefix+chunk+`"}` || response.Body.Len() != 0 {
+			t.Fatalf("a large refusal was let go or corrupted before its end: holding=%t held=%d delivered=%d", api.InvocationRefusalWriterHoldingForTest(answer), len(api.InvocationRefusalWriterBodyForTest(answer)), response.Body.Len())
 		}
 	})
 	t.Run("informational headers do not decide the final answer", func(t *testing.T) {
@@ -442,7 +449,7 @@ func (w *invocationRefusalProbe) WriteHeader(status int)      { w.statuses = app
 func (w *invocationRefusalProbe) Write(p []byte) (int, error) { return w.body.Write(p) }
 func (w *invocationRefusalProbe) Flush()                      { w.flushed = true }
 
-func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
+func TestInvocationRefusalEnriches5xx(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
 	if _, err := rig.Database.Pool.Exec(t.Context(), `create table invocation_refusal_5xx_writes (run integer not null)`); err != nil {
@@ -480,7 +487,7 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 			core.AdmitCallerForTest(r, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "bob", Credential: core.PersonCredentialForTest, Proven: true}, Human: true}))
 			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "failed after a write of its own"})
 		case "refused":
-			core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
+			core.WriteErrorForTest(w, r, platform.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
 		}
 	})
 	digest := strings.Repeat("a", 64)
@@ -512,47 +519,383 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 	if got := string(apitest.DecodeBody[map[string]json.RawMessage](t, nested)["steps"]); nested.Code != http.StatusInternalServerError || got != wantLater {
 		t.Fatalf("a refusal after a write that another caller's gate admitted: %d steps = %s, want the request's own caller's %s", nested.Code, got, wantLater)
 	}
+}
 
-	largeDigest := strings.Repeat("c", 64)
+func commitItsStep(t *testing.T, rig *testserver.KeyedRig, r *http.Request) {
+	t.Helper()
+	if _, err := rig.Database.Pool.Exec(r.Context(), `update request_keys set committed_at = now()
+		where login = 'alice' and idempotency_key like '%/' || $1`, r.Header.Get(contracts.IdempotencyKeyHeader)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	write := func(w http.ResponseWriter, r *http.Request) {
+		thing := r.PathValue("thing")
+		if thing == "ok" {
+			testserver.AnswerRun(rig.Runs.Add(1), w, r)
+			return
+		}
+		if thing == "refused-after-write" {
+			commitItsStep(t, rig, r)
+		}
+		size, err := strconv.Atoi(r.URL.Query().Get("size"))
+		if err != nil {
+			t.Error(err)
+		}
+		const opening, closing = `{"code":"REFUSED","error":"`, `"}`
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, opening+strings.Repeat("x", size-len(opening)-len(closing))+closing)
+	}
+	mux := rig.V2Writes(write)
+	send := func(thing, key string, size int) *httptest.ResponseRecorder {
+		return apitest.InvocationRequest(t, mux, http.MethodPost, fmt.Sprintf("/api/v2/test/%s/writes?size=%d", thing, size), nil, "alice", "a-large-refusal", strings.Repeat("d", 64), key)
+	}
+	steps := func(response *httptest.ResponseRecorder) string {
+		t.Helper()
+		if length := response.Header().Get("Content-Length"); response.Code != http.StatusConflict || length != "" && length != fmt.Sprint(response.Body.Len()) {
+			t.Fatalf("refusal: status %d, Content-Length %q for %d bytes, want 409 and its own length", response.Code, length, response.Body.Len())
+		}
+		return string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["steps"])
+	}
+	if first := send("ok", "first", 0); first.Code != http.StatusCreated {
+		t.Fatalf("the first step: %d %s", first.Code, first.Body)
+	}
+	const earlier = `[{"key":"first","state":"answered","status":201}]`
+	const withItsOwn = `[{"key":"first","state":"answered","status":201},{"key":"wrote","state":"answered","status":409}]`
+	for _, row := range []struct {
+		thing, key string
+		size       int
+		code       string
+		repeat     string
+	}{
+		{"refused", "at-the-limit", core.KeyedAnswerKeptForTest, "REFUSED", earlier},
+		{"refused", "over-the-limit", core.KeyedAnswerKeptForTest + 1, contracts.IdempotencyAnswerNotKept, earlier},
+		{"refused-after-write", "wrote", core.KeyedAnswerKeptForTest + 1, contracts.IdempotencyAnswerNotKept, withItsOwn},
+	} {
+		t.Run(row.key, func(t *testing.T) {
+			refusal := send(row.thing, row.key, row.size)
+			if got := steps(refusal); got != earlier || refusal.Body.Len() <= row.size {
+				t.Errorf("a refusal of %d bytes names the steps %s in %d bytes, want %s", row.size, got, refusal.Body.Len(), earlier)
+			}
+			repeat := send(row.thing, row.key, row.size)
+			if got, code := steps(repeat), apitest.ResponseCode(t, repeat); got != row.repeat || code != row.code || !apitest.Replayed(repeat) {
+				t.Errorf("its repeat is %s and names the steps %s (replayed %t), want %s, %s and true", code, got, apitest.Replayed(repeat), row.code, row.repeat)
+			}
+		})
+	}
+	mux = rig.V2Answers(func(core.ApiRouteForTest) http.HandlerFunc { return write })
+	if got := steps(send("refused", "wrote", core.KeyedAnswerKeptForTest+1)); got != withItsOwn {
+		t.Errorf("a large refusal that tells of an earlier attempt names the steps %s, want %s", got, withItsOwn)
+	}
+}
+
+func TestARefusalWhoseStepsPassTheSizeAKeyKeepsIsRepeatedWithEveryStep(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	mux := rig.V2Writes(func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("thing") == "refused-after-write" {
+			commitItsStep(t, rig, r)
+		}
+		core.WriteErrorForTest(w, r, platform.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
+	})
 	const generation = "40000000-0000-4000-8000-000000000099"
+	digest := strings.Repeat("c", 64)
 	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into request_invocations (login, invocation_id, generation, digest)
-		values ('alice', 'large-refusal', $1::uuid, $2)`, generation, largeDigest); err != nil {
+		values ('alice', 'large-refusal', $1::uuid, $2)`, generation, digest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.Database.Pool.Exec(t.Context(), `with keys as (
-		insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, committed_at)
-		select 'alice',
-		       '/' || $1 || '/s-' || lpad(n::text, 5, '0') || '-' || repeat('k', 112),
-		       'step-digest', 'POST', '/api/v2/test/ok/writes', null, 201, now()
-		from generate_series(1, 7000) as n
-		returning login, idempotency_key
-	)
-	insert into request_invocation_steps (login, generation, step_key, physical_key)
-	select login, $1::uuid, split_part(idempotency_key, '/', 3), idempotency_key from keys`, generation); err != nil {
-		t.Fatal(err)
+	seed := func(keys ...string) {
+		t.Helper()
+		if _, err := rig.Database.Pool.Exec(t.Context(), `with keys as (
+			insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, committed_at)
+			select 'alice', '/' || $1 || '/' || key, 'step-digest', 'POST', '/api/v2/test/ok/writes', null, 201, now()
+			from unnest($2::text[]) as key
+			returning login, idempotency_key
+		)
+		insert into request_invocation_steps (login, generation, step_key, physical_key)
+		select login, $1::uuid, split_part(idempotency_key, '/', 3), idempotency_key from keys`, generation, keys); err != nil {
+			t.Fatal(err)
+		}
 	}
-	large := send("refused", "large-refusal", largeDigest, "final-refusal")
-	if large.Code != http.StatusBadRequest || large.Body.Len() <= core.KeyedAnswerKeptForTest {
-		t.Fatalf("large refusal: status=%d length=%d, want 400 and >%d bytes", large.Code, large.Body.Len(), core.KeyedAnswerKeptForTest)
+	send := func(thing, key string) *httptest.ResponseRecorder {
+		return apitest.InvocationRequest(t, mux, http.MethodPost, "/api/v2/test/"+thing+"/writes", nil, "alice", "large-refusal", digest, key)
 	}
-	if length := large.Header().Get("Content-Length"); length != fmt.Sprint(large.Body.Len()) {
-		t.Fatalf("large refusal Content-Length = %q for %d bytes", length, large.Body.Len())
+	named := func(response *httptest.ResponseRecorder) []string {
+		t.Helper()
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("refusal: status=%d length=%d, want 400", response.Code, response.Body.Len())
+		}
+		var refusal struct {
+			Code  string `json:"code"`
+			Steps []struct {
+				Key    string `json:"key"`
+				State  string `json:"state"`
+				Status int    `json:"status"`
+			} `json:"steps"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || refusal.Code != platform.RequestKeyMalformedRefusalForTest.Code.Name() {
+			t.Fatalf("refusal of %d bytes: code=%q, %v", response.Body.Len(), refusal.Code, err)
+		}
+		keys := make([]string, 0, len(refusal.Steps))
+		for _, step := range refusal.Steps {
+			if step.State != api.InvocationStateAnsweredForTest || step.Status != http.StatusCreated {
+				t.Fatalf("step %q = %s %d, want answered 201", step.Key, step.State, step.Status)
+			}
+			keys = append(keys, step.Key)
+		}
+		return keys
 	}
-	var decoded struct {
-		Steps []struct {
-			Key    string `json:"key"`
-			State  string `json:"state"`
-			Status *int   `json:"status"`
-		} `json:"steps"`
+	kept := func(key string) (size int, hasSteps bool) {
+		t.Helper()
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select octet_length(response), convert_from(response, 'UTF8')::jsonb ? 'steps'
+			from request_keys where login = 'alice' and idempotency_key = '/' || $1 || '/' || $2`, generation, key).Scan(&size, &hasSteps); err != nil {
+			t.Fatal(err)
+		}
+		return size, hasSteps
 	}
-	if err := json.Unmarshal(large.Body.Bytes(), &decoded); err != nil || len(decoded.Steps) != 7000 {
-		t.Fatalf("large refusal steps = %d (%v), want all 7000 durable steps", len(decoded.Steps), err)
+
+	empty := send("refused", "no-steps-yet")
+	if keys := named(empty); len(keys) != 0 {
+		t.Fatalf("refusal of the first step names %q", keys)
 	}
-	if decoded.Steps[0].Key != "s-00001-"+strings.Repeat("k", 112) || decoded.Steps[6999].Key != "s-07000-"+strings.Repeat("k", 112) {
-		t.Fatalf("large refusal bounds = %q .. %q", decoded.Steps[0].Key, decoded.Steps[6999].Key)
+	const keyLength = 120
+	stepSize := len(`{"key":"","state":"answered","status":201},`)
+	room := core.KeyedAnswerKeptForTest - empty.Body.Len() + 1
+	count := (room + stepSize + keyLength - 1) / (stepSize + keyLength)
+	letters := room - count*stepSize
+	filling := make([]string, count)
+	for at := range filling {
+		length := letters / count
+		if at < letters%count {
+			length++
+		}
+		filling[at] = fmt.Sprintf("s-%05d-", at) + strings.Repeat("k", length-8)
 	}
-	again := send("refused", "large-refusal", largeDigest, `"final-refusal"`)
-	if again.Code != large.Code || !apitest.Replayed(again) || again.Body.String() != large.Body.String() {
-		t.Fatalf("large refusal replay: status=%d replayed=%t length=%d, want %d bytes unchanged", again.Code, apitest.Replayed(again), again.Body.Len(), large.Body.Len())
+	seed(filling...)
+
+	atLimit := send("refused", "at-the-limit")
+	if atLimit.Body.Len() != core.KeyedAnswerKeptForTest || !slices.Equal(named(atLimit), filling) {
+		t.Fatalf("refusal at the limit: %d bytes, want %d with each of %d steps", atLimit.Body.Len(), core.KeyedAnswerKeptForTest, count)
+	}
+	if size, hasSteps := kept("at-the-limit"); size != core.KeyedAnswerKeptForTest || !hasSteps {
+		t.Fatalf("the key keeps %d bytes, steps=%t, want the whole %d", size, hasSteps, core.KeyedAnswerKeptForTest)
+	}
+
+	seed("t")
+	everyStep := append(slices.Clone(filling), "t")
+	over := send("refused-after-write", "over-the-limit")
+	if over.Body.Len() <= core.KeyedAnswerKeptForTest || !slices.Equal(named(over), everyStep) {
+		t.Fatalf("refusal over the limit: %d bytes, want more than %d with each of %d steps", over.Body.Len(), core.KeyedAnswerKeptForTest, len(everyStep))
+	}
+	if length := over.Header().Get("Content-Length"); length != fmt.Sprint(over.Body.Len()) {
+		t.Fatalf("refusal over the limit: Content-Length = %q for %d bytes", length, over.Body.Len())
+	}
+	if size, hasSteps := kept("over-the-limit"); size >= empty.Body.Len() || hasSteps {
+		t.Fatalf("the key keeps %d bytes, steps=%t, want the route's own refusal alone", size, hasSteps)
+	}
+	again := send("refused-after-write", "over-the-limit")
+	if !apitest.Replayed(again) || again.Body.String() != over.Body.String() {
+		t.Fatalf("repeat over the limit: replayed=%t, %d bytes, want the %d bytes of the first refusal", apitest.Replayed(again), again.Body.Len(), over.Body.Len())
+	}
+	seed("u")
+	if keys := named(send("refused-after-write", "over-the-limit")); !slices.Equal(keys, append(everyStep, "u")) {
+		t.Fatalf("a repeat after one more step names %d steps, want %d", len(keys), len(everyStep)+1)
+	}
+	if again := send("refused", "at-the-limit"); !apitest.Replayed(again) || again.Body.String() != atLimit.Body.String() {
+		t.Fatalf("repeat at the limit: replayed=%t, %d bytes, want the first refusal", apitest.Replayed(again), again.Body.Len())
+	}
+}
+
+func TestARepeatedStepWhoseRowItsCallerMayNotReadNamesTheStepsThatCommitted(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.PrivateTestProject, "A release that one token stops reading", nil)
+	const reworded = "Which way, reworded in an invocation?"
+	asks := map[string]string{}
+	for _, step := range []string{"first", "second"} {
+		asks[step] = testserver.SeededID(t, rig.BrokerTokenRig, "ask", "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way for the release?"})
+	}
+	expires := apiform.Timestamp(testserver.DatabaseNow(t, rig.Database.Pool).Add(24 * time.Hour))
+	mint := func(name string, projects []string) string {
+		t.Helper()
+		minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+			"name": name, "scopes": []string{model.ScopePerson}, "projects": projects, "expires_at": expires,
+		})
+		apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)
+		return apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
+	}
+	reader, blind := mint("the token that lists the private project", []string{apitest.PrivateTestProject}), mint("the token that lists no project", nil)
+	reword := func(token, step string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.BrokerRequest(t, http.MethodPatch, "/api/v2/asks/"+asks[step], map[string]any{"question": reworded, "actor": apitest.SessionActor()}, "Bearer "+token, "")
+		request.Header.Set(contracts.DispatchInvocationIDHeader, "unreadable-row")
+		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+		request.Header.Set(contracts.IdempotencyKeyHeader, step)
+		return rig.Serve(request)
+	}
+	apitest.RequireTaken(t, "the first step", reword(reader, "first"), http.StatusOK)
+	apitest.RequireTaken(t, "the second step", reword(reader, "second"), http.StatusOK)
+	rig.MakePrivate(t)
+
+	repeat := reword(blind, "second")
+	apitest.RequireTaken(t, "the second step's repeat by a token that may not read its ask", repeat, http.StatusNotFound)
+	const want = `[{"key":"first","state":"answered","status":200},{"key":"second","state":"answered","status":200}]`
+	if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, repeat)["invocation_steps"]); steps != want || !apitest.Replayed(repeat) {
+		t.Errorf("the repeat names the steps %s (replayed %t), want %s and true", steps, apitest.Replayed(repeat), want)
+	}
+	if text := repeat.Body.String(); strings.Contains(text, issue) || strings.Contains(text, reworded) {
+		t.Errorf("the repeat tells of the ask that its caller may not read: %s", text)
+	}
+}
+
+type lateInvocation struct {
+	database *store.Store
+	served   *api.ServerForTest
+	clock    *clocktest.Fake
+	issue    string
+	comment  func(issue string) *http.Request
+	end      func()
+	lose     func()
+}
+
+func newSignInInvocation(t *testing.T) lateInvocation {
+	t.Helper()
+	pair := testserver.NewCheckPair(t, 0)
+	pair.CreateSpec(t)
+	return lateInvocation{
+		database: pair.Database, served: pair.B.Served, clock: pair.B.Clock, issue: "TEST-1",
+		comment: func(issue string) *http.Request {
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "One step."}, "")
+			request.Header = pair.Cookie.Clone()
+			request.Header.Set("Content-Type", "application/json")
+			return request
+		},
+		end: func() { pair.A.SignOut(t) },
+	}
+}
+
+func newBrokerInvocation(t *testing.T) lateInvocation {
+	t.Helper()
+	const token = "a-token-invoking-late"
+	fake := clocktest.New(time.Now())
+	transport := &lateBroker{clock: fake}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) {
+		options.Now, options.HTTP = fake.Now, &http.Client{Transport: transport}
+	})
+	caller := testserver.NewBrokerCaller(t)
+	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
+	return lateInvocation{
+		database: rig.Database, served: rig.Served, clock: fake,
+		issue: testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Late").Issue,
+		comment: func(issue string) *http.Request {
+			return caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token, map[string]any{"body": "One step."})
+		},
+		end:  func() { rig.Broker.Says(token, ciphertoken.Introspection{Active: false}) },
+		lose: func() { transport.down = true },
+	}
+}
+
+// TestALateRefusalNamesStepsOnlyWhileItsCredentialLives sends the second step of a named invocation
+// and changes what its credential is worth once the request was admitted: while its body arrives, or
+// between its handler's start and its first storing transaction. A credential that ended gets its
+// next request's refusal, which names no step. An outage ends no credential, so that refusal names
+// the first step, as one for another reason does.
+//
+// Controls: a late refusal that keeps the admitted caller names the first step in each row whose
+// credential ended, and one that drops the caller on every late refusal names none while the broker
+// is down.
+func TestALateRefusalNamesStepsOnlyWhileItsCredentialLives(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		as      func(*testing.T) lateInvocation
+		late    func(lateInvocation)
+		missing bool
+		status  int
+		code    string
+		ended   bool
+	}{
+		{name: "a sign-in that ended", as: newSignInInvocation, late: func(l lateInvocation) { l.end() }, status: http.StatusUnauthorized, code: "NO_IDENTITY", ended: true},
+		{name: "a broker token that was revoked", as: newBrokerInvocation, late: func(l lateInvocation) { l.end() }, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE", ended: true},
+		{name: "a broker that went away", as: newBrokerInvocation, late: func(l lateInvocation) { l.lose() }, status: http.StatusServiceUnavailable, code: "BROKER_UNAVAILABLE"},
+		{name: "a live sign-in and no such issue", as: newSignInInvocation, late: func(lateInvocation) {}, missing: true, status: http.StatusNotFound, code: "ISSUE_NOT_FOUND"},
+	} {
+		for _, place := range []string{"while its body arrives", "before it stores"} {
+			t.Run(row.name+" "+place, func(t *testing.T) {
+				t.Parallel()
+				rig := row.as(t)
+				var beforeStore func()
+				mux := http.NewServeMux()
+				for _, route := range api.ServerRoutesForTest(rig.served) {
+					if route.Method+" "+route.Pattern != "POST /api/v2/issues/{key}/comments" {
+						continue
+					}
+					own := route.Handler
+					route.Handler = func(w http.ResponseWriter, r *http.Request) {
+						if meanwhile := beforeStore; meanwhile != nil {
+							beforeStore = nil
+							meanwhile()
+						}
+						own(w, r)
+					}
+					mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.served, route))
+				}
+				step := func(issue, key string) *http.Request {
+					request := rig.comment(issue)
+					request.Header.Set("Dispatch-Invocation-Id", "late-invocation")
+					request.Header.Set("Dispatch-Invocation-Digest", strings.Repeat("a", 64))
+					request.Header.Set("Idempotency-Key", key)
+					return request
+				}
+				if first := apitest.ServedBy(mux, step(rig.issue, "first")); first.Code != http.StatusCreated {
+					t.Fatalf("the first step: %d %s, want 201", first.Code, first.Body)
+				}
+				testserver.AwaitBackgroundWrites(t, rig.served)
+
+				issue := rig.issue
+				if row.missing {
+					issue = "NONE-1"
+				}
+				meanwhile := func() {
+					row.late(rig)
+					rig.clock.Advance(apitest.RevokedWithin)
+				}
+				second := step(issue, "second")
+				if place == "before it stores" {
+					beforeStore = meanwhile
+				} else {
+					second = endLate(t, second, 1, meanwhile)
+				}
+				late := apitest.ServedBy(mux, second)
+				if late.Code != row.status || apitest.ResponseCode(t, late) != row.code {
+					t.Fatalf("the second step: %d %s, want %d %s", late.Code, late.Body, row.status, row.code)
+				}
+				if stored := apitest.CountRows(t, rig.database, `select count(*) from comments where body = 'One step.'`); stored != 1 {
+					t.Errorf("%d steps wrote a comment, want the first alone", stored)
+				}
+				named := apitest.DecodeBody[struct {
+					Steps *[]struct {
+						Key string `json:"key"`
+					} `json:"invocation_steps"`
+				}](t, late).Steps
+				if !row.ended {
+					if named == nil || len(*named) != 1 || (*named)[0].Key != "first" {
+						t.Errorf("the refusal of a caller whose credential lives: %s, want its first step named", late.Body)
+					}
+					return
+				}
+				if named != nil {
+					t.Errorf("the refusal of a credential that ended: %s, want no steps", late.Body)
+				}
+				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(mux, step(issue, "second")), row.status, row.code)
+				if held := apitest.CountRows(t, rig.database, `select count(*) from request_invocation_steps where step_key = 'second'`); held != 0 {
+					t.Errorf("the refused step holds %d rows of its invocation, want none", held)
+				}
+			})
+		}
 	}
 }

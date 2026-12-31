@@ -87,6 +87,19 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	if s.refusedWhilePaused(w, r, "fresh session", c) {
 		return 0, "", freshStarted, false
 	}
+	if c.State == supervise.StateQueued {
+		_, _, taskHeld, err := s.taskHeldRetry(r, c)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the task custody of a worker to start in a fresh session", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError,
+				fmt.Sprintf("could not read the task custody of %s before its fresh session: %v", token, err))
+			return 0, "", freshStarted, false
+		}
+		if taskHeld {
+			status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, by)
+			return status, notRestarted, outcomeOf(started), ok
+		}
+	}
 	view := m.View()
 	switch {
 	case storedWorking(c.State):
