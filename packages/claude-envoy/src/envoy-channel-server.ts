@@ -4966,7 +4966,6 @@ function installSessionAdoption(
       vars.cleared = { records: leaving, moved: moved.resolve }
     } else moved.resolve()
     vars.sessionEnd = undefined
-    native?.stopTakingMail()
     identity.set(next)
     inboundOutage.sessionChanged()
     noteRoleTransfer({ vars, previous })

@@ -546,7 +546,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   That connection gives orders only to a reader of its own session, since the live view can change its session before the plugin does.
 
 - After a `/clear` on the native path the old session's way stays until the new session has opened, and the new one claims the held role with the old one's ID.
-  That way takes no more mail from the moment that the plugin knows the new session (`stopTakingMail`), and each card names the session that it came for, so no message of the old session shows in the new one by way of the old one.
+  That way takes no more mail from the moment that the plugin knows the new session (`leave` in `src/native-channel.ts`), and each card names the session that it came for, so no message of the old session shows in the new one by way of the old one.
   So no other session gets the role in between.
   `reassertRole` waits while that claim is open, since its own claim does not name the old ID: after a resume it can reach Envoy first, and while Envoy is silent it fails the heartbeat.
   A session that another `/clear` leaves before it opened ends nothing: the next one claims the role from the session that still holds it (`passOn` in envoy-client's `src/host/session-transport.ts`).

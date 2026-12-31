@@ -149,7 +149,6 @@ export interface NativeChannel {
   answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
   deliveryModesChanged(): void
-  stopTakingMail(): void
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
   markStop(): StopQueueMark | undefined
   stopped<Outcome extends { readonly outcome: string }>(
@@ -388,11 +387,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         .setDeliveryModes(native.deliveryModes())
         .catch(failed("the session's delivery modes were not told to Envoy"))
     },
-    stopTakingMail() {
-      void way?.transport.leave().catch(failed("the session's mail was not put off"))
-    },
     leave(cleared, left) {
       const leaving = way
+      void leaving?.transport.leave().catch(failed("the session's mail was not put off"))
       way = undefined
       mail = undefined
       unsent.clear()

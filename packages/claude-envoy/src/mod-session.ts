@@ -181,6 +181,18 @@ export interface DeliveredMessage {
 
 type RowEnd = "taken" | "let go" | "given back"
 
+interface WrittenMessage {
+  readonly message: ModUnreadMessage | ModStatusMessage
+  readonly content: readonly ModContentBlock[]
+  readonly eventId?: string | undefined
+  readonly taken?: (endsBefore: number) => void
+  readonly takenBy?: (holder: ModHolder) => void
+  readonly attributionToken?: string | undefined
+  readonly serverVerifiedAbsent?: true | undefined
+  readonly recordName?: string | undefined
+  readonly sessionId?: string | undefined
+}
+
 interface OpenMessage {
   readonly name: string | undefined
   readonly messageId?: string
@@ -485,17 +497,17 @@ export function modSession(options: ModSessionOptions): ModSession {
     }
   }
 
-  const written = async (
-    message: ModUnreadMessage | ModStatusMessage,
-    content: readonly ModContentBlock[],
-    eventId: string | undefined,
-    taken: (endsBefore: number) => void = () => undefined,
-    takenBy: (holder: ModHolder) => void = () => undefined,
-    attributionToken?: string,
-    serverVerifiedAbsent?: true,
-    recordName?: string,
+  const written = async ({
+    message,
+    content,
+    eventId,
+    taken = () => undefined,
+    takenBy = () => undefined,
+    attributionToken,
+    serverVerifiedAbsent,
+    recordName,
     sessionId = options.sessionId?.(),
-  ): Promise<ModCallResults["session.message"]> =>
+  }: WrittenMessage): Promise<ModCallResults["session.message"]> =>
     await link.request(
       "session.message",
       {
@@ -612,21 +624,25 @@ export function modSession(options: ModSessionOptions): ModSession {
           saveAttempt: async () => undefined,
           save: async () => undefined,
         })
-      const answer = await written(
-        { kind: "card", text, ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) },
+      const answer = await written({
+        message: {
+          kind: "card",
+          text,
+          ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        },
         content,
         eventId,
-        (ends) => {
+        taken: (ends) => {
           endsBefore = ends
         },
-        (holder) => {
+        takenBy: (holder) => {
           taker = holder
         },
-        token,
-        input.serverVerifiedAbsent,
+        attributionToken: token,
+        serverVerifiedAbsent: input.serverVerifiedAbsent,
         recordName,
-        input.sessionId,
-      )
+        sessionId: input.sessionId,
+      })
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
       const as =
         answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
@@ -639,7 +655,10 @@ export function modSession(options: ModSessionOptions): ModSession {
       return { ...as, end: card.end.promise }
     },
     async showStatus(text) {
-      const answer = await written({ kind: "status", text }, [{ type: "text", text }], undefined)
+      const answer = await written({
+        message: { kind: "status", text },
+        content: [{ type: "text", text }],
+      })
       if (answer.deny !== undefined) {
         throw new Error(`the session refused the status line: ${answer.deny}`)
       }
@@ -659,21 +678,19 @@ export function modSession(options: ModSessionOptions): ModSession {
           saveAttempt: async () => undefined,
           save: async () => undefined,
         })
-      const answer = await written(
-        { kind: "status", text },
-        [{ type: "text", text }],
-        undefined,
-        (ends) => {
+      const answer = await written({
+        message: { kind: "status", text },
+        content: [{ type: "text", text }],
+        taken: (ends) => {
           endsBefore = ends
         },
-        (holder) => {
+        takenBy: (holder) => {
           taker = holder
         },
-        token,
-        undefined,
+        attributionToken: token,
         recordName,
         sessionId,
-      )
+      })
       if (answer.deny !== undefined) throw new Error(`the session refused a line: ${answer.deny}`)
       if (answer.waits !== true) return {}
       line = opened(recordName)
@@ -728,22 +745,26 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (token !== undefined) message.token = token
       let answer: ModCallResults["session.message"]
       try {
-        answer = await written(
-          { kind: "person", messageId, ...(attempt === undefined ? {} : { attempt }), text },
+        answer = await written({
+          message: {
+            kind: "person",
+            messageId,
+            ...(attempt === undefined ? {} : { attempt }),
+            text,
+          },
           content,
           eventId,
-          (endsBefore) => {
+          taken: (endsBefore) => {
             message.endsBefore = endsBefore
           },
-          (holder) => {
+          takenBy: (holder) => {
             message.taker = holder
             input.takenBy?.(holder)
           },
-          token,
-          input.serverVerifiedAbsent,
-          undefined,
-          input.sessionId,
-        )
+          attributionToken: token,
+          serverVerifiedAbsent: input.serverVerifiedAbsent,
+          sessionId: input.sessionId,
+        })
       } catch (error) {
         fail(message, error)
         warn(`a message from Dispatch did not enter this session — ${messageFor(error)}`)
