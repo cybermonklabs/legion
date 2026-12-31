@@ -113,7 +113,6 @@ func TestAgentServeJoinsItsDisconnectProbeBeforeReturning(t *testing.T) {
 func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T) {
 	t.Parallel()
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
-	*api.ServerReadWorkersForTest(served) = &duty.Work{}
 	served.ReadWork.Stop()
 	called := false
 	if served.GoReadWorker(func() { called = true }) {
@@ -122,7 +121,7 @@ func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T
 	if called {
 		t.Fatal("the refused production read worker ran")
 	}
-	if apitest.WorkRunning(*api.ServerReadWorkersForTest(served)) {
+	if apitest.WorkRunning(api.ServerReadWorkersForTest(served)) {
 		t.Fatal("the refused production read worker left its optional observer busy")
 	}
 }

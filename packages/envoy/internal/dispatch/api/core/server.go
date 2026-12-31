@@ -458,20 +458,15 @@ func joinedCallback(schedule func(run func()) (stop func() bool), callback func(
 	}
 }
 
+// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
+// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
 func (s *Server) GoReadWorker(work func()) bool {
-	observed := s.ReadWorkers
-	if observed != nil && !observed.Begin(1) {
-		return false
-	}
+	s.ReadWorkers.Begin(1)
 	if !s.ReadWork.Go(func() {
-		if observed != nil {
-			defer observed.Done()
-		}
+		defer s.ReadWorkers.Done()
 		work()
 	}) {
-		if observed != nil {
-			observed.Done()
-		}
+		s.ReadWorkers.Done()
 		return false
 	}
 	return true
