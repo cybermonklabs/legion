@@ -565,6 +565,57 @@ func TestTheVerificationDecisionRefusesACheckingReportThatNamesAnotherPullReques
 	}
 }
 
+// TestTheVerificationDecisionCountsAnAcceptanceLaunchedOnThisPullRequest decides #70 under a plan
+// whose accept task needs nothing, so its attempt takes no attempt of join's work. accept reports
+// its pass at the head, naming no pull request, from a launch placed on #70: the run names #70
+// (spec R25 (3)), so the decision counts the acceptance, as the merge gate does.
+func TestTheVerificationDecisionCountsAnAcceptanceLaunchedOnThisPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), map[string]any{"id": "accept", "role": "acceptance"}))
+	r.join(t)
+	r.review(t, "review")
+	_, accepted, _ := r.accept(t)
+	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
+		return deciding.Receipt == accepted.ID
+	}) {
+		t.Fatalf("the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, accepted.ID)
+	}
+	gated, decided := r.gated(t), r.decided(t)
+	if accepts := countedKinds(decided, "acceptance"); !gatePasses(gated) || !decided.Pass || len(accepts) != 1 || accepts[0].ID != accepted.ID {
+		t.Fatalf("with accept launched on #70: the gate answers %+v and the decision %+v; want both passing, with accept's report %s counted",
+			gated, decided, accepted.ID)
+	}
+}
+
+// TestTheVerificationDecisionRefusesAnyAcceptanceItCannotCount decides #70 under a plan with two
+// acceptance tasks, accept and notes, each launched on #70. accept reports its pass for #70; notes
+// reports its pass for #71, open at the same head. The merge gate counts both reports. The decision
+// counts accept's, and refuses notes' and names the pull request it names: one acceptance the
+// decision counts does not hide another that it refuses.
+func TestTheVerificationDecisionRefusesAnyAcceptanceItCannotCount(t *testing.T) {
+	t.Parallel()
+	notes := map[string]any{"id": "notes", "role": "acceptance", "needs": []string{"review"}}
+	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask(), notes))
+	r.join(t)
+	r.review(t, "review")
+	_, accepted, owner := r.accept(t)
+	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "notes"))
+	reported := r.reports71(t, attempt, r.ConfirmAt(t, attempt, owner, taskVerificationHead), owner, "")
+	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
+		return deciding.Receipt == reported.ID
+	}) {
+		t.Fatalf("the merge gate decides from %+v; want notes' report %s among them", evidence.Basis.Reports, reported.ID)
+	}
+	gated, decided := r.gated(t), r.decided(t)
+	want := []verificationMissing{{Kind: "acceptance", Detail: "task notes (acceptance): report " + reported.ID + " names " +
+		apitest.SettlementRepo + "#71, not #70"}}
+	if accepts := countedKinds(decided, "acceptance"); !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, want) ||
+		len(accepts) != 1 || accepts[0].ID != accepted.ID {
+		t.Fatalf("with notes reporting #71: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting accept's report %s alone and missing %+v",
+			gated, decided, accepted.ID, want)
+	}
+}
+
 func (r taskVerificationRig) reports71(t *testing.T, attempt, binding string, worker testserver.TourCaller, body string) report.Receipt {
 	t.Helper()
 	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, 71, taskVerificationHead, "open", r.Issue.Key)
