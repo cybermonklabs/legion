@@ -44,13 +44,14 @@ func CatchupStore() Permissions {
 }
 
 // CatchupAnswer cannot publish into a store or answer outside the dedicated session prefix.
+// It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
 func CatchupAnswer() Permissions {
 	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue}
 	for _, verb := range []string{"list", "mail", "receipt", "refuse", "read"} {
 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
 	}
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
-		Subscribe: subscribe,
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
+		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
 	})
 }

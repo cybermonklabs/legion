@@ -547,9 +547,7 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 // the configured account or a step's CLIENTS, the census's grant without its JSZ, and the census's
 // grant with anything added: a $NRG or a reply-inbox subscribe, any $SYS subscribe, or another
 // system request. It refuses the PING requests' wildcard form, the census's literals or its KICK in
-// another kind's grant, and another kind placed in $SYS. The one other exception is a connection's
-// request about its own login, in the exact grants of the role service's two sign-ins
-// (natsgrant.RoleStorage, natsgrant.RoleService) and outside $SYS.
+// another kind's grant, and another kind placed in $SYS.
 func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	t.Parallel()
 	census := natsgrant.HoldCensus()
@@ -581,6 +579,10 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"role-storage-in-sys", "$SYS", natsgrant.RoleStorage(), false},
 		{"role-storage-with-a-ping", "ROLE", with(natsgrant.RoleStorage(), []string{natsgrant.HoldCensusConnz}, nil), false},
 		{"role-storage-with-a-sys-subscribe", "ROLE", with(natsgrant.RoleStorage(), nil, []string{"$SYS.ACCOUNT.>"}), false},
+		{"catchup-answer", "SERVING", natsgrant.CatchupAnswer(), true},
+		{"catchup-answer-in-sys", "$SYS", natsgrant.CatchupAnswer(), false},
+		{"catchup-answer-with-a-ping", "SERVING", with(natsgrant.CatchupAnswer(), []string{natsgrant.HoldCensusConnz}, nil), false},
+		{"login-info-in-the-storage-login", "CATCHUP_STORE", with(natsgrant.CatchupStore(), []string{natsgrant.LoginSubject}, nil), false},
 		{"login-info-in-another-kind", "CLIENTS", with(natsgrant.Daemon(), []string{natsgrant.LoginSubject}, nil), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
