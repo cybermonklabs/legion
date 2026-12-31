@@ -141,24 +141,34 @@ func (s *Service) retakeReadPoint(write *liveWrite, room *roomRendering) {
 }
 
 func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	doc, client, err := s.loadWriteState(ctx, write)
+	if err != nil {
+		return nil, err
+	}
+	write.clientID, write.storedState = client, doc
+	return doc, nil
+}
+
+func (s *Service) loadWriteState(ctx context.Context, write *liveWrite) (*crdt.Doc, crdt.ClientID, error) {
 	if write.rebuilt {
-		return s.rebuiltWriteState(write)
+		doc, err := rebuiltWriteState(write)
+		return doc, write.clientID, err
 	}
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
 		if store.ClientLeft(ctx, err) {
-			return nil, clientEndedLoad(ctx, err)
+			return nil, 0, clientEndedLoad(ctx, err)
 		}
 		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+			return nil, 0, err
 		}
-		return nil, fmt.Errorf("%w: read the document's rows for a live write's stored state: %w", ErrServiceUnavailable, err)
+		return nil, 0, fmt.Errorf("%w: read the document's rows for a live write's stored state: %w", ErrServiceUnavailable, err)
 	}
 	write.blockWork().loadedState("write's stored state")
 	doc, err := buildFork(write.clientID, loaded.Update)
 	loaded.Update = nil
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode the document's rows for a live write's stored state: %w", ErrDocumentUnloadable, err)
+		return nil, 0, fmt.Errorf("%w: decode the document's rows for a live write's stored state: %w", ErrDocumentUnloadable, err)
 	}
 	apply := func(what string, update []byte) error {
 		if len(update) == 0 {
@@ -171,25 +181,23 @@ func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt
 	}
 	for _, update := range s.readPointRoomUpdates(write) {
 		if err := apply("the room's updates through the read point", update); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	if err := apply("the read point's parked work", write.parked); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	client := doc.ClientID()
 	if err := applyWriteUpdates(doc, write.updates, write.replayed); err != nil {
-		return nil, fmt.Errorf("%w: rebuild a live write's stored state: %w", ErrServiceUnavailable, err)
+		return nil, 0, fmt.Errorf("%w: rebuild a live write's stored state: %w", ErrServiceUnavailable, err)
 	}
 	if write.replayed > 0 {
 		client = doc.ClientID()
 	}
-	write.clientID = client
-	write.storedState = doc
-	return doc, nil
+	return doc, client, nil
 }
 
-func (s *Service) rebuiltWriteState(write *liveWrite) (*crdt.Doc, error) {
+func rebuiltWriteState(write *liveWrite) (*crdt.Doc, error) {
 	doc, err := buildFork(write.clientID, nil)
 	if err != nil {
 		return nil, err
@@ -197,7 +205,6 @@ func (s *Service) rebuiltWriteState(write *liveWrite) (*crdt.Doc, error) {
 	if err := applyWriteUpdates(doc, write.priors(), max(0, write.replayed-write.rebuiltAt)); err != nil {
 		return nil, fmt.Errorf("%w: rebuild a rebuilt write's state: %w", ErrServiceUnavailable, err)
 	}
-	write.storedState = doc
 	return doc, nil
 }
 
@@ -451,6 +458,37 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 	}
 	var valid pmdoc.ValidDocument
 	_, _, _, err = s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
+		var readErr error
+		valid, readErr = treeInTransaction(txn)
+		if readErr == nil {
+			write.versionState = versionStateIn(txn)
+		}
+		return readErr
+	})
+	return valid, err
+}
+
+func (s *Service) readRendered(ctx context.Context, write *liveWrite, read func(*crdt.Transaction) error) error {
+	if write.replayed > 0 && write.storedState == nil {
+		doc, client, err := s.loadWriteState(ctx, write)
+		if err != nil {
+			return err
+		}
+		_, err = doc.Speculate(client, nil, read, crdt.WithoutFormatCleanup(), crdt.WithoutPendingRetry())
+		return err
+	}
+	doc, err := s.operationDocument(ctx, write)
+	if err != nil {
+		return err
+	}
+	_, _, _, err = s.speculateWrite(ctx, write, doc, read)
+	return err
+}
+
+func (s *Service) readRenderedTree(ctx context.Context, write *liveWrite) (valid pmdoc.ValidDocument, err error) {
+	s.forkTrees.read.Add(1)
+	write.countForkTreeRead("ReadInTransaction")
+	err = s.readRendered(ctx, write, func(txn *crdt.Transaction) error {
 		var readErr error
 		valid, readErr = treeInTransaction(txn)
 		return readErr

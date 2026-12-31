@@ -2,29 +2,51 @@ package pmdoc
 
 import (
 	"fmt"
-	"reflect"
 
 	"github.com/reearth/ygo/crdt"
 )
 
 // ReadBlockInTransaction owns one element's tree, using ReadUnshared's rules
 // inside the transaction holding its document. It does not validate the block.
-// The flag identifies text content the stricter ReadInTransaction refuses, so
-// callers can retain that reader's whole-document refusal behavior. A refused
-// read still reports the flag for every text below the element.
-func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*Node, bool, error) {
+func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*Node, error) {
+	return readBlockInTransaction(txn, newUnsharedTexts(), element)
+}
+
+func readBlockInTransaction(txn *crdt.Transaction, texts *unsharedTexts, element *crdt.YXmlElement) (*Node, error) {
 	if txn == nil {
-		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires transaction", ErrSchema)
+		return nil, fmt.Errorf("%w: ReadBlockInTransaction requires transaction", ErrSchema)
 	}
 	if element == nil {
-		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires an element", ErrSchema)
+		return nil, fmt.Errorf("%w: ReadBlockInTransaction requires an element", ErrSchema)
 	}
+	return readElementInTransaction(txn, texts, element, 1)
+}
+
+// FillFrom is Fill of the block that ReadBlockInTransaction reads from element, the live block that
+// the stand-in at index stands for. It also keeps which rows of the block element holds in another
+// form than the tree does, so that the batch's write can pass over the rows that the edit left
+// alone (UpdateDocumentBlocks). A block that Fill took is compared row by row.
+func (d *SparseDocument) FillFrom(txn *crdt.Transaction, index int, element *crdt.YXmlElement) error {
 	texts := newUnsharedTexts()
-	block, err := readElementInTransaction(txn, texts, element, 1)
-	if err != nil {
-		return nil, TransactionReaderRefuses(element), err
+	if d != nil && d.slots != nil {
+		if d.slots.inexact == nil {
+			d.slots.inexact = &inexactNodes{}
+		}
+		texts.inexact = d.slots.inexact
 	}
-	return block, texts.walk.strictRefused, nil
+	block, err := readBlockInTransaction(txn, texts, element)
+	if err != nil {
+		return err
+	}
+	if err := d.Fill(index, block); err != nil {
+		return err
+	}
+	stand := d.doc.Children[index]
+	d.slots.filled[stand].tracked = true
+	if texts.inexact.nodes[block] {
+		texts.inexact.nodes[stand] = true
+	}
+	return nil
 }
 
 // ReadUnsharedInTransaction reads and validates the same owned tree as
@@ -97,42 +119,4 @@ func readChildrenInTransaction(txn *crdt.Transaction, texts *unsharedTexts, frag
 		return nil, err
 	}
 	return out, nil
-}
-
-// TransactionReaderRefuses reports text content ReadInTransaction refuses but
-// ReadUnshared may read or ignore. It takes no lock, allocates no text or tree,
-// and stops at the reader's depth bound. The caller excludes document writes.
-func TransactionReaderRefuses(element *crdt.YXmlElement) bool {
-	refused := false
-	var fragment func(*crdt.YXmlFragment, int)
-	fragment = func(frag *crdt.YXmlFragment, depth int) {
-		frag.EachChild(func(_ int, child crdt.XMLNode) bool {
-			switch c := child.(type) {
-			case *crdt.YXmlElement:
-				if treeDepthError(depth+1) == nil {
-					fragment(&c.YXmlFragment, depth+1)
-				}
-			case *crdt.YXmlText:
-				c.EachContentKind(func(kind crdt.ContentKind, _ reflect.Kind) bool {
-					refused = kind != crdt.ContentKindString && kind != crdt.ContentKindFormat
-					return !refused
-				})
-			}
-			return !refused
-		})
-	}
-	fragment(&element.YXmlFragment, 1)
-	return refused
-}
-
-// TransactionReaderError returns the strict transaction reader's first content
-// or depth refusal in element order, through the shared strict text walk,
-// without building text. It takes no lock; the caller excludes document
-// writes. A block with invalid marks or attributes must still be read before
-// using this content-only refusal.
-func TransactionReaderError(element *crdt.YXmlElement) error {
-	walk := liveWalk{strict: true, intoLeaves: true, depth: 1}
-	walk.prepare()
-	walk.children(&element.YXmlFragment)
-	return walk.err
 }

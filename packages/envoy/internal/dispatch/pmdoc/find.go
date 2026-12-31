@@ -434,8 +434,6 @@ func (f *QuoteFinder) insideOneTextblock(r Range) bool {
 	return at >= 0 && r.To <= f.textblocks[at].To
 }
 
-func (f *QuoteFinder) SpansBlocks(r Range) bool { return !f.insideOneTextblock(r) }
-
 func (f *QuoteFinder) prepare() error {
 	if f.doc == nil {
 		return fmt.Errorf("%w: FindQuote wants a document", ErrSchema)
@@ -1211,62 +1209,87 @@ func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool) map[MarkRef][]Mar
 	if len(keys) == 0 {
 		return nil
 	}
-	wanted := make(map[MarkRef]*markSearch, len(keys))
-	for _, key := range keys {
-		if _, ok := wanted[key]; !ok {
-			wanted[key] = &markSearch{}
-		}
-	}
-	unfinished := len(wanted)
-	var open []*markSearch
-	run, block := 0, 0
+	search := newPlaceSearch(keys, firstOnly)
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if isTextblock(node.Type) {
-			block++
+			search.block++
 		}
 		if node.Type != "text" {
 			return true
 		}
-		run++
-		for _, mark := range node.Marks {
-			id, ok := mark.Attrs.ID().Get()
-			if !ok {
-				continue
-			}
-			search := wanted[MarkRef{Type: mark.Type, ID: id}]
-			if search == nil || search.run == run || search.state == markClosed {
-				continue
-			}
-			search.run = run
-			if search.state == markOutside {
-				search.state = markOpen
-				search.last, search.block = -1, block
-				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs}
-				open = append(open, search)
-			}
-			search.add(node.Text, pos, end, block)
-		}
-		kept := open[:0]
-		for _, search := range open {
-			if search.run == run {
-				kept = append(kept, search)
-				continue
-			}
-			search.close()
-			if firstOnly {
-				search.state = markClosed
-				unfinished--
-			}
-		}
-		clear(open[len(kept):])
-		open = kept
-		return unfinished > 0
+		search.text(node.Marks, node.Text, pos, end)
+		return search.unfinished > 0
 	})
-	for _, search := range open {
+	return search.found()
+}
+
+type placeSearch struct {
+	wanted     map[MarkRef]*markSearch
+	open       []*markSearch
+	run        int
+	block      int
+	firstOnly  bool
+	unfinished int
+}
+
+func newPlaceSearch(keys []MarkRef, firstOnly bool) *placeSearch {
+	search := &placeSearch{wanted: make(map[MarkRef]*markSearch, len(keys)), firstOnly: firstOnly}
+	for _, key := range keys {
+		if _, ok := search.wanted[key]; !ok {
+			search.wanted[key] = &markSearch{}
+		}
+	}
+	search.unfinished = len(search.wanted)
+	return search
+}
+
+func (p *placeSearch) wants(mark Mark) *markSearch {
+	id, ok := mark.Attrs.ID().Get()
+	if !ok {
+		return nil
+	}
+	return p.wanted[MarkRef{Type: mark.Type, ID: id}]
+}
+
+func (p *placeSearch) text(marks []Mark, value string, pos, end int) {
+	p.run++
+	for _, mark := range marks {
+		search := p.wants(mark)
+		if search == nil || search.run == p.run || search.state == markClosed {
+			continue
+		}
+		search.run = p.run
+		if search.state == markOutside {
+			search.state = markOpen
+			search.last, search.block = -1, p.block
+			search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs}
+			p.open = append(p.open, search)
+		}
+		search.add(value, pos, end, p.block)
+	}
+	kept := p.open[:0]
+	for _, search := range p.open {
+		if search.run == p.run {
+			kept = append(kept, search)
+			continue
+		}
+		search.close()
+		if p.firstOnly {
+			search.state = markClosed
+			p.unfinished--
+		}
+	}
+	clear(p.open[len(kept):])
+	p.open = kept
+}
+
+func (p *placeSearch) found() map[MarkRef][]MarkFound {
+	for _, search := range p.open {
 		search.close()
 	}
-	places := make(map[MarkRef][]MarkFound, len(wanted))
-	for key, search := range wanted {
+	p.open = nil
+	places := make(map[MarkRef][]MarkFound, len(p.wanted))
+	for key, search := range p.wanted {
 		if len(search.places) > 0 {
 			places[key] = search.places
 		}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -41,10 +40,12 @@ type liveWrite struct {
 	versions           []persistence.Version
 	flushed            *RoomFlush
 	shadow             *roomShadow
-	rendered           *pmdoc.RenderedDocument
+	rendered           *renderedTree
+	readAskBlocks      map[string]struct{}
 	pointRendering     *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
+	anchorsDocument    *pmdoc.SparseDocument
 	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
 	uploadVerdicts     map[anchorRowKey]markRecord
 	readTree           *pmdoc.Node
@@ -60,6 +61,13 @@ type liveWrite struct {
 	lostVerdict        bool
 	done               chan struct{}
 	finished           bool
+	owedIndex          bool
+	totalsMeasured     bool
+	totalsCause        string
+	indexHeld          bool
+	totals             *heldTotals
+	batchLayout        *pmdoc.Layout
+	versionState       *versionState
 	registration       *liveWriteRegistration
 	roomNames          map[string]roomName
 	parked             []byte
@@ -602,43 +610,28 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering() (renderedTree, bool) {
-	if w.rendered == nil || w.rendered.Schema != pmdoc.ServedSchema() {
+	if w.rendered == nil || w.rendered.schema != pmdoc.ServedSchema() {
 		return renderedTree{}, false
 	}
 	return w.storedRendering(), true
 }
 
 func (w *liveWrite) storedRendering() renderedTree {
-	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
+	rendered := *w.rendered
+	rendered.state = w.versionState
+	return rendered
 }
 
-func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
-	var known *pmdoc.RenderedDocument
-	path := &s.renderPaths.beforeFromWrite
-	switch {
-	case startErr != nil:
-	case write.rendered != nil:
-		if write.rendered.Schema == schema {
-			known = write.rendered
-		}
-	case write.pointRendering.madeUnder(schema):
-		known, path = write.pointRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+func (w *liveWrite) keepRendering(rendered renderedTree) {
+	w.rendered = &renderedTree{
+		tree: rendered.tree, document: rendered.document, markdown: rendered.markdown, offsets: rendered.offsets,
+		layout: rendered.layout, schema: rendered.schema, token: rendered.token,
 	}
-	return sync.OnceValues(func() (*pmdoc.RenderedDocument, error) {
-		if startErr != nil {
-			return nil, startErr
-		}
-		if known != nil {
-			path.Add(1)
-			return known, nil
-		}
-		s.renderPaths.beforeRendered.Add(1)
-		return renderedDocumentOf(schema, before)
-	})
 }
 
 func (w *liveWrite) releaseFork() {
-	w.rendered, w.anchorsTree = nil, nil
+	w.rendered, w.anchorsTree, w.anchorsDocument = nil, nil, nil
+	w.versionState, w.batchLayout, w.totals = nil, nil, nil
 }
 
 func (w *liveWrite) abandoned(panicked bool) {
@@ -677,10 +670,15 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	}
 	if fork != nil {
 		write := joinedLiveWrite(ctx, artifactID)
-		if rendering, reused := s.reuseRendering(write, "docTree"); reused {
+		rendering, reused := s.reuseRendering(write, "docTree")
+		if !reused {
+			valid, err := s.readForkTree(ctx, write)
+			return valid.Node(), err
+		}
+		if rendering.tree != nil {
 			return rendering.tree, nil
 		}
-		valid, err := s.readForkTree(ctx, write)
+		valid, err := s.readRenderedTree(ctx, write)
 		return valid.Node(), err
 	}
 	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
@@ -855,6 +853,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
 	write.readTree = nil
+	write.readAskBlocks = nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil

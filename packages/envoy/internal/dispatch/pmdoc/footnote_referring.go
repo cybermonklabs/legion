@@ -124,7 +124,11 @@ func withoutStandIns(doc *Node, referred []string) (*Node, bool) {
 }
 
 func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget, live *Node) ([]*Node, error) {
-	nodes, err := ParseInlineHolding(markdown, budget, live)
+	return parseInlineReferring(markdown, labels, budget, live, nil)
+}
+
+func parseInlineReferring(markdown string, labels []string, budget *WriteBudget, live *Node, layout *Layout) ([]*Node, error) {
+	nodes, err := parseInlineHolding(markdown, budget, live, layout)
 	if err != nil || strings.ContainsRune(markdown, 0) {
 		return nodes, err
 	}
@@ -136,6 +140,5 @@ func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget,
 	if err != nil || !sameButReferences(nodes, referring) {
 		return nodes, nil
 	}
-	dropNewImageLinks(referring, live, nil)
-	return referring, nil
+	return referring, dropNewImageLinks(referring, live, layout, nil)
 }

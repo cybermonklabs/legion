@@ -31,7 +31,11 @@ Check the head.
 	if err != nil {
 		t.Fatal(err)
 	}
-	retyped, err := pmdoc.RetypeBlock(paragraph, "check-1", "check", decodeBlockAttributeForm(t, attributes))
+	valid, err := pmdoc.ValidateDocument(paragraph, "RetypeBlock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retyped, err := valid.RetypeBlock("check-1", "check", decodeBlockAttributeForm(t, attributes))
 	if err != nil {
 		t.Fatalf("retype the paragraph with JSON check attributes: %v", err)
 	}

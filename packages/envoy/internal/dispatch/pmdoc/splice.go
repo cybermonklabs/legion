@@ -47,7 +47,7 @@ func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
 	if err := with.Validate(); err != nil {
 		return nil, cut, err
 	}
-	if err := refuseUncreatableFragment(with.Children, func() *Node { return doc }); err != nil {
+	if err := refuseUncreatableIn(with.Children, func() *Node { return doc }, false, d.layout); err != nil {
 		return nil, cut, err
 	}
 	if r.From == r.To {
@@ -285,7 +285,9 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 		return nil, supported, err
 	}
 	*budget = trial
-	dropNewImageLinks(rows, doc, budget)
+	if err := dropNewImageLinks(rows, doc, d.layout, budget); err != nil {
+		return nil, true, err
+	}
 	alignTableRows(rows, table.Children[0])
 
 	index := rowIndex
@@ -300,7 +302,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	if err := d.validateChanged(out); err != nil {
 		return nil, true, err
 	}
-	if err := refuseUncreatableFragment(rows, func() *Node { return doc }); err != nil {
+	if err := refuseUncreatableIn(rows, func() *Node { return doc }, false, d.layout); err != nil {
 		return nil, true, err
 	}
 	return out, true, nil

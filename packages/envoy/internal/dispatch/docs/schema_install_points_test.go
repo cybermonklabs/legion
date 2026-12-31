@@ -489,7 +489,7 @@ func TestATextReadOfATreeAnInstallOvertakesAnswersUnderOneSchema(t *testing.T) {
 			return read{markdown: markdown, token: token, blocks: blocks}, err
 		}},
 		{"indexedRead", func(ctx context.Context, service *Service, id string) (read, error) {
-			markdown, blocks, _, err := service.indexedRead(ctx, id)
+			markdown, blocks, _, _, err := service.indexedRead(ctx, id)
 			return read{markdown: markdown, blocks: blocks}, err
 		}},
 	}

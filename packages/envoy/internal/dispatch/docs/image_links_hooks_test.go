@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -59,16 +61,14 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		documents++
 		return createIssueDocument(t, database, documents, markdown)
 	}
-	replaceLine := func(with string) func(*testing.T, *Service, string) {
+	replaceText := func(find, with string) func(*testing.T, *Service, string) {
 		return func(t *testing.T, service *Service, artifactID string) {
-			if err := joinedWrite(service, func(ctx context.Context) error {
-				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Before  after.", With: with}}, alice, nil)
-				return err
-			}); err != nil {
-				t.Fatalf("replace the line that shows the picture: %v", err)
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, alice, nil); err != nil {
+				t.Fatalf("replace %q: %v", find, err)
 			}
 		}
 	}
+	replaceLine := func(with string) func(*testing.T, *Service, string) { return replaceText("Before  after.", with) }
 	for _, way := range []struct {
 		name          string
 		before, after string
@@ -78,6 +78,8 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		{name: "a replace within a line", before: "Before PICTURE after.\n", after: "Before PICTURE later.\n", loads: true, write: replaceLine("Before " + linked + " later.")},
 		{name: "a replace within a line that refers to a footnote", before: "Before PICTURE after.[^a]\n\n[^a]: Note.\n", after: "Before PICTURE later[^a].[^a]\n\n[^a]: Note.\n", loads: true,
 			write: replaceLine("Before " + linked + " later[^a].")},
+		{name: "a replace in a block beside the picture's", before: "Before after.\n\nBeside PICTURE it.\n", after: "Before PICTURE later.\n\nBeside PICTURE it.\n", loads: true,
+			write: replaceText("Before after.", "Before "+linked+" later.")},
 		{name: "an accepted suggestion", before: "Before PICTURE after.\n", after: "Before PICTURE later.\n", loads: true,
 			write: func(t *testing.T, service *Service, artifactID string) {
 				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "Before  after.", nil); err != nil {
@@ -148,6 +150,27 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		}
 		if stored, err := service.Text(context.Background(), artifactID); err != nil || strings.Count(stored, linked) != 2 || !strings.Contains(stored, "Wait for one more review") {
 			t.Errorf("after the write the document reads %q (%v), want the new wording and both links", stored, err)
+		}
+	})
+	t.Run("an edit that also deletes content the strict reader refuses", func(t *testing.T) {
+		before := "Before " + linked + " after.\n\nBeside the embed.\n\nThe end.\n"
+		artifactID := newDocument(t, before)
+		service := newTestServiceOnTo(t, database, slog.New(slog.DiscardHandler))
+		service.settle = time.Hour
+		holdRoomsResident(t, service)
+		seedServiceText(t, service, artifactID, before)
+		warmRooms(t, service, []string{artifactID})
+		readPointGuardBrowserWrites(t, service, artifactID, "Beside the embed.", func(txn *crdt.Transaction, run *crdt.YXmlText) {
+			run.InsertEmbed(txn, 0, "an embedded string", nil)
+		})
+		embedded := blockIDOfText(t, liveTree(t, service, artifactID), "Beside the embed.")
+		restore := pmdoc.CreateImageLinksForTest(false)
+		t.Cleanup(restore)
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: embedded}, {Op: "replace", Find: "after.", With: "later."}}, alice, nil); err != nil {
+			t.Fatalf("delete the embed's block and edit the picture's: %v", err)
+		}
+		if stored, err := service.Text(context.Background(), artifactID); err != nil || stored != "Before "+linked+" later.\n\nThe end.\n" {
+			t.Errorf("after the edit the document reads %q (%v), want the picture's link kept", stored, err)
 		}
 	})
 	// kept for one release: decisions-step

@@ -46,12 +46,12 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
-func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, hasState bool, err error) {
 	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
-		return read, "", nil, false, err
+		return read, "", nil, nil, false, err
 	}
-	markdown, blocks, hasState, err = s.indexedRead(ctx, artifactID)
-	return read, markdown, blocks, hasState, err
+	markdown, blocks, tree, hasState, err = s.indexedRead(ctx, artifactID)
+	return read, markdown, blocks, tree, hasState, err
 }
 
 func documentReplaced(ctx context.Context, tx pgx.Tx, artifactID string, read DocumentStamp) (bool, error) {

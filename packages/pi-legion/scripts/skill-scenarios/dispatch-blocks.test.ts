@@ -26,6 +26,8 @@ import {
   layoutGlue,
   MARK_GLUE,
   markGlue,
+  OUTCOME_GLUE,
+  outcomeGlue,
   PREPARED_UPLOAD_GLUE,
   parserDeclarations,
   preparedUploadGlue,
@@ -713,16 +715,21 @@ const READ_BACK_DECLARATIONS = {
     'func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) { return "read back " + written.Text, nil }',
   "editBatch.readBackOffsets":
     'func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string { reads++; return fmt.Sprintf("read back %s / %s / %d", written.Type, markdown, len(offsets)) }',
+  "editBatch.readBackSparse":
+    'func (b editBatch) readBack(written *pmdoc.SparseDocument, markdown string, offsets []pmdoc.BlockOffset) string { reads++; return fmt.Sprintf("read back sparse %s / %s / %d", written.Whole.Type, markdown, len(offsets)) }',
   "EditOutcome.Written": "Written string",
 } as const;
 
 function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): string {
+  const rendered = (["editBatch.readBackOffsets", "editBatch.readBackSparse"] as const).filter(
+    (name) => names.includes(name)
+  );
   return plantedModule({
     "internal/dispatch/docs/edits.go": [
       "package docs",
       "",
       `import "${DISPATCH}/pmdoc"`,
-      ...(names.includes("editBatch.readBackOffsets") ? ['import "fmt"', 'import "errors"'] : []),
+      ...(rendered.length > 0 ? ['import "fmt"', 'import "errors"'] : []),
       "",
       "var _ pmdoc.ValidDocument",
       "",
@@ -737,10 +744,10 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
       ...(names.includes("editBatch.readBack")
         ? [READ_BACK_DECLARATIONS["editBatch.readBack"]]
         : []),
-      ...(names.includes("editBatch.readBackOffsets")
+      ...(rendered.length > 0
         ? [
             "var reads int",
-            READ_BACK_DECLARATIONS["editBatch.readBackOffsets"],
+            ...rendered.map((name) => READ_BACK_DECLARATIONS[name]),
             "func documentRenderingValidWithLayout(written pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {",
             '\tif written.Text == "bad" { return "", nil, nil, errors.New("render refused") }',
             '\treturn "rendered " + written.Text, []pmdoc.BlockOffset{{}}, nil, nil',
@@ -757,33 +764,35 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
       "func Probe() []any {",
       '\toutcome, err := skillScenariosReadBack(editBatch{}, EditOutcome{Changed: true}, pmdoc.ValidDocument{Text: "text"})',
       "\twritten, answered := SkillScenariosWritten(outcome)",
-      ...(names.includes("editBatch.readBackOffsets")
+      ...(rendered.length > 0
         ? [
             '\tfailed, failure := skillScenariosReadBack(editBatch{}, EditOutcome{Written: "old"}, pmdoc.ValidDocument{Text: "bad"})',
             "\treturn []any{written, answered, err == nil, failed.Written, text(failure), reads}",
           ]
         : []),
-      ...(names.includes("editBatch.readBackOffsets")
-        ? []
-        : ["\treturn []any{written, answered, err == nil}"]),
+      ...(rendered.length > 0 ? [] : ["\treturn []any{written, answered, err == nil}"]),
       "}",
     ],
     "internal/dispatch/pmdoc/read_back.go": [
       "package pmdoc",
       "func (d ValidDocument) Node() *Node { return &Node{Type: d.Text} }",
+      "type SparseDocument struct{ Whole *Node }",
+      "func WholeDocument(doc *Node) *SparseDocument { return &SparseDocument{Whole: doc} }",
     ],
   });
 }
 
 test("the read-back glue selects buildable forms and refuses a mix", () => {
   const commit = "c".repeat(40);
-  const { declared, rendered, undeclared } = READ_BACK_GLUE.forms;
+  const { declared, rendered, sparse, undeclared } = READ_BACK_GLUE.forms;
   const both = readBackModule("editBatch.readBack", "EditOutcome.Written");
   const native = readBackModule("editBatch.readBackOffsets", "EditOutcome.Written");
+  const blocks = readBackModule("editBatch.readBackSparse", "EditOutcome.Written");
   const none = readBackModule();
-  expect([both, native, none].map((module) => readBackGlue(module, commit))).toEqual([
+  expect([both, native, blocks, none].map((module) => readBackGlue(module, commit))).toEqual([
     declared.source,
     rendered.source,
+    sparse.source,
     undeclared.source,
   ]);
   const unrelated = readBackModule();
@@ -822,13 +831,13 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   expect(() => readBackGlue(unknown, commit)).toThrow("no one form of its read-back glue");
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[READ_BACK_GLUE.placed, source]], "docs"));
-  for (const module of [both, native, none]) {
+  for (const module of [both, native, blocks, none]) {
     const called = probe(module, readBackGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
     if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", false, true]);
-    else if (module === native)
+    else if (module === native || module === blocks)
       expect(JSON.parse(called.stdout)).toEqual([
-        "read back text / rendered text / 1",
+        `read back ${module === blocks ? "sparse " : ""}text / rendered text / 1`,
         true,
         true,
         "",
@@ -866,6 +875,28 @@ test("the mark glue selects the form whose arguments the docs package takes, and
   const other = module("other");
   expect(() => markGlue(other, commit)).toThrow(
     `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its mark glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of markQuoteInTxn: ${MARK_DECLARATIONS.other}`
+  );
+});
+
+const OUTCOME_DECLARATIONS = {
+  document: "func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error) {",
+  sparse:
+    "func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidSparseDocument, error) {",
+  other: "func (b editBatch) outcome(applied int) (EditOutcome, error) {",
+} as const;
+
+test("the outcome glue selects the form whose written document the docs package answers, and refuses another signature", () => {
+  const commit = "c".repeat(40);
+  const module = (declaration: keyof typeof OUTCOME_DECLARATIONS) =>
+    plantedModule({
+      "internal/dispatch/docs/edits.go": ["package docs", OUTCOME_DECLARATIONS[declaration], "}"],
+    });
+  const { document, sparse } = OUTCOME_GLUE.forms;
+  expect(outcomeGlue(module("document"), commit)).toBe(document.source);
+  expect(outcomeGlue(module("sparse"), commit)).toBe(sparse.source);
+  const other = module("other");
+  expect(() => outcomeGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its outcome glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of editBatch.outcome: ${OUTCOME_DECLARATIONS.other}`
   );
 });
 

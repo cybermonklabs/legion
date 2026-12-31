@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sync/atomic"
 )
 
@@ -88,6 +89,10 @@ func (s Schema) DisplaySum(sum [32]byte) [32]byte {
 	copy(input[at:], sum[:])
 	return sha256.Sum256(input[:])
 }
+
+// ErrSchemaMoved tells a step that an install replaced the block schema that the step, or a layout
+// it reads, was made under. The step's caller runs it again under the installed schema.
+var ErrSchemaMoved = errors.New("an install changed the served block schema during the operation")
 
 // UnderOneSchema runs work under the schema served when it starts, and answers what work made
 // with that schema once the schema is still served when work returns, so nothing work read was

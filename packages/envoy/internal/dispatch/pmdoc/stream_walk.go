@@ -286,6 +286,22 @@ func markupOfYAttributes(attrs crdt.Attributes) inlineMarkup {
 	return markup
 }
 
+func marksOfYAttributes(dst []Mark, attrs crdt.Attributes, wants func(string) bool) ([]Mark, error) {
+	for name, raw := range attrs {
+		typ := yattrToMarkName(name)
+		if wants != nil && !wants(typ) {
+			continue
+		}
+		marked, err := attrsFromY(typ, raw, false)
+		if err != nil {
+			return dst, markAttrsRefusal(name, raw)
+		}
+		dst = append(dst, Mark{Type: typ, Attrs: marked})
+	}
+	sortMarks(dst)
+	return dst, nil
+}
+
 func markAttrsRefusal(name string, raw any) error {
 	return fmt.Errorf("%w: mark %q attributes: want object, got %T", ErrSchema, name, raw)
 }

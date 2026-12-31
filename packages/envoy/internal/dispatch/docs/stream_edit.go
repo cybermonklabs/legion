@@ -9,22 +9,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func checkStreamedEditPrecondition(txn *crdt.Transaction, fragment *crdt.YXmlFragment, precondition model.EditPrecondition) (string, error) {
+func (b *sparseBatch) checkPrecondition(document string, precondition model.EditPrecondition) (string, error) {
 	if err := validateEditPrecondition(precondition); err != nil {
-		return "", err
-	}
-	document, err := pmdoc.StreamDocumentToken(txn, fragment, nil, nil)
-	if err != nil {
 		return "", err
 	}
 	var blocks map[string]string
 	if precondition.Document == "" && len(precondition.Blocks) > 0 {
 		blocks = make(map[string]string, len(precondition.Blocks))
 		for _, expected := range precondition.Blocks {
-			token, found, err := pmdoc.StreamBlockToken(txn, fragment, expected.ID)
+			token, found, err := pmdoc.StreamBlockToken(b.txn, b.fragment, expected.ID)
 			if err != nil {
-				return "", err
+				return "", documentSchemaError(err)
 			}
+			b.write.blockWork().streamedPass("block token")
 			if found {
 				blocks[expected.ID] = token
 			}

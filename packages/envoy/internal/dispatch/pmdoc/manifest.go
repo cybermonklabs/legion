@@ -815,9 +815,10 @@ func bridgesMinutes(element Element) bool {
 // element this build's manifest does not declare counts for nothing either, and a nil doc is 0. An
 // attribute that a typed block lacks and the writer gives its default counts, since the text names it.
 func DocumentSince(doc *Node) int {
-	held := elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
-	return max(held, active.Load().writtenDefaultsSince(doc))
+	return max(elementsSince(doc, raisesDeclaredVersion), active.Load().writtenDefaultsSince(doc))
 }
+
+func raisesDeclaredVersion(element Element) bool { return element.Kind != NodeAttributeElement }
 
 func (m *compiledManifest) writtenDefaultsSince(doc *Node) int {
 	highest := 0
@@ -948,7 +949,7 @@ func unknownBeside(doc *Node, err error) error {
 
 // refuseUncreatable is the refusal of a write that makes nodes, the whole document it stores,
 // holding an element this build reads but may not create yet (creatable_since above
-// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableFragment
+// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableIn
 // run in the validation of every tree a write produces: markdown parsed for a write, Update, and
 // the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
 // SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds no element, and
@@ -964,27 +965,21 @@ func unknownBeside(doc *Node, err error) error {
 // called only when nodes hold an element or a value to compare; the one that reads a document
 // (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, true)
-}
-
-// refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
-// document beside the blocks it keeps: markdown parsed to be written into a document
-// (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
-// and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
-func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, false)
+	return refuseUncreatableIn(nodes, held, true, nil)
 }
 
 // refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
-// is true, and refuseUncreatableFragment otherwise.
-func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
+// is true. Otherwise nodes are a fragment a write puts into held's document beside the blocks it
+// keeps, and its blocks have no place in held's order (heldMinutes). layout answers for the blocks
+// of held that are not read.
+func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool, layout *Layout) error {
 	if err := refuseSetMinutes(nodes, held, whole); err != nil {
 		return err
 	}
-	return refuseUncreatableElements(nodes, held)
+	return refuseUncreatableElements(nodes, held, layout)
 }
 
-func refuseUncreatableElements(nodes []*Node, held func() *Node) error {
+func refuseUncreatableElements(nodes []*Node, held func() *Node, layout *Layout) error {
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil
@@ -1015,6 +1010,14 @@ func refuseUncreatableElements(nodes []*Node, held func() *Node) error {
 				}
 				return true
 			})
+			if len(present) < len(made) {
+				if err := layout.heldUncreatable(source, present); err != nil {
+					return err
+				}
+				if present[imageLinkElement] {
+					present[imageLinkTitleElement] = true
+				}
+			}
 		}
 	}
 	for _, element := range made {

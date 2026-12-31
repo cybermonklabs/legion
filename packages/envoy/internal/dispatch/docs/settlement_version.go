@@ -30,7 +30,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	var staged stagedVersion
 	if err == nil {
 		staged, err = s.stageVersion(ctx, room, renderedTree{
-			tree: st.versioned, markdown: markdown, offsets: offsets, schema: ledger.schemaOf(room),
+			tree: st.versioned, markdown: markdown, offsets: offsets, schema: ledger.schemaOf(room), state: st.versionState,
 			again: func() (renderedTree, error) { return st.versionAgain(ctx) },
 		}, nil)
 	}
@@ -99,7 +99,7 @@ func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
 		return renderedTree{}, err
 	}
 	markdown, offsets, err := renderTreeWithOffsets(st.versioned)
-	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, schema: st.ledger.schemaOf(st.room)}, err
+	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, schema: st.ledger.schemaOf(st.room), state: st.versionState}, err
 }
 
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {

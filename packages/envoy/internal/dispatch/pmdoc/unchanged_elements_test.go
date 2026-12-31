@@ -185,7 +185,7 @@ func TestOnlyADocumentReadFromItsElementsSaysWhichNodesAreInexact(t *testing.T) 
 		t.Fatal(err)
 	}
 	runs := (&RenderedDocument{Tree: tree}).RunsTo(tree)
-	if unchanged := unchangedElements(fragment, before, runs, tree); len(unchanged) != 0 {
+	if unchanged := unchangedElements(fragment, before.Sparse().Document(), runs, tree); len(unchanged) != 0 {
 		t.Errorf("%d nodes of a document that was not read from the fragment are taken as unchanged", len(unchanged))
 	}
 }
@@ -221,7 +221,7 @@ func (d twinDocuments) write(name string, edit func(stored *Node) *Node) (want *
 	}
 	want = valid.Node()
 	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(want)
-	unchanged = unchangedElements(fragment, before, runs, want)
+	unchanged = unchangedElements(fragment, before.Sparse().Document(), runs, want)
 	for node, element := range unchanged {
 		if !equalYElementPNode(element, node, nil) {
 			d.t.Errorf("%s: the write skips %s %q, which differs from its stored element", name, node.Type, node.ID())
@@ -231,7 +231,7 @@ func (d twinDocuments) write(name string, edit func(stored *Node) *Node) (want *
 		return UpdateDocument(txn, wholeFragment, valid, before.Node())
 	})
 	skippingErr := d.skipping.TransactE(func(txn *crdt.Transaction) error {
-		return UpdateEditedDocument(txn, fragment, before, runs, valid, before.Node())
+		return UpdateEditedDocument(txn, fragment, before.Sparse().Document(), runs, valid, before.Node())
 	})
 	if fmt.Sprint(wholeErr) != fmt.Sprint(skippingErr) {
 		d.t.Errorf("%s: the write that skips ends with %v, the whole compare with %v", name, skippingErr, wholeErr)
@@ -473,7 +473,7 @@ func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
 	from := UpdateWork()
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		return UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
+		return UpdateEditedDocument(txn, fragment, before.Sparse().Document(), runs, want, before.Node())
 	}); err != nil {
 		t.Fatal(err)
 	}

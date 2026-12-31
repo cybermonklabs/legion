@@ -57,6 +57,7 @@ type settlement struct {
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
 	staged         stagedVersion
+	versionState   *versionState
 	reconciliation settlementReconciliation
 	readHead       int64
 	snapshotCursor int64
@@ -592,6 +593,7 @@ func (st *settlement) readVersion(ctx context.Context, fromRoom bool) error {
 		}
 		st.versioned = read.tree
 	}
+	st.versionState = read.source.withTransformed(read.tree, st.versioned)
 	credit, err := s.settlementCredit(ctx, tx, st.state, room, read)
 	if err != nil {
 		return err

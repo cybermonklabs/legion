@@ -2,8 +2,8 @@ package pmdoc
 
 import "slices"
 
-func (l *Layout) recordCarryUnit(index int, block *Node, r *renderer, own string) {
-	if unit := carryUnitOf(index, block, r, own); unit != nil {
+func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, own string) {
+	if unit := carryUnitOf(index, block, source, r, own); unit != nil {
 		*l.census = append(*l.census, blockCarryUnit{block: int32(index), unit: unit})
 	}
 }
@@ -14,6 +14,15 @@ func censusUnit(units []blockCarryUnit, index int) *carryUnit {
 		return nil
 	}
 	return units[at].unit
+}
+
+func (l *Layout) carryWholeCause() string {
+	switch l.wholeCause {
+	case causeBlankEmptyCode, causeSpansPastTheBudget:
+		return l.wholeCause
+	default:
+		return ""
+	}
 }
 
 type censusSplice struct {
