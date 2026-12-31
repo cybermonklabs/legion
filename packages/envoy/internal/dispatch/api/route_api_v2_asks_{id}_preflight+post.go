@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoRequestKey: true, GoingExempt: core.GoingWriteReadAsPost,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.AssigneeNotSignedInRefusal, core.ValuePastBoundRefusal,
-			core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.AskInvalidRefusal, roleDocumentNameRefusal,
+			core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.AskInvalidRefusal, core.RoleDocumentNameRefusal,
 			{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},

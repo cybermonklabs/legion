@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskPreflightInput{}},
 		Shape: core.RouteShape{Status: http.StatusNoContent, Refusals: core.AnchorRefusalAnswers()},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs: v2DocumentIDs(), NoRequestKey: true, GoingExempt: core.GoingWriteReadAsPost,
-		Refusals: askPreflightRefusals(projectDocumentRefusals()...),
+		IDs: core.V2DocumentIDs(), NoRequestKey: true, GoingExempt: core.GoingWriteReadAsPost,
+		Refusals: askPreflightRefusals(core.ProjectDocumentRefusals()...),
 	}
 })

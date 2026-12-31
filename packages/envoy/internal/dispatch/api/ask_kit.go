@@ -71,7 +71,7 @@ func askPreflightRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
 		apicode.Refusal{Condition: apicode.UploadRetired, Code: apicode.DocumentRetired},
 		apicode.Refusal{Condition: apicode.DecisionsName, Code: apicode.DecisionsAreNodes},
-		roleDocumentNameRefusal,
+		core.RoleDocumentNameRefusal,
 	)
 }
 
