@@ -136,7 +136,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	defer m.stoppingProcess()()
 	var err error
 	if s.release {
-		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
+		err = nil
 	} else {
 		err = m.deps.Runtime.Stop(ctx, *s.loc)
 	}
