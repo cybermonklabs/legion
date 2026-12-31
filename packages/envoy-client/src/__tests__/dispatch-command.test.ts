@@ -953,10 +953,12 @@ describe("a bare - given to a text flag", () => {
     for (const spec of dispatchToolSpecs) {
       const command = commandName(spec.name);
       const rows = new Map(
-        commandHelp(spec.name).split("\n").flatMap((line) => {
-          const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
-          return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
-        })
+        commandHelp(spec.name)
+          .split("\n")
+          .flatMap((line) => {
+            const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
+            return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
+          })
       );
       let checked = 0;
       for (const [fileFlag, placeholder] of rows) {
@@ -1455,7 +1457,7 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
 }
 
 describe("proven sessions in config and project listings", () => {
-  test("set sends PUT with the acting session", async () => {
+  test("set patches the project with the acting session", async () => {
     const { result, requests } = run(
       "dispatch_config",
       { action: "set", setting: "proven-sessions", value: "true", project: "CORE" },
@@ -1463,15 +1465,16 @@ describe("proven sessions in config and project listings", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "PUT /api/v1/projects/CORE/proven-sessions",
+      "PATCH /api/v2/projects/CORE",
     ]);
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      proven_sessions: true,
       actor: { kind: "session", id: "session-1" },
     });
     expect(JSON.parse(answered.text)).toEqual(projectBody(true));
   });
 
-  test("unset sends DELETE with the acting session in the query", async () => {
+  test("unset patches the project with the acting session in the query", async () => {
     const { result, requests } = run(
       "dispatch_config",
       { action: "unset", setting: "proven-sessions", project: "CORE" },
@@ -1479,8 +1482,9 @@ describe("proven sessions in config and project listings", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
-      ["DELETE /api/v1/projects/CORE/proven-sessions?session=session-1"]
+      ["PATCH /api/v2/projects/CORE?session=session-1"]
     );
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({ proven_sessions: false });
     expect(JSON.parse(answered.text)).toEqual(projectBody(false));
   });
 
@@ -1586,7 +1590,7 @@ describe("architecture source listing and config writes", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "PUT /api/v1/projects/CORE/architecture-sources/acme/infra",
+      "PUT /api/v2/projects/CORE/architecture-sources/acme/infra",
     ]);
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
       branch: "main",
@@ -1669,7 +1673,7 @@ describe("architecture source listing and config writes", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/architecture-sources/acme/infra",
+      "DELETE /api/v2/projects/CORE/architecture-sources/acme/infra",
     ]);
     const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
     expect(Object.keys(sent)).toEqual(["actor"]);
