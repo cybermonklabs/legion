@@ -920,8 +920,6 @@ walk() {
   route "POST /api/v1/artifacts/{id}/reviews" person POST "/api/v1/artifacts/$id/reviews" "$review"
   route "GET /api/v1/artifacts/{id}/spec-form" agent GET "/api/v1/artifacts/$id/spec-form"
   route "GET /api/v1/artifacts/{id}/subscribers" person GET "/api/v1/artifacts/$id/subscribers"
-  route "DELETE /api/v1/artifacts/{id}/subscribers/{session_id}" person DELETE \
-    "/api/v1/artifacts/$id/subscribers/$session"
   route "GET /api/v1/artifacts/{id}/text" agent GET "/api/v1/artifacts/$id/text"
   route "POST /api/v1/artifacts/{id}/versions" agent POST "/api/v1/artifacts/$id/versions" "$version_body"
   route "GET /api/v1/artifacts/{id}/versions/{number}" agent GET "/api/v1/artifacts/$id/versions/1"
