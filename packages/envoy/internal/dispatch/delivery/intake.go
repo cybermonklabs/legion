@@ -565,7 +565,7 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
 		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
-		completionHead: completionHeadObservation{repositoryID: fetched.HeadRepoID, eventAt: fetched.UpdatedAt, before: fetched.headBefore},
+		completionHead: completionHeadObservation{repositoryID: fetched.HeadRepoID, pullID: fetched.pullID, eventAt: fetched.UpdatedAt, before: fetched.headBefore},
 	}, mergeEventAt, brokers...)
 }
 

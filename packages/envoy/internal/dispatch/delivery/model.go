@@ -99,6 +99,7 @@ type DeliveryPullRequest struct {
 
 type completionHeadObservation struct {
 	repositoryID int64
+	pullID       int64
 	eventAt      *time.Time
 	before       *storedHead
 }

@@ -593,7 +593,8 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		select h.repo, s.issue_key, r.issue_key,
 			coalesce(s.reopen_event_at > $3::timestamptz, false), s.attribution_source, s.event_at,
 			pull_request_head_repository('', s.head_repo, s.read_via), `+storedHeadIdentityID("s")+`,
-			coalesce(`+heldRepositoryIDSQL("s", "$4::text")+`, 0), coalesce(s.head_repository_refused_id, 0)
+			coalesce(`+heldRepositoryIDSQL("s", "$4::text")+`, 0), coalesce(s.head_repository_refused_id, 0),
+			coalesce(s.pull_request_id, 0)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
 		`+ownerRowJoin("pr")+`
@@ -601,7 +602,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 			select s.* from pull_request_heads s where s.repo = h.repo and s.number = pr.number
 			for no key update
 		) s on true`, pr.Repo, pr.Number, orderedAt, attributionHeadRepo).Scan(&headRepo, &headIssue, &ownerIssue, &reopened,
-		&headSource, &headEventAt, &head.name, &head.id, &heldID, &head.refusedID); err != nil {
+		&headSource, &headEventAt, &head.name, &head.id, &heldID, &head.refusedID, &head.pullID); err != nil {
 		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if reopened {
@@ -619,12 +620,17 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		observed := pr.completionHead
 		overtaken := (observed.before != nil && !observed.before.sameRow(head)) ||
 			(observed.eventAt != nil && headEventAt != nil && observed.eventAt.Before(*headEventAt))
+		// GitHub answered another pull request at this number (an id the head row does not hold):
+		// its head repository and inputs say nothing of the row's pull request. The completion
+		// neither stamps nor clears the row's refusal and judges no credit; the delivery row takes
+		// the answer, as on main, whose completion wrote no head row.
+		replaced := differentPullRequestIDs(observed.pullID, head.pullID)
 		if attributionHeadRepo == nil {
 			attributionHeadRepo = &pr.Repo
 		}
 		in, _ := storedPassIdentity(pr.Repo, attributionHeadRepo, head)
 		refusedID := head.refusedID
-		if observed.repositoryID > 0 && !overtaken {
+		if observed.repositoryID > 0 && !overtaken && !replaced {
 			in.headID = observed.repositoryID
 		}
 		out := observedHeadIdentity(in)
@@ -632,7 +638,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 			refusedID = out.refusedID
 		}
 		refused = refusedID > 0
-		if refusedID != head.refusedID || refused && headIssue != nil {
+		if !replaced && (refusedID != head.refusedID || refused && headIssue != nil) {
 			moved, err = writeHeadRepositoryRefusal(ctx, tx, broker, *headRepo,
 				PullRequestKey{Repo: *headRepo, Number: pr.Number}, pr.URL, refusedID, headIssue)
 			if err != nil {
@@ -643,7 +649,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 			pr.IssueKey = nil
 		}
 		stale = overtaken || refused
-		if !stale && pr.Attribution != nil {
+		if !stale && !replaced && pr.Attribution != nil {
 			verdict, err := a.completedAttribution(ctx, tx, pr, out, heldID, headSource, headIssue)
 			if err != nil {
 				return false, err

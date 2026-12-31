@@ -109,3 +109,67 @@ func TestReviewACompletionThatSeesAnotherRepositoryIdRemovesTheCredit(t *testing
 		})
 	}
 }
+
+// A completion whose answer is another pull request at the number (the repository made again
+// under its old name, and the number reached again) writes nothing of that answer's head onto the
+// head row: GitHub's id for the head repository is the other pull request's, not the row's.
+func TestACompletionThatGitHubAnswersWithAnotherPullRequestLeavesTheHeadRow(t *testing.T) {
+	t.Parallel()
+	const number = 1602
+	for _, arm := range []struct {
+		name      string
+		pullID    int64
+		refusedID int64
+		want      string
+	}{
+		{name: "control: the row's pull request with another head id", refusedID: writerOtherID},
+		{name: "another pull request with another head id", pullID: testPullRequestID(parentRepo, number) + 1, want: "issue"},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWriterRig(t, true)
+			p := r.serve(writerPull{repo: parentRepo, number: number, pullID: arm.pullID, headRepo: forkRepo, headID: writerOtherID,
+				headRef: "legion/" + r.issue, state: "closed"})
+			r.storedPassRow(p, new(forkRepo), writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, &r.issue)
+			if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
+				p.repo, p.number, testPullRequestID(p.repo, p.number)); err != nil {
+				t.Fatal(err)
+			}
+			r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", p.repo, p.number), func(w http.ResponseWriter, _ *http.Request) {
+				payload := p.json()
+				payload["merged"], payload["merged_at"], payload["merge_commit_sha"] = true, writerReadAt, p.sha()
+				payload["created_at"], payload["user"] = writerStoredAt, map[string]any{"login": "octocat"}
+				mustEncode(t, w, payload)
+			})
+			r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", p.repo, p.number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"sha": p.sha(), "commit": map[string]any{
+					"message": "Draw it", "author": map[string]any{"date": writerStoredAt}, "committer": map[string]any{"date": writerStoredAt}}}})
+			})
+			reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+			if err := reconcile.completePartialPullRequest(r.ctx, DeliveryPullRequest{Repo: p.repo, Number: p.number}); err != nil {
+				t.Fatal(err)
+			}
+			var mergeCommit string
+			if err := r.pool.QueryRow(r.ctx, `select coalesce(merge_commit_sha, '') from delivery_pull_requests where repo = $1 and number = $2`,
+				p.repo, p.number).Scan(&mergeCommit); err != nil || mergeCommit != p.sha() {
+				t.Fatalf("control: the completion stored merge commit %q (%v), want %s", mergeCommit, err, p.sha())
+			}
+			stored, err := storedHeadOf(r.ctx, r.pool, p.repo, p.number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.refusedID != arm.refusedID || stored.pullID != testPullRequestID(p.repo, p.number) {
+				t.Errorf("the completion left the head row with refused repository ID %d and pull request ID %d, want %d and %d",
+					stored.refusedID, stored.pullID, arm.refusedID, testPullRequestID(p.repo, p.number))
+			}
+			want := arm.want
+			if want == "issue" {
+				want = r.issue
+			}
+			if row := r.row(p.repo, p.number); row.issue != want || row.headRepoID != writerForkID {
+				t.Errorf("the completion left the head row crediting %q with head repository ID %d, want %q and %d",
+					row.issue, row.headRepoID, want, writerForkID)
+			}
+		})
+	}
+}

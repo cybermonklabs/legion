@@ -42,6 +42,9 @@ type FetchedPullRequest struct {
 	HeadRepoID     int64
 	FirstCommitAt  *time.Time
 	headBefore     *storedHead
+	// pullID is GitHub's id of the pull request it answered (pull_request.id), so a completion can
+	// tell another pull request at the number from the one the head row holds.
+	pullID int64
 }
 
 type githubLabel struct {
@@ -161,6 +164,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		HeadRepoID:     headRepoID,
 		FirstCommitAt:  &firstCommitAt,
+		pullID:         payload.ID,
 	}, nil
 }
 
