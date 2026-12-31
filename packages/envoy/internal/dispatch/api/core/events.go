@@ -106,10 +106,15 @@ func (options EventListOptions) excludeTypesCondition(ctx context.Context, argum
 	if len(options.ExcludeTypes) == 0 {
 		return "", arguments
 	}
-	arguments = append(arguments, options.ExcludeTypes)
-	excluded := len(arguments)
+	kept, arguments := keptTypesSQL(ctx, options.ExcludeTypes, arguments)
+	return " and " + kept, arguments
+}
+
+func keptTypesSQL(ctx context.Context, excluded []string, arguments []any) (string, []any) {
+	arguments = append(arguments, excluded)
+	place := len(arguments)
 	shown, arguments := ShownEventTypeSQL(ctx, arguments)
-	return fmt.Sprintf(" and not (%s = any($%d))", shown, excluded), arguments
+	return fmt.Sprintf("not (%s = any($%d))", shown, place), arguments
 }
 
 var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"

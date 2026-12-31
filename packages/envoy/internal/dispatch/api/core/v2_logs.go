@@ -187,7 +187,9 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 		conditions = append(conditions, "e.id = any("+argument(read.Ids)+")")
 	}
 	if len(read.ExcludeTypes) > 0 {
-		conditions = append(conditions, "not (e.type = any("+argument(read.ExcludeTypes)+"))")
+		var kept string
+		kept, arguments = keptTypesSQL(ctx, read.ExcludeTypes, arguments)
+		conditions = append(conditions, kept)
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
 	whereArguments = arguments[:len(arguments):len(arguments)]
