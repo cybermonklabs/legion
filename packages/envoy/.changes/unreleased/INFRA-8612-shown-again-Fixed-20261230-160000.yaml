@@ -13,6 +13,8 @@ body: |-
   A session that comes back after the server has removed its consumer is now sent the old messages that
   it is still owed and that are still stored, and is told only of those that are gone. Messages that it
   answered after the oldest of them come again, and the plugin drops them.
+  A session that follows the CI messages of a repository under a former name of it now gets a CI message
+  whose body is gone without that body. Before, it got nothing and was told of no loss.
   A refused publish to a role name without a project now names the topics on which a role of that name
   is held, such as `notifications.role.TEAM.reviewer`.
 time: 2026-12-30T16:00:00Z

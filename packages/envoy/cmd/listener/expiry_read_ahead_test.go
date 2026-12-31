@@ -910,3 +910,26 @@ func TestASessionWithManyTopicsIsToldOfItsLossOnceItsConsumerIsMade(t *testing.T
 		})
 	}
 }
+
+func TestTheWriteOfARecordWaitsOneSecondForTheTimeOfTheNextMessage(t *testing.T) {
+	t.Parallel()
+	reads := testnats.StartUnansweredRelayOn(t, testnats.URL(t), storedReads)
+	rig, fake := expiryRelayOn(t, reads.URL()), clocktest.New(time.Now())
+	rig.relays.clock = fake
+	ctx, streamID := testwait.Context(t), rig.streamID(t)
+	next := rig.store(t, "notifications.team.expiry-next")
+	if storedAt := rig.relays.expiryStoredFrom(ctx, streamID, next); storedAt == 0 {
+		t.Fatalf("UNKNOWN: the server answers and the time of the message at %d is not known", next)
+	}
+	reads.Arm(math.MaxInt)
+	before, ended := len(fake.Armed()), make(chan int64, 1)
+	go func() { ended <- rig.relays.expiryStoredFrom(ctx, streamID, next) }()
+	armed := fake.AwaitArmedWhere(t, "the read of the message's time to have its limit", func(armed []time.Time) bool { return len(armed) > before })
+	if limit := fake.Now().Add(time.Second); !slices.ContainsFunc(armed, limit.Equal) {
+		t.Fatalf("the read of the message's time may take until one of %v, want it to end at %v, a second after it began", armed, limit)
+	}
+	fake.Advance(time.Second)
+	if storedAt := testwait.Receive(t, "the read of the message's time to end at its limit", ended); storedAt != 0 {
+		t.Fatalf("the server answered nothing and the message at %d is stored at %d, want no time", next, storedAt)
+	}
+}
