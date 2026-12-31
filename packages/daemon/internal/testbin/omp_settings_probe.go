@@ -64,7 +64,7 @@ func NewOMPSettingsProbe(t *testing.T, runfileEnv string, scratchVariables ...st
 	}
 	if err := os.WriteFile(p.Script, []byte(`#!/bin/sh
 set -eu
-for name in retry.maxRetries async.maxJobs tools.textToolCalls task.crossInstance; do
+for name in retry.maxRetries async.maxJobs tools.intentTracing tools.textToolCalls task.crossInstance; do
   "$LEGION_PROBE_OMP" config get "$name" --json > "$LEGION_PROBE_OUTPUT/$name"
 done
 printf '%s' "${PI_CONFIG_FILES-}" >"$LEGION_PROBE_OUTPUT/overlays"
@@ -129,7 +129,7 @@ func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantRetries i
 	}
 	for name, want := range map[string]any{
 		"retry.maxRetries": float64(wantRetries), "async.maxJobs": float64(operatorMaxJobs),
-		"tools.textToolCalls": true, "task.crossInstance": false,
+		"tools.intentTracing": true, "tools.textToolCalls": true, "task.crossInstance": false,
 	} {
 		raw, err := os.ReadFile(filepath.Join(output, name))
 		if err != nil {
