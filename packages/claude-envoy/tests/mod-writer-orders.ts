@@ -27,6 +27,8 @@ export type HostEvent =
   | "the model answers"
   | "the step ends before its request"
   | "the request fails"
+  | "the turn fails"
+  | "a lookup fails"
   | "the turn ends"
   | "an Escape"
   | "a Stop"
@@ -43,7 +45,8 @@ export interface Start {
   readonly before: readonly HostEvent[]
 }
 
-export const ENDS = ["the process goes on", "the process is killed"] as const
+const ALL_FAIL = "each turn fails before its request until none starts"
+export const ENDS = ["the process goes on", "the process is killed", ALL_FAIL] as const
 export type End = (typeof ENDS)[number]
 
 const OWN_SESSION = "own"
@@ -82,6 +85,7 @@ interface Turn {
   readonly firstRequest: Row[]
   isFirst: boolean
   isAnswered: boolean
+  isUnsent: boolean
 }
 
 interface Step {
@@ -114,6 +118,8 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   let isStopped = false
   let isRefusing = false
   let refusals = 0
+  let isLosing = false
+  let losses = 0
   let switches = 0
 
   const fault = (text: string): void => void faults.push(text)
@@ -225,7 +231,12 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
           queue.push({ text, answer: resolve, entersTurn: wait === false })
           return promise
         }),
-      rowStands: (uuid) => alive(() => rows().some((row) => row.uuid === uuid && !row.waits)),
+      rowStands: (uuid) =>
+        alive(() => {
+          const isLost = isLosing
+          isLosing = false
+          return isLost ? undefined : rows().some((row) => row.uuid === uuid && !row.waits)
+        }),
       storeGet: async (key) => store.get(key),
       storeSet: async (key, value) => void store.set(key, value),
       storeDelete: async (key) => void store.delete(key),
@@ -321,6 +332,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       if (claim !== undefined) {
         writer.rowRefused(claim, token === undefined ? "refused" : "unsaved")
       }
+      for (const message of messages) {
+        if (text !== message.words && text.includes(message.words)) message.waitsForTurn = true
+      }
       prompt.answer({ drop: "its row was refused" })
       return undefined
     }
@@ -334,7 +348,14 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   const startTurn = (typed?: Row): void => {
     isStopped = false
     const id = `turn-${++made}`
-    turn = { id, typed, firstRequest: [...rows()], isFirst: true, isAnswered: false }
+    turn = {
+      id,
+      typed,
+      firstRequest: [...rows()],
+      isFirst: true,
+      isAnswered: false,
+      isUnsent: false,
+    }
     writer.turnStarted(id)
   }
 
@@ -444,6 +465,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
         const row = await enterPrompt(prompt)
         if (row !== undefined && turn.isFirst) turn.firstRequest.push(row)
       }
+      turn.isUnsent = false
       step = {
         rows: turn.isFirst ? turn.firstRequest : rows(),
         read: writer.stepBegins(),
@@ -468,11 +490,18 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       step = undefined
     },
     "the step ends before its request": () => {
+      if (turn === undefined) throw new Error("no turn runs")
+      turn.isUnsent = true
       step = undefined
     },
     "the request fails": async () => {
       step?.read()
       await endTurn("error")
+    },
+    "the turn fails": () => endTurn("error"),
+    "a lookup fails": () => {
+      losses += 1
+      isLosing = true
     },
     "the turn ends": () => endTurn("answer"),
     "an Escape": interrupt,
@@ -505,6 +534,10 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     const isOwn = session === OWN_SESSION
     if (toCome.length > 0 && isOwn) events.push("a message comes")
     if (!isRefusing && refusals === 0) events.push("a write is refused")
+    const isLookedUp = turn !== undefined || isStopped
+    if (losses === 0 && isLookedUp && messages.some(({ state }) => state === "open")) {
+      events.push("a lookup fails")
+    }
     if (turn === undefined) {
       if (entered !== undefined || queue.length > 0) events.push("a turn begins")
       if (entered !== undefined) return events
@@ -515,6 +548,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     }
     if (step === undefined) {
       events.push("a step begins")
+      if (turn.isUnsent) events.push("the turn fails")
       if (turn.isAnswered) events.push("the turn ends")
     } else {
       events.push("the model answers")
@@ -548,15 +582,26 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     if (turn !== undefined) await happens("the turn ends")
   }
 
-  const runQueue = async (): Promise<void> => {
-    await runTurn()
+  const failTurn = async (): Promise<void> => {
+    if (turn === undefined) return
+    if (step?.isSent === true) {
+      await happens("the request fails")
+      return
+    }
+    if (step === undefined && !turn.isUnsent) await happens("a step begins")
+    if (step !== undefined) await happens("the step ends before its request")
+    await happens("the turn fails")
+  }
+
+  const runQueue = async (run = runTurn): Promise<void> => {
+    await run()
     for (let turns = 0; entered !== undefined || queue.length > 0; turns += 1) {
       if (turns === 10) {
         fault("prompts start turns without an end")
         return
       }
       await happens("a turn begins")
-      await runTurn()
+      await run()
     }
   }
 
@@ -581,6 +626,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     step = undefined
     entered = undefined
     isRefusing = false
+    isLosing = false
     ;({ writer, engine } = startProcess())
     openSession(OWN_SESSION)
   }
@@ -590,7 +636,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       kill()
       await settled()
     }
-    await runQueue()
+    await runQueue(end === ALL_FAIL ? failTurn : runTurn)
     if (session !== OWN_SESSION) await happens("a /resume back")
     for (let offers = 0; offers < 2; offers += 1) {
       offerAgain()
@@ -600,7 +646,8 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     if (!isStopped) {
       for (const message of messages) {
         const isDue = !message.waitsForTurn && ["open", "to write"].includes(message.state)
-        if (isDue && !rows().some((row) => holds(row, message))) {
+        const isRead = (row: Row): boolean => row.isCarried || row.message === undefined
+        if (isDue && !rows().some((row) => holds(row, message) && isRead(row))) {
           fault(`${message.id} waits for a person's prompt in an idle session`)
         }
       }

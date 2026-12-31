@@ -45,11 +45,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Local confirmation syncs the row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
   The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
+  Where a turn ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
+  No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
   A message that came during a turn, before the model answered in it, counts only at a step that begins after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out of the conversation.
   The same holds for a row that the mod writes again in a turn, which then stands below that turn's prompt (`writeHeld`).
   It holds too for a message that comes between a person's Enter and the start of the turn, while a prompt of the plugin waits in Claude Code's queue (`isBelowPrompt`).
   A turn that ends without an answer leaves such a message open: the next request carries its row where that stands, and the mod writes it again where it is gone.
   After an Escape the mod asks for a row twice more, as the next prompt enters and as its first step begins (`standingLeft`), since the row can stand until that prompt continues above it.
+  A lookup that fails decides nothing: the mod asks again at the next of these points, and once more at the end of a turn whose request had the row, so that no prompt quotes what the model has read (`askOnceMore`).
   Without records, a row that stands after an Escape ends there only where a request had carried it and the model had answered (`isCarried`); each other one ends with the next request.
   Where a Stop comes before a message has counted that was there when a step began, a request may have carried it: the mod lets go of a person's message (`rows-let-go`), and its person hears that the outcome is not known.
   Once a Stop has ended a message with a record, each later write of it is refused, however late Claude Code drops its prompt or refuses its row (`attributeRow` in `src/mod-session.ts` asks `mayWrite`).
@@ -368,7 +371,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   There the wait begins with the save of the answer, which comes before its post: the process ends as soon as its stop does, so an answer that is still being saved would otherwise wait for the next start.
   A save that the store does not confirm within 1 s of the stop holds the post back no longer, or the process would end with the answer neither saved nor posted.
   An answer that was saved before its post is sent again by the next start where the 3 s end first, in the same words under the same key, and Dispatch holds it once.
-  A refusal is saved in the same way before its post, also one that the end of a visit sends (`owe` in `src/claude-record-delivery.ts`): so a message that its person was told to send again does not show later, and a command that they read as not sent does not run.
+  A refusal is saved in the same way before its post, also one that the end of a visit sends (`oweAnswer` in `src/claude-record-delivery.ts`): so a message that its person was told to send again does not show later, and a command that they read as not sent does not run.
   A side question or a command that still runs then, or whose accept is still at Dispatch, holds back only the close of the records, for at most 6 minutes: while the process lives, its late answer or refusal is posted and recorded.
   Where a session is left and opened again in one process, a side question that its first visit still answers waits for that answer in the second one (`runningTurns`), and holds up no other message.
 

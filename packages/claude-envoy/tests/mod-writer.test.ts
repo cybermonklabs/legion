@@ -16,6 +16,7 @@ import {
   type ModRowAttribution,
   type ModRowAttributionAnswer,
   type ModUnreadMessage,
+  modVersionAtLeast,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 
@@ -42,7 +43,9 @@ function rig(claudeVersion: string, attribute?: Attribute) {
   let refusals = 0
   let held: Promise<void> | undefined
   let isOlder = false
-  let standing: readonly string[] | undefined
+  const namesRows = modVersionAtLeast(claudeVersion, MOD_NOTED_ROW_CLAUDE_VERSION)
+  let standing: readonly string[] | undefined = namesRows ? [] : undefined
+  let losses = 0
   const sleepers: (() => void)[] = []
   let left: string | undefined
   const engine: WriterHost = {
@@ -67,7 +70,11 @@ function rig(claudeVersion: string, attribute?: Attribute) {
       if (stopStands) resolve({ drop: HOST_STOPPED })
       return promise
     },
-    rowStands: async (uuid) => standing?.includes(uuid),
+    rowStands: async (uuid) => {
+      if (losses === 0) return standing?.includes(uuid)
+      losses -= 1
+      return undefined
+    },
     storeGet: async (key) => store.get(key),
     storeSet: async (key, value) => void store.set(key, value),
     storeDelete: async (key) => void store.delete(key),
@@ -139,9 +146,10 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     },
     keepRows: (...uuids: string[]) => {
       standing = uuids
+      losses = 0
     },
-    loseLookups: () => {
-      standing = undefined
+    loseLookups: (count = Number.POSITIVE_INFINITY) => {
+      losses = count
     },
     refuseAppends: (count: number) => {
       refusals = count
@@ -826,6 +834,98 @@ test("a card whose row Claude Code could not look up is read only by a request t
   expect(readRows(events)).toEqual(["row-1"])
 })
 
+test("a card below a queued prompt is written once where the lookup after an Escape fails", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { appends, card, events, keepRows, loseLookups, writer } = running
+  const first = startedPrompt(running, { kind: "card", text: "The build is green." }, "p1")
+  await card("The deploy is out.")
+  await first
+  keepRows("p1", "row-1")
+  writer.turnStarted("turn")
+  writer.stepBegins()()
+  loseLookups(1)
+  await writer.turnEnded("turn", "aborted")
+  await writer.promptEnters()
+  expect(appends).toEqual(["The deploy is out."])
+  writer.turnStarted("next")
+  writer.stepRequested()
+  await settled()
+  expect(readRows(events)).toEqual(["p1", "row-1"])
+})
+
+test("a card whose lookup after an Escape fails is not read by the answer before, and comes again where its row is gone", async () => {
+  const { appends, card, events, keepRows, loseLookups, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("turn")
+  await card("The build is green.")
+  writer.stepRequested()
+  loseLookups()
+  await writer.turnEnded("turn", "aborted")
+  expect(readRows(events)).toEqual([])
+  keepRows()
+  await writer.promptEnters()
+  expect(appends).toEqual(["The build is green.", "The build is green."])
+})
+
+test("a card that came during an answered turn is not quoted where the first lookup at the turn's end fails", async () => {
+  const { card, events, keepRows, loseLookups, submits, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("turn")
+  await card("The build is green.")
+  writer.stepRequested()
+  keepRows("row-1")
+  loseLookups(1)
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  await settled()
+  expect(readRows(events)).toEqual(["row-1"])
+  expect(submits).toEqual([])
+})
+
+const LEFT = "The build is green."
+
+test.each([
+  ["stands", ["p1"], [], 0],
+  ["cannot be looked up", [], [], 0],
+  ["is gone", [], [LEFT], 1],
+] as const)(
+  "a card left by an Escape, whose lookup fails as the next request begins, and whose row %s at the turn's end, has read %p, appends %p and quotes in %p prompts",
+  async (line, read, written, quoted) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { appends, events, keepRows, loseLookups, submits, writer } = running
+    keepRows("p1")
+    await startedPrompt(running, { kind: "card", text: LEFT }, "p1")
+    writer.turnStarted("stopped")
+    writer.stepBegins()
+    await writer.turnEnded("stopped", "aborted")
+    await writer.promptEnters()
+    writer.turnStarted("turn")
+    loseLookups()
+    writer.stepRequested()
+    await settled()
+    expect(readRows(events)).toEqual([])
+    if (line !== "cannot be looked up") keepRows(...(line === "stands" ? ["p1"] : []))
+    await writer.turnEnded("turn", "answer")
+    writer.pointAtTurnEnd("turn")
+    await settled()
+    expect(readRows(events)).toEqual([...read])
+    expect(appends).toEqual([...written])
+    expect(submits.slice(1).map(({ args }) => args.text)).toEqual(
+      Array.from({ length: quoted }, () => expect.stringContaining(LEFT)),
+    )
+    if (line === "is gone") return
+
+    keepRows("p1")
+    writer.turnStarted("next")
+    writer.stepRequested()
+    await settled()
+    expect(readRows(events)).toEqual(["p1"])
+    expect(appends).toEqual([])
+  },
+)
+
 test.each([
   "an Escape in the session before",
   "the end that the plugin gives a foreign turn",
@@ -1092,22 +1192,81 @@ test("without a record, a person's message that entered a turn ends at the Escap
   expect(readRows(events)).toEqual(["row-1"])
 })
 
-test("a prompt whose turn ends by itself before a request stands, and the next request reads it", async () => {
+test.each([
+  ["person", "had no step"],
+  ["person", "had a step that sent nothing"],
+  ["card", "had no step"],
+  ["card", "had a step that sent nothing"],
+] as const)(
+  "a prompt of a %s's message whose turn failed and %s stands: a prompt quotes it, and the next request reads it",
+  async (kind, had) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { appends, events, submits, writer } = running
+    const text = "Ship it."
+    const message = kind === "person" ? { kind, messageId: "m1", text } : { kind, text }
+    await startedPrompt(running, message, "p1")
+    writer.turnStarted("one")
+    if (had === "had a step that sent nothing") writer.stepBegins()
+    await writer.turnEnded("one", "error")
+    expect(readRows(events)).toEqual([])
+    writer.pointAtTurnEnd("one")
+    await settled()
+    expect(submits.map((sent) => sent.args.text)).toEqual([text, expect.stringContaining(text)])
+    submits[1]?.answer({ text: "" })
+    await settled()
+    writer.turnStarted("two")
+    writer.stepRequested()
+    expect(readRows(events)).toEqual(["p1"])
+    expect(appends).toEqual([])
+  },
+)
+
+test("a prompt that entered a turn whose last step sent no request is quoted after the turn's answer", async () => {
   const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
-  const { appends, events, submits, writer } = running
+  const { events, submits, writer } = running
+  writer.turnStarted("turn")
+  writer.stepRequested()
   await startedPrompt(running, { kind: "person", messageId: "m1", text: "Ship it." }, "p1")
-  writer.turnStarted("one")
-  await writer.turnEnded("one", "error")
-  writer.pointAtTurnEnd("one")
+  await settled()
+  writer.stepBegins()
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
   await settled()
   expect(readRows(events)).toEqual([])
-  await writer.promptEnters()
-  writer.turnStarted("two")
-  writer.stepRequested()
-  expect(readRows(events)).toEqual(["p1"])
-  expect(appends).toEqual([])
-  expect(submits).toHaveLength(1)
+  expect(submits.slice(1).map(({ args }) => args.text)).toEqual([
+    expect.stringContaining("Ship it."),
+  ])
 })
+
+test.each(["person", "card"] as const)(
+  "a %s's message starts one more turn where each turn fails before its request, and the next request reads it",
+  async (kind) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { events, keepRows, submits, writer } = running
+    const text = "Ship it."
+    const message = kind === "person" ? { kind, messageId: "m1", text } : { kind, text }
+    keepRows("p1")
+    await startedPrompt(running, message, "p1")
+    writer.turnStarted("stopped")
+    await writer.turnEnded("stopped", "aborted")
+    writer.pointAtTurnEnd("stopped")
+    for (let turn = 1; turn <= 6; turn += 1) {
+      writer.turnStarted(`turn-${turn}`)
+      writer.stepBegins()
+      await writer.turnEnded(`turn-${turn}`, "error")
+      writer.pointAtTurnEnd(`turn-${turn}`)
+      submits.at(-1)?.answer({ text: "" })
+      await settled()
+    }
+    expect(submits).toHaveLength(2)
+    expect(readRows(events)).toEqual([])
+
+    writer.turnStarted("works")
+    writer.stepRequested()
+    await settled()
+    expect(readRows(events)).toEqual(["p1"])
+  },
+)
 
 test.each([
   ["while a tool ran", "answer"],

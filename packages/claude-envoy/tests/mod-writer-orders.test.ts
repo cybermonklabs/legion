@@ -317,6 +317,54 @@ const BROKEN: readonly (readonly [string, Start, string, StartWriter])[] = [
     },
   ],
   [
+    "leaves a message whose turn failed before its request",
+    BY_DIRECT,
+    "waits for a person's prompt in an idle session",
+    (options) => ({ ...createMessageWriter(options), pointAtTurnEnd: () => undefined }),
+  ],
+  [
+    "starts another turn after each one that fails before its request",
+    BY_PERSON,
+    "prompts start turns without an end",
+    (options) => {
+      let quoting: string | undefined
+      let isSent = false
+      const writer = onEngine(options, (engine) => ({
+        submit(args) {
+          if (args.asUser !== true) quoting = args.text
+          return engine.submit(args)
+        },
+      }))
+      return {
+        ...writer,
+        turnStarted(turnId) {
+          isSent = false
+          writer.turnStarted(turnId)
+        },
+        stepBegins() {
+          const read = writer.stepBegins()
+          return () => {
+            isSent = true
+            read()
+          }
+        },
+        pointAtTurnEnd(turnId) {
+          writer.pointAtTurnEnd(turnId)
+          if (!isSent && quoting !== undefined) void options.engine()?.submit({ text: quoting })
+        },
+      }
+    },
+  ],
+  [
+    "takes a row for gone where a lookup fails",
+    BEHIND_ENTER,
+    "shows twice",
+    (options) =>
+      onEngine(options, (engine) => ({
+        rowStands: async (uuid) => (await engine.rowStands(uuid)) ?? false,
+      })),
+  ],
+  [
     "takes each row for gone after an Escape",
     BY_PERSON,
     "shows twice",

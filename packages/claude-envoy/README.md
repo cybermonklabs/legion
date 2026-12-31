@@ -1224,45 +1224,49 @@ row stands in the transcript already. The mod keeps each row until a request car
 that waited when a step began count once its first piece shows that a request went out (a failed
 request brings one too), or once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`). A step
 that ends before that without a piece, for example by an Escape, sent no request, so its rows go on
-waiting, also where the turn ends with it.
+waiting, also where the turn ends with it. Where such a turn fails, as by another plugin's hook, one
+prompt of this plugin quotes them and starts a turn. If that turn fails too, no further one starts:
+the rows stand in the conversation, and the next request reads them.
 A message that came after the turn began, and before the model's first text, thought or tool call in
 that turn, counts only at a step that begins after this answer. The same holds for a message whose
 row the mod wrote again in that time, and for one that came after the person pressed Enter and
 before the turn began, while an earlier message waited in Claude Code's queue. Until then an Escape
 can take the row out with the typed prompt. An `engine` piece alone is no answer, since a request
 that the model refuses brings one too.
-If the turn ends without an answer, the message stays open. If the turn's only request is answered,
-the end of the turn counts a message that came before that request: a prompt that entered the turn,
-and from 2.1.326 on a row that stands then, since Claude Code adds a row only with a request.
+If the turn ends without an answer, the message stays open. If the model answered in the turn, its
+end counts a message that was there when the turn's last request went out: a prompt that entered the
+turn, from 2.1.326 on a row that stands then, since Claude Code adds a row only with a request, and
+before 2.1.326 a row that was stored before the turn began.
 A Stop cannot tell whether a request went out with a message that was there when a step began. So
 where such a message of a person has not counted yet, the mod lets go of it: with host records its
 person hears that the outcome is not known, and without them the message counts as read.
 After an aborted turn it asks Claude Code which rows stand (`$.session.messages` with `after`; one
 that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response). A row that
 stands is not written again, and ends once the next request carried it. From 2.1.326 on, a lookup
-that fails decides nothing: the row goes on waiting, and the next request asks again. In a session
-without host records a row ends with the Escape where a request had carried it and the model had
-answered. Where the next prompt continues above a row, Claude Code cuts that row off only then. So
-the mod asks again as the prompt enters and as its first step begins, and holds a row that is gone
-by then. The mod also
-holds each other one, the prompt that started the turn included, and a card that a stopped session
-refuses, and writes them, in their order, in the `prompt.submit` hook of the prompt that starts the
-next turn, or at the first request of a turn that no such prompt started. A held message that comes
-again to an idle session starts a turn itself, unless a person's Escape came before in that session. A
-message whose row Claude Code refuses in an idle session goes back to Envoy, which sends it again.
-Written at once, a held row would stand on disk at a close, beside the frame that Envoy sends again,
-or on a branch that the resumed conversation leaves out. At a `/clear` or a `/resume` the frames of the messages that wait go back
-to Envoy, which hands them to their own session when it is resumed. The later versions too can write
-such a row down at a `/clear`, with the text in `heldContent` and the row's id in `rowUuid`. So
-before the server writes a message that comes again, it looks for it in the transcript: for a card
-by its event id, for a person's message by the rows that `turns/<session>.json` records for it. A
-session with host records looks for a card's mark and a person's saved row id instead, and counts
-only a row on the chain of parents that leads to the newest row, or a note beside that chain and
-below a model answer in it (`src/claude-conversation.ts`), since a turn that was taken back can
-leave its rows in the file. A prompt of the plugin ends with the first request after it. Claude
-Code offers a plugin no call that takes a queued prompt back, so where such a prompt then starts a
-turn in the next session, the mod replaces its words with a line that says so and aborts that turn.
-Where it enters a turn that already runs, the line alone stands there.
+that fails decides nothing: the row goes on waiting, and the next request asks again. The end of a
+turn whose request had the row asks once more too, so no prompt quotes what the model has read. In
+a session without host records a row ends with the Escape where a request had carried it and the
+model had answered. Where the next prompt continues above a row, Claude Code cuts that row off only
+then. So the mod asks again as the prompt enters and as its first step begins, and holds a row that
+is gone by then. The mod also holds each other one, the prompt that started the turn included, and a
+card that a stopped session refuses, and writes them, in their order, in the `prompt.submit` hook of
+the prompt that starts the next turn, or at the first request of a turn that no such prompt started.
+A held message that comes again to an idle session starts a turn itself, unless a person's Escape
+came before in that session. A message whose row Claude Code refuses in an idle session goes back to
+Envoy, which sends it again. Written at once, a held row would stand on disk at a close, beside the
+frame that Envoy sends again, or on a branch that the resumed conversation leaves out. At a `/clear`
+or a `/resume` the frames of the messages that wait go back to Envoy, which hands them to their own
+session when it is resumed. The later versions too can write such a row down at a `/clear`, with the
+text in `heldContent` and the row's id in `rowUuid`. So before the server writes a message that
+comes again, it looks for it in the transcript: for a card by its event id, for a person's message
+by the rows that `turns/<session>.json` records for it. A session with host records looks for a
+card's mark and a person's saved row id instead, and counts only a row on the chain of parents that
+leads to the newest row, or a note beside that chain and below a model answer in it
+(`src/claude-conversation.ts`), since a turn that was taken back can leave its rows in the file. A
+prompt of the plugin ends with the first request after it. Claude Code offers a plugin no call that
+takes a queued prompt back, so where such a prompt then starts a turn in the next session, the mod
+replaces its words with a line that says so and aborts that turn. Where it enters a turn that
+already runs, the line alone stands there.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`; with host records, `src/recorded-user-turns.ts`): the frame is only a

@@ -397,6 +397,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })()
   }
 
+  const readRows = (read: readonly WatchedRow[]): void => {
+    const rows = [...watched].filter(([, row]) => read.includes(row))
+    for (const [uuid] of rows) watched.delete(uuid)
+    settleRows(rows.map(([, row]) => row))
+  }
+
   const settlePrompts = (read: readonly [string, StoredPrompt][]): void => {
     if (read.length === 0) return
     for (const [uuid] of read) storedPrompts.delete(uuid)
@@ -417,13 +423,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return [...ids]
   }
 
+  const isInDoubt = (row: WatchedRow): boolean => row.isLeft === true && row.isCarried === true
+
   const pointAtUnread = (leaves: (uuid: string, row: WatchedRow) => boolean): void => {
     const unread: [string, WatchedRow][] = []
     for (const entry of watched) {
       const [uuid, row] = entry
       if (!leaves(uuid, row)) continue
       delete row.turnId
-      if (!row.isHeld && row.isPointed !== true) unread.push(entry)
+      if (!row.isHeld && row.isPointed !== true && !isInDoubt(row)) unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
   }
@@ -489,7 +497,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         { stamp: { wrote: "pointer" } },
       )
       if (drop !== undefined || isForeign) return
-      for (const [, row] of rows) if (row.message.kind === "card") row.isPointed = true
+      for (const [, row] of rows) row.isPointed = true
     }
     const pending = run().catch(() => undefined)
     pointing = pending
@@ -718,11 +726,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   }
 
   let writingHeld = Promise.resolve()
-  const writeHeldRows = (): Promise<void> => {
+  const writeHeldRows = (): Promise<readonly WatchedRow[]> => {
     const engine = options.engine()
-    if (engine === undefined) return writingHeld
-    writingHeld = writingHeld.then(() => standingLeft(engine)).then(() => writeHeld(engine))
-    return writingHeld
+    const asked = writingHeld.then(() => standingLeft(engine))
+    writingHeld = asked.then(async () => {
+      if (engine !== undefined) await writeHeld(engine)
+    })
+    return asked
   }
 
   const endPrompt = async (engine: WriterHost, prompt: TurnPrompt): Promise<void> => {
@@ -1073,11 +1083,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (!row.isHeld) {
         const stands = await engine?.rowStands(uuid)
         if (watched.get(uuid) !== row) continue
-        if (stands ?? (responded || (row.isStored && isDue(row)))) {
-          const isRead = isAnswered && row.isCarried === true && (isNoted || row.isStored)
+        if (stands ?? (isNoted || responded || (row.isStored && isDue(row)))) {
+          const wasThere = isNoted ? stands === true : row.isStored
+          const isRead = isAnswered && row.isCarried === true && wasThere
           row.isStored = true
           if (row.name?.isRecorded !== true && isRead) {
-            settleRows([row])
+            readRows([row])
             continue
           }
           row.isLeft = true
@@ -1094,13 +1105,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const [uuid, prompt] of storedPrompts) {
       if (prompt.turnId !== turnId) continue
       delete prompt.turnId
-      if (reason !== "aborted") continue
+      const isUnsent =
+        prompt.isCarried !== true && (reason === "error" || prompt.isRequested === true)
+      if (reason !== "aborted" && !isUnsent) continue
       storedPrompts.delete(uuid)
       watch(uuid, {
         ...rowOf(prompt.message, prompt.content, prompt.name, prompt.arrival),
         id: uuid,
         isHeld: false,
-        isStored: false,
+        isStored: reason !== "aborted",
         awaitsAnswer: prompt.awaitsAnswer === true,
         isRequested: prompt.isRequested === true,
         isCarried: prompt.isCarried === true,
@@ -1116,11 +1129,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
     for (const [uuid, row] of [...watched]) {
       if (row.turnId !== turnId || !hasAnswer(row)) continue
-      const stands = isNoted ? await engine?.rowStands(uuid) : row.isStored
-      if (stands !== true || watched.get(uuid) !== row) continue
-      watched.delete(uuid)
-      settleRows([row])
+      const stands = isNoted
+        ? ((await engine?.rowStands(uuid)) ?? (await engine?.rowStands(uuid)))
+        : row.isStored
+      if (stands === true) readRows([row])
     }
+  }
+
+  const askOnceMore = async (engine: WriterHost | undefined): Promise<void> => {
+    if (![...watched.values()].some(isInDoubt)) return
+    readRows((await standingLeft(engine)).filter(isInDoubt))
+    if (engine !== undefined) await writeHeld(engine)
   }
 
   const turnEnded = async (
@@ -1135,9 +1154,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     readStep = undefined
     leavePrompts(turnId, reason)
     const leaveTurn = (): Promise<void> => {
-      if (reason === "aborted") {
-        writingHeld = writingHeld.then(() => keepOrHold(turnId, engine))
-      }
+      writingHeld = writingHeld.then(() =>
+        reason === "aborted" ? keepOrHold(turnId, engine) : askOnceMore(engine),
+      )
       return writingHeld
     }
     if (
@@ -1177,10 +1196,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         row.turnId ??= turnId
         row.awaitsAnswer = row.isBelowPrompt === true
         row.isBelowPrompt = false
+        row.isCarried = false
       }
       for (const prompt of storedPrompts.values()) {
         prompt.turnId ??= turnId
         prompt.awaitsAnswer = false
+        prompt.isCarried = false
       }
       for (const prompt of turnPrompts) prompt.turnId ??= turnId
     },
@@ -1195,28 +1216,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     stepBegins: (): (() => void) => {
       const begun: (StoredPrompt | WatchedRow)[] = [...storedPrompts.values()]
       const prompts = [...storedPrompts].filter(([, prompt]) => isDue(prompt))
-      const rows = [...watched].filter(([, row]) => {
+      const rows = [...watched.values()].filter((row) => {
         if (row.isHeld || (row.turnId !== turn && row.turnId !== undefined)) return false
         begun.push(row)
         return isDue(row)
       })
       for (const message of begun) message.isRequested = true
-      const left = rows.filter(([, row]) => row.isLeft === true)
-      const asked = standingLeft(options.engine())
-      const readRows = (due: readonly [string, WatchedRow][]): void => {
-        for (const [uuid] of due) watched.delete(uuid)
-        settleRows(due.map(([, row]) => row))
-      }
+      const left = rows.filter((row) => row.isLeft === true)
+      const asked = writeHeldRows()
       const read = (): void => {
         if (readStep !== read) return
         readStep = undefined
         for (const message of begun) message.isCarried = true
         settlePrompts(prompts)
-        readRows(rows.filter((entry) => !left.includes(entry)))
-        void asked.then((standing) => readRows(left.filter(([, row]) => standing.includes(row))))
+        readRows(rows.filter((row) => !left.includes(row)))
+        void asked.then((standing) => readRows(standing.filter((row) => left.includes(row))))
       }
       readStep = read
-      void writeHeldRows()
       return read
     },
     responded: (): void => {
@@ -1225,7 +1241,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     modelAnswered: (): void => {
       isAnswered = true
     },
-    promptEnters: writeHeldRows,
+    promptEnters: (): Promise<void> => {
+      void writeHeldRows()
+      return writingHeld
+    },
     sessionEnded: (): void => {
       sessionsEnded += 1
       interrupted = false
