@@ -33,6 +33,7 @@ const permanentRefusals = new Set([
   "INVALID_ASK_BLOCK",
   "INVALID_MARKDOWN",
   "INVALID_OP",
+  "REQUEST_TOO_LARGE",
 ]);
 
 function actionFailure(
