@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -212,7 +214,7 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 	var pid uint32
 	var asks atomic.Int32
 	deploysLocked := false
-	askedAgain := make(chan struct{})
+	asked := make(chan struct{})
 	_, handler, backend := rig.Serve(t, func(sql string) {
 		switch {
 		case locksTheProgramSet(sql):
@@ -222,8 +224,8 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 			if holds, err := storetest.HoldsTransactionID(context.Background(), rig.Database, pid); err != nil || holds {
 				t.Errorf("as the exact close asks for its owner, its backend holds a transaction id: %t, %v; want none", holds, err)
 			}
-			if asks.Add(1) == 2 {
-				close(askedAgain)
+			if asks.Add(1) == 1 {
+				close(asked)
 			}
 		}
 	})
@@ -231,9 +233,59 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 	holder := apitest.HoldKeyOwner(t, rig.Database, rig.Key)
 	defer holder.Release()
 	answered := rig.startClose(t, t.Context(), handler)
-	testwait.Receive(t, "the exact close to ask for its held owner again", askedAgain)
+	testwait.Receive(t, "the exact close to ask for its held owner", asked)
 	holder.Release()
 	testserver.WantClosed(t, testwait.Receive(t, "the exact close once its owner is free", answered), core.CloseOutcomeClosedForTest)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnExactCloseWaitsForItsBusyProjectPastTheWindowOfItsBranches(t *testing.T) {
+	t.Parallel()
+	rig := newCloseDeployRig(t, "", true, true)
+	timers := clocktest.New(time.Now())
+	rig.Served.Deps.Clock = timers
+	var asks atomic.Int32
+	_, handler, pid := rig.Serve(t, func(sql string) {
+		if sql == store.OwnerLockStatement {
+			asks.Add(1)
+		}
+	})
+	project, _, _ := strings.Cut(rig.Key, "-")
+	holder := lockstep.HoldOwner(t, rig.Database, &lockstep.Hold{Name: project + "'s owner lock"}, store.ProjectOwner(project))
+	defer holder.Release()
+	answered := rig.startClose(t, t.Context(), handler)
+	if response, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
+		t.Fatalf("the close answered %d %s before it waited for its project", response.Code, response.Body)
+	}
+	before := asks.Load()
+	timers.Advance(time.Minute)
+	testwait.Eventually(t, "the close to ask for its locks again after the window of its branches, or to answer", func() bool {
+		return asks.Load() > before || len(answered) > 0
+	})
+	holder.Release()
+	testserver.WantClosed(t, testwait.Receive(t, "the close once its project is free", answered), core.CloseOutcomeClosedForTest)
+}
+
+func TestACloseThatWaitedReadsTheDeployThatWasRecordedMeanwhile(t *testing.T) {
+	t.Parallel()
+	rig := newCloseDeployRig(t, "", true, false)
+	held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(rig.Key))
+	})
+	if err != nil {
+		t.Fatalf("hold the issue: %v", err)
+	}
+	release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
+	testcleanup.Add(t, release)
+	answered := rig.startClose(t, t.Context(), rig.Handler)
+	if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the close", answered); early {
+		t.Fatalf("the close answered while its issue was busy: %d %s", response.Code, response.Body)
+	}
+	if err := testserver.FloorRecordRun(t.Context(), rig.Database, apitest.AfterMergeC2, apitest.DatabaseClock(t, rig.Database)); err != nil {
+		t.Fatalf("record a deploy during the wait: %v", err)
+	}
+	release()
+	testserver.WantCloseRefused(t, testwait.Receive(t, "the close once its issue is free", answered), apicode.CloseCheckPending, "live")
 }
 
 func TestTheRollbackFloorsRecorderWaitsForACloseThatSampledItsProgram(t *testing.T) {

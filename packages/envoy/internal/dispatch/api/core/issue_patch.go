@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -218,11 +217,10 @@ type IssueWriteResult struct {
 type PreparedIssueWrite func() (IssueWriteResult, error)
 
 type OpenedIssueWrite struct {
-	Tx           pgx.Tx          `json:"-" dispatch:"private"`
-	Ledger       *docs.Ledger    `json:"-" dispatch:"private"`
-	DocumentCtx  context.Context `json:"-" dispatch:"private"`
-	verified     *verifiedCloseCheckRead
-	ownersLocked func() error
+	Tx          pgx.Tx          `json:"-" dispatch:"private"`
+	Ledger      *docs.Ledger    `json:"-" dispatch:"private"`
+	DocumentCtx context.Context `json:"-" dispatch:"private"`
+	verified    *verifiedCloseCheckRead
 }
 
 type IssueWriteTransaction struct {
@@ -234,6 +232,7 @@ type IssueWriteTransaction struct {
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
 	Owners         []string            `json:"-" dispatch:"private"`
 	RankSeeds      []string            `json:"-" dispatch:"private"`
+	RankProjects   []string            `json:"-" dispatch:"private"`
 	Unblocked      []string            `json:"-" dispatch:"private"`
 }
 
@@ -477,8 +476,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
-	var tx pgx.Tx
 	exact := verifiedRead.readsExactBranches()
 	if exact {
 		if err := s.confirmVerifiedCloseExactBranches(ctx, verifiedRead); err != nil {
@@ -487,64 +484,65 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		if call.closeRetry.ctx == nil {
 			call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
 		}
-		tx, err = pool.BeginTxWithAcquireBound(requestCtx, call.closeRetry.ctx, options)
-		if errors.Is(err, store.ErrAcquireWait) {
-			return IssueWriteResult{}, errCloseLocksContended
+	}
+	var opening issueWriteOpening
+	open := func(_ context.Context, tx pgx.Tx) (err error) {
+		opening = issueWriteOpening{}
+		if err := GoingMutation(requestCtx).PrepareIssueWrite(requestCtx, tx); err != nil {
+			return err
 		}
+		if verifiedRead != nil {
+			err = lockCloseDeploys(requestCtx, tx, verifiedRead.comparisons.deploys)
+		} else {
+			err = LockCloseReads(requestCtx, tx, call.CloseRead)
+		}
+		if err != nil {
+			return err
+		}
+		opening, err = s.openIssueWrite(requestCtx, tx, call, read, nil)
+		return err
+	}
+	var tx pgx.Tx
+	if exact {
+		tx, err = openInCloseWindow(requestCtx, call.closeRetry.ctx, pool, &opening, open)
 	} else {
-		tx, err = pool.BeginTx(ctx, options)
+		tx, err = pool.BeginInTurnAt(requestCtx, pgx.ReadCommitted, open)
 	}
 	if err != nil {
-		return IssueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
+		return IssueWriteResult{}, err
 	}
 	readingClose = false
+	s.CountTreeLocks(opening.trees)
 	ctx = requestCtx
 	defer tx.Rollback(ctx)
-	var oldLockTimeout string
-	takingCloseLocks := exact
-	if exact {
-		if err := tx.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&oldLockTimeout); err != nil {
-			return IssueWriteResult{}, fmt.Errorf("read the lock timeout for verified close: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
-			return IssueWriteResult{}, fmt.Errorf("bound locks for verified close: %w", err)
-		}
-		defer func() {
-			var rank *boardrank.Contended
-			if takingCloseLocks && (store.ReadSQLState(attemptErr).Is(pgerrcode.LockNotAvailable) || errors.As(attemptErr, &rank)) {
-				attemptErr = errCloseLocksContended
-			}
-		}()
-	}
-	if err := GoingMutation(ctx).PrepareIssueWrite(ctx, tx); err != nil {
-		return IssueWriteResult{}, err
-	}
-	if verifiedRead != nil {
-		err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.deploys)
-	} else {
-		err = LockCloseReads(ctx, tx, call.CloseRead)
-	}
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	opened := OpenedIssueWrite{
-		Tx: tx, Ledger: ledger, DocumentCtx: documentCtx, verified: verifiedRead,
-		ownersLocked: func() error {
-			if !exact {
-				return nil
-			}
-			if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, oldLockTimeout); err != nil {
-				return fmt.Errorf("restore the lock timeout for verified close writes: %w", err)
-			}
-			takingCloseLocks = false
-			return nil
-		},
-	}
-	return s.PrepareIssueWrite(ctx, call, read, opened, nil, func(apply PreparedIssueWrite) (IssueWriteResult, error) {
+	opened := OpenedIssueWrite{Tx: tx, Ledger: ledger, DocumentCtx: documentCtx, verified: verifiedRead}
+	return s.prepareOpenedIssue(ctx, call, read, opening, opened, nil, func(apply PreparedIssueWrite) (IssueWriteResult, error) {
 		return apply()
 	})
+}
+
+func openInCloseWindow(
+	ctx, window context.Context, pool *store.Pool, opening *issueWriteOpening, open func(ctx context.Context, tx pgx.Tx) error,
+) (pgx.Tx, error) {
+	ran, atProjects := false, false
+	tx, err := pool.BeginInTurnAt(store.WithAcquireBound(window, window), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		if ran && !atProjects {
+			return errCloseLocksContended
+		}
+		ran = true
+		err := open(ctx, tx)
+		atProjects = opening.atProjects
+		return err
+	})
+	switch {
+	case err != nil && atProjects && window.Err() != nil && ctx.Err() == nil:
+		return nil, errCloseBranchesOld
+	case errors.Is(err, store.ErrAcquireWait):
+		return nil, errCloseLocksContended
+	}
+	return tx, err
 }
 
 func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *IssueWriteCall, read issueWriteRead) (*verifiedCloseCheckRead, error) {
@@ -589,28 +587,46 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	return nil, nil
 }
 
+// PrepareIssueWrite prepares one write of a state write that holds the locks of them all, which
+// joined names. It takes no lock of its own.
 func (s *Server) PrepareIssueWrite(
 	ctx context.Context, call IssueWriteCall, read issueWriteRead, opened OpenedIssueWrite, joined *IssueWriteTransaction,
 	prepared func(PreparedIssueWrite) (IssueWriteResult, error),
 ) (IssueWriteResult, error) {
-	input, actor := call.Fields, call.Writer.Actor
-	mutation := GoingMutation(ctx)
-	restoreRank := mutation != nil && mutation.Rank != nil
-	waitsProvided, changesBlockers := read.waits.Provided, read.changesBlockers
-	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
-	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
-	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
-	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
-	key, parentKey, targets, callerProject := call.Key, read.parentKey, read.targets, call.Writer.CallerProject
-	closes, p0 := read.closes, read.p0()
-	fold, verifiedRead := read.fold, opened.verified
-	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
-	if err := s.nameIssueWrite(ctx, tx); err != nil {
-		return IssueWriteResult{}, err
-	}
-	rankPlan, err := planBoardMove(ctx, tx, call)
+	opening, err := s.openIssueWrite(ctx, opened.Tx, call, read, joined)
 	if err != nil {
 		return IssueWriteResult{}, err
+	}
+	return s.prepareOpenedIssue(ctx, call, read, opening, opened, joined, prepared)
+}
+
+type issueWriteOpening struct {
+	mayStop, changesGraph             bool
+	trees                             *treelocks.Trees
+	checkStatusRights, provenSessions bool
+	rankPlan                          boardrank.Plan
+	move                              priorityMove
+	inheriting                        []refs.IssueDescendant
+	named, stopOwners, chain          []string
+	before                            model.Issue
+	rankProjects                      []string
+	atProjects                        bool
+}
+
+func (s *Server) openIssueWrite(
+	ctx context.Context, tx pgx.Tx, call IssueWriteCall, read issueWriteRead, joined *IssueWriteTransaction,
+) (opening issueWriteOpening, err error) {
+	input, status, fold := call.Fields, read.status, read.fold
+	mutation := GoingMutation(ctx)
+	restoreRank := mutation != nil && mutation.Rank != nil
+	waitsProvided, changesBlockers, priorityProvided := read.waits.Provided, read.changesBlockers, read.priorityProvided
+	parent, parentProvided, closes, p0 := read.parent, read.parentProvided, read.closes, read.p0()
+	key, parentKey, targets, callerProject := call.Key, read.parentKey, read.targets, call.Writer.CallerProject
+	if err := s.nameIssueWrite(ctx, tx); err != nil {
+		return opening, err
+	}
+	if opening.rankPlan, err = planBoardMove(ctx, tx, call); err != nil {
+		return opening, err
 	}
 
 	// A write that may stop its issue is planned here, before any lock, because a stop locks more
@@ -632,7 +648,7 @@ func (s *Server) PrepareIssueWrite(
 	if input.Status != nil && !closes {
 		if err := tx.QueryRow(ctx, `select not (`+stopFanoutOpenSQL+`), i.status from issues i where i.key = $1`, key).Scan(&mayReopen, &prior); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
-			return IssueWriteResult{}, err
+			return opening, err
 		}
 	}
 	mayPark := input.Status != nil && ParkPlansStop(prior, status)
@@ -641,41 +657,38 @@ func (s *Server) PrepareIssueWrite(
 		var current []string
 		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
-			return IssueWriteResult{}, err
+			return opening, err
 		}
 		mayRemoveLegion = carriesLegion(current)
 	}
-	mayStop := mayCancel || mayPark || mayRemoveLegion
+	opening.mayStop = mayCancel || mayPark || mayRemoveLegion
 	// A planned stop takes the tree lock that every parent write and every status write that opens
 	// or closes an issue of the tree takes, so no issue joins or leaves the stopped issue's open descendants
 	// while the stop runs: the recipients it reads below are the ones it commits with. A park or a
 	// label removal need not open or close its issue, so it takes it as a planned stop; without
 	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
-	changesGraph := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || mayStop ||
+	opening.changesGraph = waitsProvided || changesBlockers || parentProvided || priorityProvided ||
+		input.RefuseOpenForeignChildren || opening.mayStop ||
 		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
-	dependencyWrite := changesGraph || input.CheckAdmission
-	setsTreeFields := input.Advances != nil || componentsProvided || repoProvided
+	dependencyWrite := opening.changesGraph || input.CheckAdmission
+	setsTreeFields := input.Advances != nil || read.componentsProvided || read.repoProvided
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
-	var provenSessions bool
 	var project string
-	var trees *treelocks.Trees
 	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
 	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
-			return IssueWriteResult{}, err
+			return opening, err
 		}
 		if input.Status != nil || parentProvided {
 			if joined == nil {
-				provenSessions, err = ReadProvenSessionsShared(ctx, tx, project)
-				if err != nil {
-					return IssueWriteResult{}, err
+				if opening.provenSessions, err = ReadProvenSessionsShared(ctx, tx, project); err != nil {
+					return opening, err
 				}
 			} else if on, read := joined.ProvenSessions[project]; read {
-				provenSessions = on
+				opening.provenSessions = on
 			} else {
-				return IssueWriteResult{}, fmt.Errorf("the state write of %s writes %s without the proven-sessions setting of %s", joined.Named, key, project)
+				return opening, fmt.Errorf("the state write of %s writes %s without the proven-sessions setting of %s", joined.Named, key, project)
 			}
 		}
 	}
@@ -689,48 +702,41 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if err := lockGitHubIssueLinks(ctx, tx, lockKeys); err != nil {
-			return IssueWriteResult{}, err
+			return opening, err
 		}
 	}
 	if dependencyWrite || setsTreeFields {
 		if joined == nil {
 			if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
-				return IssueWriteResult{}, err
+				return opening, err
 			}
-			write := issueTreesOf(key, read, changesGraph || setsTreeFields)
+			write := issueTreesOf(key, read, opening.changesGraph || setsTreeFields)
 			write.TreesAlone = !dependencyWrite
-			if trees, err = s.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle); err != nil {
-				return IssueWriteResult{}, err
+			if opening.trees, err = s.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle); err != nil {
+				return opening, err
 			}
-		} else if trees, err = joined.treesFor(ctx, key); err != nil {
-			return IssueWriteResult{}, err
+		} else if opening.trees, err = joined.treesFor(ctx, key); err != nil {
+			return opening, err
 		}
 	}
-	checkStatusRights := ruleStatus && s.Deps.ParentStatusRule.Holds(project)
-	authorityChain := checkStatusRights || provenSessions || fold != nil
-	if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
-		if err := boardrank.Lock(ctx, tx, project); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
+	opening.checkStatusRights = ruleStatus && s.Deps.ParentStatusRule.Holds(project)
+	authorityChain := opening.checkStatusRights || opening.provenSessions || fold != nil
 
 	if err := RefuseMissingIssue(ctx, tx, key); err != nil {
-		return IssueWriteResult{}, err
+		return opening, err
 	}
-	var move priorityMove
-	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
-		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
-			return IssueWriteResult{}, err
+		if opening.move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
+			return opening, err
 		}
-		if len(move.changed) > 0 {
-			if inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
-				return IssueWriteResult{}, err
+		if len(opening.move.changed) > 0 {
+			if opening.inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
+				return opening, err
 			}
 		}
 	}
 
-	named := make([]string, 0, 3+len(inheriting))
+	named := make([]string, 0, 3+len(opening.inheriting))
 	unseenFold := fold != nil && fold.unseen
 	if fold != nil && !unseenFold {
 		named = append(named, fold.target)
@@ -740,7 +746,7 @@ func (s *Server) PrepareIssueWrite(
 		if authorityChain {
 			var ancestors []string
 			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
-				return IssueWriteResult{}, err
+				return opening, err
 			}
 			named = append(named, ancestors...)
 		}
@@ -752,40 +758,38 @@ func (s *Server) PrepareIssueWrite(
 		if input.Rank.Before != nil {
 			named = append(named, *input.Rank.Before)
 		}
-		named = append(named, rankPlan.Owners...)
+		named = append(named, opening.rankPlan.Owners...)
 	}
 	step := call.Step
 	if step != nil && step.Fence != nil {
 		named = append(named, step.Named)
 	}
-	for _, below := range inheriting {
+	for _, below := range opening.inheriting {
 		named = append(named, below.Key)
 	}
-	var stopOwners []string
 	// verifyTarget refuses an unseen fold once this issue is locked, so the write locks no issue that only a
 	// fold which lands would touch.
 	if !unseenFold {
 		// A planned stop reads its recipients here, before the first owner lock, so that they join the one
 		// sorted set of owners this write locks rather than being locked one at a time after it.
-		if mayStop && joined == nil {
-			stopOwners, err = StopFanoutRecipients(ctx, tx, key)
-			if err != nil {
-				return IssueWriteResult{}, err
+		if opening.mayStop && joined == nil {
+			if opening.stopOwners, err = StopFanoutRecipients(ctx, tx, key); err != nil {
+				return opening, err
 			}
-			named = append(named, stopOwners...)
+			named = append(named, opening.stopOwners...)
 		}
 		if joined == nil && (closes || mayReopen) {
 			blockers := []string{key}
 			if mayReopen {
 				above, err := refs.IssueAncestors(ctx, tx, key)
 				if err != nil {
-					return IssueWriteResult{}, err
+					return opening, err
 				}
 				blockers = append(blockers, above...)
 			}
 			waiting, err := IssuesWaitingOn(ctx, tx, blockers)
 			if err != nil {
-				return IssueWriteResult{}, err
+				return opening, err
 			}
 			named = append(named, waiting...)
 		}
@@ -797,55 +801,85 @@ func (s *Server) PrepareIssueWrite(
 			// blocker set itself, so a write of a blocker needs no lock of that tree.
 			blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
 			if err != nil {
-				return IssueWriteResult{}, err
+				return opening, err
 			}
 			named = append(named, blockers...)
 		}
 	}
-	var chain []string
+	opening.named = named
 	if joined != nil {
-		chain = joined.Chains[key]
+		opening.chain = joined.Chains[key]
 	} else if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain || call.Close.needsManagingParent(), named...)
+		opening.chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain || call.Close.needsManagingParent(), named...)
 	} else {
 		err = LockPatchOwners(ctx, tx, key, named...)
 	}
 	if err != nil {
-		return IssueWriteResult{}, err
+		return opening, err
 	}
-	var rankOrdersBefore rankOrders
 	if call.outageEnd != nil {
-		blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(call.outageEnd.project)); err != nil {
+			return opening, err
 		}
-		if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, append(blockers, key), actor, call.outageEnd.project); err != nil {
-			return IssueWriteResult{}, err
+	}
+	if step != nil && step.Fence != nil {
+		if err := step.Fence.RefuseForeignEvents(ctx, tx, step.Named); err != nil {
+			return opening, err
 		}
+	}
+	if opening.before, err = s.LoadIssue(ctx, tx, key); err != nil || joined != nil {
+		return opening, err
+	}
+	before := opening.before
+	statusChanged := input.Status != nil && before.Status != status
+	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || waitsProvided || changesBlockers ||
+		parentProvided && !StringPointersEqual(before.Parent, parent) {
+		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, opening.rankPlan.Owners)
+		if input.Status != nil && !closes && (before.ClosedAt != nil || before.Status == "done") {
+			seeds = append(seeds, opening.chain...)
+		}
+		for _, below := range opening.inheriting {
+			seeds = append(seeds, below.Key)
+		}
+		opening.atProjects = true
+		if opening.rankProjects, err = s.LockRankProjects(ctx, tx, seeds); err != nil {
+			return opening, err
+		}
+	}
+	if input.Rank != nil {
+		return opening, boardrank.Lock(ctx, tx, opening.rankPlan.RankProjects...)
+	}
+	if restoreRank {
+		return opening, boardrank.Lock(ctx, tx, project)
+	}
+	return opening, nil
+}
+
+func (s *Server) prepareOpenedIssue(
+	ctx context.Context, call IssueWriteCall, read issueWriteRead, opening issueWriteOpening, opened OpenedIssueWrite, joined *IssueWriteTransaction,
+	prepared func(PreparedIssueWrite) (IssueWriteResult, error),
+) (IssueWriteResult, error) {
+	input, actor := call.Fields, call.Writer.Actor
+	mutation := GoingMutation(ctx)
+	restoreRank := mutation != nil && mutation.Rank != nil
+	waitsProvided, changesBlockers := read.waits.Provided, read.changesBlockers
+	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
+	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
+	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
+	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
+	key, callerProject := call.Key, call.Writer.CallerProject
+	closes, p0 := read.closes, read.p0()
+	fold, verifiedRead := read.fold, opened.verified
+	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
+	before, step, move, inheriting, chain, trees := opening.before, call.Step, opening.move, opening.inheriting, opening.chain, opening.trees
+	if call.outageEnd != nil {
 		replayed, err := call.outageEnd.prepare(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
 		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return IssueWriteResult{}, err
-			}
-			return IssueWriteResult{}, nil
+			return IssueWriteResult{}, tx.Commit(ctx)
 		}
-	}
-	if rankPlan.Equal {
-		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if step != nil && step.Fence != nil {
-		if err := step.Fence.RefuseForeignEvents(ctx, tx, step.Named); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	before, err := s.LoadIssue(ctx, tx, key)
-	if err != nil {
-		return IssueWriteResult{}, err
 	}
 	if err := mutation.CheckIssue(before); err != nil {
 		return IssueWriteResult{}, err
@@ -865,9 +899,6 @@ func (s *Server) PrepareIssueWrite(
 		return IssueWriteResult{Issue: before, PreviousLastSeq: before.LastSeq}, nil
 	}
 	if call.Close != nil {
-		if err := opened.ownersLocked(); err != nil {
-			return IssueWriteResult{}, err
-		}
 		answered, err := s.judgeVerifiedClose(ctx, tx, before, call.Close, verifiedRead, call.Writer)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -930,7 +961,7 @@ func (s *Server) PrepareIssueWrite(
 	// A status write that opens its issue holds its tree exclusive (mayReopen). One that read its
 	// issue open before the locks, and finds it closed under them, does not, so it is refused with
 	// 409 PARENT_CONTENDED and the retry plans the reopen.
-	if input.Status != nil && !changesGraph && (before.ClosedAt != nil || before.Status == "done") {
+	if input.Status != nil && !opening.changesGraph && (before.ClosedAt != nil || before.Status == "done") {
 		return IssueWriteResult{}, Errorf(apicode.ParentContended,
 			"%s closed while this request read it, so its reopen was not locked. Read the issue and retry.", key)
 	}
@@ -974,7 +1005,7 @@ func (s *Server) PrepareIssueWrite(
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !StringPointersEqual(before.Parent, afterParent)
 	plan := issueWritePlanOfPatch(call, read, before)
-	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
+	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, opening.provenSessions, labels, labelsAfter, reopen, read)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -1023,7 +1054,7 @@ func (s *Server) PrepareIssueWrite(
 		set("title", *input.Title)
 	}
 	writeStatus := input.Status != nil && (!statusAuthority.repeatParkNoop || call.WriteID != "")
-	if (checkStatusRights || provenSessions) && status == "todo" && !statusChanged && before.Parent != nil && call.WriteID == "" {
+	if (opening.checkStatusRights || opening.provenSessions) && status == "todo" && !statusChanged && before.Parent != nil && call.WriteID == "" {
 		managed, err := legionManagedStatus(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -1039,7 +1070,7 @@ func (s *Server) PrepareIssueWrite(
 	if restoreRank {
 		set("rank", *mutation.Rank)
 	} else if input.Rank != nil {
-		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
+		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, opening.rankPlan); err != nil {
 			return IssueWriteResult{}, err
 		}
 		set("rank", rankPlaced.Rank)
@@ -1129,17 +1160,17 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if call.outageEnd == nil && (statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0) {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
-		for _, position := range rankPlaced.Rewritten {
-			seeds = append(seeds, position.Key)
-		}
-		for _, descendant := range inheriting {
-			seeds = append(seeds, descendant.Key)
-		}
+	var rankOrdersBefore rankOrders
+	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
 		if joined != nil {
-			joined.RankSeeds = append(joined.RankSeeds, seeds...)
-		} else if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, seeds, actor); err != nil {
+			joined.RankSeeds = slices.Concat(joined.RankSeeds, []string{key}, before.BlockedBy, read.targets.targets, above.keys())
+			for _, position := range rankPlaced.Rewritten {
+				joined.RankSeeds = append(joined.RankSeeds, position.Key)
+			}
+			for _, descendant := range inheriting {
+				joined.RankSeeds = append(joined.RankSeeds, descendant.Key)
+			}
+		} else if rankOrdersBefore, err = readRankOrders(ctx, tx, opening.rankProjects); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -1178,12 +1209,12 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets); err != nil {
+			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, read.targets); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
 		if needsChange != nil {
-			if err := writeNeedsChange(ctx, tx, trees, key, before.Project, callerProject, targets, *needsChange); err != nil {
+			if err := writeNeedsChange(ctx, tx, trees, key, before.Project, callerProject, read.targets, *needsChange); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1279,7 +1310,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		for _, notice := range eligibility {
-			if !slices.Contains(named, *notice.IssueKey) {
+			if !slices.Contains(opening.named, *notice.IssueKey) {
 				return IssueWriteResult{}, Errorf(apicode.ParentContended,
 					"the issues that wait for %s changed while this request took its locks. Read the issue and retry.", key)
 			}
@@ -1445,7 +1476,7 @@ func (s *Server) PrepareIssueWrite(
 		// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
 		cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
 		if cause, stops := stopCauseOf(before, after, cancelled); stops {
-			if !mayStop {
+			if !opening.mayStop {
 				return IssueWriteResult{}, Errorf(apicode.ParentContended,
 					"%s changed while this request read it, so its stop was not locked. Read the issue and retry.", key)
 			}
@@ -1457,7 +1488,7 @@ func (s *Server) PrepareIssueWrite(
 				if slices.ContainsFunc(recipients, func(recipient string) bool { return !joined.HoldsOwner(recipient) }) {
 					return IssueWriteResult{}, ErrIssueStatePlanMoved
 				}
-			} else if !slices.Equal(stopOwners, recipients) {
+			} else if !slices.Equal(opening.stopOwners, recipients) {
 				return IssueWriteResult{}, Errorf(apicode.ParentContended,
 					"%s's open descendants changed while this request waited to lock them. Read the issue and retry.", key)
 			}
@@ -1874,15 +1905,8 @@ func githubIssueLockKey(repo, number string) string {
 }
 
 // lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
-// Sorting gives patches that write several links the same lock order.
 func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
-	slices.Sort(keys)
-	for _, key := range slices.Compact(keys) {
-		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
-			return err
-		}
-	}
-	return nil
+	return store.LockAdvisories(ctx, tx, `hashtextextended('external-link:' || $1, 0)`, keys)
 }
 
 // refuseTakenExternalLinks checks committed owners in request order. A write holds the GitHub

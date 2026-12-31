@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +23,56 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func missesRounds(t *testing.T, database *store.Store, trees []string, begin func() *writing, change func(from, to string)) *httptest.ResponseRecorder {
+type staleReads struct {
+	reads, locks     func(sql string) bool
+	armed            atomic.Bool
+	left             int
+	read             bool
+	reached, changed chan struct{}
+}
+
+func newStaleReads(t *testing.T, count int, reads, locks func(sql string) bool) *staleReads {
+	stale := &staleReads{reads: reads, locks: locks, left: count, reached: make(chan struct{}, count), changed: make(chan struct{})}
+	stale.armed.Store(true)
+	t.Cleanup(func() { close(stale.changed) })
+	return stale
+}
+
+func (s *staleReads) beforeLocks(sql string, _ []any) bool {
+	switch {
+	case !s.armed.Load() || s.left == 0:
+	case s.reads(sql):
+		s.read = true
+	case s.read && s.locks(sql):
+		s.read = false
+		s.left--
+		s.reached <- struct{}{}
+		<-s.changed
+	}
+	return false
+}
+
+func (s *staleReads) during(t *testing.T, write *writing, changes ...func()) *httptest.ResponseRecorder {
+	t.Helper()
+	for _, change := range changes {
+		write.reaches(t, s.reached, "the locks of what it read")
+		change()
+		s.changed <- struct{}{}
+	}
+	return write.answers(t)
+}
+
+func missesRounds(t *testing.T, trees []string, begin func(*staleReads) *writing, change func(from, to string)) *httptest.ResponseRecorder {
+	t.Helper()
+	stale := newStaleReads(t, len(trees)-1, func(sql string) bool { return strings.HasPrefix(sql, "savepoint") }, takesATree)
+	changes := make([]func(), len(trees)-1)
+	for i := range changes {
+		changes[i] = func() { change(trees[i], trees[i+1]) }
+	}
+	return stale.during(t, begin(stale), changes...)
+}
+
+func changesWhileItWaits(t *testing.T, database *store.Store, trees []string, begin func() *writing, change func(from, to string)) *httptest.ResponseRecorder {
 	t.Helper()
 	holder := holdTree(t, database, trees[0])
 	write := begin()
@@ -111,8 +161,8 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 			return keyed(patching("v1", "issue", map[string]any{"blocked_by": []string{roles.key("first")}})(roles), key)
 		}
 		before := eventsOf(t, rig.Database, roles.key("issue"))
-		wantConflict(t, missesRounds(t, rig.Database, roots,
-			func() *writing { return start(t, rig.Handler, link(), nil) },
+		wantConflict(t, missesRounds(t, roots,
+			func(stale *staleReads) *writing { return start(t, rig.Handler, link(), stale.beforeLocks) },
 			linking(t, rig.Database)))
 		if now := eventsOf(t, rig.Database, roles.key("issue")); now != before {
 			t.Errorf("the refused write left %d events, want %d", now, before)
@@ -128,11 +178,10 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 	t.Run("the parent of a close that closed a child", func(t *testing.T) {
 		roles := planting("issue", "second", "third", "fourth").then(func(roles dependencyRoles) { roles.plant("child", "issue") })(t, rig, "STEPS")
 		roots := roles.rootsOf("issue", "second", "third", "fourth")
-		stepped, resume := make(chan struct{}), make(chan struct{})
+		ofParent := make(chan *staleReads, 1)
 		(*api.ServerStatusChangeAfterStepForTest(rig.Served)) = func(_ context.Context, step int) {
 			if step == 0 {
-				close(stepped)
-				<-resume
+				(<-ofParent).armed.Store(true)
 			}
 		}
 		key := uuid.NewString()
@@ -141,12 +190,12 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 				return map[string]any{"status": "done", "include_children": true}
 			})(roles), key)
 		}
-		write := start(t, rig.Handler, request(), nil)
-		<-stepped
+		answer := missesRounds(t, roots, func(stale *staleReads) *writing {
+			stale.armed.Store(false)
+			ofParent <- stale
+			return start(t, rig.Handler, request(), stale.beforeLocks)
+		}, moving(t, rig.Database))
 		(*api.ServerStatusChangeAfterStepForTest(rig.Served)) = nil
-		answer := missesRounds(t, rig.Database, roots,
-			func() *writing { close(resume); return write },
-			moving(t, rig.Database))
 		wantConflict(t, answer)
 		if !strings.Contains(answer.Body.String(), roles.key("child")) {
 			t.Errorf("the answer does not name %s, which the change closed: %s", roles.key("child"), answer.Body)
@@ -160,6 +209,19 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 			t.Errorf("the repeat wrote %d events on the child, want none", now-closed)
 		}
 	})
+}
+
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestAWriteWhoseTreesChangeDuringEachWaitIsStoredAndCountsOnce(t *testing.T) {
+	rig := newDependencyRig(t)
+	roles := planting("issue", "first", "second", "third", "fourth")(t, rig, "WAITS")
+	apitest.WantStatus(t, "the write that waited for each tree", changesWhileItWaits(t, rig.Database, roles.rootsOf("first", "second", "third", "fourth"),
+		func() *writing {
+			return start(t, rig.Handler, patching("v1", "issue", map[string]any{"blocked_by": []string{roles.key("first")}})(roles), nil)
+		},
+		linking(t, rig.Database)), http.StatusOK)
+	requireBlockers(t, rig.Database, roles.key("issue"), roles.key("first"))
+	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 0`, `envoy_dispatch_tree_lock_conflicts_total 0`, `envoy_dispatch_tree_lock_trees_count 1`)
 }
 
 func (roles dependencyRoles) bindsMissing(role, key string) {
@@ -184,9 +246,9 @@ func TestTheBootRepairReopensOnceTheTreeIsFree(t *testing.T) {
 	roles := planting("issue", "second", "third", "fourth").then(func(roles dependencyRoles) {
 		roles.set("issue root", `status = 'done', closed_at = now()`)
 	})(t, rig, "REPAIRS")
-	answer := missesRounds(t, rig.Database, roles.rootsOf("issue", "second", "third", "fourth"),
-		func() *writing {
-			return start(t, rig.Handler, roles.asPerson(http.MethodPost, bootRepairPath+roles.project, nil), nil)
+	answer := missesRounds(t, roles.rootsOf("issue", "second", "third", "fourth"),
+		func(stale *staleReads) *writing {
+			return start(t, rig.Handler, roles.asPerson(http.MethodPost, bootRepairPath+roles.project, nil), stale.beforeLocks)
 		},
 		moving(t, rig.Database))
 	apitest.WantStatus(t, "the repair", answer, http.StatusNoContent)
@@ -476,10 +538,11 @@ func TestMetricsNameTheTreeLocksAndTheRepeatedRounds(t *testing.T) {
 		roles.waits("issue", "blocker")
 		roles.waitsOnTooManyTrees("far")
 	})(t, rig, "SERIES")
-	needs := func(role string) func() *writing {
-		return func() *writing {
-			return start(t, rig.Handler, patching("v2", "issue", map[string]any{"needs_add": []string{roles.key(role)}})(roles), nil)
-		}
+	need := func(role string) *http.Request {
+		return patching("v2", "issue", map[string]any{"needs_add": []string{roles.key(role)}})(roles)
+	}
+	missing := func(role string) func(*staleReads) *writing {
+		return func(stale *staleReads) *writing { return start(t, rig.Handler, need(role), stale.beforeLocks) }
 	}
 	advisorystore.Instrument(api.ServerDepsForTest(rig.Served).Metrics)
 
@@ -500,7 +563,7 @@ func TestMetricsNameTheTreeLocksAndTheRepeatedRounds(t *testing.T) {
 	roles.selects("issue", apitest.GraphTask("work"))
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 0`, `envoy_dispatch_tree_lock_conflicts_total 0`,
 		`envoy_dispatch_advisory_lock_wait_seconds_count{lock="dependency-tree"} 3`, `envoy_dispatch_advisory_lock_hold_seconds_count{lock="dependency-tree"} 3`,
-		`envoy_dispatch_advisory_lock_wait_seconds_count{lock="deployment-issue-dependencies"} 1`, `envoy_dispatch_advisory_lock_hold_seconds_count{lock="deployment-issue-dependencies"} 1`,
+		`envoy_dispatch_advisory_lock_wait_seconds_count{lock="deployment-issue-dependencies"} 2`, `envoy_dispatch_advisory_lock_hold_seconds_count{lock="deployment-issue-dependencies"} 2`,
 		`envoy_dispatch_tree_lock_trees_count 2`)
 	for _, name := range []string{"wait", "hold"} {
 		series := "envoy_dispatch_advisory_lock_" + name + "_seconds"
@@ -514,21 +577,21 @@ func TestMetricsNameTheTreeLocksAndTheRepeatedRounds(t *testing.T) {
 	}
 
 	apitest.WantStatus(t, "the write that missed one round",
-		missesRounds(t, rig.Database, roles.rootsOf("once", "twice"), needs("once"), linking(t, rig.Database)), http.StatusOK)
+		missesRounds(t, roles.rootsOf("once", "twice"), missing("once"), linking(t, rig.Database)), http.StatusOK)
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 1`, `envoy_dispatch_tree_lock_conflicts_total 0`, `envoy_dispatch_tree_lock_trees_count 3`)
 
-	wantConflict(t, missesRounds(t, rig.Database, roles.rootsOf("first", "second", "third", "fourth"), needs("first"), linking(t, rig.Database)))
+	wantConflict(t, missesRounds(t, roles.rootsOf("first", "second", "third", "fourth"), missing("first"), linking(t, rig.Database)))
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 3`, `envoy_dispatch_tree_lock_conflicts_total 1`, `envoy_dispatch_tree_lock_trees_count 4`)
 	wantConflictLogged(t, logged.String(), "PATCH /api/v2/issues/{key}", "its issue trees changed in each round", "rounds=3", "trees=["+roles.key("fourth root")+"]")
 
 	wantConflict(t, movesEachProjectSet(t, rig, roles.project, roles.makesWait("blocker"),
-		func() *writing {
-			return start(t, rig.Handler, patching("v2", "issue", map[string]any{"priority": 1})(roles), nil)
+		func(stale *staleReads) *writing {
+			return start(t, rig.Handler, patching("v2", "issue", map[string]any{"priority": 1})(roles), stale.beforeLocks)
 		}))
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 3`, `envoy_dispatch_tree_lock_conflicts_total 2`, `envoy_dispatch_tree_lock_trees_count 5`)
 	wantConflictLogged(t, logged.String(), "PATCH /api/v2/issues/{key}", "the projects whose delivery order it moves changed at each attempt", "attempts=2")
 
-	apitest.WantCode(t, needs("far")().answers(t), "ISSUE_CYCLE")
+	apitest.WantCode(t, rig.Serve(need("far")), "ISSUE_CYCLE")
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_conflicts_total 2`, `envoy_dispatch_tree_lock_trees_bucket{le="1024"} 5`, `envoy_dispatch_tree_lock_trees_count 6`)
 
 	if strings.Contains(apitest.Scrape(t, api.ServerDepsForTest(rig.Served).Metrics), roles.project+"-") {
