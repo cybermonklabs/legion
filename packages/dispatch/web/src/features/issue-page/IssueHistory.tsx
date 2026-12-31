@@ -142,7 +142,8 @@ export function IssueHistory({
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
-  const logFailure = useReadState(historyLogKey(issueKey)).error;
+  const logRead = useReadState(historyLogKey(issueKey));
+  const logRefused = logRead.kind === "refused";
   const issueFailure = useReadState(issueQuery(issueKey).queryKey).error;
   const unreadBoundary = useQuery({
     ...issueUnreadBoundaryQuery(issueKey, visitMark),
@@ -282,7 +283,7 @@ export function IssueHistory({
   const readFailed = log.isError || nextPageFailed;
   const stopped = (nextPageFailed && !log.isFetchingNextPage) || (log.isError && !log.isFetching);
   const firstFill = end === undefined && !asked && short && !stopped;
-  const listDrawn = log.data !== undefined && !firstFill && timelineAnswered;
+  const listDrawn = log.data !== undefined && !logRefused && !firstFill && timelineAnswered;
   const pressWaits = asked && !stopped;
   const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
@@ -482,7 +483,7 @@ export function IssueHistory({
     open,
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
-  const logFailed = standsFailed(log);
+  const logFailed = logRefused || standsFailed(log);
   const parts = [
     {
       failed: commentsFailed,
@@ -504,7 +505,7 @@ export function IssueHistory({
     },
   ];
   const notRefreshed =
-    !logFailed && !nextPageFailed && logFailure !== undefined && issueFailure === undefined;
+    !logFailed && !nextPageFailed && logRead.error !== undefined && issueFailure === undefined;
   const failed =
     logFailed || nextPageFailed || notRefreshed ? (
       <div ref={failure}>
