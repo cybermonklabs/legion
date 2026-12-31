@@ -651,6 +651,8 @@ export async function bootRecordedHost(
       useTool(fixture, context, "envoy_subscribe", { topics: [topic].flat() }, signal),
     unfollow: (topic: string, signal?: AbortSignal) =>
       useTool(fixture, context, "envoy_unsubscribe", { topics: [topic] }, signal),
+    announceSwitch: (reason: "new" | "resume"): Promise<void> =>
+      emit("session_before_switch", { reason }),
     takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
       journal.leave();

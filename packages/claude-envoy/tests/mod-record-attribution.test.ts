@@ -7,7 +7,7 @@ import {
   type ModCallArguments,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
-import { modSession } from "../src/mod-session"
+import { MessageStopped, modSession } from "../src/mod-session"
 
 const cardOf = (mark: string): string => `envoy:\n  mark: ${mark}\n  id: event`
 
@@ -27,6 +27,7 @@ function host() {
       return { text }
     },
     rowStands: async () => undefined,
+    placeOf: async () => undefined,
     async storeGet(key) {
       return releasedRows[key]
     },
@@ -211,7 +212,7 @@ test.each([
       message: { kind: "card", text },
       ...(recordName === undefined ? {} : { recordName }),
     })
-    writer.responded()
+    writer.responded("answer")
     writer.modelAnswered()
     await writer.turnEnded("busy", "aborted")
     expect(read).toEqual([])
@@ -320,11 +321,11 @@ async function handedOver(
     },
     warn: () => undefined,
   })
-  let isStopped = false
+  let stopped: Error | undefined
   const input = {
     content: [],
     mayWrite: async () => {
-      if (isStopped) throw new Error("a Stop ended this message")
+      if (stopped !== undefined) throw stopped
     },
     text: cardOf("mark"),
   }
@@ -342,8 +343,8 @@ async function handedOver(
   return {
     end,
     session,
-    stop: () => {
-      isStopped = true
+    stop: (error = new Error("a Stop ended this message")) => {
+      stopped = error
     },
     token,
   }
@@ -380,7 +381,7 @@ test.each(["card", "person's message"] as const)(
 )
 
 test.each(["card", "person's message"] as const)(
-  "a %s that Claude Code lets in after its Stop gets no line, also where its row was saved before",
+  "a %s that Claude Code lets in after its Stop may not keep its words, also where its row was saved before",
   async (kind) => {
     const late = await handedOver(kind)
     late.stop()
@@ -394,7 +395,7 @@ test.each(["card", "person's message"] as const)(
   },
 )
 
-test("a prompt whose Stop ends while its row is being saved gets no line", async () => {
+test("a prompt whose Stop ends while its row is being saved may not keep its words", async () => {
   const release = Promise.withResolvers<void>()
   const late = await handedOver("person's message", () => release.promise)
   const answer = late.session.attributeRow(promptOf(late.token))
@@ -402,6 +403,16 @@ test("a prompt whose Stop ends while its row is being saved gets no line", async
   late.stop()
   release.resolve()
   expect(await answer).toEqual(REFUSED)
+})
+
+test("the mod is told that a person took a message back only where a Stop refused its line", async () => {
+  const answers: unknown[] = []
+  for (const error of [new MessageStopped(), new Error("another process holds the session")]) {
+    const { session, stop, token } = await handedOver("person's message")
+    stop(error)
+    answers.push(await session.attributeRow(promptOf(token)))
+  }
+  expect(answers).toEqual([{ ...REFUSED, stopped: true }, REFUSED])
 })
 
 const markedCard = (eventId: string): string =>

@@ -6,8 +6,16 @@ import type {
   SessionAppendInput,
   SessionAppendResult,
 } from "claude-code"
-import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
-import { STARTED_SESSION, startMod } from "./started-mod"
+import {
+  MOD_INSTANCE_HEADER,
+  MOD_PLUGIN_NAME,
+  MOD_ROUTE_EVENTS,
+  MOD_ROUTE_HEALTH,
+  MOD_URL_BASE,
+  type ModRowAttributionAnswer,
+  RECOVERY_MARKER_PREFIX,
+} from "../hooks/mod-protocol"
+import { heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
 const WORDS = "Not that file."
 const A_MINUTE_MS = 60_000
@@ -50,7 +58,7 @@ test("a message that waits when the session is switched never shows its words in
     expect(answer).toEqual({ as: "prompt", waits: true })
     expect(submits.at(-1)).toMatchObject({ text: WORDS, wait: false })
   }
-  const shown = async (door: SessionAppendInput["door"], deny?: string): Promise<string> => {
+  const shown = async (door: SessionAppendInput["door"]): Promise<string> => {
     const entered: SessionAppendInput[] = []
     const row: SessionAppendInput = {
       door,
@@ -60,7 +68,7 @@ test("a message that waits when the session is switched never shows its words in
     }
     await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => {
       entered.push(e)
-      return deny === undefined ? { message: e.message, uuid: e.uuid } : { deny }
+      return { message: e.message, uuid: e.uuid }
     })
     return JSON.stringify(entered)
   }
@@ -71,11 +79,9 @@ test("a message that waits when the session is switched never shows its words in
   await run("turn.start", { text: "go", turnId: "old" })
   await waits()
   await waits()
-  await waits()
   await ends("old")
   await run("session.end", { reason: "clear" })
 
-  await shown("prompt", "another plugin refused the row")
   await run("turn.start", { text: "typed at once", turnId: "typed" })
   await ends("typed")
   expect(aborted).toEqual([])
@@ -242,6 +248,593 @@ test("a card that comes after a refused request is not read by the next one, how
   })
   await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
   expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+})
+
+test("a quote that Claude Code enters only after the model has read its card goes in without the card's words", async () => {
+  const { aborted, directory, enters, events, request, run, server, submits } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+    submit: async ({ text }) => ({ text }),
+  })
+  const quoted = (at: number) => enters({ text: submits[at]?.text ?? "", uuid: `quote-${at}` })
+  const ends = (turnId: string, reason: "answer" | "error") =>
+    run("turn.complete", { answer: "", durationMs: 1, isAborted: false, reason, turnId })
+
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "card", text: WORDS },
+  })
+  await ends("turn", "error")
+  await until("the second quote", () => submits.length > 1)
+
+  expect(await quoted(0)).toContain(WORDS)
+  await run("turn.start", { text: "", turnId: "of the quote" })
+  await request("of the quote", async function* () {
+    yield { kind: "engine", ref: 1 }
+  })
+  await ends("of the quote", "answer")
+  expect(await quoted(1)).not.toContain(WORDS)
+  await run("turn.start", { text: "", turnId: "of the second quote" })
+  expect(aborted).toEqual([])
+  const reported = () => events.filter((e) => e.kind === "append" && e.uuid === "quote-1")
+  await until("the report of the second quote", () => reported().length > 0)
+  expect(reported()).toMatchObject([{ wrote: "pointer" }])
+})
+
+test("a card that comes too late for its turn is read once where a typed prompt waits, and its quote starts one turn without its words", async () => {
+  const lines: string[] = []
+  const { directory, enters, events, request, run, server, submits } = await startMod({
+    clock: heldClock().clock,
+    append: async ({ message }) => {
+      lines.push(JSON.stringify(message.content))
+      return { uuid: "row-1", message: { ...message, isMeta: true, role: "user" } }
+    },
+    submit: async ({ text }) => ({ text }),
+  })
+  const ends = (turnId: string) =>
+    run("turn.complete", { answer: "", durationMs: 1, isAborted: false, reason: "answer", turnId })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn", async function* () {
+    yield { kind: "text", index: 0, text: "ready" }
+    await run("prompt.submit", { text: "typed", origin: { kind: "composer" }, turnId: "turn" })
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+  })
+  await ends("turn")
+  expect(submits).toHaveLength(1)
+
+  lines.push(await enters({ text: "typed", uuid: "typed", origin: { kind: "composer" } }))
+  await run("turn.start", { text: "typed", turnId: "of the person" })
+  await request("of the person")
+  await ends("of the person")
+  lines.push(await enters({ text: submits[0]?.text ?? "", uuid: "quote" }))
+  await run("turn.start", { text: "", turnId: "of the quote" })
+  await request("of the quote")
+  await ends("of the quote")
+  await until(
+    "the end of the last turn",
+    () => events.filter(({ kind }) => kind === "turn-complete").length === 3,
+  )
+  expect(lines.filter((line) => line.includes(WORDS))).toHaveLength(1)
+  expect(submits).toHaveLength(1)
+})
+
+test("a card that comes too late for its turn starts the next one at once, though a background agent is still at work", async () => {
+  const { directory, request, run, server, submits } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await run("turn.start", { text: "look", turnId: "of the agent", agentId: "agent" })
+  await request("turn", async function* () {
+    yield { kind: "text", index: 0, text: "ready" }
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+  })
+  await run("turn.complete", {
+    answer: "ready",
+    durationMs: 1,
+    isAborted: false,
+    reason: "answer",
+    turnId: "turn",
+  })
+  expect(submits).toEqual([{ text: expect.stringContaining(WORDS) }])
+})
+
+const PERSON = {
+  content: [{ type: "text", text: WORDS }],
+  message: { kind: "person", messageId: "m1", text: WORDS },
+  eventId: "e1",
+  attributionToken: "owned",
+} as const
+
+test.each(["starts the turn", "enters the running turn"] as const)(
+  "a Stop names a message as not run only where no line held its words, as its prompt %s and the save of its line fails",
+  async (how) => {
+    const stopping = Promise.withResolvers<void>()
+    const lines: string[] = []
+    let appends = 0
+    const { directory, events, request, run, server } = await startMod({
+      clock: heldClock().clock,
+      attribute: async ({ phase }) => ({ saved: phase !== "before-next" }),
+      append: async ({ message }) => {
+        appends += 1
+        return { uuid: `row-${appends}`, message: { ...message, isMeta: true, role: "user" } }
+      },
+      submit: async ({ text }, claude) => {
+        if (how === "enters the running turn") await stopping.promise
+        lines.push(await claude.enters({ text, uuid: "line" }))
+        if (how === "starts the turn") await claude.run("turn.start", { text, turnId: "turn" })
+        return { text }
+      },
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    if (how === "enters the running turn") await run("turn.start", { text: "go", turnId: "turn" })
+    expect(await server.request("session.message", PERSON)).toEqual({ as: "prompt", waits: true })
+    if (how === "starts the turn") {
+      await request("turn")
+      await until("the row that follows the line", () => appends > 0)
+    }
+    expect(
+      await server.request("session.withdraw", {
+        turnId: "turn",
+        token: "stop",
+        deadline: Date.now() + A_MINUTE_MS,
+        waiting: [],
+      }),
+    ).toEqual({ armed: true })
+    stopping.resolve()
+    await until("the line of the prompt", () => lines.length > 0)
+    await run("turn.complete", {
+      answer: "",
+      durationMs: 1,
+      isAborted: true,
+      reason: "aborted",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    const notRun = events.flatMap((e) =>
+      e.kind === "turn-complete" ? (e.stop?.withdrawn ?? []) : [],
+    )
+    expect({ hasWords: lines.some((line) => line.includes(WORDS)), notRun }).toEqual({
+      hasWords: false,
+      notRun: ["m1"],
+    })
+  },
+)
+
+test("the line of a message that a person took back says so, and one that only could not be saved does not", async () => {
+  const { clock } = heldClock()
+  const lineOf = async (answer: ModRowAttributionAnswer) => {
+    const lines: string[] = []
+    const { directory, request, run, server } = await startMod({
+      clock,
+      attribute: async () => answer,
+      submit: async ({ text }, claude) => {
+        lines.push(await claude.enters({ text, uuid: "line" }))
+        await claude.run("turn.start", { text, turnId: "turn" })
+        return { text }
+      },
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await server.request("session.message", PERSON)
+    await request("turn")
+    return lines.join()
+  }
+  const stopped = await lineOf({ saved: false, ended: true, stopped: true })
+  const unsaved = await lineOf({ saved: false, ended: true })
+  expect([stopped, unsaved].filter((line) => line.includes(WORDS))).toEqual([])
+  expect(stopped).not.toBe(unsaved)
+})
+
+test("the line of a message is the message's own where an Escape breaks the wait for it while the server does not answer", async () => {
+  const { clock, breaks } = heldClock()
+  const { directory, engine, enters, run, server, submits } = await startMod({
+    clock,
+    submit: async ({ text }) => ({ text }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  const written = server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "person", messageId: "m1", text: WORDS },
+  })
+  await until("the message's prompt", () => submits.length > 0)
+  await loopTurns()
+
+  const { fetch } = engine.http
+  engine.http.fetch = (url, init) =>
+    url.endsWith(MOD_ROUTE_HEALTH) ? Promise.reject(new Error("no server")) : fetch(url, init)
+  breaks(500)
+  await loopTurns()
+  engine.http.fetch = fetch
+  await enters({ text: WORDS, uuid: "line" })
+  expect(await written).toEqual({ as: "row", uuid: "line", waits: true })
+})
+
+const A_SECOND_MS = 1_000
+
+async function afterAnAbsence(isInteractive: boolean) {
+  const { clock, passes } = heldClock()
+  const entered = Promise.withResolvers<void>()
+  const mod = await startMod({
+    clock,
+    submit: async ({ text }) => {
+      await entered.promise
+      return { text }
+    },
+  })
+  const { directory, engine, enters, run, server, submits } = mod
+  const { fetch } = engine.http
+  let sights = 0
+  engine.http.fetch = async (url, init) => {
+    const response = await fetch(url, init)
+    if (url.endsWith(MOD_ROUTE_HEALTH)) sights += 1
+    return response
+  }
+  await run("session.start", { cwd: directory, isInteractive })
+  void server.request("session.message", PERSON).catch(() => undefined)
+  await until("the message's prompt", () => submits.length > 0)
+  await server.close()
+  sights = 0
+  let hasLine = false
+  void enters({ text: WORDS, uuid: "line" }).then(() => {
+    hasLine = true
+    entered.resolve()
+  })
+  await until("the mod to stop waiting for its server", () => {
+    passes(A_SECOND_MS)
+    return hasLine
+  })
+  passes(A_MINUTE_MS)
+  return { ...mod, passes, sights: () => sights }
+}
+
+test.each([
+  ["a terminal", true],
+  ["a headless session", false],
+] as const)(
+  "the mod of %s takes a server that comes back after over a minute: %p",
+  async (_, isInteractive) => {
+    const { passes, startServer } = await afterAnAbsence(isInteractive)
+    const server = await startServer()
+    let left = A_MINUTE_MS
+    await until("a minute of the mod's time", () => {
+      passes(A_SECOND_MS)
+      left -= A_SECOND_MS
+      return server.connected() || left <= 0
+    })
+    expect(server.connected()).toBe(isInteractive)
+  },
+)
+
+test("a mod whose server was away leaves the server of another process on its session to the mod of that process", async () => {
+  const { engine, passes, sights, startServer } = await afterAnAbsence(true)
+  const server = await startServer()
+  await until("the mod to see the server", () => {
+    if (sights() === 0) passes(A_SECOND_MS)
+    return sights() > 0
+  })
+  await loopTurns()
+  const { status } = await engine.http.fetch(`${MOD_URL_BASE}${MOD_ROUTE_EVENTS}`, {
+    method: "POST",
+    headers: { [MOD_INSTANCE_HEADER]: "the other process" },
+    body: JSON.stringify({ events: [] }),
+    socketPath: server.socketPath,
+  })
+  expect(status).toBe(200)
+})
+
+test("a message that the mod had not answered when its server went away enters the running turn from the next server", async () => {
+  const { passes, run, startServer, submits } = await afterAnAbsence(true)
+  await run("turn.start", { text: WORDS, turnId: "turn" })
+  const server = await startServer()
+  await until("the mod to take the server", () => {
+    passes(A_SECOND_MS)
+    return server.connected()
+  })
+  const again = { ...PERSON, attributionToken: "again" }
+  expect(await server.request("session.message", again)).toEqual({ as: "prompt", waits: true })
+  expect(submits.map(({ text }) => text)).toEqual([WORDS, WORDS])
+})
+
+const COMPOSER = { kind: "composer" } as const
+
+interface SendOptions {
+  readonly hasRecord?: boolean
+  readonly text?: string
+  readonly before?: (run: Awaited<ReturnType<typeof startMod>>["run"]) => Promise<void>
+}
+
+const startSend = async (
+  rig: Parameters<typeof startMod>[0],
+  { hasRecord = true, text = WORDS, before = async () => undefined }: SendOptions = {},
+) => {
+  const mod = await startMod(rig)
+  const { directory, run, server } = mod
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await before(run)
+  const token = "guarded"
+  const marker = `${RECOVERY_MARKER_PREFIX}${crypto.randomUUID()}`
+  const { attributionToken, eventId, message } = PERSON
+  const prepared = await server.request("composer.prepare", {
+    token,
+    deadline: Date.now() + A_MINUTE_MS,
+    recovery: {
+      ...message,
+      text,
+      kind: "prompt",
+      marker,
+      ...(hasRecord ? { attributionToken, eventId } : {}),
+    },
+  })
+  expect(prepared).toEqual({})
+  expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+  const end = server.request("composer.finish", { token, sent: true }).then(
+    ({ kind }): string => kind,
+    () => "not known",
+  )
+  await run("prompt.submit", { text: marker, origin: COMPOSER })
+  return { ...mod, end }
+}
+
+test.each([
+  ["in time", "prompt"],
+  ["beside another plugin's words", "prompt"],
+  ["while the deadline passes", "prompt"],
+  ["with a save that fails", "refused"],
+  ["with a save that outlasts the deadline", "refused"],
+  ["after the deadline", "refused"],
+  ["after the deadline without a record", "refused"],
+  ["after the deadline in a running turn", "refused"],
+] as const)(
+  "a guarded Send whose line enters %s answers %p, and its line holds the words only where the Send was taken",
+  async (when, expected) => {
+    const { clock, passes } = heldClock()
+    const held = Promise.withResolvers<void>()
+    let isHeld = false
+    const holds = async () => {
+      isHeld = true
+      await held.promise
+    }
+    const attribute = async () => {
+      if (when === "with a save that outlasts the deadline") await holds()
+      return { saved: when !== "with a save that fails" }
+    }
+    const hasRecord = when !== "after the deadline without a record"
+    const { end, enters, run } = await startSend({ clock, attribute }, { hasRecord })
+    const minutePasses = async () => {
+      passes(A_MINUTE_MS)
+      await loopTurns()
+    }
+    if (when.startsWith("after the deadline")) await minutePasses()
+    const isInTurn = when === "after the deadline in a running turn"
+    if (isInTurn) await run("turn.start", { text: "mine", turnId: "of the person" })
+    const entered = enters({
+      door: isInTurn ? "delivery" : "prompt",
+      origin: COMPOSER,
+      text: when === "beside another plugin's words" ? `${WORDS}\n\nToday is Monday.` : WORDS,
+      uuid: "line",
+      ...(when === "while the deadline passes" ? { stores: holds } : {}),
+    })
+    if (when === "with a save that outlasts the deadline" || when === "while the deadline passes") {
+      await until("the line's way into the conversation", () => isHeld)
+      await minutePasses()
+      held.resolve()
+    }
+    const line = await entered
+    await minutePasses()
+    expect({ end: await end, hasWords: line.includes(WORDS) }).toEqual({
+      end: expected,
+      hasWords: expected === "prompt",
+    })
+  },
+)
+
+const TYPED_LINES = [
+  ["look at this", "look at this", "prompt"],
+  ["look at this", "look at this\n\nToday is Monday.", "prompt"],
+  ["ok", "ok", "not known"],
+  ["[Pasted text #1 +2 lines]", "The log\nlooks fine.", "not known"],
+] as const
+
+const TYPED_BESIDE_A_SEND = TYPED_LINES.flatMap(([typed, line, inTime]) =>
+  (["before", "after"] as const).flatMap((order) => [
+    [typed, order, "in time", line, inTime] as const,
+    [typed, order, "too late", line, "refused"] as const,
+  ]),
+)
+
+test.each(TYPED_BESIDE_A_SEND)(
+  'a prompt %j that was typed %s a guarded Send of "ok", which enters %s, keeps the words of its line %j and is not that Send, which answers %p',
+  async (typed, order, when, line, expected) => {
+    const { clock, passes } = heldClock()
+    const prompt = { text: typed, origin: COMPOSER }
+    const { end, enters, events, run } = await startSend(
+      { clock, attribute: async () => ({ saved: true }) },
+      {
+        text: "ok",
+        before: async (runs) => {
+          if (order === "after") return
+          await runs("turn.start", { text: "go", turnId: "turn" })
+          await runs("prompt.submit", { ...prompt, turnId: "turn" })
+          await runs("turn.complete", {
+            answer: "",
+            durationMs: 1,
+            isAborted: false,
+            reason: "answer",
+            turnId: "turn",
+          })
+        },
+      },
+    )
+    if (when === "too late") {
+      passes(A_MINUTE_MS)
+      expect(await end).toBe("refused")
+    }
+    if (order === "after") await run("prompt.submit", prompt)
+    const typedLine = await enters({ origin: COMPOSER, text: line, uuid: "typed" })
+    const sentLine = await enters({ origin: COMPOSER, text: "ok", uuid: "sent" })
+    const reported = () => events.flatMap((event) => (event.kind === "append" ? [event] : []))
+    await until("the report of both lines", () => reported().length === 2)
+    const messages = reported().filter(({ dispatchMessageId }) => dispatchMessageId !== undefined)
+    expect({
+      end: await end,
+      typedLine,
+      isSentLineWhole: sentLine === "ok",
+      messages: messages.map(({ uuid }) => uuid),
+    }).toEqual({
+      end: expected,
+      typedLine: line,
+      isSentLineWhole: expected !== "refused",
+      messages: expected === "prompt" ? ["sent"] : [],
+    })
+  },
+)
+
+const LINES: readonly (readonly [string, readonly string[], readonly string[]])[] = [
+  ["above", ["row-1", "answer"], ["row-1"]],
+  ["below", ["answer", "row-1"], []],
+]
+
+test.each(LINES)(
+  "a card whose line Claude Code names %s the answer of its turn, in the order %p, has read %p at that turn's end",
+  async (_, named, read) => {
+    const { directory, events, request, run, server } = await startMod({
+      append: async ({ message }) => ({
+        uuid: "row-1",
+        message: { ...message, isMeta: true, role: "user" },
+      }),
+      messages: async ({ after }) =>
+        named.slice(named.indexOf(after) + 1).map((uuid) => ({ uuid })),
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await run("turn.start", { text: "go", turnId: "turn" })
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+    await request("turn")
+    await run("session.append", {
+      door: "response",
+      uuid: "answer",
+      origin: { kind: "model" },
+      message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "ready" }] },
+    })
+    await run("turn.complete", {
+      answer: "ready",
+      durationMs: 1,
+      isAborted: false,
+      reason: "answer",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    const ended = events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+    expect(ended).toEqual([...read])
+  },
+)
+
+const COMPACTED = { deny: "the row is behind the last compaction" }
+
+const PLACES: readonly (readonly [string, readonly string[], number])[] = [
+  ["above that turn's last answer", ["row-1", "answer"], 0],
+  ["below that turn's last answer", ["answer", "row-1"], 1],
+  ["nowhere, since a compaction left it behind", ["answer"], 0],
+]
+
+test.each(PLACES)(
+  "a card that a later step counted, and whose row stands %s, in %p, starts %p more turns",
+  async (_, rows, turns) => {
+    const { directory, events, request, run, server, submits } = await startMod({
+      append: async ({ message }) => ({
+        uuid: "row-1",
+        message: { ...message, isMeta: true, role: "user" },
+      }),
+      messages: async ({ after }) =>
+        rows.includes(after)
+          ? rows.slice(rows.indexOf(after) + 1).map((uuid) => ({ uuid }))
+          : COMPACTED,
+    })
+    const answers = async (uuid: string) =>
+      await run("session.append", {
+        door: "response",
+        uuid,
+        origin: { kind: "model" },
+        message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "so" }] },
+      })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await run("turn.start", { text: "go", turnId: "turn" })
+    await request("turn")
+    await answers("first answer")
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+    await request("turn")
+    await answers("answer")
+    await run("turn.complete", {
+      answer: "so",
+      durationMs: 1,
+      isAborted: false,
+      reason: "answer",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    expect(events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))).toEqual(["row-1"])
+    expect(submits).toHaveLength(turns)
+  },
+)
+
+test("two cards that wait at a turn's end are in its one quote, though the second one's copy stands below the first one's", async () => {
+  const rows: string[] = []
+  const waiting: string[] = []
+  const cards = ["the first card", "the second card"]
+  const { directory, events, request, run, server, submits } = await startMod({
+    append: async ({ message }) => {
+      const uuid = `row-${waiting.length + 1}`
+      waiting.push(uuid)
+      return { uuid, message: { ...message, isMeta: true, role: "user" } }
+    },
+    messages: async ({ after }) =>
+      (rows.includes(after) ? rows.slice(rows.indexOf(after) + 1) : []).map((uuid) => ({ uuid })),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  for (const text of cards) {
+    await server.request("session.message", {
+      content: [{ type: "text", text }],
+      message: { kind: "card", text },
+    })
+  }
+  await request("turn")
+  await run("session.append", {
+    door: "response",
+    uuid: "answer",
+    origin: { kind: "model" },
+    message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "ready" }] },
+  })
+  rows.push("answer", ...waiting)
+  await run("turn.complete", {
+    answer: "ready",
+    durationMs: 1,
+    isAborted: false,
+    reason: "answer",
+    turnId: "turn",
+  })
+  await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+  expect(submits.map(({ text }) => cards.filter((card) => text.includes(card)))).toEqual([cards])
 })
 
 test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {

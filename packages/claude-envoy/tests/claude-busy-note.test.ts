@@ -9,7 +9,8 @@ import type { RecordView } from "@legion/envoy-client/host/records"
 import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
 import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
+import type { PromptSubmitArgs } from "claude-code"
 import {
   MOD_MIN_CLAUDE_VERSION,
   MOD_NOTED_ROW_CLAUDE_VERSION,
@@ -41,7 +42,7 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { startMod } from "./started-mod"
+import { heldClock, startMod } from "./started-mod"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -137,6 +138,7 @@ interface ProcessOptions {
   readonly showMs?: number
   readonly holdsRequests?: true
   readonly isIdle?: true
+  readonly isOutsideTmux?: true
   readonly lateRowMs?: number
   readonly link?: Pick<ModLink, "connected" | "request">
   readonly now?: () => number
@@ -144,6 +146,8 @@ interface ProcessOptions {
 }
 
 const never = (): Promise<never> => new Promise(() => undefined)
+
+const REPLACED = "The plugin wrote this line in place of a message."
 
 function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const records = createClaudeHostRecords({
@@ -193,6 +197,10 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       return await promise
     },
     rowStands: (uuid) => at.stands(uuid),
+    placeOf: async (uuid) => {
+      if (!(await at.stands(uuid))) return "gone"
+      return answered.includes(uuid) ? "above" : "below"
+    },
     storeGet: async () => undefined,
     storeSet: async () => undefined,
     storeDelete: async () => undefined,
@@ -207,19 +215,17 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     const claim = writer.claimRow([{ type: "text", text }])
     if (claim === undefined) throw new Error("the plugin awaits no row with these words")
     const token = claim.name?.token
-    if (token !== undefined) {
-      const { saved } = await ask({ token, uuid, door, submitted: true, phase: "before-next" })
-      if (!saved) {
-        writer.rowRefused(claim, "unsaved")
-        return { drop: "a hook refused the row" }
-      }
-    }
-    const row = { sessionId, uuid, text }
+    const isSaved =
+      token === undefined ||
+      (await ask({ token, uuid, door, submitted: true, phase: "before-next" })).saved
+    if (!isSaved) writer.rowRefused(claim, "unsaved")
+    const said = isSaved ? text : REPLACED
+    const row = { sessionId, uuid, text: said }
     const started = { type: "user", sessionId, uuid, origin: OWN }
     if (door === "delivery") await at.add(storedRow("2.1.358", "post", row))
     else if (asUser !== true) await at.add(storedRow("2.1.358", "prompt", row))
-    else await at.add({ ...started, message: { role: "user", content: text } })
-    writer.rowStored(claim, uuid)
+    else await at.add({ ...started, message: { role: "user", content: said } })
+    if (isSaved) writer.rowStored(claim, uuid)
     known.push(uuid)
     session.observe({
       kind: "append",
@@ -227,13 +233,14 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       uuid,
       door,
       origin: OWN,
-      message: { type: "user", role: "user", content: [{ type: "text", text }] },
-      ...claim.stamp,
+      message: { type: "user", role: "user", content: [{ type: "text", text: said }] },
+      ...(isSaved ? claim.stamp : {}),
     })
     return { text }
   }
   const asked: ModRowAttribution[] = []
   const known: string[] = []
+  let answered: readonly string[] = []
   const read: string[] = []
   const host: Attribute = (row) => session.attributeRow(row)
   const attribute = options.attribute?.(host) ?? host
@@ -301,6 +308,8 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const request = (): void => {
     writer.stepBegins()()
     writer.modelAnswered()
+    writer.responded("answer")
+    answered = [...known]
   }
   if (options.isIdle !== true) {
     request()
@@ -352,11 +361,16 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     reply: async (_target, result) => {
       told.push(result)
     },
-    unreadPersonMessages: async () => writer.unread(),
+    ...(options.isOutsideTmux === true
+      ? {}
+      : {
+          unreadPersonMessages: async (timeoutMs: number) =>
+            (await session.stopState(timeoutMs)).unread,
+        }),
     stderr: () => undefined,
   })
   const bodies = new Map<string, string>()
-  const tracked = (work: Promise<unknown>) => {
+  const tracked = (what: string, work: Promise<unknown>) => {
     const state = { done: false, failed: false }
     const ended = work.then(
       () => {
@@ -366,7 +380,12 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         state.failed = true
       },
     )
-    return { state, settled: ended }
+    return {
+      state,
+      get settled(): Promise<void> {
+        return waitSettled(what, ended)
+      },
+    }
   }
   return {
     asked,
@@ -390,10 +409,12 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         messageId,
         body: words,
       })
-      return tracked(delivery.enqueue({ subject, raw }, openDelivery))
+      const what = `message ${messageId} to end`
+      return tracked(what, delivery.enqueue({ subject, raw }, openDelivery))
     },
     gap: () =>
       tracked(
+        "the gap's notice to be recorded",
         recordClaudeGap(
           runtime,
           terminalNotifier(session),
@@ -538,7 +559,7 @@ test.each([
     const cut = endsAt(point)
     const first = busyProcess(at, cut)
     first.send(FIRST)
-    await cut.reached
+    await waitSettled("the process to reach its end", cut.reached)
     expect(await at.showing(WORDS)).toHaveLength(written)
     await first.end()
 
@@ -561,7 +582,7 @@ test("of two equal messages, a row whose UUID was not saved goes to the one that
   const first = busyProcess(at, cut)
   first.send(FIRST)
   first.send(SECOND)
-  await cut.reached
+  await waitSettled("the process to reach its end", cut.reached)
   expect(await at.showing(WORDS)).toHaveLength(1)
   await first.end()
 
@@ -581,13 +602,13 @@ test("a message that was never written does not take the row of a later equal on
   const unwritten = endsAt("before the write")
   const first = busyProcess(at, unwritten)
   first.send(FIRST)
-  await unwritten.reached
+  await waitSettled("the process to reach its end", unwritten.reached)
   await first.end()
 
   const unsaved = endsAt("before its UUID is saved")
   const second = busyProcess(at, unsaved)
   second.send(SECOND)
-  await unsaved.reached
+  await waitSettled("the process to reach its end", unsaved.reached)
   expect(await at.showing(WORDS)).toHaveLength(1)
   await second.end()
 
@@ -866,7 +887,7 @@ test("a card to a busy terminal is saved as handed over before its write, and is
       return await store()
     },
   })
-  await running.card("the migration is approved")
+  await waitSettled("the card to end", running.card("the migration is approved"))
   expect(handedOver).toEqual(["card"])
   expect(await at.showing("the migration is approved")).toHaveLength(1)
   expect(running.asked).toEqual([])
@@ -883,18 +904,18 @@ test.each([
     const cut = endsAt(point)
     const first = busyProcess(at, cut)
     void first.card("the migration is approved").catch(() => undefined)
-    await cut.reached
+    await waitSettled("the process to reach its end", cut.reached)
     await first.end()
 
     const second = await restarted(at)
-    await second.card("the migration is approved")
-    await second.card("the release is out", "later")
+    await waitSettled("the card to end", second.card("the migration is approved"))
+    await waitSettled("the card to end", second.card("the release is out", "later"))
     expect((await at.showing("the migration is approved")).map(saysRepeat)).toEqual([isRepeat])
     expect((await at.showing("the release is out")).map(saysRepeat)).toEqual([false])
     await second.end()
 
     const third = await restarted(at)
-    await third.card("the migration is approved")
+    await waitSettled("the card to end", third.card("the migration is approved"))
     expect(third.appends()).toBe(0)
   },
 )
@@ -931,7 +952,7 @@ test.each([
     expect(await at.showing(words)).toHaveLength(2)
     running.writer.turnStarted("next")
     running.request()
-    await sent
+    await waitSettled("the message to end", sent)
     expect(running.read).toEqual([started])
     expect(await running.outcomes()).toEqual(["conversation"])
   },
@@ -962,7 +983,7 @@ test.each([
     await running.writer.promptEnters()
     running.writer.turnStarted("next")
     running.request()
-    await sent
+    await waitSettled("the message to end", sent)
     expect(running.read).toEqual([...running.known])
     expect(await running.outcomes()).toEqual(["conversation"])
     expect(await at.showing(words)).toHaveLength(1)
@@ -1119,7 +1140,7 @@ test("a gap's notice that waits at an Escape is recorded only once a request car
   const running = busyProcess(at, { holdsRequests: true })
   const gap = running.gap()
   await until("the notice's row", () => running.known.length === 1)
-  running.writer.responded()
+  running.writer.responded("answer")
   await running.writer.turnEnded(TURN, "aborted")
   expect(running.read).toEqual([])
   expect(await running.gaps()).toEqual([])
@@ -1146,7 +1167,7 @@ test.each([
   const later = first.card(CARD_WORDS)
   await until("the later card's row", () => first.known.length === 2)
   first.request()
-  await later
+  await waitSettled("the later card to end", later)
   expect(sent.state.done).toBe(true)
   await first.end()
 
@@ -1193,7 +1214,7 @@ test("a message that waits for the running turn is not handled before its row, a
   const sent = running.send(FIRST)
   await until("the message to wait for the turn", () => running.prompts.length === 1)
   expect(running.prompts[0]?.text).toBe(WORDS)
-  await running.card("the migration is approved")
+  await waitSettled("the card to end", running.card("the migration is approved"))
   await settled()
   expect(sent.state).toEqual({ done: false, failed: false })
   expect(await running.outcomes()).toEqual(["conversation"])
@@ -1318,6 +1339,7 @@ test("a waiting message that an Escape drops becomes one row that names the user
   await until("the message to wait for the turn", () => running.prompts.length === 1)
   running.prompts[0]?.drop()
   expect(await running.writer.turnEnded(TURN, "aborted")).toBeUndefined()
+  running.writer.pointAtTurnEnd(TURN)
   await sent.settled
   expect(sent.state.done).toBe(true)
   const rows = await at.showing(WORDS)
@@ -1350,6 +1372,205 @@ test("an entered message whose UUID the store cannot save becomes a row once the
   expect(await at.showing(WORDS)).toHaveLength(1)
   expect(await running.outcomes()).toEqual(["conversation"])
 })
+
+const RECONNECT_MS = 1_000
+const A_MINUTE_MS = 60_000
+const A_LONG_WAIT_MS = 90_000
+
+async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}) {
+  const { clock, passes } = heldClock()
+  const at = await conversation()
+  const waiting: { readonly args: PromptSubmitArgs; readonly answer: (text: string) => void }[] = []
+  let notes = 0
+  let taken = 0
+  const mod = await startMod({
+    clock,
+    async append({ message }) {
+      notes += 1
+      const uuid = crypto.randomUUID()
+      const text = claudeRowText(message.content)
+      await at.add(storedRow("2.1.358", "card", { sessionId, uuid, text }))
+      return { uuid, message: { ...message, isMeta: true, role: "user" } }
+    },
+    submit: (args) => {
+      const { promise, resolve } = Promise.withResolvers<SubmitResult>()
+      waiting.push({ args, answer: (text) => resolve({ text }) })
+      return promise
+    },
+    observe: (event) => server.session.observe(event),
+    attribute: (row) => server.session.attributeRow(row),
+  })
+  let link = mod.server
+  const options: ProcessOptions = {
+    ...ENTERS,
+    ...terminal,
+    holdsRequests: true,
+    link: {
+      connected: () => link.connected(),
+      request: (...call) => {
+        const answer = link.request(...call)
+        const counts = (): void => {
+          if (call[0] === "session.message") taken += 1
+        }
+        void answer.then(counts, () => undefined)
+        return answer
+      },
+    },
+  }
+  let server: ReturnType<typeof busyProcess> = busyProcess(at, options)
+  await mod.run("session.start", { cwd: mod.directory, isInteractive: true })
+  await until("the mod's first poll", () => link.connected())
+  await mod.run("turn.start", { text: "go", turnId: TURN })
+  await mod.request(TURN)
+  server.send(FIRST)
+  await until("the message to wait for the turn", () => waiting.length === 1 && taken === 1)
+  return {
+    at,
+    mod,
+    passes,
+    waiting,
+    server: () => server,
+    isLinked: () => link.connected(),
+    writes: () => notes + waiting.length,
+    taken: () => taken,
+    async enters(door: "delivery" | "prompt"): Promise<string> {
+      const prompt = waiting.shift()
+      if (prompt === undefined) throw new Error("no prompt waits")
+      const { args, answer } = prompt
+      const uuid = crypto.randomUUID()
+      const text = await mod.enters({ text: args.text, uuid, door })
+      const row = { sessionId, uuid, text }
+      if (door === "delivery") await at.add(storedRow("2.1.358", "post", row))
+      else if (args.asUser !== true) await at.add(storedRow("2.1.358", "prompt", row))
+      else {
+        const message = { role: "user", content: text }
+        await at.add({ type: "user", sessionId, uuid, origin: OWN, message })
+      }
+      answer(text)
+      return uuid
+    },
+    async stops(): Promise<void> {
+      await server.end()
+      await link.close()
+    },
+    async starts(): Promise<void> {
+      server = await restarted(at, options)
+      link = await mod.startServer()
+      let left = A_LONG_WAIT_MS
+      await until("the mod's time to find the new server", () => {
+        passes(RECONNECT_MS)
+        left -= RECONNECT_MS
+        return link.connected() || left <= 0
+      })
+    },
+    async ends(turnId: string): Promise<void> {
+      const how = { answer: "", durationMs: 1, isAborted: false, reason: "answer" }
+      await mod.run("turn.complete", { ...how, turnId })
+    },
+  }
+}
+
+test.each(["once its turn has ended", "while the model's request is still open"] as const)(
+  "a message whose line comes while the plugin's server is down, and that Envoy sends again %s, is in the next request once",
+  async (when) => {
+    const host = await overARestart()
+    const { at, mod } = host
+    await host.stops()
+    const entering = host.enters("delivery")
+    await host.starts()
+    const line = await entering
+
+    const answer = Promise.withResolvers<void>()
+    const open = mod.request(TURN, async function* () {
+      await answer.promise
+      yield { kind: "text", index: 0, text: "ready" }
+    })
+    const ends = async (): Promise<void> => {
+      answer.resolve()
+      await open
+      await host.ends(TURN)
+    }
+    if (when === "once its turn has ended") {
+      await ends()
+      await until("the mod to let go of the message", async () => {
+        const { unread } = await host.server().session.stopState()
+        return unread.length === 0
+      })
+    }
+    host.passes(A_LONG_WAIT_MS)
+    const again = host.server().send(FIRST)
+    await until("the message to come again", () => host.writes() > 0)
+    if (when === "while the model's request is still open") await ends()
+    await until("the prompt of the next turn", () => host.waiting.length > 0)
+    await host.enters("prompt")
+    await mod.run("turn.start", { text: "next", turnId: "next" })
+    const rows = await at.showing(WORDS)
+    const inTheLine = rows.filter(({ uuid }) => uuid === line)
+    expect({ copies: rows.length, inTheLine: inTheLine.length }).toEqual({
+      copies: 1,
+      inTheLine: 0,
+    })
+    await mod.request("next")
+    await again.settled
+    expect(again.state.done).toBe(true)
+    expect(await host.server().outcomes()).toEqual(["conversation"])
+  },
+)
+
+test("a message that Envoy sends again over a minute later, while the plugin still waits for its line, is handled by that line", async () => {
+  const host = await overARestart()
+  await host.stops()
+  await host.starts()
+  host.passes(A_LONG_WAIT_MS)
+  const again = host.server().send(FIRST)
+  await until("the mod's answer to the message that comes again", () => host.taken() === 2)
+  const line = await host.enters("delivery")
+  await host.mod.request(TURN)
+  await again.settled
+  expect(again.state.done).toBe(true)
+  expect((await host.at.showing(WORDS)).map(({ uuid }) => uuid)).toEqual([line])
+  expect(await host.server().named(FIRST)).toBe(line)
+  expect(await host.server().outcomes()).toEqual(["conversation"])
+})
+
+test.each([
+  ["once its turn has ended", {}],
+  ["while its turn still runs", {}],
+  ["while its turn still runs, outside tmux", { isOutsideTmux: true }],
+] as const)(
+  "a message whose line came while the plugin's server was away for over a minute, and that is sent again %s, is in the next request once",
+  async (when, terminal) => {
+    const host = await overARestart(terminal)
+    const { at, mod } = host
+    await host.stops()
+    let hasLine = false
+    void host.enters("delivery").then(() => {
+      hasLine = true
+    })
+    await until("the mod to stop waiting for its server", () => {
+      host.passes(RECONNECT_MS)
+      return hasLine
+    })
+    host.passes(A_MINUTE_MS)
+    const isOver = when === "once its turn has ended"
+    if (isOver) await host.ends(TURN)
+    await host.starts()
+
+    const again = host.server().send(FIRST)
+    if (!isOver) {
+      await until("the message to come again", () => host.writes() > 0 || !host.isLinked())
+      await host.ends(TURN)
+    }
+    await until("the prompt of the next turn", () => host.waiting.length > 0 || !host.isLinked())
+    if (host.waiting.length > 0) await host.enters("prompt")
+    await mod.run("turn.start", { text: "next", turnId: "next" })
+    expect({ copies: (await at.showing(WORDS)).length }).toEqual({ copies: 1 })
+    await mod.request("next")
+    await again.settled
+    expect(again.state.done).toBe(true)
+    expect(await host.server().outcomes()).toEqual(["conversation"])
+  },
+)
 
 test("a row that Claude Code heads as no user's says that the user wrote it, and is still known as the message", async () => {
   const at = await conversation()
@@ -1503,7 +1724,7 @@ test("a saved card whose line a kill took away shows once at the next start, bef
 
   const next = await restarted(at)
   await next.delivery.showOwed()
-  await next.card("words of newer mail", "newer")
+  await waitSettled("the card to end", next.card("words of newer mail", "newer"))
   await until("both saved cards", async () => (await next.owed()).length === 0)
   const rows = await at.showing("words of")
   expect(rows.map((row) => [/words of (.*)/.exec(row.text)?.[1], saysRepeat(row)])).toEqual([
@@ -1526,7 +1747,7 @@ test("a saved card that comes again joins the one that waits", async () => {
   await until("two answers", () => answered.size === 2)
   const again = running.card("words of peer-card-0", "peer-card-0")
   running.request()
-  await again
+  await waitSettled("the card that comes again to end", again)
   expect(running.appends()).toBe(CARDS.length)
   expect(await at.showing("words of peer-card-0")).toHaveLength(1)
 })

@@ -1802,16 +1802,17 @@ test("a gap the registration reports is told once, through the notice path", asy
   }
 })
 
+const refusal = (reason: string) =>
+  new EnvoyApiError({
+    method: "POST",
+    url: "http://127.0.0.1:4000/v1/interests/subscribe",
+    status: 503,
+    responseBody: JSON.stringify({ error: "refused", reason }),
+  })
+const withhold = (outage: InboundUnavailable) => outage.refused(refusal("repositories_unknown"))
+const refuse = (outage: InboundUnavailable) => outage.refused(refusal("no_grant"))
+
 it("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
-  const refusal = (reason: string) =>
-    new EnvoyApiError({
-      method: "POST",
-      url: "http://127.0.0.1:4000/v1/interests/subscribe",
-      status: 503,
-      responseBody: JSON.stringify({ error: "refused", reason }),
-    })
-  const withhold = (outage: InboundUnavailable) => outage.refused(refusal("repositories_unknown"))
-  const refuse = (outage: InboundUnavailable) => outage.refused(refusal("no_grant"))
   for (const [failures, unavailable, restored] of [
     [
       [withhold, refuse],
@@ -1854,4 +1855,27 @@ it("GitHub topics withheld before or after a deeper outage are told as followed 
     outage.accepted()
     expect(told.splice(0)).toEqual(["refused", "refused ended"])
   }
+})
+
+it("an outage of the listener has one number, which a deeper refusal and its end keep, and the next outage and the next session have another", () => {
+  let clock = 0
+  const told: string[] = []
+  const outage = inboundUnavailableWithTopics(({ kind }, began) => told.push(`${kind} ${began}`), {
+    now: () => clock,
+    restored: ({ kind }, began) => told.push(`${kind} ${began} ended`),
+  })
+  const steps = [withhold, refuse, () => outage.accepted(), refuse, () => outage.sessionChanged()]
+  for (const step of [...steps, refuse, () => outage.accepted()]) {
+    clock += 1
+    step(outage)
+  }
+  expect(told).toEqual([
+    "github_withheld 1",
+    "refused 1",
+    "refused 1 ended",
+    "github_withheld 1 ended",
+    "refused 4",
+    "refused 6",
+    "refused 6 ended",
+  ])
 })

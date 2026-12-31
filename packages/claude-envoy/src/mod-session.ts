@@ -32,6 +32,14 @@ const STATE_READ_MAX_MS = 30_000
 
 export class ComposerSendRefused extends Error {}
 
+export class ComposerSendUnsure extends Error {}
+
+export class MessageStopped extends Error {
+  constructor() {
+    super("a Stop ended this message")
+  }
+}
+
 export class PromptDropped extends Error {}
 
 export class NoteRefused extends Error {}
@@ -196,7 +204,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     const stillCurrent = (): boolean =>
       revision === turnRevision && !signal.aborted && Date.now() < deadline
     let sent = false
-    let completed = false
+    let isTyped = false
     try {
       const prepared = await link.request(
         "composer.prepare",
@@ -216,7 +224,9 @@ export function modSession(options: ModSessionOptions): ModSession {
             return result.ready && stillCurrent()
           },
           current: stillCurrent,
-          beforeWrite: () => undefined,
+          beforeWrite: () => {
+            isTyped = true
+          },
         },
         signal,
       )
@@ -226,10 +236,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         { token, sent },
         { timeoutMs: remaining() + (recovery.kind === "prompt" ? 300 : 0) },
       )
-      if (result.kind !== "command") {
-        completed = true
-        return result
-      }
+      if (result.kind !== "command") return result
       if (recovery.kind !== "command" || !stillCurrent()) {
         throw new Error("the guarded command admission expired")
       }
@@ -239,15 +246,16 @@ export function modSession(options: ModSessionOptions): ModSession {
         { token },
         { timeoutMs: COMMAND_TIMEOUT_MS },
       )
-      completed = true
       return { kind: "command", output }
-    } finally {
-      if (!completed) {
-        const cleanup = link
-          .request("composer.finish", { token, sent: false }, { timeoutMs: 300 })
-          .catch(() => undefined)
-        if (recovery.kind === "prompt") await cleanup
-      }
+    } catch (error) {
+      const cleanup = link
+        .request("composer.finish", { token, sent: false }, { timeoutMs: 300 })
+        .catch(() => undefined)
+      if (recovery.kind !== "prompt") throw error
+      const end = await cleanup
+      if (end?.kind === "prompt") return end
+      if (end === undefined && isTyped) throw new ComposerSendUnsure(messageFor(error))
+      throw error
     }
   }
   const commandRuns: CommandRun[] = []
@@ -407,6 +415,11 @@ export function modSession(options: ModSessionOptions): ModSession {
         if (ended === undefined) rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
         else endRow(ended, rowEnd)
       }
+    }
+    if (event.kind === "rows-waiting") {
+      warn(
+        `no further prompt quotes messages that no request has carried yet (rows ${event.uuids.join(", ")}); they come with the next prompt`,
+      )
     }
     if (event.kind === "rows-given-back") {
       for (const message of [...open]) {
@@ -578,7 +591,8 @@ export function modSession(options: ModSessionOptions): ModSession {
       } catch (error) {
         row.ended(error)
         warn(`a message is not written — ${messageFor(error)}`)
-        return { saved: false, ended: true }
+        const stopped = error instanceof MessageStopped ? { stopped: true as const } : {}
+        return { saved: false, ended: true, ...stopped }
       }
     },
     async recordedRow(eventId) {
@@ -636,11 +650,17 @@ export function modSession(options: ModSessionOptions): ModSession {
             if (result.kind === "prompt") {
               if (result.waits !== true) close(message, "taken")
               else if (message.row === undefined) waitForRow(message, result.uuid)
-              await recordRecovered(result.uuid)
+              await recordRecovered(result.uuid).catch((error: unknown) => {
+                throw new ComposerSendUnsure(messageFor(error))
+              })
               return result.waits === true ? { end: message.end.promise } : {}
             }
             reason = result.kind === "refused" ? result.reason : "the guarded prompt wrote no row"
           } catch (error) {
+            if (error instanceof ComposerSendUnsure) {
+              fail(message, error)
+              throw error
+            }
             reason = messageFor(error)
           }
           const refused = new ComposerSendRefused(reason)
