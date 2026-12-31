@@ -1614,6 +1614,33 @@ class SelectionGuardTest(RequiredFixture):
         self.assertIn('attr(size, "^medium$"', query)
         self.assertIn(f'set(//{package}:*)', query)
 
+    def test_medium_reports_each_target_the_train_pod_cannot_run(self):
+        self.write('pkg/changed.go')
+        head = self.commit()
+        rows = '''source file //pkg:BUILD.bazel
+go_test rule //pkg:userns_test_shard_2
+go_test rule //pkg:docker_test
+go_test rule //pkg:native_test
+go_test rule //pkg:userns_test
+'''
+        tags = {
+            '//pkg:docker_test': ['requires-docker'],
+            '//pkg:userns_test': ['requires-userns'],
+            '//pkg:userns_test_shard_2': ['requires-userns'],
+        }
+        result = self.select(head, rows, tags=tags, mode=('medium',))
+        self.assertEqual(result.stdout.splitlines(), ['//pkg:native_test'])
+        self.assertIn('Not run in train pod: //pkg:docker_test (requires-docker)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test (requires-userns)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test_shard_2 (requires-userns)', result.stderr)
+        self.assertIn('Medium: 1 targets', result.stderr)
+
+        larger = self.select(head, rows, tags=tags, mode=('larger',))
+        self.assertEqual(larger.stdout.splitlines(), [
+            '//pkg:docker_test', '//pkg:native_test', '//pkg:userns_test', '//pkg:userns_test_shard_2',
+        ])
+        self.assertNotIn('Not run in train pod', larger.stderr)
+
     def test_medium_skips_a_docs_only_change_even_when_root_has_medium_tests(self):
         self.write('docs/testing.md')
         rows = 'source file //:BUILD.bazel\ntool_harness_test rule //:release_push_test\n'

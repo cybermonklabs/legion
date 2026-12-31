@@ -451,7 +451,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
         '--noproto:rule_inputs_and_outputs', *query_flags, query,
     ], cwd=cwd, text=True)
-    loaded, labels = set(), set()
+    loaded, labels, skipped = set(), set(), {}
     for row in rows.splitlines():
         entry = json.loads(row)
         rule = entry.get('rule')
@@ -466,15 +466,20 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and mode == 'rules':
             labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
-            tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if (package in changed or label in related or extra) and not any(
-                'manual' in attr.get('stringListValue', []) for attr in tags
-            ):
-                labels.add(label)
+            tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
+                    for tag in attr.get('stringListValue', [])}
+            if (package in changed or label in related or extra) and 'manual' not in tags:
+                blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
+                if blocked:
+                    skipped[label] = ', '.join(sorted(blocked))
+                else:
+                    labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
     if packages != loaded:
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
+    for label, tags in sorted(skipped.items()):
+        print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
     return labels
 
 
