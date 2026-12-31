@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -77,11 +78,17 @@ func (w *filteredWorld) addPrivateProject(t *testing.T) {
 
 func (w *filteredWorld) takeAdded(t *testing.T) {
 	t.Helper()
+	started := time.Now()
 	w.settle(t)
+	settled := time.Now()
 	apitest.DrainSearchItems(t, t.Context(), w.database)
+	drained := time.Now()
 	graphs(t, w.database)
+	graphed := time.Now()
 	markMeaningVectorGraphsResident(t, w.database)
 	w.readRows(t)
+	t.Logf("SEARCH PROFILE filtered-settle settle=%s drain=%s graphs=%s mark_and_read=%s",
+		settled.Sub(started), drained.Sub(settled), graphed.Sub(drained), time.Since(graphed))
 }
 
 func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) string {
@@ -125,6 +132,9 @@ func (w *filteredWorld) forgetSearches(t *testing.T) {
 
 func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks {
 	t.Helper()
+	started := time.Now()
+	var markedTime, probeTime time.Duration
+	var probes int
 	var each []filteredMarks
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
@@ -142,18 +152,23 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 				of := filteredSearchOf{kind: kind, filter: scope.filter}
 				first := true
 				mark := func() {
+					started := time.Now()
 					each = append(each, filteredMarks{form: form, first: first, of: of, marks: w.marksOf(t, of, login)})
+					markedTime += time.Since(started)
 					first = false
 				}
 				for _, of.exact = range []int64{1, 4} {
 					mark()
 				}
+				probeStarted := time.Now()
 				completes := sort.Search(filteredRowsBound, func(rows int) bool {
+					probes++
 					bounded := of
 					bounded.rows = 1 + int64(rows)
 					got := w.search(t, bounded)
 					return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredCompleteForTest
 				})
+				probeTime += time.Since(probeStarted)
 				if completes == 0 || completes == filteredRowsBound {
 					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
 				}
@@ -163,14 +178,20 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 			}
 		}
 	}
+	t.Logf("SEARCH PROFILE filtered-reference elapsed=%s probes=%d probe_time=%s marks=%d mark_time=%s",
+		time.Since(started), probes, probeTime, len(each), markedTime)
 	return each
 }
 
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
 	untouched := newFilteredWorld(t)
+	opened := time.Now()
 	untouched.takeAdded(t)
+	ready := time.Now()
 	untouchedMarks := untouched.marksOfEach(t, filteredAuthor)
+	t.Logf("SEARCH PROFILE filtered-untouched open=%s prepare=%s reference=%s", opened.Sub(started), ready.Sub(opened), time.Since(ready))
 	for _, row := range []struct {
 		name      string
 		add, twin func(t *testing.T, w *filteredWorld)
@@ -203,9 +224,13 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			started := time.Now()
 			subject := newFilteredWorld(t)
+			opened := time.Now()
 			row.add(t, subject)
+			added := time.Now()
 			subject.takeAdded(t)
+			ready := time.Now()
 			without := untouchedMarks
 			if row.twin != nil || row.login != filteredAuthor {
 				twin := newFilteredWorld(t)
@@ -215,6 +240,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				twin.takeAdded(t)
 				without = twin.marksOfEach(t, row.login)
 			}
+			twinReady := time.Now()
 			compared, marked, differed := 0, 0, 0
 			for _, want := range without {
 				if want.first {
@@ -233,6 +259,8 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 					t.Errorf("%s, T %d and R %d, is marked otherwise with the added rows:\n  %s\nwithout\n  %s", want.form, want.of.exact, want.of.rows, got, want.marks)
 				}
 			}
+			t.Logf("SEARCH PROFILE filtered-subject open=%s add=%s settle=%s twin_and_reference=%s compare=%s searches=%d",
+				opened.Sub(started), added.Sub(opened), ready.Sub(added), twinReady.Sub(ready), time.Since(twinReady), compared)
 			if marked == 0 || marked == compared {
 				t.Errorf("control: %d of %d searches without the added rows are marked %s, want some and not all", marked, compared, core.SearchCauseFilterBudget)
 			}
