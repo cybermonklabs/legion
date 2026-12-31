@@ -723,7 +723,11 @@ func (p *admittedParkRig) outsideTeam(t *testing.T, tree admittedParkTree) {
 	setDispatchStatus(t, p.board.base, tree.outside, "todo")
 	settled(t, p.api, "admit the outside team's issue "+tree.outside, func(s api.State) bool { return slices.Contains(s.Admission.Active, tree.outside) })
 	p.openGate(t, p.idleWakeRig, tree.outside)
-	p.teams[tree.name] = admittedParkTeam{before: p.launchedPids()}
+	team := admittedParkTeam{before: p.launchedPids()}
+	if tree.ownTask {
+		team.plan = p.uploadPlan(t, tree.outside, ":::plan_task{#own role=\""+string(admittedParkTeamTaskRole)+"\" merges=\"false\"}\nDo the outside team's own work in its own pod.\n:::\n")
+	}
+	p.teams[tree.name] = team
 }
 
 func (p *admittedParkRig) currentArchitect(t *testing.T, key string) idleRigRole {
@@ -816,6 +820,7 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 
 type admittedParkTeam struct {
 	before []int
+	plan   string
 }
 
 type admittedParkLaunch struct {
@@ -1801,9 +1806,8 @@ const admittedParkTeamTaskRole = claim.RoleImplementer
 
 func (p *admittedParkRig) teamTask(t *testing.T, tree admittedParkTree) {
 	t.Helper()
-	architect := p.currentArchitect(t, tree.outside)
-	markdown := ":::plan_task{#own role=\"" + string(admittedParkTeamTaskRole) + "\" merges=\"false\"}\nDo the outside team's own work in its own pod.\n:::\n"
-	plan := p.registerPlan(t, p.idleWakeRig, tree.outside, architect, p.currentGrant(t, tree.outside, tree.outside), markdown)
+	architect, plan := p.currentArchitect(t, tree.outside), p.teams[tree.name].plan
+	p.registerPlanAt(t, p.idleWakeRig, tree.outside, architect, p.currentGrant(t, tree.outside, tree.outside), plan)
 	t.Logf("the outside team %s's architect session %s registered plan %s, which adds the team's own %s task after its pod was built and while its %d original task processes run there",
 		tree.outside, architect.Session, plan, admittedParkTeamTaskRole, len(p.holds[tree.name]))
 }
