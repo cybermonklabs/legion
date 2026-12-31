@@ -465,7 +465,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	var running sync.WaitGroup
 	for index, database := range databases {
 		running.Go(func() {
-			answered[index], failures[index] = r3AnswersOn(ctx, database.world.database, cuts, queries, storedRank)
+			answered[index], failures[index] = r3AnswersOn(ctx, database.world.database, cuts, queries, storedRank, index == 1)
 		})
 	}
 	running.Wait()
@@ -684,7 +684,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	return queries
 }
 
-func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
+func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank, staleCut bool) ([]r3AtCut, error) {
 	answered := make([]r3AtCut, len(cuts))
 	versionsAt := make([]store.TextVersions, len(cuts))
 	for index, at := range cuts {
@@ -733,7 +733,11 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 			}
 			prepared[ranksFirst], bound[ranksFirst] = parameterized, parameterized
 		}
-		answers, err := r3AnswersAt(ctx, conn.Conn(), bound, queries, at.cut.Time())
+		readAt := at.cut.Time()
+		if staleCut {
+			readAt = cuts[len(cuts)-1].cut.Time()
+		}
+		answers, err := r3AnswersAt(ctx, conn.Conn(), bound, queries, readAt)
 		if err != nil {
 			return nil, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
 		}
