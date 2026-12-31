@@ -174,8 +174,6 @@ var IssueListRowV2ResolveForTest = (*issueListRowV2).resolve
 
 var IssueMovedJoinForTest = IssueMovedJoin
 
-type IssuePatchAnswerForTest = IssuePatchAnswer
-
 var IssueProgressLateralAtCutForTest = IssueProgressLateralAtCut
 
 type IssuePullRequestForTest = IssuePullRequest
@@ -355,6 +353,8 @@ var ResolveIssueWaitsForTest = resolveIssueWaits
 type RiskTextsForTest = RiskTexts
 
 func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.built.sent }
+
+func RosterCacheFetchedForTest(v *RosterCache) *RouteRoster { return &v.fetched }
 
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -482,6 +483,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
 		files[name] = l.promptArms
 		values = append(values, runtime.SystemPromptArmsVariable+"="+dir+"/"+name)
+	}
+	if l.ompRules && l.runsOMP() {
+		maps.Copy(files, omprules.Files())
 	}
 	slot := l.slot()
 	claudeDir, stateHome := "", roleStateHome(slot)

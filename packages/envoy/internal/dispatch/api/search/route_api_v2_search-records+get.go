@@ -57,15 +57,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
 			strconv.Itoa(core.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
-			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
-			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
-			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
-			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live). " +
+			"one for each of documents and comments whose count pass ended in a search filtered by status, author or a written time that " +
+			"held the process's extended-budget place, and one for a list that a search with one of these filters, holding that place or not, made first of the issues, asks or messages " +
+			"that the filter keeps (of its lists the one whose outcome comes last in the order below, or the slowest where they ended alike), holds path besides (document, comment, issue, ask or message), its us the time of the pass or list, " +
+			"and its outcome ok (a complete count or list), " +
+			"row_bound (it read past its row bound), timed_out (its time bound ended it) or indexes_missing (one of its indexes was not " +
+			"valid, ready and live). " +
 			"Each search also holds statement_count (its separate capped keyword count at the present), " +
 			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
 			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
 			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
-			"and by counted codes included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
+			"and by counted codes and a filter's lists of issues, asks and messages included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
 			"These times use us, microseconds. A search by an author counts before its keyword read, so its count's time is in bm25_read " +
 			"and it holds no statement_count; where an index that this needs is missing, it counts after the read, as any other search does. " +
 			"Both slowest steps always appear for a joined queue, zero where none ran, " +
@@ -99,8 +101,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none - a search from the page of a project or an " +
-			"issue keeps only the project of a number, and names none - only to a caller that is not a restricted " +
-			"member and, once any project is private, only to the one who made it or to a caller who sees every " +
+			"issue keeps only the project of a number, and names none - only to a caller who sees that project " +
+			"where it keeps one, and only to a caller that is not a restricted member where it keeps none, and, " +
+			"once any project is private, only to the one who made it or to a caller who sees every " +
 			"project; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
 			") only to a caller who may see a project the key can name and " +
 			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
@@ -108,8 +111,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"these are not projects the record leaves out. Among the records that name no project, those " +
 			"that a person or any of their credentials made are that person's only at their own sign-in. Every " +
 			"other caller, an agent or a personal token, counts as the one who made only those its own session " +
-			"searched, not those of another session of its person, and a record that holds no session, as each " +
-			"one that an earlier release stored, is not its own. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"searched, not those of another session of its person; for a delegated token, with which a daemon " +
+			"sends a request for a session, that is the session, not the daemon's. A record that holds no session, as each " +
+			"one that an earlier release stored, is such a caller's own only where the record's caller is its own " +
+			"session. A limited member reads only its own records, those of its person (a browser, a personal token, " +
 			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
 			"records within these rules and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
@@ -131,11 +136,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  (&Server{Server: s}).listSearchRecords,
 		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
-		TimeFields:  []string{"searched_at"},
-		Query:       searchRecordsQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
-		List:        searchRecordsList,
-		Refusals:    core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
-		RefusalForm: core.RefusalProblem,
+		TimeFields: []string{"searched_at"},
+		Query:      searchRecordsQuery{},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
+		List:       searchRecordsList,
+		Refusals:   core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
 	}
 })

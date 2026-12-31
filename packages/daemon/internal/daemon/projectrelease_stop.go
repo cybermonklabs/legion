@@ -134,7 +134,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 	if settled, err := machine.SettleCutStart(ctx, launch.ProcessGeneration, clearLaunch); settled || err != nil {
 		return err
 	}
-	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed && !taskProcessSearchOwed(held, []store.SavedTaskLaunch{launch}) {
+	if !held.UnfinishedLaunch() && !supervise.IsGone(held.State) && !taskProcessSearchOwed(held, []store.SavedTaskLaunch{launch}) {
 		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
 	}
 	s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
@@ -154,6 +154,40 @@ func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProje
 			return fmt.Errorf("open Dispatch task %s of %s: %w", receipt.Task, closed.issue, err)
 		}
 	}
+	return nil
+}
+
+// releaseEnded lets the starts a project release held go once its pause ends: the outbox's held
+// start rows become due, and each issue's task work is read again unless the caller reads the
+// roster itself. The supervisor's machines get their held tasks from the mark's own unmarked.
+func (w *workflowRuntime) releaseEnded(ctx context.Context, roster bool) {
+	if r := w.outboxWake.Load(); r != nil {
+		r.expediteReleaseHeldStarts(ctx)
+	}
+	if roster && w.taskIssues != nil {
+		w.taskIssues.requestRoster()
+	}
+}
+
+// recoverReleaseEnd ends this process's release pause when the store holds that release's finish
+// but its notice (projectReleaser.completed) never ran. A newer release, or the same one still
+// running, keeps the pause.
+func (w *workflowRuntime) recoverReleaseEnd(ctx context.Context) error {
+	id, held := w.releaseMark.episode()
+	if !held || w.bootStore == nil {
+		return nil
+	}
+	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
+	if err != nil {
+		return fmt.Errorf("read whether release %d finished: %w", id, err)
+	}
+	if !found || release.ID != id || release.Runs() || !w.releaseMark.complete(id) {
+		return nil
+	}
+	if w.log != nil {
+		w.log.Info("project release: the store holds the finish of the release whose pause this process kept; the starts it held go now", "release", id)
+	}
+	w.releaseEnded(ctx, false)
 	return nil
 }
 
@@ -421,11 +455,11 @@ func claimStanding(c supervise.Claim) string {
 }
 
 func stopSettled(c supervise.Claim) bool {
-	return c.State == supervise.StateQueued || c.State == supervise.StateFailed
+	return c.State == supervise.StateQueued || supervise.IsGone(c.State)
 }
 
 func heldSettled(c supervise.Claim) bool {
-	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || c.State == supervise.StateFailed
+	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || supervise.IsGone(c.State)
 }
 
 func releaseStopTokens(claims []store.ProjectReleaseClaim) []claim.Token {
