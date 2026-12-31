@@ -73,7 +73,7 @@ A start's wait begins (`waitBegan`), by the daemon's clock, when the first try o
 a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
 The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, and of a pod a round is open over (`walkOwnsPod`).
 Where no claim records the pod and no round is open over it, no round can open and nobody is told: the start waits until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
-A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is told to the controller once for the issue too (`tellLimitHeldWait`).
+A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is logged once for each wait, with the issue, the round, the limit and what waits on the round, and nobody is told (`logLimitHeldWait`).
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but only once nothing holds the pod: no turn runs, no role has begun a task that is still unfinished, and no role's report names running background work.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:

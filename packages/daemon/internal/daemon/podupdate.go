@@ -59,7 +59,6 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	}
 	s.noteBootRounds(claims)
 	sweep := s.beginPodUpdateSweep(now, byIssue)
-	defer s.finishPodOpeningHolds(ctx, byIssue)
 	s.forgetLaunchRounds(byIssue)
 	s.reviewRolePods.keepOnly(byIssue)
 	s.forgetBootRounds(byIssue)
@@ -165,7 +164,6 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	}
 	drift := s.groupDrift(ctx, issue, group, pod, waiting)
 	if drift.reading == podGone {
-		delete(s.podOpeningHolds, issue)
 		s.endRoundOverAGonePod(ctx, issue, group, open, pod)
 		return nil
 	}
@@ -184,9 +182,6 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.restateRoundReasons(issue, group, open, drift.reasons)
 		s.takeBootRound(open)
 	}
-	if !drift.recordUnread && !drift.reasons.Breaks() {
-		delete(s.podOpeningHolds, issue)
-	}
 	if open == "" && !drift.reasons.OpensRound() {
 		return nil
 	}
@@ -194,9 +189,6 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	began := waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)
 	awaited := !began.IsZero() || len(roundPodWaiters(group, round)) > 0
 	if open == "" && !awaited && !slices.Contains(drift.reasons.Kinds(), runtime.DriftRepository) {
-		if !drift.recordUnread && drift.plans.err() == nil {
-			delete(s.podOpeningHolds, issue)
-		}
 		return nil
 	}
 	if open == "" && !drift.reasons.Breaks() && drift.plans.err() != nil {
@@ -221,35 +213,12 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			"issue", issue, "pod", pod, "reason", step.diskBlocked)
 	case step.repositoryUnread != nil:
 		s.log.Info("supervise: no update round opens while the replacement's repository is unread",
-			"issue", issue, "pod", pod, "error", step.repositoryUnread)
-		waiters := s.waitingRoles(issue, pod, group, waiting, drift.plans, holds)
-		if len(waiters) == 0 {
-			if drift.reasons.Breaks() {
-				s.tellPodOpeningHeld(ctx, issue, pod, drift.reasons, openingNeedsRepo, step.repositoryUnread, clock)
-			}
-			return nil
-		}
-		holder := podWaitHeld{pod: pod, holder: "the replacement repository read", at: clock.now, since: began}
-		s.tellWaitOnce(ctx, issue, pod, holder, waiters,
-			func(waiters []podWaiter) string {
-				return podWaitLead(issue, pod, waiters) +
-					" The daemon cannot read the repository the replacement will use: " + readError(step.repositoryUnread) + "."
-			}, "supervise: an unread repository holds back the round a role waits for; the controller is told")
+			"issue", issue, "round", round, "pod", pod, "error", step.repositoryUnread)
 	case step.cacheWait != nil:
 		s.log.Info("supervise: the pod update round waits for the replacement repository cache before opening",
-			"issue", issue, "pod", pod, "reason", step.cacheWait)
-		if drift.reasons.Breaks() {
-			s.tellPodOpeningHeld(ctx, issue, pod, drift.reasons, openingNeedsCache, step.cacheWait, clock)
-		}
-		holder := podWaitHeld{pod: pod, holder: "the replacement repository cache", at: clock.now, since: began}
-		s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, drift.plans, holds),
-			func(waiters []podWaiter) string {
-				return podWaitLead(issue, pod, waiters) +
-					" The daemon waits for the replacement repository cache before it opens the update round. " +
-					"The cache check returned: " + readError(step.cacheWait) + "."
-			}, "supervise: a repository cache holds back the round a role waits for; the controller is told")
+			"issue", issue, "round", round, "pod", pod, "reason", step.cacheWait)
 	case step.held != "":
-		s.tellLimitHeldWait(ctx, issue, pod, group, waiting, drift.plans, holds, step.held, step.heldSet, clock.now)
+		s.logLimitHeldWait(issue, pod, group, waiting, drift.plans, holds, step.held, step.heldSet, clock.now)
 	case step.opened:
 		s.log.Info(roundOpensLine, "issue", issue, "round", round, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 	}
@@ -1516,14 +1485,16 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		if wait != nil || unread != nil {
 			return podOpeningStep{cacheWait: wait, repositoryUnread: unread}
 		}
-		delete(s.podOpeningHolds, issue)
 	}
 	opened := s.openPodUpdate(ctx, issue, told, pod, reasons, repository, clock)
 	if opened {
-		delete(s.podOpeningHolds, issue)
 		s.recordPodUpdateOpening(sweep, issue, round, reasons, clock.now)
 	}
 	return podOpeningStep{reasons: reasons, opened: opened}
+}
+
+func readError(failed error) string {
+	return farSideQuoted(failed.Error())
 }
 
 func (s *supervision) podUpdateCacheWait(ctx context.Context, issue string, repo ghrepo.Repository, confirm bool) (wait, unread error) {
@@ -2067,7 +2038,7 @@ func postedClaims(group []supervise.Claim, round string) []supervise.Claim {
 func noticeClaims(group []supervise.Claim, round string) []supervise.Claim {
 	var of []supervise.Claim
 	for _, c := range postedClaims(group, round) {
-		if c.State != supervise.StateFailed {
+		if !supervise.IsGone(c.State) {
 			of = append(of, c)
 		}
 	}

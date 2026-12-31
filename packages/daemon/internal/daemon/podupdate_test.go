@@ -583,6 +583,38 @@ func (r *podUpdateRig) notices() []record.ControllerNotice {
 	return notices
 }
 
+func (r *podUpdateRig) architectNotices() []string {
+	r.t.Helper()
+	var reasons []string
+	for _, row := range r.rows(record.OutboxKindNotice) {
+		var notice record.Notice
+		if err := json.Unmarshal(row.Payload, &notice); err != nil {
+			r.t.Fatalf("decode notice %d: %v", row.ID, err)
+		}
+		if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect {
+			continue
+		}
+		if row.Issue != podUpdateIssue {
+			r.t.Fatalf("architect notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
+		}
+		reasons = append(reasons, notice.Reason)
+	}
+	return reasons
+}
+
+func (r *podUpdateRig) stallNotices() []string {
+	r.t.Helper()
+	r.wantNoControllerNotice("the round past its bound")
+	return r.architectNotices()
+}
+
+func (r *podUpdateRig) wantNoControllerNotice(what string) {
+	r.t.Helper()
+	if notices := r.notices(); len(notices) != 0 {
+		r.t.Errorf("%s: the controller was told %+v, want nothing", what, notices)
+	}
+}
+
 func (r *podUpdateRig) messages() []string {
 	r.t.Helper()
 	var bodies []string
@@ -846,8 +878,8 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 	if lines := loggedLines(t, rig.logs.String(), podUpdateBoundLine); len(lines) != 0 {
 		t.Errorf("the sweep logged a bounded end %+v for a round its answers ended", lines)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v; a round that finishes by itself needs no one", notices)
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Fatalf("the issue's architect was told %+v; a round that finishes by itself needs no one", notices)
 	}
 }
 
@@ -1418,8 +1450,8 @@ func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T
 		if messages := rig.messages(); len(messages) != 0 {
 			t.Fatalf("the issue was written on %d times over four ticks: %q", len(messages), messages)
 		}
-		if notices := rig.notices(); len(notices) != 0 {
-			t.Fatalf("the controller was told %d times about the leftover round of a claim queued after a launch", len(notices))
+		if notices := rig.stallNotices(); len(notices) != 0 {
+			t.Fatalf("the issue's architect was told %d times about the leftover round of a claim queued after a launch", len(notices))
 		}
 	})
 
@@ -1451,8 +1483,8 @@ func TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer(t *testing.T) {
 	// no work, so nothing relaunches it: it holds nothing, and the round replaces the pod.
 	rig.awaitReplacement(1, "of a round whose launching claim holds nothing")
 
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %d times about a claim that is still launching: %+v", len(notices), notices)
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Fatalf("the issue's architect was told %d times about a claim that is still launching: %+v", len(notices), notices)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was told to drain the pod for a claim that is still launching: %q", messages)
@@ -1787,8 +1819,8 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	if asked.Pending != nil {
 		t.Fatalf("the Claude Code worker holds %+v, want no task: the round's ask is a message on its topic", asked.Pending)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v about a worker the round carries by itself", notices)
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Fatalf("the issue's architect was told %+v about a worker the round carries by itself", notices)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q, want no drain asked of anybody", messages)
@@ -1828,8 +1860,8 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 		rig.tick()
 	}
 
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %d times about a round every worker answered: %+v", len(notices), notices)
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Fatalf("the issue's architect was told %d times about a round every worker answered: %+v", len(notices), notices)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written on %d times: %q", len(messages), messages)
@@ -2083,9 +2115,9 @@ func TestPodUpdateDecidesAGonePodsRoundRatherThanWaitForATurnInThePodThatReplace
 	if lines := loggedLines(t, rig.logs.String(), overAGonePod); len(lines) != 1 {
 		t.Errorf("the sweep ended the round over a gone pod %d times, want once: %+v", len(lines), lines)
 	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the controller was told %q, over %+v: the round it names is of a pod that is gone, and nothing of that round waits on a turn",
-			notices[0].Reason, notices[0].Update)
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Errorf("the issue's architect was told %q: the round it names is of a pod that is gone, and nothing of that round waits on a turn",
+			notices[0])
 	}
 	rig.wantReportedPodDeparture(podWentOverLine, podUpdateRound, podUpdatePod)
 	if calls := rig.replacements(); len(calls) != 0 {
