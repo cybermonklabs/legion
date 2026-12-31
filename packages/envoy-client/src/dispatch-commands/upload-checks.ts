@@ -66,8 +66,11 @@ function roleDocumentConversionRule(held: Artifact): string {
   return `An upload under the name of a ${what} the owner already holds is refused. This one is Markdown, and the ${what}'s slug, ${held.slug}, is that of one of the documents an issue holds beside its spec (its plan or Verification document), so Dispatch takes the upload as the ${what}'s next version and makes the ${what} that document, over the bytes it holds. To write that version, send the upload again with force (--force) alone: no document stands under the name yet, so Dispatch refuses a token on this upload 409 PRECONDITION_FAILED.`;
 }
 
-export function artifactNameUnheldProblem(name: string, owner: string): string {
-  return `${owner} holds no document, file or picture named ${JSON.stringify(name)}, so the token names no version to replace, and nothing was uploaded. Correct the name. To make a new one under this name, send the upload again without --precondition-json.`;
+export function artifactNameUnheldProblem(
+  name: string,
+  owner: { readonly kind: "issue" | "project"; readonly key: string }
+): string {
+  return `${owner.kind} ${owner.key} lists no document, file or picture named ${JSON.stringify(name)}, so the token names no version to replace, and nothing was uploaded. Correct the name. If the document was renamed, dispatch read --${owner.kind} ${owner.key} lists its name now, and --name also takes its slug. A retired document is in no list and takes no new text. To make a new document under this name, send the upload again without --precondition-json.`;
 }
 
 export function artifactNameExistsProblem(

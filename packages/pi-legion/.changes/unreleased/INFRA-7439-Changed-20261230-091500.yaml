@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The `legion-goal-check` skill replaces `goal-check.md` with its document token and no `--force`.
+  The `legion-goal-check` skill replaces `goal-check.md` with its document token and no `--force`, and keeps what a person wrote in it.
 time: 2026-12-30T09:15:00Z
 custom:
   Issue: INFRA-7439

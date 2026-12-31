@@ -60,7 +60,8 @@ export const PATH_KEEPS_BYTES =
 export const ARTIFACT_NAME_EXISTS_RULE =
   'To save a file that you keep, upload it whole with the token of the version it came from: --precondition-json \'{"document":"sha256:…"}\'. ' +
   "The dispatch doc-read or the upload of that version printed that token. " +
-  "After a dispatch doc-edit, read the document and put its text in your file before you save the file. To change a few words, use dispatch doc-edit.";
+  "If you do not have it, or you ran dispatch doc-edit since, read the document, put its changes in your file, and use the token of that read. " +
+  "If that read prints no token, use --force alone. To change a few words, use dispatch doc-edit.";
 
 function artifactKindWord(kind: string): string {
   return { doc: "document", file: "file", image: "picture" }[kind] ?? kind;
@@ -72,7 +73,7 @@ export function fileNameExistsRule(kind: string, statesToken: boolean): string {
   if (!statesToken) {
     return `${head} This version has no token. Read it again with dispatch doc-read, then use --force alone if it still has no token.`;
   }
-  return `${head} Pass the token from your own dispatch doc-read in --precondition-json '{"document":"<token>"}'. On PRECONDITION_FAILED, read the ${what} again before replacing it.`;
+  return `${head} Pass the token from your own dispatch doc-read in --precondition-json '{"document":"<token>"}'. On PRECONDITION_FAILED, somebody replaced the ${what}. Read it again and put its changes in yours before you replace it.`;
 }
 
 export function artifactKindConflictRule(held: string, upload: string): string {

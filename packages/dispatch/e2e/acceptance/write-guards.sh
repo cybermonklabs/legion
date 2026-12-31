@@ -498,8 +498,19 @@ want_unwritten "the save with neither a token nor --force"
 run kept-file "save with --force alone" artifact --issue "$kept" --name plan.md \
   --path "$work/plan-5.md" --force
 ((kept_version += 1))
+forced_token="$(sed -n 's/^Document token: //p' "$work/out")"
+readonly forced_token
 want_version "the save with --force alone wrote the next version"
 want_comments "the three comments stand on their paragraphs after the save with --force"
+
+run kept-file "comment on plan.md after the save" comment --issue "$kept" --artifact plan-md \
+  --quote "Reminders stop at the third one." --body "Is the third one the last?"
+want_refused "a save with the token from before a comment" 1 PRECONDITION_FAILED --name plan.md \
+  --path "$work/plan-3.md" --precondition-json "$(base_token "$forced_token")"
+want_version "the save with the token from before a comment wrote no version"
+read_token kept-file "$kept" plan.md
+save_plan 3 "$doc_token"
+want_version "the same file with the token of a new read wrote the next version"
 
 close_issue kept-file "$kept"
 [[ "$driven" == all ]] || exit 0

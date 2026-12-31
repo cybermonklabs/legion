@@ -113,6 +113,7 @@ The council studies the plan Legion runs, not a draft.
    Use `dispatch artifact --issue <ROOT> --name goal-check.md --content-file <FILE>` for a first write.
    The first creation can appear to people or sessions that follow the issue.
    To replace an existing version, read its `Document token:` with `dispatch doc-read --issue <ROOT> --artifact goal-check-md`.
+   Keep in FILE what a person wrote in that read.
    Add `--precondition-json '{"document":"<TOKEN>"}'` to the upload.
    Leave recipients unspecified and read the recipients line after each write.
    The replacement is confirmed quiet when the line says nobody.

@@ -37,11 +37,15 @@ export function dispatch_artifact() {
       `${ARTIFACT_SOURCE_RULE} Without --path, missing or blank content cannot replace an existing artifact, even with --force and a token.\n\n` +
       'To save a file that you keep, upload the whole file with --precondition-json \'{"document":"sha256:…"}\' and the `Document token:` of the version it came from. The token needs no --force. ' +
       "Blocks that did not change keep their IDs and comments. The result prints the new `Document token:` for the next save. " +
-      "It prints none if the document changed after the upload or the token could not be read. " +
-      "Then, and after a dispatch doc-edit, read the document and put its text in your file before the next save.\n\n" +
-      "PRECONDITION_FAILED means that the artifact changed after that token and nothing was written. Read it again and put its changes in your file before you save. " +
+      "It prints none if the document changed after the upload or the token could not be read.\n\n" +
+      "Update your file before the save if you do not have that token, if you ran dispatch doc-edit since, or on PRECONDITION_FAILED. " +
+      "PRECONDITION_FAILED means that somebody changed the artifact or commented on it after that token, and nothing was written. " +
+      "To update your file, read the document and compare it with the version your file came from: your last read, or dispatch doc-read --version <n> where an upload printed version <n>. " +
+      "Put each difference in your file, deletions too, without the lines that dispatch doc-read prints from `Document token:` on. " +
+      "If no text differs, a comment changed the token, so leave your file as it is. Then save with the token of that read. " +
+      "A new token with your old file removes what others wrote, and Dispatch does not refuse it.\n\n" +
       "If the owner holds nothing under the name, the command refuses the token and uploads nothing. " +
-      "For a first upload, omit the token. If a successful read of a file or picture reports no token, use --force alone. " +
+      "For a first upload, omit the token. If a successful read reports no token, use --force alone. " +
       "A replacement without a token does not check which version it replaces. " +
       "Use a new name to change the kind, except for a file or picture at an issue's plan or Verification slug. Convert it by uploading Markdown with --force and no token.\n\n" +
       `A Markdown document can hold ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB. A file or picture can hold 25 MiB. ` +
@@ -79,7 +83,7 @@ export function dispatch_artifact() {
       force: z
         .boolean()
         .describe(
-          "Write the next version if the name already exists and you have no token for it. The command checks the text before checking for an existing name."
+          "Write the next version without a check of the version it replaces. Use it only where dispatch doc-read prints no token or a refusal names it. The command checks the text before checking for an existing name."
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),

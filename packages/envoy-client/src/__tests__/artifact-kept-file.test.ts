@@ -17,10 +17,11 @@ const CREDENTIAL = fixtureSecret("dsp");
 
 interface StoredDocument {
   readonly id: string;
-  readonly name: string;
+  name: string;
   readonly slug: string;
   readonly versions: string[];
   live: string;
+  comments: number;
 }
 
 interface Upload {
@@ -34,8 +35,12 @@ let uploads: Upload[] = [];
 let stateDir = "";
 let afterUpload: () => void = () => {};
 let textReadsFail = false;
+let owner: "issue" | "project" = "issue";
 
-const tokenOf = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
+const tokenOf = (text: string, comments = 0) =>
+  `sha256:${createHash("sha256")
+    .update(text + "\0".repeat(comments))
+    .digest("hex")}`;
 
 const refusal = (status: number, code: string, error: string, headers: HeadersInit = {}) =>
   Response.json({ code, error }, { status, headers });
@@ -62,7 +67,7 @@ const versionOf = (number: number) => ({
 
 const artifactOf = (document: StoredDocument) => ({
   id: document.id,
-  issue_key: "DSP-1",
+  issue_key: owner === "issue" ? "DSP-1" : null,
   project: "DSP",
   session_id: null,
   slug: document.slug,
@@ -91,9 +96,13 @@ function store({ name, text, precondition }: Upload): Response {
       slug: name.replaceAll(".", "-"),
       versions: [],
       live: "",
+      comments: 0,
     };
     documents.push(document);
-  } else if (precondition !== undefined && precondition.document !== tokenOf(document.live)) {
+  } else if (
+    precondition !== undefined &&
+    precondition.document !== tokenOf(document.live, document.comments)
+  ) {
     return refusal(409, "PRECONDITION_FAILED", "document edit precondition failed");
   }
   document.versions.push(text);
@@ -123,7 +132,7 @@ async function uploadOf(request: Request): Promise<Upload> {
 
 async function answerDispatch(input: string | URL | Request, init?: RequestInit) {
   const request = new Request(input, init);
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   const route = `${request.method} ${pathname}`;
   switch (route) {
@@ -138,7 +147,18 @@ async function answerDispatch(input: string | URL | Request, init?: RequestInit)
     }
     case "GET /api/v1/issues/DSP-1/artifacts":
       return Response.json(documents.map(artifactOf));
+    case "GET /api/v2/projects/DSP/artifacts": {
+      const reference = searchParams.get("reference");
+      const items = documents
+        .filter(({ name, slug }) => reference === name || reference === slug)
+        .map((document) => {
+          const { versions, ...row } = artifactOf(document);
+          return { ...row, latest_version: versions.length, version_count: versions.length };
+        });
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
+    }
     case "POST /api/v1/issues/DSP-1/artifacts":
+    case "POST /api/v1/projects/DSP/artifacts":
       return store(await uploadOf(request));
   }
   const read = /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/.exec(route);
@@ -148,7 +168,7 @@ async function answerDispatch(input: string | URL | Request, init?: RequestInit)
   const matched = document.versions.lastIndexOf(document.live) + 1;
   return Response.json({
     markdown: document.live,
-    token: tokenOf(document.live),
+    token: tokenOf(document.live, document.comments),
     version: matched === 0 ? document.versions.length : matched,
     unsettled: matched === 0,
     delete_count: 0,
@@ -165,12 +185,20 @@ const THEIRS = "# Plan\n\nThe text somebody else wrote.\n";
 
 beforeEach(() => {
   documents = [
-    { id: "doc-plan", name: "plan.md", slug: "plan-md", versions: [FIRST], live: FIRST },
+    {
+      id: "doc-plan",
+      name: "plan.md",
+      slug: "plan-md",
+      versions: [FIRST],
+      live: FIRST,
+      comments: 0,
+    },
   ];
   uploads = [];
   stateDir = makeDirectory();
   afterUpload = () => {};
   textReadsFail = false;
+  owner = "issue";
   resetAdviceMemory();
 });
 
@@ -212,7 +240,14 @@ const SOURCES = [
 ] as const;
 
 const upload = (name: string, source: readonly string[], flags: readonly string[] = []) =>
-  run(["artifact", "--issue", "DSP-1", "--name", name, ...source, ...flags]);
+  run([
+    "artifact",
+    ...(owner === "issue" ? ["--issue", "DSP-1"] : ["--project", "DSP"]),
+    "--name",
+    name,
+    ...source,
+    ...flags,
+  ]);
 
 const naming = (token: string) => ["--precondition-json", JSON.stringify({ document: token })];
 
@@ -220,7 +255,7 @@ const printedToken = (stdout: string) =>
   /^Document token: (sha256:[0-9a-f]{64})$/m.exec(stdout)?.[1];
 
 const problemOf = (stdout: string) =>
-  stdout.split("\n").find((line) => line.startsWith("- issue DSP-1 ")) ?? "";
+  stdout.split("\n").find((line) => /^- (issue DSP-1|project DSP) /.test(line)) ?? "";
 
 describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_flag, sourceOf) => {
   test("a token without --force writes the next version", async () => {
@@ -245,20 +280,53 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
     expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, THEIRS]]);
   });
 
-  test("with neither a token nor --force it is refused, and the way the refusal names first is taken", async () => {
+  test("a token from before a comment is refused, and the token of a new read saves the same file", async () => {
+    if (documents[0] !== undefined) documents[0].comments = 1;
+
+    const refused = await upload("plan.md", sourceOf(SECOND), naming(tokenOf(FIRST)));
+    expect(refused.code, refused.stdout).toBe(1);
+    expect(refused.stdout).toContain("PRECONDITION_FAILED");
+
+    const saved = await upload("plan.md", sourceOf(SECOND), naming(tokenOf(FIRST, 1)));
+    expect(saved.code, saved.stdout).toBe(0);
+    expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, SECOND]]);
+  });
+
+  test("a renamed document is not made again under its old name, and is saved by its slug", async () => {
+    if (documents[0] !== undefined) documents[0].name = "steps.md";
+
+    const refused = await upload("plan.md", sourceOf(SECOND), naming(tokenOf(FIRST)));
+    expect(refused.code, refused.stdout).toBe(2);
+    expect(problemOf(refused.stdout)).toContain("dispatch read --issue DSP-1");
+
+    const saved = await upload("plan-md", sourceOf(SECOND), naming(tokenOf(FIRST)));
+    expect(saved.code, saved.stdout).toBe(0);
+    expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, SECOND]]);
+  });
+
+  test("a project's document is saved with its token, and a name the project does not list is refused", async () => {
+    owner = "project";
+
+    const saved = await upload("plan.md", sourceOf(SECOND), naming(tokenOf(FIRST)));
+    expect(saved.code, saved.stdout).toBe(0);
+    expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, SECOND]]);
+
+    const refused = await upload("plna.md", sourceOf(SECOND), naming(tokenOf(SECOND)));
+    expect(refused.code, refused.stdout).toBe(2);
+    expect(problemOf(refused.stdout)).toContain("project DSP lists no document");
+    expect(uploads).toHaveLength(1);
+  });
+
+  test("with neither a token nor --force it is refused, and the refusal names the token before --force and dispatch doc-edit", async () => {
     const refused = await upload("plan.md", sourceOf(SECOND));
 
     expect(refused.code, refused.stdout).toBe(2);
     expect(uploads).toEqual([]);
     const problem = problemOf(refused.stdout);
-    expect(problem).not.toContain("--force");
     const token = problem.indexOf('--precondition-json \'{"document":"sha256:…"}\'');
     expect(token).toBeGreaterThan(-1);
+    expect(problem.indexOf("--force")).toBeGreaterThan(token);
     expect(problem.indexOf("dispatch doc-edit")).toBeGreaterThan(token);
-
-    const saved = await upload("plan.md", sourceOf(SECOND), naming(tokenOf(FIRST)));
-    expect(saved.code, saved.stdout).toBe(0);
-    expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, SECOND]]);
   });
 
   test("--force alone writes the next version and names no token", async () => {
@@ -298,7 +366,7 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
 
       expect(saved.code, saved.stdout).toBe(2);
       expect(problemOf(saved.stdout)).toContain(
-        'issue DSP-1 holds no document, file or picture named "plna.md"'
+        'issue DSP-1 lists no document, file or picture named "plna.md"'
       );
       expect(uploads).toEqual([]);
       expect(documents.map(({ name }) => name)).toEqual(["plan.md"]);
@@ -365,7 +433,7 @@ test("a token with a name nobody holds and no text makes no empty document", asy
 
   expect(made.code, made.stdout).toBe(2);
   expect(problemOf(made.stdout)).toContain(
-    'issue DSP-1 holds no document, file or picture named "plna.md"'
+    'issue DSP-1 lists no document, file or picture named "plna.md"'
   );
   expect(uploads).toEqual([]);
 });

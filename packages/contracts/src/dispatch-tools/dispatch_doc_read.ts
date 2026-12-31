@@ -12,7 +12,7 @@ export function dispatch_doc_read() {
     example: { issue: "DSP-1" },
     description:
       "Read a live document, an uploaded file, or a version of either. Use dispatch read for issue status, events or an individual ask. " +
-      "For a live document, use its `Document token:` and, if shown, `Delete count:` to guard a dispatch doc-edit. " +
+      "For a live document, use its `Document token:` and, if shown, `Delete count:` to guard a dispatch doc-edit, or a save of the whole file with dispatch artifact. " +
       "Use --blocks for IDs, block tokens and table indexes.\n\n" +
       "Live Markdown omits ask states and answers. `Answered` names the block, answerer, time, selected options and answer. `Resolved` names the block. " +
       "After the Markdown, Dispatch prints every open comment or ask thread anchored to the document. It omits answered and resolved asks. " +

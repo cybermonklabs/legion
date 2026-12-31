@@ -80,11 +80,29 @@ Choose the way by what you have:
   `dispatch artifact --issue KEY --name plan.md --path FILE --precondition-json '{"document":"sha256:…"}'`.
   The `dispatch doc-read` or the upload of that version printed that token as `Document token:`.
   Keep the token that the upload prints for the next save.
-  If you ran `dispatch doc-edit` since then, or the upload printed no token, read the document, put its text in your file, and save the file with the token of that read.
+
+Update your file before the save in each of these cases:
+
+- You do not have that token, or the upload printed none.
+
+- You ran `dispatch doc-edit` since then.
   The token that `dispatch doc-edit` prints is for the next `dispatch doc-edit`.
-  With it, a save of your older file removes what others wrote, and Dispatch does not refuse the save.
-  On `PRECONDITION_FAILED`, somebody changed the document after that token and nothing was written.
-  Read the document, put its changes in your file, and save the file with the token of that read.
+
+- The save answered `PRECONDITION_FAILED`: somebody changed the document or commented on it after that token, and nothing was written.
+
+To update your file:
+
+1. Read the document with `dispatch doc-read`.
+   The lines from `Document token:` on are not part of its text.
+
+2. Compare it with the version that your file came from: your last read, or `dispatch doc-read --version <n>` where an upload printed version `<n>`.
+
+3. Put each difference in your file, deletions too.
+   If no text differs, a comment changed the token: leave your file as it is.
+
+4. Save the file with the token of that read.
+
+A new token with your old file removes what others wrote, and Dispatch does not refuse that save.
 
 Leave text that did not change in place.
 If you delete it and insert it again, it gets new block ids and its comments lose their place.

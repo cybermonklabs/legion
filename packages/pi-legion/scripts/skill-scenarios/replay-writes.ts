@@ -421,12 +421,16 @@ export class ReplayWrites {
         const version = holder.versions.at(-1)?.number ?? 0;
         const what =
           artifact.kind === "doc" ? "document" : artifact.kind === "image" ? "picture" : "file";
-        const advice = `read the ${what} with \`dispatch doc-read\`, which prints \`Document token: sha256:…\`, and upload again naming that token as the upload's precondition, \`{"document":"sha256:…"}\``;
+        const advice =
+          `nothing was written. Read the ${what} again with \`dispatch doc-read\`. ` +
+          "Compare it with the version that your file came from, and put each difference in your file, deletions too. " +
+          "Then upload your file with the token of that read, `Document token: sha256:…`, as the precondition " +
+          '`{"document":"sha256:…"}`. That token with your old file would remove what somebody else wrote';
         throw refusal(
           409,
           "PRECONDITION_FAILED",
           artifact.kind === "doc"
-            ? `document edit precondition failed: document changed; ${advice}`
+            ? `document edit precondition failed: document changed; somebody changed it or commented on it after the token that this upload names, and ${advice}`
             : `${what} upload precondition failed: ${goQuote(name)} stands at version ${version}, whose token is not the one this upload names; ${advice}`,
           {
             current: { blocks: [], document: holder.token, version },

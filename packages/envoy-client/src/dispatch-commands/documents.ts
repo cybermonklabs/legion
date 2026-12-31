@@ -756,10 +756,12 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
           name
         )
       : undefined;
-  const ownerWords =
-    artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`;
+  const owner =
+    artifactOwner.kind === "project"
+      ? ({ kind: "project", key: artifactOwner.project } as const)
+      : ({ kind: "issue", key: issue() } as const);
   if (held === undefined && precondition !== undefined) {
-    throw new ToolInputError(input.tool, [artifactNameUnheldProblem(name, ownerWords)]);
+    throw new ToolInputError(input.tool, [artifactNameUnheldProblem(name, owner)]);
   }
   if (
     held !== undefined &&
@@ -772,7 +774,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     throw new ToolInputError(input.tool, [
       artifactNameExistsProblem(
         held.versions === undefined ? await client.getArtifact(held.id) : held,
-        ownerWords,
+        `${owner.kind} ${owner.key}`,
         kind
       ),
     ]);

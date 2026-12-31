@@ -15561,10 +15561,7 @@ describe("executeDispatchTool", () => {
   });
 
   test("hands the reader the words a stale base was refused with", async () => {
-    const error =
-      "document edit precondition failed: the document changed; read the document with `dispatch doc-read`, " +
-      "which prints `Document token: sha256:…`, and upload again naming that token as " +
-      '`--precondition-json \'{"document":"sha256:…"}\'`';
+    const error = "document edit precondition failed: document changed; read the document again";
     const uploads: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const preflight = heldSpecPreflight(url, init);
@@ -15834,8 +15831,6 @@ describe("executeDispatchTool", () => {
       "issue DSP-42 already holds plan.md (slug plan-md, kind doc) at version 2, which user alice wrote. " +
         ARTIFACT_NAME_EXISTS_RULE,
     ]);
-    expect(failure.problems[0]).toContain("--precondition-json");
-    expect(failure.problems[0]).not.toContain("--force");
     await expect(upload({ issue: "DSP-42", name: "plan-md", content: "# Plan\n" })).rejects.toThrow(
       "already holds plan.md"
     );
