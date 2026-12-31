@@ -33,6 +33,12 @@ const (
 	FetchProbe      Kind = "fetch-probe"
 )
 
+// Kinds returns every builder kind, in the order the build usage line names them. Render and the
+// builder request accept exactly these kinds.
+func Kinds() []Kind {
+	return []Kind{Update, Full, InitializeIndex, List, Withdraw, BucketGC, Retire, FetchProbe}
+}
+
 const (
 	// ChainLabel identifies the chain when the scheduler lists its Jobs.
 	ChainLabel = "codegraph-bases.theorem.dev/chain"
@@ -281,10 +287,12 @@ func placement(opts Options) (int64, string, error) {
 	if opts.Kind == FetchProbe && opts.WorkerCluster == "" {
 		return 0, "", fmt.Errorf("fetch-probe requires a worker cluster pin")
 	}
+	if !slices.Contains(Kinds(), opts.Kind) {
+		return 0, "", fmt.Errorf("unknown builder kind %q", opts.Kind)
+	}
 	deadline := int64(2700)
 	class := opts.SpotClass
 	switch opts.Kind {
-	case Update, InitializeIndex, List, Withdraw, BucketGC, Retire:
 	case Full:
 		deadline = 14400
 		class = opts.OnDemandClass
@@ -292,8 +300,6 @@ func placement(opts Options) (int64, string, error) {
 		if opts.ComputeClass != "" && opts.ComputeClass != opts.SpotClass {
 			return 0, "", fmt.Errorf("fetch-probe compute class must match the configured spot class %q", opts.SpotClass)
 		}
-	default:
-		return 0, "", fmt.Errorf("unknown builder kind %q", opts.Kind)
 	}
 	if class == "" || len(validation.IsValidLabelValue(class)) != 0 {
 		return 0, "", fmt.Errorf("compute class for %s must be a nonempty Kubernetes label value", opts.Kind)

@@ -24,7 +24,11 @@ func runBuild(ctx context.Context, args []string, out, diag io.Writer) error {
 
 func runBuildWithTerminationLog(ctx context.Context, args []string, out, diag io.Writer, terminationLog string) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		_, err := fmt.Fprintln(out, "Usage: codegraph-bases build {render|update|full|initialize-index|list|withdraw|bucket-gc|retire|fetch-probe} [options]")
+		choices := []string{"render"}
+		for _, kind := range jobspec.Kinds() {
+			choices = append(choices, string(kind))
+		}
+		_, err := fmt.Fprintf(out, "Usage: codegraph-bases build {%s} [options]\n", strings.Join(choices, "|"))
 		return err
 	}
 	if args[0] == "render" {
