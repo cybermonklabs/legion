@@ -329,7 +329,12 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
         docker.write_text('''#!/bin/bash
 case "$3" in
   inspect)
-    if [ "$4" = --format ]; then printf '%s\\n' "$DIGEST"; exit; fi
+    if [ "$4" = --format ]; then
+      echo read >> "$READS"
+      if [ "$(wc -l < "$READS")" -le "$FAILED_TRIES" ]; then printf '%s\\n' "$DIAGNOSTIC" >&2; exit 1; fi
+      printf '%s\\n' "$STORED"
+      exit
+    fi
     case "$HELD" in
       missing) printf 'ERROR: %s: not found' "$IMAGE:latest" >&2; exit 1 ;;
       offline) printf '%s' "$DIAGNOSTIC" >&2; exit 9 ;;
@@ -340,12 +345,17 @@ case "$3" in
 esac
 ''')
         docker.chmod(0o755)
-        writes = self.work / "tag-writes"
-        def latest(candidate, held, diagnostic=""):
-            writes.write_text("")
+        pause = docker.with_name("sleep")
+        pause.write_text('#!/bin/bash\nprintf \'%s\\n\' "$*" >> "$WAITS"\n')
+        pause.chmod(0o755)
+        writes, reads, waits = (self.work / name for name in ("tag-writes", "tag-reads", "tag-waits"))
+        def latest(candidate, held, diagnostic="", failed_tries=0, stored=IMAGE_DIGEST):
+            for log in (writes, reads, waits):
+                log.write_text("")
             env = os.environ | {"PATH": f"{docker.parent}:{os.environ['PATH']}", "IMAGE": LISTENER_IMAGE, "DIGEST": IMAGE_DIGEST,
                                 "RUNNER_TEMP": str(self.work), "GITHUB_SHA": candidate, "HELD": held, "TAG_WRITES": str(writes),
-                                "DIAGNOSTIC": diagnostic}
+                                "DIAGNOSTIC": diagnostic, "READS": str(reads), "WAITS": str(waits),
+                                "FAILED_TRIES": str(failed_tries), "STORED": stored}
             return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True)
         manifest = lambda sha: json.dumps({"annotations": {"org.opencontainers.image.revision": sha}})
         for candidate, held in ((world.source_sha, manifest(newer)), (newer, manifest(newer))):
@@ -367,6 +377,29 @@ esac
         for held in ("missing", manifest(world.source_sha)):
             self.assertEqual(latest(newer, held).returncode, 0)
             self.assertEqual(len(writes.read_text().splitlines()), 1)
+            self.assertEqual(waits.read_text(), "")
+        by_tag = f"ERROR: {LISTENER_IMAGE}:latest: not found"
+        manifest_url = f"https://ghcr.io/v2/{LISTENER_IMAGE.removeprefix('ghcr.io/')}/manifests/{IMAGE_DIGEST}"
+        by_url = f"ERROR: failed to copy: httpReadSeeker: failed open: content at {manifest_url} not found: not found"
+        other = "sha256:" + "0" * 64
+        for name, error, failed_tries, stored, code, tries, message in (
+            ("late tag", by_tag, 2, IMAGE_DIGEST, 0, 3, ""),
+            ("late manifest", by_url, 2, IMAGE_DIGEST, 0, 3, ""),
+            ("absent", by_tag, 99, IMAGE_DIGEST, 1, 6, by_tag),
+            ("refused", f"ERROR: unexpected status from HEAD request to {manifest_url}: 403 Forbidden", 1, IMAGE_DIGEST, 1, 1, "403 Forbidden"),
+            ("another image", f"ERROR: {LISTENER_IMAGE}-merge-window:latest: not found", 1, IMAGE_DIGEST, 1, 1, "-merge-window:latest: not found"),
+            ("another digest", "", 0, other, 1, 1, f"{LISTENER_IMAGE}:latest holds digest {other}; expected {IMAGE_DIGEST}."),
+        ):
+            with self.subTest(name=name):
+                result = latest(newer, "missing", error, failed_tries, stored)
+                self.assertEqual((result.returncode, len(reads.read_text().splitlines())), (code, tries), result.stderr)
+                if code:
+                    self.assertTrue(result.stderr.endswith(f"{message}\n"), result.stderr)
+                self.assertEqual(len(writes.read_text().splitlines()), 1)
+                waited = [int(line) for line in waits.read_text().splitlines()]
+                self.assertEqual(len(waited), tries - 1)
+                if tries == 6:
+                    self.assertTrue(45 <= sum(waited) <= 75, waited)
 
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
         job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
