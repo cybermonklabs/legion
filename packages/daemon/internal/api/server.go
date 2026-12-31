@@ -109,9 +109,14 @@ type Options struct {
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
 	GateRegistrationRead func(ctx context.Context, issue string)
+	WakeTaskIssue        func(ctx context.Context, issue string) error
+	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
+	ReconcilesTaskIssue  func(issue string) bool
+	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
+	TaskDeliveryCheck    func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
 	Pause                PauseService
@@ -197,9 +202,14 @@ type server struct {
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
 	gateRead                 func(ctx context.Context, issue string)
+	wakeTaskIssue            func(ctx context.Context, issue string) error
+	taskRetryIssues          func(ctx context.Context, token claim.Token) ([]string, error)
+	reconcilesTaskIssue      func(issue string) bool
+	endStoppedTaskLaunch     func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
+	taskDeliveryCheck        func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	completions              workflowcore.CompletionRunner
 	reportCompletion         completionWork
 	issueLocks               *issuelock.Locks
@@ -300,9 +310,14 @@ func newServer(opts Options) *server {
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
+		wakeTaskIssue:            opts.WakeTaskIssue,
+		taskRetryIssues:          opts.TaskRetryIssues,
+		reconcilesTaskIssue:      opts.ReconcilesTaskIssue,
+		endStoppedTaskLaunch:     opts.EndStoppedTaskLaunch,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
+		taskDeliveryCheck:        opts.TaskDeliveryCheck,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
@@ -394,7 +409,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
-		{"POST /legion/v1/tasks/stop", s.stopTask},
+		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
