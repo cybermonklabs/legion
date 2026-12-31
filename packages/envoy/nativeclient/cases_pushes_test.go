@@ -397,10 +397,15 @@ func TestCase_P5(t *testing.T) {
 				if len(sent) < 9 {
 					t.Fatalf("%d requests went in half an hour, too few for the longest wait", len(sent))
 				}
+				looks := r.svc.sent(native.RoleCallVerbRead, reviewer)
 				var least, most time.Duration
 				for i := 1; i < len(sent); i++ {
 					standard := min(5*time.Second<<min(i-1, 6), 24*time.Second)
 					wait := sent[i].At.Sub(sent[i-1].At)
+					if c.verb == native.RoleCallVerbClaim && slices.ContainsFunc(looks, func(q request) bool { return q.At.Add(2 * lag).Equal(sent[i].At) }) {
+						// A claim that is due while the look of a heartbeat is out goes with the answer to that look.
+						wait = max(standard, wait-2*lag)
+					}
 					pushWithin(t, fmt.Sprintf("wait %d", i), wait, standard, standard+standard/4)
 					share := (wait - standard) * 1000 / standard
 					switch {

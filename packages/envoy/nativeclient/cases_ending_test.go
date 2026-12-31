@@ -2559,11 +2559,14 @@ func TestCase_E5_NoClaimWentOutUnderTheNewRights(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
+				r.config.Times.Redial = 10 * time.Millisecond
 				r.start(t)
 				after(20 * time.Second)
+				r.svc.with(func() { r.svc.refuse = errors.New("no connection before the host has let the role go") })
 				r.SetRights(rights("other"))
 				tenureClaim(t, r, reviewer, false)
 				r.Release(reviewer)
+				r.svc.with(func() { r.svc.refuse = nil })
 				ctx, cancel := bounded(t, bound)
 				defer cancel()
 				begun := time.Now()
