@@ -69,6 +69,9 @@ func (r *BranchRulesReader) read(ctx context.Context, repo windowRepo, branch st
 	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, pageRetry(clk), func() {
 		r.forget(key)
 	})
+	if err != nil && cached.etag != "" {
+		return cached.rules, nil
+	}
 	if err != nil {
 		return mergewindow.GitHubReadinessRules{}, err
 	}
