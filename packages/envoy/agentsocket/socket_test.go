@@ -215,6 +215,14 @@ func TestASocketThatDoesNotAnswerCanBeTriedAgain(t *testing.T) {
 	}
 }
 
+func TestNoConfiguredSocketIsNotASecondTry(t *testing.T) {
+	t.Parallel()
+	_, err := agentsocket.New(agentsocket.Options{}).Session(t.Context())
+	if e := code(t, err, "not_connected"); e.Retryable || e.Applied != "no" || e.Detail != "no Envoy socket is configured" {
+		t.Fatalf("error %+v; want no Envoy socket configured, nothing applied, and no second try", e)
+	}
+}
+
 func TestAnInvalidSubscriptionIsADefiniteRefusal(t *testing.T) {
 	t.Parallel()
 	for _, s := range agentsockettest.InvalidSubscriptions() {
