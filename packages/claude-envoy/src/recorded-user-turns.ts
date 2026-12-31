@@ -40,7 +40,8 @@ import {
 } from "@legion/pi-shared/stop-told"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import { ChangedWordsError, type ClaudeRecordRuntime } from "./claude-record-delivery"
-import { ModRequestUnansweredError } from "./mod-link"
+import type { ModHolder } from "./mod-holder"
+import { ModRequestGoneError, ModRequestUnansweredError } from "./mod-link"
 import {
   ComposerSendUnsure,
   type MessageEnd,
@@ -217,6 +218,7 @@ export function createRecordedUserTurns<Effort>(
     person: PersonGiven,
   ): {
     readonly named: () => string | undefined
+    readonly stillTaken: () => void
     readonly unsaved: Promise<never>
     readonly word: Promise<GivenWord>
   } => {
@@ -225,12 +227,28 @@ export function createRecordedUserTurns<Effort>(
     const unsaved = Promise.withResolvers<never>()
     unsaved.promise.catch(() => undefined)
     let named: string | undefined
+    let taker: ModHolder | undefined
+    let late: AbortSignal | undefined
     let attempted = false
+    const noteUnsure = (): void => {
+      if (attempted || named !== undefined) runtime.mayHaveShown(identity)
+    }
+    const stillTaken = (): void => {
+      checked()
+      if (taker?.isGivenUp !== true) return
+      late ??= AbortSignal.timeout(options.lateRowMs ?? LATE_ROW_MS)
+      if (!late.aborted) return
+      noteUnsure()
+      throw new ModRequestGoneError(
+        "the mod that took this message is gone, and the line is not there",
+      )
+    }
     const savesRefusal = async (end: Promise<MessageEnd>): Promise<MessageEnd> => {
       try {
         return await end
       } catch (error) {
         if (error instanceof NoteRefused && attempted) await runtime.attemptRefused(identity)
+        if (error instanceof ModRequestGoneError) noteUnsure()
         throw error
       }
     }
@@ -266,6 +284,9 @@ export function createRecordedUserTurns<Effort>(
             checked()
           },
           recordRecovered: (row) => runtime.attribute(identity, row, body),
+          takenBy: (holder) => {
+            taker = holder
+          },
           ...(sessionId === undefined ? {} : { sessionId }),
         })
         if (end === undefined) {
@@ -298,7 +319,7 @@ export function createRecordedUserTurns<Effort>(
         return { as: "taken" }
       }
     }
-    return { named: () => named, unsaved: unsaved.promise, word: give() }
+    return { named: () => named, stillTaken, unsaved: unsaved.promise, word: give() }
   }
 
   const deliveredPictures = (body: string) =>
@@ -373,7 +394,15 @@ export function createRecordedUserTurns<Effort>(
         const ended = end && (await runtime.carriedEnd(identity, end, checked, work.signal))
         if (ended === "withdrawn") return "not-run"
         if (ended === "let go") return "not-known"
-        return await runtime.row(identity, checked, work.signal, isHeld)
+        return await runtime.row(
+          identity,
+          () => {
+            checked()
+            given?.stillTaken()
+          },
+          work.signal,
+          isHeld,
+        )
       })()
       let effect: DurableEffect | StopEnd
       try {
@@ -577,6 +606,7 @@ export function createRecordedUserTurns<Effort>(
             let end: Promise<MessageEnd> | undefined
             let named = (): string | undefined => undefined
             let unsaved = new Promise<never>(() => undefined)
+            let stillTaken = checked
             let isStopped = false
             void stopped.then(() => {
               isStopped = true
@@ -622,6 +652,7 @@ export function createRecordedUserTurns<Effort>(
               })
               named = given.named
               unsaved = given.unsaved
+              stillTaken = given.stillTaken
               const word = await given.word
               admit()
               if (word.as === "withdrawn" || word.as === "not-known") {
@@ -655,7 +686,7 @@ export function createRecordedUserTurns<Effort>(
                   end && (await runtime.carriedEnd(identity, end, checked, polling.signal))
                 if (ended === "withdrawn") return ended
                 if (ended === "let go") return "not-known"
-                return await runtime.row(identity, checked, polling.signal, isHeld)
+                return await runtime.row(identity, stillTaken, polling.signal, isHeld)
               })()
               const inDoubt = options.inbox === undefined || unsure !== undefined
               try {

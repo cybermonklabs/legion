@@ -60,7 +60,10 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
       if (named === undefined) return "seen"
       if (named.includes(messageId)) return "taken"
     }
-    const end = await mod.takeBack({ eventId, messageId, text }).catch(() => "not-known" as const)
+    const { sessionId } = identity
+    const end = await mod
+      .takeBack({ eventId, messageId, sessionId, text })
+      .catch(() => "not-known" as const)
     if (end === "withdrawn") return "taken"
     if (!forStop) return end
     if (isTurn === true) {
