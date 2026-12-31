@@ -49,6 +49,10 @@ begin
   on conflict (issue_key, session_id) do update
      set first_at = excluded.first_at
    where excluded.first_at < public.issue_sessions.first_at;
+  if new.type = 'comment.created' then
+    insert into public.post_body_history (comment_id, body, edited_by, edited_at)
+    values ((new.payload->>'id')::uuid, 'Wrong historical body', new.actor, new.created_at);
+  end if;
   return null;
 end;
 $$;
