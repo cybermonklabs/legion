@@ -119,17 +119,12 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 
-function isKeyOfAnotherRequest(error: unknown): boolean {
+export function isKeyOfAnotherRequest(error: unknown): boolean {
   return error instanceof ApiError && error.code === IDEMPOTENCY_KEY_REUSED;
 }
 
 function refusedByItsHandler(ending: Error): boolean {
-  return (
-    ending instanceof ApiError &&
-    !ending.beforeKey &&
-    ending.code !== undefined &&
-    !isKeyOfAnotherRequest(ending)
-  );
+  return ending instanceof ApiError && !ending.beforeKey && ending.code !== undefined;
 }
 
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {

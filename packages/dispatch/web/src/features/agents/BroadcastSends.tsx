@@ -25,6 +25,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
+  type Unseen,
 } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { EVERY_WRITE } from "../writes/write-groups";
@@ -105,20 +106,22 @@ function deliveriesText(states: readonly (DeliveryAttemptState | undefined)[]): 
   return "";
 }
 
+function lateText(unseen: Unseen | undefined, count: string): string {
+  const still = `Still sending to ${count} — Dispatch has not confirmed it yet. It keeps trying`;
+  return unseen === "elsewhere"
+    ? `${still}. The broadcast can be delivered a second time if the first try was.`
+    : `${still}, and the broadcast is made once.`;
+}
+
 function endedReason(error: Error, count: string): string {
-  if (error instanceof SendInterruptedError) {
-    return error.message;
-  }
-  if (error instanceof SendExpiredError) {
-    return `Sending to ${count} ended: ${error.message}`;
-  }
-  if (error instanceof SendStoppedError) {
-    return `Stopped sending to ${count}: ${error.message}`;
-  }
   const refused = `Could not send to ${count}: ${error.message}`;
   if (!endedWithoutVerdict(error)) return refused;
   const { made, what } = SEND_KIND_WORDS.message;
-  return `${refused}. ${stoppedWriteNote(what, made, { method: "POST", stopped: error })}`;
+  const note = stoppedWriteNote(what, made, { method: "POST", stopped: error });
+  if (error instanceof SendInterruptedError) return note;
+  if (error instanceof SendExpiredError) return `Sending to ${count} ended: ${note}`;
+  if (error instanceof SendStoppedError) return `Stopped sending to ${count}: ${note}`;
+  return `${refused}. ${note}`;
 }
 
 export function BroadcastSends({
@@ -162,7 +165,7 @@ export function BroadcastSends({
                 ) : row.status === "sending" ? (
                   `Sending to ${count}…`
                 ) : row.status === "late" ? (
-                  `Still sending to ${count} — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.`
+                  lateText(row.unseen, count)
                 ) : row.status === "failed" ? (
                   endedReason(row.error, count)
                 ) : (
