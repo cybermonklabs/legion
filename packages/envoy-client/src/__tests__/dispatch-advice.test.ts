@@ -224,7 +224,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/asks" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/asks" && method === "POST") {
       return response(
         withAdvice(
           {

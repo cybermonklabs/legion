@@ -53,6 +53,15 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/markdown/file-round-trip",
 ]);
 
+const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
+  "POST /api/v1/issues/{key}/asks": "POST /api/v2/issues/{key}/asks",
+  "PATCH /api/v1/asks/{id}": "PATCH /api/v2/asks/{id}",
+  "POST /api/v1/asks/{id}/resolve": "PUT /api/v2/asks/{id}/state",
+  "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
+  "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
+  "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+};
+
 // If this test fails because it is brittle, delete it.
 test("every write DispatchClient sends has a row in dispatch api's table", async () => {
   const methods = clientMethodNames();
@@ -88,13 +97,27 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     }
   }
   expect(rowless).toEqual([]);
+  for (const [old, successor] of Object.entries(SUCCEEDED_ON_V2)) {
+    expect({ old, sent: reached.has(old), successorSent: reached.has(successor) }).toEqual({
+      old,
+      sent: false,
+      successorSent: true,
+    });
+  }
   const unsent = UNSENT_V1_PROJECT_WRITES.map(([, pattern]) => `POST ${pattern}`);
-  expect([...reached, ...unsent].sort()).toEqual(
+  expect([...reached, ...unsent, ...Object.keys(SUCCEEDED_ON_V2)].sort()).toEqual(
     WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
       .map((row) => `${row.method} ${row.pattern}`)
       .filter((row) => !OLDER_FORMS.has(row))
       .sort()
   );
+});
+
+test("a change of an ask's state offers both commands that make one", () => {
+  expect(writeRoute("PUT", "/api/v2/asks/ask-1/state")?.commands).toEqual([
+    "answer",
+    "resolve-ask",
+  ]);
 });
 
 test("a write of a document names one command under /api/v1 and /api/v2", () => {

@@ -121,7 +121,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "ask",
-    route: "POST /api/v1/issues/{key}/asks",
+    route: "POST /api/v2/issues/{key}/asks",
     call: (client) => client.ask("ACME-1", { question: "Which?", actor }),
   },
   {
@@ -141,12 +141,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "resolveAsk",
-    route: "POST /api/v1/asks/{id}/resolve",
-    call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),
+    route: "PUT /api/v2/asks/{id}/state",
+    call: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "done", actor }),
   },
   {
     method: "answerAsk",
-    route: "POST /api/v1/asks/{id}/answer",
+    route: "PUT /api/v2/asks/{id}/state",
     call: (client) =>
       client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   },
@@ -211,7 +211,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "editAsk",
-    route: "PATCH /api/v1/asks/{id}",
+    route: "PATCH /api/v2/asks/{id}",
     call: (client) => client.editAsk("ask-1", { question: "Which one?", actor }),
   },
   {
