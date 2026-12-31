@@ -200,3 +200,21 @@ func TestAfterTwoRefusalsTheAnswerGivesTheNumberDispatchCounted(t *testing.T) {
 		t.Errorf("after two refused answers the answer is %q, want the number that the server counted", outcome.Answer)
 	}
 }
+
+func TestDoneIssuesAreCalledByDispatchsWordForTheirStatus(t *testing.T) {
+	issue := func(key, closed string) string {
+		return fmt.Sprintf(`{"key":%q,"title":"Berth of %s","status":"done","labels":[],"assignee":"gus@example.com","priority":null,"parent":null,"created_at":"2026-11-02T09:00:00Z","closed_at":%q}`, key, key, closed)
+	}
+	run := opsRun(2, "Gus did both.")
+	run.reads["/api/v2/issues?limit=200&offset=0&project=OPS"] = `{"items":[` + issue("OPS-1", "2026-11-10T09:00:00Z") + "," + issue("OPS-2", "2026-11-12T09:00:00Z") + `],"total":2}`
+	run.yes = map[string]bool{aspectListing: true}
+	run.picks = map[string]string{pickShape: shapeTable, pickGroup: "assignee", pickLabel: "any", pickAssignee: "any", pickStatus: "done", pickScope: "OPS"}
+	answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: "done issues per person in OPS", Now: noon})
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := factsOf(run)
+	if strings.Contains(strings.ToLower(facts), "closed issues") || len(answered.Blocks) != 1 || !strings.HasPrefix(strings.ToLower(answered.Blocks[0].Title), "done issues") {
+		t.Errorf("done issues are not called done: blocks %+v, facts:\n%.700s", answered.Blocks, facts)
+	}
+}

@@ -363,3 +363,23 @@ func TestAProjectOfThePersonsOwnListNarrowsWhateverTheChoiceSays(t *testing.T) {
 		}
 	}
 }
+
+func TestACountOfSomeOfTheIssuesReadGivesTheWholeItIsPartOf(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		others int
+		says   string
+	}{
+		{"some of them", 1, "Number of issues assigned to ben@example.com: 2. That is 2 of the 3 "},
+		{"all of them", 0, "Number of issues assigned to ben@example.com: 3. That is every one of the 3 "},
+	} {
+		run := assignedRun(3)
+		const read = "/api/v2/issues?limit=200&offset=0"
+		run.reads[read] = strings.Replace(run.reads[read], "ben@example.com", "ana@example.com", tc.others)
+		run.picks = map[string]string{pickAssignee: "ben@example.com"}
+		ask(t, run, "How many issues are assigned to ben@example.com?")
+		if facts := factsOf(run); !strings.Contains(facts, tc.says) {
+			t.Errorf("%s: the facts do not give the whole the count is part of:\n%.1500s", tc.name, facts)
+		}
+	}
+}

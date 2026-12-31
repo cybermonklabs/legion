@@ -34,6 +34,7 @@ type scripted struct {
 	people  []Person
 	shares  map[string]float64
 	reads   map[string]string
+	odds    map[string]map[string]float64
 }
 
 func (s scripted) Issue(_ context.Context, key string) (Issue, bool, error) {
@@ -75,6 +76,14 @@ func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[str
 	}
 	for id, question := range questions {
 		decision := agentloop.Decision{Choice: s.choices[id], Confidence: 1}
+		if odds, set := s.odds[id]; set {
+			decision.Probabilities = odds
+			for option, p := range odds {
+				if p > odds[decision.Choice] {
+					decision.Choice = option
+				}
+			}
+		}
 		var offered map[string]string
 		if question.Type == "choice" && decision.Choice == "" && json.Unmarshal(question.Criteria, &offered) == nil {
 			decision.Choice = slices.Sorted(maps.Keys(offered))[0]
