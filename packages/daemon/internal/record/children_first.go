@@ -97,7 +97,7 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	case "done", "icebox":
 		return false
 	}
-	if recorded != nil && (recorded.Phase == phase.Verifying || recorded.StoppedBy != "") {
+	if recorded != nil && recorded.Phase == phase.Verifying {
 		return false
 	}
 	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
