@@ -475,7 +475,7 @@ export class BrokerTokenClient {
     } else {
       // A token kept through a server's refusals trades again once per retry wait, with no jitter
       // that could bring the trade sooner; a renewal keeps its jitter.
-      wait = live && held.kept === true ? this.#retryWait : this.#jittered(this.#retryWait);
+      wait = this.#jittered(this.#retryWait);
       this.#retryWait = Math.min(this.#retryWait * 2, RETRY_MAX_WAIT_MS);
     }
     if (live && held.kept !== true) {
