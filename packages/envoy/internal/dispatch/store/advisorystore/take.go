@@ -53,6 +53,7 @@ type Take struct {
 	args          []any
 	key           string
 	keys          []string
+	modes         []Mode
 	owners        bool
 	firstRefused  bool
 	answersGrants bool

@@ -61,7 +61,7 @@ type attempt struct {
 	done                     bool
 	granted                  bool
 	refused                  bool
-	reportedTry              bool
+	keys                     *KeyAnswer
 	rankGrants               []string
 	ownerGrant               string
 	ownerGrants              map[string]struct{}
@@ -145,8 +145,13 @@ func (t *Take) unheld(state *connection) func(yield func(int, lockID) bool) {
 		mode = Exclusive
 	}
 	return func(yield func(int, lockID) bool) {
+		place := 0
 		for idx, id := range t.members {
 			id.mode = mode
+			if t.modes != nil {
+				id.mode = t.modes[place]
+			}
+			place++
 			if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
 				continue
 			}
@@ -229,11 +234,14 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 		}
 	}
 	if len(takes) != 0 {
-		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried || a.reportedTry})
+		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried})
 	}
 }
 
 func (a *attempt) hasGrant(key string) bool {
+	if a.keys != nil {
+		return a.keys.grants(key)
+	}
 	if a.take.statement.Mode != Tried || a.take.answersGrants {
 		return true
 	}
@@ -288,6 +296,7 @@ type connection struct {
 	querySQL   string
 	batch      *pgx.Batch
 	batchIndex int
+	keys       []*KeyAnswer
 }
 
 func (s *connection) holdsTransaction(id lockID) bool {
@@ -598,12 +607,15 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 // a take whose statement has not run stays open on the connection, for a later pgx batch of the
 // same transaction that runs it to time and record it, as a sender that sends the part as several
 // pgx batches does. The end of the transaction or of the connection abandons each take still open
-// (connection.endTx), and so does the close of the part's results.
+// (connection.endTx), and so does the close of the part's results. A key statement of the batch
+// (QueueKeys) that has not answered is cancelled where the batch's context ended it, and abandoned
+// otherwise: its statement runs in no later batch.
 func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	s := tracked(conn)
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {
 		p.end(s, data.Err)
 	}
+	s.endKeys(data.Err)
 	s.batch = nil
 	s.reconcile(conn)
 }

@@ -115,7 +115,9 @@ type StatementCapture struct {
 // (take.go). A lock that only the SQL of a migration's function or trigger takes, such as
 // meaning-vectors-owner, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
-// Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both.
+// Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both. A
+// row's Tried statement is its exclusive try; a row that is also tried shared, in a statement over
+// its keys (TryKeys), says so in a field of its own, as the owner rows do for store's turn queue.
 type Row struct {
 	Name              string
 	Key               Key
@@ -131,6 +133,7 @@ type Row struct {
 	StatementCaptures []StatementCapture
 	SQLModes          []SQLMode
 	unlockSQL         string
+	triesShared       bool
 }
 
 const (
@@ -338,7 +341,8 @@ func ownerRow(kind, guards string) Row {
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
 		Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: guards, ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
+		Statements:  []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
+		triesShared: true,
 	}
 }
 
