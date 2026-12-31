@@ -33,8 +33,8 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// Deps is what a decision asks. Without Paths a session gets natsgrant.Session, and without Label a
-// connection gets no label. While Label answers no label but how the last read of the key ended, only
+// Deps is what a decision asks. Without Paths a session gets natsgrant.Session and its role sends,
+// and without Label a connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
 // NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
 // (sessionlist.Store.Hold); without either such a session is refused.
@@ -409,7 +409,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // is answered with natsgrant.Session of the session its live token names, and its role sends
 // (withRoleSends), once its proof verifies over req's nonce and while Dispatch does not hold the
 // person its token names (decideSession), unless its stored path (Deps.Paths) refuses it or gives
-// it other rights (onStoredPath); a service with its kind's grant, held to its projects
+// it other rights (onStoredPath). A program too old for that path may publish nothing, including
+// role sends; a service with its kind's grant, held to its projects
 // (scopeGrant), once its platform token verifies and lives no longer than a token login may (an
 // hour, beside the proof clock skew) and its account is listed in services in an entry of the
 // CONNECT user it sent (config.NATSService.HasUser) that names the token's issuer (decideService).
