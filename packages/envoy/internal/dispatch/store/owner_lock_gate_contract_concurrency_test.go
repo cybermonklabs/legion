@@ -248,10 +248,9 @@ func TestTheOwnerLockGateDrainKeepsOnlyItsCapturedTransactions(t *testing.T) {
 	if err := next.QueryRow(ctx, readVXID).Scan(&second); err != nil || second == first {
 		t.Fatalf("new virtual transaction = %q, earlier = %q: %v", second, first, err)
 	}
-	fake.Advance(time.Second)
-	if err := testwait.Receive(t, "contraction beside a new same-backend transaction and another database's transaction", finished); err != nil {
-		t.Fatal(err)
-	}
+	receiveEveryRunnerMovingPastTheKeyPauses(t, database, fake, "contraction beside a new same-backend transaction and another database's transaction", []keyRunner{
+		{name: "contraction", returned: finished},
+	})
 	if err := ownerLockGateContractCatalogError(ctx, database); err != nil {
 		t.Fatal(err)
 	}

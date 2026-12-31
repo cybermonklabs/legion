@@ -175,10 +175,18 @@ type keyRunner struct {
 	returned <-chan error
 }
 
+type drainControlWait struct{ *testing.T }
+
+func (w drainControlWait) Deadline() (time.Time, bool) {
+	deadline, bounded := w.T.Deadline()
+	// Report the held key before the migration's test context expires.
+	return deadline.Add(-5 * time.Second), bounded
+}
+
 func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, runners []keyRunner) {
 	t.Helper()
 	returned := make([]bool, len(runners))
-	testwait.Until(t, what+", the test moving the store's clock past each pause a runner arms between two tries for the migration key while no session holds the key, and "+pastTheDrainPause, func() (string, bool) {
+	testwait.Until(drainControlWait{t}, what+", the test moving the store's clock past each pause a runner arms between two tries for the migration key while no session holds the key", func() (string, bool) {
 		var left []string
 		for i, runner := range runners {
 			if returned[i] {
@@ -198,9 +206,6 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 			return "every runner returned", true
 		}
 		if migrationKeyHeld(t, store) {
-			if movePastTheDrainPause(t, store, fake) {
-				return fmt.Sprintf("not returned: %s; moved the fake to %s, past the pause of awaitOwnerLockGateDrain", strings.Join(left, ", "), fake.Now()), false
-			}
 			return fmt.Sprintf("not returned: %s; a session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), fake.Armed()), false
 		}
 		armed, _ := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
