@@ -243,6 +243,8 @@ var SearchBM25LabelForTest = searchBM25Label
 
 var SearchBM25NameQueryForTest = searchBM25NameQuery
 
+var SearchBM25DocumentNameQueryForTest = searchBM25DocumentNameQuery
+
 const SearchBM25NewestIndexForTest = searchBM25NewestIndex
 
 var SearchBM25OwnerFilterForTest = searchBM25OwnerFilter
@@ -644,6 +646,14 @@ const (
 
 type RelatedCandidateForTest = relatedCandidate
 
+func ReadRelatedTermCountsForTest(
+	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
+	viewer model.Viewer,
+) (int, map[string]int, error) {
+	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
+	return counts.items, counts.df, err
+}
+
 type RelatedMatchesForTest = relatedMatches
 
 type SearchEmbedCallForTest = searchEmbedCall
@@ -658,7 +668,6 @@ var (
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
 	PresentSearchTxForTest                   = presentSearchTx
-	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
@@ -669,6 +678,7 @@ var (
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*relatedPick).found
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
+	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermReadOptionsForTest            = relatedTermReadOptions
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
