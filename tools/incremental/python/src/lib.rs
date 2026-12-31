@@ -25,7 +25,7 @@ use incremental::world::{self, World};
 use incremental::{Error, Result};
 use incremental::{accept, aside};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use pythonize::{depythonize, pythonize};
@@ -1303,7 +1303,8 @@ fn files_read() -> Vec<PathBuf> {
 
 /// The digest of a file's bytes, read as the engine reads each file: this process loses no lock of `fcntl(2)` by it, as it
 /// does when it opens the file itself and closes it. `None` where the file is there and was not read ([`world::never_open`]),
-/// and with `unwritten` also where somebody has it open for writing.
+/// and with `unwritten` also where somebody has it open for writing. A read that fails raises what Python's own read of
+/// `path` raises ([`os_error`]).
 #[pyfunction]
 #[pyo3(signature = (path, *, unwritten = false))]
 fn file_digest(py: Python, path: PathBuf, unwritten: bool) -> PyResult<Option<String>> {
@@ -1316,7 +1317,26 @@ fn file_digest(py: Python, path: PathBuf, unwritten: bool) -> PyResult<Option<St
     };
     match py.detach(read) {
         Err(error) if error.kind() == ErrorKind::ResourceBusy => Ok(None),
-        found => Ok(Some(found?)),
+        Err(error) => Err(os_error(py, error, &path)),
+        Ok(found) => Ok(Some(found)),
+    }
+}
+
+/// `error`, met reading `path`, as Python's own read of it raises it: `OSError(errno, strerror, path)`, which Python makes
+/// the class of that number (`IsADirectoryError` for `EISDIR`), so that the caller has the number and names the file. The
+/// text of Rust's error alone (`Is a directory (os error 21)`) has neither. An error with no number of the system keeps
+/// its text.
+fn os_error(py: Python, error: std::io::Error, path: &Path) -> PyErr {
+    let Some(number) = error.raw_os_error() else {
+        return error.into();
+    };
+    let made = py
+        .import("os")
+        .and_then(|os| os.getattr("strerror")?.call1((number,)))
+        .and_then(|text| py.get_type::<PyOSError>().call1((number, text, path)));
+    match made {
+        Ok(value) => PyErr::from_value(value),
+        Err(failed) => failed,
     }
 }
 
