@@ -186,7 +186,10 @@ func prebuiltCommand(c Command) (string, bool, error) {
 
 // A caller that starts a process for each test can build the commands once and name them in
 // ENVOY_TEST_SHARED_BINARIES, a list of {name, dir, target, flags, env, unread, path} with absolute
-// paths. The caller runs `go build -buildvcs=false -o <path> <flags> <target>` in dir, with PWD set
+// paths. Its flags are the stamped flags that BuildCommand builds with, which it compares exactly:
+// the two lines that packages/envoy/scripts/nats-server-stamp.sh prints for the caller's -ldflags
+// values (-buildvcs=false, and one -ldflags that adds the NATS version stamp to them), then the
+// caller's other flags. The caller runs `go build -buildvcs=false -o <path> <flags> <target>` in dir, with PWD set
 // to dir and with the PATH that its tests will have: go test puts $GOROOT/bin first, and only the
 // go of the first directory counts as the same. Nothing compares such a program with its sources,
 // or with the files that the environment points to, such as the toolchain and the file of
