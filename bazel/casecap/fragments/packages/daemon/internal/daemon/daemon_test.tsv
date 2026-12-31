@@ -223,11 +223,9 @@
 ["TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedPast"]	120
 ["TestANotInstalledRepositoryIsReadAgainAtTheNextPreparation"]	120
 ["TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug"]	120
-["TestANoticeItsArchitectsSessionDidNotConfirmIsQueuedAgainOnTheReholdSchedule"]	120
 ["TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree"]	120
 ["TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad"]	120
 ["TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered"]	120
-["TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule"]	120
 ["TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued"]	120
 ["TestANoticeWaitsForAnArchitectWhoseStartIsQueued"]	120
 ["TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads"]	120
@@ -792,7 +790,6 @@
 ["TestRunExitsAtOnceWhenPostgresRefusesThePassword"]	120
 ["TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine"]	120
 ["TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven"]	120
-["TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect"]	120
 ["TestRunReadoptsEveryClaimWithALiveLocatorOnRestart"]	120
 ["TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword"]	120
 ["TestRunRefusesToBootWithoutTheNotificationStream"]	120
@@ -1006,7 +1003,6 @@
 ["TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep"]	120
 ["TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"]	120
 ["TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim"]	120
-["TestWhenACopyIsDueAtOnce"]	120
 ["TestWithNoPacingTheBootWaveGoesOutInOneTick"]	120
 ["TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick"]	120
 ["TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft"]	120
