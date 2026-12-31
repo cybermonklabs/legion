@@ -1552,7 +1552,7 @@ func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, stat
 		return nil, fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, below, err)
 	}
 	return slices.DeleteFunc(earlier, func(asker record.OwnWriteAsker) bool {
-		return (asker.Operation != operation && !strings.HasPrefix(asker.Operation, operation+":")) || asker.Status != status
+		return asker.Operation != operation || asker.Status != status
 	}), nil
 }
 
