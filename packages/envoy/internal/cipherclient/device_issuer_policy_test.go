@@ -1,12 +1,15 @@
 package cipherclient
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,15 +34,26 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 		{name: "issuer mismatch"},
 		{name: "uppercase issuer field"},
 		{name: "uppercase field shadows issuer mismatch"},
+		{name: "uppercase token endpoint field"},
+		{name: "uppercase field shadows token endpoint", wantRefresh: 1, wantIdentity: true},
 		{name: "matching HTTPS issuer and endpoint", wantRefresh: 1, wantIdentity: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var awayRequests, awayCredentials atomic.Int32
+			var awayRequests, awayRefreshes, awayClientSecrets, awayRefreshTokens atomic.Int32
 			away := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				awayRequests.Add(1)
-				if r.ParseForm() == nil && (r.Form.Has("client_secret") || r.Form.Has("refresh_token") || r.Header.Get("Authorization") != "") {
-					awayCredentials.Add(1)
+				if r.ParseForm() == nil {
+					if r.Method == http.MethodPost && r.PostForm.Get("grant_type") == "refresh_token" {
+						awayRefreshes.Add(1)
+					}
+					_, basicSecret, _ := r.BasicAuth()
+					if r.PostForm.Get("client_secret") == clientSecret || basicSecret == clientSecret {
+						awayClientSecrets.Add(1)
+					}
+					if r.PostForm.Get("refresh_token") == refreshToken {
+						awayRefreshTokens.Add(1)
+					}
 				}
 				w.WriteHeader(http.StatusForbidden)
 			}))
@@ -75,6 +89,13 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 					case "uppercase field shadows issuer mismatch":
 						_, _ = fmt.Fprintf(w, `{"issuer":%q,"token_endpoint":%q,"jwks_uri":%q,"ISSUER":%q}`,
 							away.URL, origin+"/token", origin+"/keys", origin)
+						return
+					case "uppercase token endpoint field":
+						delete(metadata, "token_endpoint")
+						metadata["TOKEN_ENDPOINT"] = away.URL + "/token"
+					case "uppercase field shadows token endpoint":
+						_, _ = fmt.Fprintf(w, `{"issuer":%q,"token_endpoint":%q,"jwks_uri":%q,"TOKEN_ENDPOINT":%q}`,
+							origin, origin+"/token", origin+"/keys", away.URL+"/token")
 						return
 					}
 					_ = json.NewEncoder(w).Encode(metadata)
@@ -129,8 +150,132 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 				t.Errorf("issuer got %d discovery requests, %d redirected discoveries and %d refresh grants; want %d, %d and %d",
 					discoveries.Load(), redirectedDiscoveries.Load(), refreshes.Load(), wantDiscoveries, wantRedirectedDiscoveries, tc.wantRefresh)
 			}
-			if awayRequests.Load() != 0 || awayCredentials.Load() != 0 {
-				t.Errorf("other peer got %d requests, %d carrying credentials; want zero", awayRequests.Load(), awayCredentials.Load())
+			if awayRequests.Load() != 0 {
+				t.Errorf("other peer got %d requests, %d refresh grants, %d client secrets and %d refresh tokens; want zero of each",
+					awayRequests.Load(), awayRefreshes.Load(), awayClientSecrets.Load(), awayRefreshTokens.Load())
+			}
+		})
+	}
+}
+
+func TestDeviceSignInIssuerDiscoveryEndpoints(t *testing.T) {
+	t.Parallel()
+	const (
+		clientID     = "fixture-device-client"
+		clientSecret = "fixture-device-secret"
+		deviceCode   = "fixture-device-code"
+		userCode     = "fixture-user-code"
+		person       = "ada@example.com"
+		refreshToken = "fixture-device-refresh"
+	)
+	idToken := "eyJhbGciOiJFUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"`+person+`"}`)) + ".c2ln"
+	for _, tc := range []struct {
+		name     string
+		httpPeer bool
+		refuse   bool
+	}{
+		{name: "lowercase HTTPS discovery"},
+		{name: "uppercase token endpoint after lowercase"},
+		{name: "uppercase device endpoint after lowercase"},
+		{name: "uppercase issuer shadows mismatch", refuse: true},
+		{name: "HTTP token endpoint", httpPeer: true, refuse: true},
+		{name: "HTTP device endpoint", httpPeer: true, refuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var awayRequests, awayClientSecrets, awayDeviceCodes atomic.Int32
+			away := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				awayRequests.Add(1)
+				if r.ParseForm() == nil {
+					_, basicSecret, _ := r.BasicAuth()
+					if r.PostForm.Get("client_secret") == clientSecret || basicSecret == clientSecret {
+						awayClientSecrets.Add(1)
+					}
+					if r.PostForm.Get("device_code") == deviceCode {
+						awayDeviceCodes.Add(1)
+					}
+				}
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			if tc.httpPeer {
+				away.Start()
+			} else {
+				away.StartTLS()
+			}
+			t.Cleanup(away.Close)
+
+			var issuerRequests atomic.Int32
+			issuer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				origin := "https://" + r.Host
+				switch r.URL.Path {
+				case "/.well-known/openid-configuration":
+					namedIssuer, deviceURL, tokenURL := origin, origin+"/device", origin+"/token"
+					var extra string
+					switch tc.name {
+					case "uppercase token endpoint after lowercase":
+						extra = fmt.Sprintf(`,"TOKEN_ENDPOINT":%q`, away.URL+"/token")
+					case "uppercase device endpoint after lowercase":
+						extra = fmt.Sprintf(`,"DEVICE_AUTHORIZATION_ENDPOINT":%q`, away.URL+"/device")
+					case "uppercase issuer shadows mismatch":
+						namedIssuer, tokenURL = away.URL, away.URL+"/token"
+						extra = fmt.Sprintf(`,"ISSUER":%q`, origin)
+					case "HTTP token endpoint":
+						tokenURL = away.URL + "/token"
+					case "HTTP device endpoint":
+						deviceURL = away.URL + "/device"
+					}
+					_, _ = fmt.Fprintf(w, `{"issuer":%q,"device_authorization_endpoint":%q,"token_endpoint":%q,"jwks_uri":%q%s}`,
+						namedIssuer, deviceURL, tokenURL, origin+"/keys", extra)
+				case "/device":
+					issuerRequests.Add(1)
+					_, _ = fmt.Fprintf(w, `{"device_code":%q,"user_code":%q,"interval":1}`, deviceCode, userCode)
+				case "/token":
+					issuerRequests.Add(1)
+					if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("grant_type") != deviceCodeGrantType ||
+						r.PostForm.Get("client_id") != clientID || r.PostForm.Get("client_secret") != clientSecret ||
+						r.PostForm.Get("device_code") != deviceCode {
+						t.Error("issuer did not receive the fixture device grant")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"access_token":"fixture-access","token_type":"Bearer","refresh_token":%q,"id_token":%q}`, refreshToken, idToken)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(issuer.Close)
+
+			ctx := testwait.Context(t)
+			flow := &DeviceFlow{Issuer: issuer.URL, ClientID: clientID, ClientSecret: clientSecret, HTTP: issuer.Client()}
+			authorization, err := flow.Start(ctx)
+			wantIssuerRequests := int32(2)
+			if tc.refuse {
+				wantIssuerRequests = 0
+				if err == nil || authorization != nil {
+					t.Error("Start accepted the discovery document")
+				}
+				authorization = &oauth2.DeviceAuthResponse{DeviceCode: deviceCode, Interval: 1}
+			} else if err != nil || authorization == nil || authorization.UserCode != userCode {
+				t.Error("Start did not return the issuer's device authorization")
+			}
+			if authorization != nil {
+				signIn, err := flow.Wait(ctx, authorization)
+				if tc.refuse {
+					if err == nil || signIn != nil {
+						t.Error("Wait accepted the discovery document")
+					}
+				} else if err != nil || signIn == nil || signIn.Person != person ||
+					signIn.IDToken != idToken || signIn.RefreshToken != refreshToken {
+					t.Error("Wait did not return the issuer's sign-in")
+				}
+			}
+			if got := issuerRequests.Load(); got != wantIssuerRequests {
+				t.Errorf("issuer got %d device authorization and poll requests, want %d", got, wantIssuerRequests)
+			}
+			if awayRequests.Load() != 0 {
+				t.Errorf("other peer got %d requests, %d client secrets and %d device codes, want zero of each",
+					awayRequests.Load(), awayClientSecrets.Load(), awayDeviceCodes.Load())
 			}
 		})
 	}
