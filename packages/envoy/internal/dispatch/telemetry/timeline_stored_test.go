@@ -511,7 +511,7 @@ func runCasePart[S any](t *testing.T, left *partsLeft[S], parts []casePart[S], s
 	} else {
 		state = start(t)
 		if at > 0 {
-			t.Logf("no part before it ran to its end in this test binary, so it runs parts 0 to %d first", at-1)
+			t.Logf("it has no store to go on from (the part before it did not run to its end in this test binary, or a test started a store since), so it runs parts 0 to %d first", at-1)
 		}
 		for _, part := range parts[:at] {
 			part.run(state)
@@ -526,7 +526,7 @@ var followsEachChangeLeft partsLeft[*followsEachChange]
 // runFollowsEachChange runs the part of followsEachChangeParts the test names (runCasePart).
 func runFollowsEachChange(t *testing.T) {
 	t.Helper()
-	runCasePart(t, &followsEachChangeLeft, followsEachChangeInOrder(), startFollowsEachChange, func(t *testing.T, c *followsEachChange) {
+	runCasePart(t, &followsEachChangeLeft, followsEachChangeInOrder, startFollowsEachChange, func(t *testing.T, c *followsEachChange) {
 		t.Helper()
 		began := time.Now()
 		c.t, c.f.t, c.began = t, t, began
@@ -535,9 +535,9 @@ func runFollowsEachChange(t *testing.T) {
 	})
 }
 
-// followsEachChangeInOrder gives followsEachChangeParts in the order of their steps, each part
-// running its steps of followsEachChangeSteps.
-func followsEachChangeInOrder() []casePart[*followsEachChange] {
+// followsEachChangeInOrder is followsEachChangeParts in the order of their steps, each part
+// running its steps of followsEachChangeSteps, built once for the binary.
+var followsEachChangeInOrder = func() []casePart[*followsEachChange] {
 	names := slices.SortedFunc(maps.Keys(followsEachChangeParts), func(a, b string) int {
 		return followsEachChangeParts[a].first - followsEachChangeParts[b].first
 	})
@@ -551,7 +551,7 @@ func followsEachChangeInOrder() []casePart[*followsEachChange] {
 		}})
 	}
 	return parts
-}
+}()
 
 // startFollowsEachChange starts the case's store from the fixture store, which the parts after it
 // go on from.

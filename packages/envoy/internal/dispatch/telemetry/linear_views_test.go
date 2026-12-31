@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var quadraticMigrations = map[string]string{
@@ -341,10 +342,23 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
+	// The server can answer a query before it logs the query's end, and the peak of no logged row
+	// reads 0: a bound or a control on that peak would pass on nothing. So read the log until it
+	// holds the query's end, and take a peak of 0 as no measurement either.
+	logged := ""
+	testwait.Eventually(t, "the end of the query "+comment+" in system.query_log", func() bool {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+			t.Fatal(err)
+		}
+		logged = store.Query(t, telemetrytest.Admin, "SELECT count(), max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'")
+		return !strings.HasPrefix(logged, "0\t")
+	})
+	_, peak, _ := strings.Cut(logged, "\t")
+	memory, convErr := strconv.Atoi(peak)
+	if convErr != nil || memory <= 0 {
+		t.Fatalf("UNKNOWN: system.query_log gave %q (rows, peak) for %s as %s (%s): no peak was measured", logged, query, login.User, comment)
 	}
-	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
+	return memory, err
 }
 
 // mixFill fills project MIX beside the timeline fixture: MIX-1 to MIX-5, 600 state events each,

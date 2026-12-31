@@ -252,11 +252,17 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	if written != 1 {
 		t.Errorf("a refresh after one new event of TL-1 wrote %d timeline rows, want one", written)
 	}
+	// Compare TL's stored rows with the live views directly after this refresh, as the one case
+	// did: checkTimelineRefreshMark refreshes TL-1 again, which would repair a wrong row this
+	// refresh stored. refreshesFollowTheViews compares them again after that refresh.
+	if stored, live := storedAndLive(t, store); stored != live {
+		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh of TL-1's one new event:\nstored %s\n  live %s", stored, live)
+	}
 	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
 	// its send gives the refresh an event it has already stored beside the new one, as the one
-	// case did. It also compares TL's stored rows with the live views before any other refresh, as
-	// the one case did, and again after checkTimelineRefreshMark's refresh of TL-1.
+	// case did.
 	v.f = f
+	checkTimelineRefreshMark(t, store)
 }
 
 func checkTimelineRefreshMark(t *testing.T, store *telemetrytest.Store) {
@@ -299,9 +305,8 @@ FROM (SELECT arrayJoin([(mark - INTERVAL 1 MILLISECOND, 'TL-2'),
 	}
 }
 
-// refreshesFollowTheViews checks TL's stored rows against the live views directly after the
-// refresh of TL-1's one new event, then checks the refresh's mark (checkTimelineRefreshMark) and
-// the row its refresh of TL-1 stored, and that a new visit no refresh stored makes them differ.
+// refreshesFollowTheViews checks TL's stored rows against the live views after the fill, and that
+// a new visit no refresh stored makes them differ.
 func (v *readsOneIssue) refreshesFollowTheViews() {
 	t, store := v.t, v.store
 	// The fixture of the part before it, which still holds TL-1's event: send publishes every
@@ -311,10 +316,6 @@ func (v *readsOneIssue) refreshesFollowTheViews() {
 	f.t = t
 	if stored, live := storedAndLive(t, store); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views':\nstored %s\n  live %s", stored, live)
-	}
-	checkTimelineRefreshMark(t, store)
-	if stored, live := storedAndLive(t, store); stored != live {
-		t.Errorf("TL's stored visits and segments differ from the live views' after the mark check's refresh of TL-1:\nstored %s\n  live %s", stored, live)
 	}
 	f.comment("TL-2", "2026-12-11T09:20:00Z", farm, "Stage started: writer tl-2-writer\nSession: ses_w2\nModel: model-a")
 	if len(f.publish) != 2 {
