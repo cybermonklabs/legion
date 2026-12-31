@@ -17,6 +17,7 @@ import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { RefusableButton } from "../../components/RefusableButton";
 import { SectionError } from "../../components/SectionError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -200,6 +201,7 @@ function ReviewsDialog({
               Close
             </button>
           </div>
+          <RefreshFailed reads={[read]} what="the reviews" />
           {read.replaced ? (
             <SectionError message="Could not load reviews." reads={[read]} />
           ) : reviews.data === undefined ? (

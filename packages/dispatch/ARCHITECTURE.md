@@ -98,10 +98,13 @@ Each concern goes through one module (paths under `web/src/`):
   A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.
   The first refusal stands until an answer, except that an older server's word that it has no such route yet gives way to a later refusal, within one retried read as between reads.
   `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` where the focus goes.
-  Outside the rule are the places that give way to their error at any failed read:
+
+- Outside that rule for reads are the places that give way to their error at any failed read:
   the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the broadcasts, the Verification tab, a deleted document, related items and an agent's card on the Agents page.
-  A read that only adds to a page, such as an issue's subscribers or a document's reviews, keeps its data silently.
-  Its error shows only where nothing was loaded or Dispatch refused it (`replaced` of `usePageRead`, `standsFailed` in `features/refs/reference-target.ts`).
+  A read that only adds to a page, such as an issue's subscribers or a pull request's checks, keeps its data when a later read gets no answer.
+  Its error takes its place where nothing was loaded or Dispatch refused it (`replaced` of `usePageRead`).
+  `standsFailed` in `features/refs/reference-target.ts` tells only that nothing was ever loaded, so a part that uses it keeps its data at a refusal too.
+  The Legion block, Referenced by, the Conversation, the Reviews dialog and the check of a lost token's projects say a failed read in a line beside what they keep.
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
@@ -191,6 +194,7 @@ Each concern goes through one module (paths under `web/src/`):
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
 
 - A button that starts a read is `useReadButton` (`components/read-button.ts`), directly or through `QueryError`, `DetailsErrorLine` or `FailedReadLine`: it is held, with its busy words, while one of its reads is out, also while a read waits for the network, when `isFetching` is false.
+  A press on it while a read holds it sends nothing, but counts as the reader's press, so the focus is handed on when that read's answer takes the button away.
   Its press has no limit of time while a read is out, since a landing that comes after `SEND_DEADLINE_MS` still takes the button away; where its own read got no answer, the press lasts `ACTION_BOUND_MS` more, once, for the read that the page starts by itself.
   The button hears of its read only after the click, so the press waits `FRAME_WAIT_MS` for the read to begin.
   It ends when the button's place goes, so that another person's removal later is not taken for the reader's.

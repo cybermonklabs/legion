@@ -2240,40 +2240,35 @@ test("a handoff's opened text stays when a later read of it gets no answer, and 
   }
 });
 
-test("the Conversation says that its questions, messages or handoffs could not be loaded once Dispatch refuses them, not when a later read gets no answer", async () => {
-  const stub = stubLists({ comments: [comment("read-again")] });
+test("a sent message whose list gets no answer after it leaves the line that the messages could not be loaded, under the turns already drawn", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({ messages: [thread(message("message-a", { body: "Message A" }))] });
+  const list = api.listIssueMessages as Mock<typeof api.listIssueMessages>;
+  const createMessage = spyOn(api, "createMessage").mockImplementation(async () => {
+    list.mockRejectedValue(noAnswer());
+    return message("message-b", { body: "Sent once", in_reply_to: "message-a" });
+  });
   const client = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, client));
-  const reads = [
-    spyOn(api, "listIssueAskThreads"),
-    spyOn(api, "listIssueMessages"),
-    spyOn(api, "listHandoffs"),
-  ];
-  const readAgain = (error: Error) => {
-    for (const read of reads) read.mockRejectedValue(error);
-    return act(async () => {
-      for (const key of ["asks", "issue-messages", "handoffs"]) {
-        await client.invalidateQueries({ queryKey: [key, "CORE-1"] });
-      }
-    });
-  };
   const lines = () => screen.queryAllByRole("alert").map((line) => line.textContent);
   try {
-    await screen.findByText("Body of read-again");
-    await readAgain(noAnswer());
-    for (const read of reads) expect(read).toHaveBeenCalled();
+    await screen.findByText("Message A");
     expect(lines()).toEqual([]);
-
-    await readAgain(refusal());
-    expect(lines()).toEqual([
-      "Could not load the questions.",
-      "Could not load the messages.",
-      "Could not load the handoffs.",
-    ]);
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    const composer = within(screen.getByRole("form", { name: "Comment composer" }));
+    const field = composer.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.clear(field);
+    await user.paste("Sent once");
+    await user.click(composer.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(lines()).toEqual(["Could not load the messages."]));
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(field.value).toBe("");
+    expect(screen.queryByText("Sent once")).not.toBeInTheDocument();
+    expect(screen.getByText("Message A")).toBeInTheDocument();
   } finally {
     view.unmount();
     client.clear();
-    for (const read of reads) read.mockRestore();
+    createMessage.mockRestore();
     stub.restore();
   }
 });

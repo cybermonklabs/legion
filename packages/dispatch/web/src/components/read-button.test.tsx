@@ -32,10 +32,17 @@ interface Shown {
   readonly reads: readonly ButtonRead[];
 }
 
-async function focusAfter(
-  steps: readonly Step[],
+interface ButtonPage {
+  readonly button: HTMLElement;
+  readonly sent: () => number;
+  readonly show: (next: Shown) => Promise<void>;
+  readonly user: ReturnType<typeof userOnFakeClock>;
+}
+
+async function focusOnPage(
+  acts: (page: ButtonPage) => Promise<void>,
   { first = [IDLE], landing = false }: { first?: readonly ButtonRead[]; landing?: boolean } = {}
-): Promise<string> {
+): Promise<{ readonly focus: string; readonly sent: number }> {
   let show: (next: Shown) => void = () => undefined;
   let starts = 0;
   function More({ reads }: { readonly reads: readonly ButtonRead[] }): ReactNode {
@@ -71,33 +78,46 @@ async function focusAfter(
   const stop = emulateChromiumFocusFixup();
   const view = render(<Place />);
   try {
-    const user = userOnFakeClock();
-    const button = screen.getByRole("button", { name: "Show more" });
+    const button = screen.getByRole("button", { name: /^(Show more|Loading…)$/u });
     act(() => button.focus());
-    await user.keyboard("{Enter}");
-    await tick(10);
-    expect(button).toHaveAccessibleName("Loading…");
-    expect(button).toHaveAttribute("aria-disabled", "true");
-    await user.keyboard("{Enter}");
-    expect(starts, "a held button started a second read").toBe(1);
-    for (const step of steps) {
-      if ("after" in step) await tick(step.after, 1_000);
-      else {
-        act(() =>
-          show(
-            "gone" in step ? { gone: true, reads: step.gone } : { gone: false, reads: step.reads }
-          )
-        );
+    await acts({
+      button,
+      sent: () => starts,
+      show: async (next) => {
+        act(() => show(next));
         await tick(300, 100);
-      }
-    }
+      },
+      user: userOnFakeClock(),
+    });
     const { activeElement } = document;
-    return activeElement === document.body ? "the body" : (activeElement?.textContent ?? "nothing");
+    const focus =
+      activeElement === document.body ? "the body" : (activeElement?.textContent ?? "nothing");
+    return { focus, sent: starts };
   } finally {
     view.unmount();
     stop();
     realClock();
   }
+}
+
+async function focusAfter(
+  steps: readonly Step[],
+  options?: Parameters<typeof focusOnPage>[1]
+): Promise<string> {
+  const { focus } = await focusOnPage(async ({ button, sent, show, user }) => {
+    await user.keyboard("{Enter}");
+    await tick(10);
+    expect(button).toHaveAccessibleName("Loading…");
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(sent(), "a held button started a second read").toBe(1);
+    for (const step of steps) {
+      if ("after" in step) await tick(step.after, 1_000);
+      else if ("gone" in step) await show({ gone: true, reads: step.gone });
+      else await show({ gone: false, reads: step.reads });
+    }
+  }, options);
+  return focus;
 }
 
 test.each([
@@ -108,6 +128,145 @@ test.each([
   "a read that is out for %s hands the focus on when its answer takes the button away",
   async (_for, ms, out) => {
     expect(await focusAfter([{ reads: [out] }, { after: ms }, { gone: [IDLE] }])).toBe("Row");
+  }
+);
+
+const ANSWERED: Shown = { gone: true, reads: [IDLE] };
+const LOST: Shown = { gone: false, reads: [NO_ANSWER] };
+const READS: Shown = { gone: false, reads: [OUT] };
+
+const leavesAndComesBack = async ({ user }: ButtonPage) => {
+  await user.tab({ shift: true });
+  await user.tab();
+};
+
+test.each<{
+  readonly acts: (page: ButtonPage) => Promise<void>;
+  readonly first?: readonly ButtonRead[];
+  readonly focus: string;
+  readonly landing?: boolean;
+  readonly reader: string;
+  readonly sent: number;
+}>([
+  {
+    acts: ({ user }) => user.keyboard("{Enter}"),
+    first: [OUT],
+    focus: "Row",
+    reader: "presses it while it reads",
+    sent: 0,
+  },
+  {
+    acts: ({ button, user }) => user.click(button),
+    first: [OUT],
+    focus: "Row",
+    reader: "clicks it while it reads",
+    sent: 0,
+  },
+  {
+    acts: async ({ user }) => {
+      await user.keyboard("{Enter}");
+      await tick(ACTION_BOUND_MS * 2, 1_000);
+    },
+    first: [WAITS_FOR_THE_NETWORK],
+    focus: "Row",
+    reader: "presses it while its read waits for the network",
+    sent: 0,
+  },
+  {
+    acts: ({ user }) => user.keyboard("{Enter}"),
+    first: [OUT],
+    focus: "Named",
+    landing: true,
+    reader: "presses it while it reads, where it names a landing",
+    sent: 0,
+  },
+  {
+    acts: async ({ user }) => {
+      await user.keyboard("{Enter}");
+      await user.tab({ shift: true });
+      await user.tab({ shift: true });
+    },
+    first: [OUT],
+    focus: "Named",
+    reader: "presses it while it reads and then moves to another control",
+    sent: 0,
+  },
+  {
+    acts: async ({ show, user }) => {
+      await user.keyboard("{Enter}");
+      await show(LOST);
+      await tick(5_000, 1_000);
+      await show(READS);
+    },
+    first: [OUT],
+    focus: "Row",
+    reader: "presses it during a read with no answer, before the read that answers",
+    sent: 0,
+  },
+  {
+    acts: async () => undefined,
+    first: [OUT],
+    focus: "the body",
+    reader: "never presses it",
+    sent: 0,
+  },
+  {
+    acts: async (page) => {
+      await page.user.keyboard("{Enter}");
+      await tick(10);
+      await leavesAndComesBack(page);
+      await page.user.keyboard("{Enter}");
+    },
+    focus: "Row",
+    reader: "starts its read, tabs away and back, and presses it again",
+    sent: 1,
+  },
+  {
+    acts: async ({ button, user }) => {
+      await user.keyboard("{Enter}");
+      await tick(10);
+      await user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") });
+      await user.click(button);
+    },
+    focus: "Row",
+    reader: "starts its read, clicks beside it, and clicks it again",
+    sent: 1,
+  },
+  {
+    acts: async (page) => {
+      await page.user.keyboard("{Enter}");
+      await leavesAndComesBack(page);
+      await page.user.keyboard("{Enter}");
+    },
+    first: [OUT],
+    focus: "Row",
+    reader: "presses it while it reads, tabs away and back, and presses it again",
+    sent: 0,
+  },
+  {
+    acts: async (page) => {
+      await page.user.keyboard("{Enter}");
+      await tick(10);
+      await page.show(LOST);
+      await leavesAndComesBack(page);
+      await page.show(READS);
+      await page.user.keyboard("{Enter}");
+    },
+    focus: "Row",
+    reader: "gets no answer, tabs away and back, and presses it during the next read",
+    sent: 1,
+  },
+])(
+  "once the answer takes the button away, a reader who $reader has the focus on $focus",
+  async ({ acts, first = [IDLE], focus, landing = false, sent }) => {
+    const ends = await focusOnPage(
+      async (page) => {
+        await acts(page);
+        await page.show(ANSWERED);
+      },
+      { first, landing }
+    );
+    expect(ends).toEqual({ focus, sent });
   }
 );
 

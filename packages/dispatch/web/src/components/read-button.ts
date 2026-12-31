@@ -23,11 +23,12 @@ import {
   ACTION_BOUND_MS,
   giveFocusBack,
   handFocusOn,
+  pressLive,
   pressOfWrite,
   pressWriteOut,
   type WritePress,
 } from "./focus-place";
-import { heldPress } from "./held-press";
+import { armHeldClick, heldPress } from "./held-press";
 
 export interface ButtonRead {
   readonly error?: unknown;
@@ -195,16 +196,28 @@ export function useReadButton({
     },
     [end, pressed]
   );
+  const follow = () => {
+    end();
+    const of = pressOfWrite();
+    begin(of, pressWriteOut(of));
+  };
+  const press = heldPress(out || held, () => {
+    follow();
+    start();
+  });
   return {
     label: out ? words.busy : words.idle,
     out,
     props: {
-      ...heldPress(out || held, () => {
-        end();
-        const of = pressOfWrite();
-        begin(of, pressWriteOut(of));
-        start();
-      }),
+      ...press,
+      onClick: (event) => {
+        if (out && !held && !pressLive(pressed() ?? null)) {
+          armHeldClick(event);
+          follow();
+          return;
+        }
+        press.onClick(event);
+      },
       "data-acts-at-once": undefined,
       ref,
     },

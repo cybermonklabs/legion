@@ -75,6 +75,10 @@ export function ProjectsSection(): ReactNode {
   const defaults = useQuery(projectDefaultAssigneesQuery());
   const defaultsRead = usePageRead(projectDefaultAssigneesQuery().queryKey, defaults);
   const defaultAssignees = new Map((defaults.data ?? []).map((row) => [row.project, row.assignee]));
+  const defaultsUnread =
+    defaultsRead.replaced ||
+    (defaultsRead.error !== undefined &&
+      projects.data?.some(({ key }) => !defaultAssignees.has(key)) === true);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const newProjectAssignee = projectAssignee ?? viewer ?? "";
   const submitProject = (event: FormEvent<HTMLFormElement>) => {
@@ -130,7 +134,7 @@ export function ProjectsSection(): ReactNode {
                     <TableCell>
                       <DefaultAssigneeCell
                         project={candidate.key}
-                        readFailed={defaultsRead.replaced}
+                        readFailed={defaultsUnread}
                         stored={defaultAssignees.get(candidate.key)}
                       />
                     </TableCell>
@@ -156,7 +160,7 @@ export function ProjectsSection(): ReactNode {
             repository is optional. An issue takes it when it and its parent issues name no
             repository.
           </p>
-          {defaultsRead.replaced ? (
+          {defaultsUnread ? (
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."

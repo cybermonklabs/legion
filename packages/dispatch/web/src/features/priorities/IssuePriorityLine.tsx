@@ -101,7 +101,8 @@ export function IssuePriorityLine({
   const live = rows
     .map((row) => row.id)
     .filter((id) => !advances.some((entry) => entry.inherited && entry.id === id));
-  const options = [...live, ...own.filter((id) => !live.includes(id))];
+  const chosen = new Set([...own, ...(draft?.ids ?? [])]);
+  const options = [...live, ...[...chosen].filter((id) => !live.includes(id))];
 
   const setOpen = (next: boolean) => {
     if (next) {

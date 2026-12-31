@@ -17,7 +17,7 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
-import { usePageRead, usePageReads } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -123,9 +123,8 @@ export const ConversationTab = memo(function ConversationTab({
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
-  const asksKey = ["asks", issueKey, "thread"];
   const asks = useQuery({
-    queryKey: asksKey,
+    queryKey: ["asks", issueKey, "thread"],
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
   const commentsQuery = conversationCommentsQuery(issueKey);
@@ -138,20 +137,14 @@ export const ConversationTab = memo(function ConversationTab({
   });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
-  const messagesKey = ["issue-messages", issueKey];
   const messages = useQuery({
-    queryKey: messagesKey,
+    queryKey: ["issue-messages", issueKey],
     queryFn: () => api.listIssueMessages(issueKey),
   });
-  const handoffsKey = ["handoffs", issueKey];
   const handoffs = useQuery({
-    queryKey: handoffsKey,
+    queryKey: ["handoffs", issueKey],
     queryFn: () => api.listHandoffs(issueKey),
   });
-  const [asksRead, messagesRead, handoffsRead] = usePageReads(
-    [asksKey, messagesKey, handoffsKey],
-    [asks, messages, handoffs]
-  );
   const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
@@ -351,9 +344,9 @@ export const ConversationTab = memo(function ConversationTab({
     />
   ) : null;
   const failures = [
-    asksRead?.replaced ? "Could not load the questions." : undefined,
-    messagesRead?.replaced ? "Could not load the messages." : undefined,
-    handoffsRead?.replaced ? "Could not load the handoffs." : undefined,
+    asks.isError ? "Could not load the questions." : undefined,
+    messages.isError ? "Could not load the messages." : undefined,
+    handoffs.isError ? "Could not load the handoffs." : undefined,
   ].filter((failure) => failure !== undefined);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);

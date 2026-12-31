@@ -146,6 +146,27 @@ test("the line says that the priorities could not be loaded only once Dispatch r
   }
 });
 
+test("a priority picked before Dispatch refuses the priorities stays in the open list, and can be taken back", async () => {
+  const user = userEvent.setup();
+  const view = renderLine([{ id: "rocq-lean", inherited: false }]);
+  try {
+    await user.click(await waitFor(() => view.trigger()));
+    const listbox = await view.picker();
+    await user.click(await within(listbox).findByRole("option", { name: /Evals collecting/ }));
+    view.listPriorities.mockRejectedValue(refusal());
+    await act(() => view.queryClient.refetchQueries({ queryKey: prioritiesQuery().queryKey }));
+    expect(offered(await view.picker())).toEqual([
+      ["rocq-lean", "true"],
+      ["evals-now", "true"],
+    ]);
+    await user.click(within(await view.picker()).getByRole("option", { name: "evals-now" }));
+    await user.keyboard("{Escape}");
+    expect(view.patchIssue).not.toHaveBeenCalled();
+  } finally {
+    view.unmountAll();
+  }
+});
+
 test("a priority an issue inherits says so in its chip's name and tooltip, and is not the child's to remove", async () => {
   const user = userEvent.setup();
   const view = renderLine([{ id: "oss-verify", inherited: true }]);

@@ -2891,6 +2891,45 @@ test("the Reviews dialog keeps its reviews when a later read gets no answer, and
   }
 });
 
+test("the Reviews dialog says that its reviews are old after a read with no answer, and Retry brings the reader's own", async () => {
+  const user = userEvent.setup();
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([
+    { ...approvedReview, reason: "First reason." },
+  ]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const doc = artifact({ latest_version: 3, state: "changes_requested", version: 3 });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ApprovalChip artifact={doc} read={["artifact", doc.id]} variant="header" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: /^Changes requested/ }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Reviews" }));
+    await dialog.findByText("First reason.");
+    reviews.mockRejectedValue(noAnswer());
+    await act(() => client.invalidateQueries({ queryKey: ["artifact-reviews"] }));
+    expect(dialog.getByText("First reason.")).toBeVisible();
+    expect(
+      dialog.getByText("Could not refresh the reviews. Showing what was last loaded.")
+    ).toBeVisible();
+    reviews.mockResolvedValue([
+      { ...approvedReview, reason: "First reason." },
+      { ...approvedReview, id: "own", reason: "My own reason." },
+    ]);
+    await user.click(dialog.getByRole("button", { name: /Retry/ }));
+    expect(await dialog.findByText("My own reason.")).toBeVisible();
+    expect(dialog.queryByText(/Could not refresh/)).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  } finally {
+    view.unmount();
+    client.clear();
+    reviews.mockRestore();
+  }
+});
+
 test("Retry of reviews that never loaded stays in the Reviews dialog, held and with the focus, while its read is out", async () => {
   const user = userEvent.setup();
   const reviews = spyOn(api, "listArtifactReviews").mockRejectedValue(noAnswer());

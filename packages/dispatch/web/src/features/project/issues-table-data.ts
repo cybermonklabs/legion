@@ -192,7 +192,6 @@ export function useIssueTableItems(
     everyIssue,
     issues,
     listingError,
-    missingParents,
     registry,
   };
 }
