@@ -95,6 +95,16 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
+// StagingMembers is the pull requests of repo's stagings ids, each with the rank that the staging recorded.
+func (s *Store) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
+	stagings, err := s.stagingList(ctx, stagingSelect+`where s.repo=$1 and s.id=any($2)`, repo, ids)
+	var members []mergebot.Member
+	for _, staging := range stagings {
+		members = append(members, staging.Members...)
+	}
+	return members, err
+}
+
 func (s *Store) StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, error) {
 	rows, err := s.pool.Query(ctx, `select distinct p.run
  from merge_bot_stagings s join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id
