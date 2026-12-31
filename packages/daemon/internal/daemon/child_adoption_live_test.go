@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -43,6 +45,7 @@ type childAdoptionLive struct {
 	tree, filler, spare string
 	parentSlot          api.SlotView
 	architect           *childAdoptionArchitect
+	refreshClock        *clocktest.Fake
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -71,6 +74,7 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	r := &childAdoptionLive{
 		liveProof: proof, rt: rt, built: &built{},
 		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24",
+		refreshClock: clocktest.New(time.Now()),
 	}
 	r.seedTrees()
 	proof.board.approve(childAdoptionGate, 1, 1)
@@ -78,6 +82,7 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
 	o.controllerTicks = make(chan time.Time)
+	o.refreshClock = r.refreshClock
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	r.architect = r.registerArchitect()
 	r.parentSlot = r.slot(r.tree)
@@ -607,6 +612,19 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
 		default:
 			return false
 		}
+	})
+	r.waitFor(h+" to take a slot after the failed ancestor read", h, func(issue api.Issue) bool {
+		if issue.Slot != nil {
+			return true
+		}
+		// Let the refresher run its scheduled retries without spending the proof's wall-clock budget.
+		r.refreshClock.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 {
+				return now, false
+			}
+			return armed[0], true
+		})
+		return false
 	})
 	r.takesTheFreeSlot(h)
 	if r.recorded(p) != nil {

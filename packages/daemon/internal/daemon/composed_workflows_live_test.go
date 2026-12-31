@@ -195,8 +195,10 @@ func composedReaders(t *testing.T) {
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: grant(), Issue: parent.Key, ArtifactID: artifact, Version: 1,
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), "Give each runnable task one role") {
-		t.Fatalf("legacy declaration did not receive the new plan instruction: %d %s", status, answer)
+	var refusal api.PlanRefusal
+	if err := json.Unmarshal(answer, &refusal); err != nil || status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" ||
+		len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "child" || !strings.Contains(refusal.Reasons[0].Reason, reference) {
+		t.Fatalf("registration did not refuse the legacy workflow declaration for task child: %d %s", status, answer)
 	}
 	composedCapture(t, "readers-legacy-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
 
