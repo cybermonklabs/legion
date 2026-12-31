@@ -5,6 +5,7 @@ import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants
 import { prebuiltProgram } from "../../test/prebuilt";
 import { buildAskOracle } from "./ask-oracle";
 import { caseBlockSchema } from "./block-schema";
+import { capturedArtifact } from "./captured-lookups";
 import { gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
@@ -24,6 +25,7 @@ import type { CapturedRead } from "./owner-cases-contracts";
 import type { ParserBuildCheck } from "./parser-build";
 import { type PlanTask, planTasks, type StoredText } from "./plan-tasks";
 import { shellWord } from "./rebuild";
+import { movedDocumentRead } from "./replay-moved-reads";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
@@ -232,6 +234,23 @@ export const plansCountPath = (project: string) => `/api/v2/projects/${project}/
 
 export function capturedAnswer(path: string, body: unknown): CapturedRead {
   return { path, status: 200, contentType: "application/json", body: JSON.stringify(body) };
+}
+
+const OLD_DOCUMENT_ROUTE =
+  /^\/api\/v1\/(?:artifacts|(?:agents|issues|projects)\/[^/?]+\/artifacts)(?:[/?]|$)/;
+
+export function servedToday(world: Readonly<Record<string, unknown>>, route: string): unknown {
+  if (OLD_DOCUMENT_ROUTE.test(route)) return undefined;
+  const moved = movedDocumentRead(route);
+  if (moved === undefined) return world[route];
+  const kept =
+    world[moved.route] ??
+    capturedArtifact(
+      Object.keys(world),
+      (path) => world[path],
+      ({ id }) => moved.route === `/api/v1/artifacts/${id}`
+    )?.artifact;
+  return kept === undefined ? undefined : moved.answer(200, kept).body;
 }
 
 export function dispatchIssue(
