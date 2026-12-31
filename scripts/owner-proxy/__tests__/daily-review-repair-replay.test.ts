@@ -8,9 +8,13 @@ import {
   type ReviewRepairDelivery,
   repairDailyReviewAct,
 } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
+import { reportUnattributedRepair } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair-journal.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
+import {
+  appendRunReport,
+  runReportPath,
+} from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const issue = "FIX-10";
@@ -698,6 +702,44 @@ test(
   () => exercise({ operation: "repair", loss: "committed before readback" }),
   30_000
 );
+
+test("daily repair preserves an older learning replay's private failure report", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-repair-private-report-"));
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = dir;
+  try {
+    const attempt = { ...original, stage: "repair" };
+    const failureKey = `owner-proxy:dispatch-committed-unattributed:review-repair:${attempt.id}`;
+    const olderReport = {
+      type: "dispatch_committed_unattributed",
+      at: correctedAt,
+      failure_key: failureKey,
+      failure_item: item,
+      write_operation: "review_repair",
+    };
+    await appendRunReport(olderReport);
+
+    const ledger = openLedger(join(dir, "ledger.md"));
+    await reportUnattributedRepair(ledger, attempt);
+    await reportUnattributedRepair(ledger, attempt);
+
+    expect((await readFile(runReportPath(), "utf8")).trim()).toBe(JSON.stringify(olderReport));
+    const reports = (await ledger.readDays()).filter((row) => row.failure_key === failureKey);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      type: "report",
+      kind: "proxy",
+      state: "committed_unattributed",
+      failure_type: "dispatch_committed_unattributed",
+      failure_item: item,
+      write_operation: "review_repair",
+    });
+  } finally {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test.each(["created", "replayed"] as const)(
   "a typed %s repair receipt leaves the checkpoint readback-only",

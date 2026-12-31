@@ -10,7 +10,7 @@ import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { type Ledger, LedgerConflictError, sameItem } from "./ledger.ts";
-import { appendRunReport, runReportPath, withDailyReportDelivery } from "./run-report-file.ts";
+import { appendRunReportOnce, withDailyReportDelivery } from "./run-report-file.ts";
 
 const journalType = "review_repair_attempt";
 const dispatchKeyRetentionMs = 24 * 60 * 60 * 1_000;
@@ -79,20 +79,7 @@ export async function reportUnattributedRepair(ledger: Ledger, attempt: ProxyEnt
           actor: attempt.actor,
         })
       ));
-    const local = Bun.file(runReportPath());
-    if (
-      !(await local.exists()) ||
-      !(await local.text()).split("\n").some((line) => {
-        try {
-          const row = asObject(JSON.parse(line));
-          return row?.type === report.type && row.failure_key === failureKey;
-        } catch {
-          return false;
-        }
-      })
-    ) {
-      await appendRunReport(report);
-    }
+    await appendRunReportOnce({ ...report, failure_key: failureKey });
   });
 }
 

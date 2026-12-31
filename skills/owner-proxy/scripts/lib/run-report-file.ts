@@ -355,21 +355,8 @@ export function withDailyPublicationDelivery<T>(
   );
 }
 
-export async function appendRunReport(
-  record: Record<string, unknown>,
-  onceByFailureKey = false
-): Promise<void> {
+export async function appendRunReport(record: Record<string, unknown>): Promise<void> {
   await withRunReport(true, async (file) => {
-    if (onceByFailureKey) {
-      const rows = await readReportRows(file);
-      if (
-        !rows.some((row) => row?.type === record.type && row?.failure_key === record.failure_key)
-      ) {
-        await file.writeFile(`${JSON.stringify(record)}\n`);
-        await file.sync();
-      }
-      return;
-    }
     const { size } = await file.stat();
     if (size > 0) {
       const last = Buffer.alloc(1);
@@ -377,5 +364,30 @@ export async function appendRunReport(
       if (last[0] !== 10) await readReportText(file);
     }
     await file.writeFile(`${JSON.stringify(record)}\n`);
+  });
+}
+
+function runFailureType(record: Record<string, unknown>) {
+  if (
+    record.type === "report" &&
+    record.kind === "proxy" &&
+    record.state === "committed_unattributed" &&
+    record.failure_type === "dispatch_committed_unattributed"
+  ) {
+    return record.failure_type;
+  }
+  return record.type;
+}
+
+export function appendRunReportOnce(
+  record: { type: string; failure_key: string } & Record<string, unknown>
+): Promise<void> {
+  return withRunReport(true, async (file) => {
+    const type = runFailureType(record);
+    const rows = await readReportRows(file);
+    if (rows.some((row) => row?.failure_key === record.failure_key && runFailureType(row) === type))
+      return;
+    await file.writeFile(`${JSON.stringify(record)}\n`);
+    await file.sync();
   });
 }

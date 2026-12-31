@@ -25,6 +25,7 @@ import { requireCurrentLedger } from "./lifecycle-location.ts";
 import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
 import {
   appendRunReport,
+  appendRunReportOnce,
   type DailyRunReport,
   type DailyRunReview,
   dailyReportStream,
@@ -221,7 +222,7 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
               write_operation: "daily_review_ask",
             })
           ));
-        await appendRunReport(report, true);
+        await appendRunReportOnce({ ...report, failure_key: failureKey });
       },
     });
     if (!ask) return { day, state: "pending", document: published.document };
