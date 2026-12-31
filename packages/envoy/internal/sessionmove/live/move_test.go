@@ -98,17 +98,32 @@ func TestAMoveEndsThoughTheAnswerToTheDeleteIsLost(t *testing.T) {
 
 func TestARestartThatHangsDuringAMoveMakesNoConsumer(t *testing.T) {
 	t.Parallel()
+	t.Run("fixed names", func(t *testing.T) {
+		t.Parallel()
+		restartHangs(t, consumernames.ModeFixed, func(proxy *testnats.Proxy, _ *mover, stood string) *testnats.Withheld {
+			return proxy.Withhold("$JS.API.CONSUMER.DELETE."+bus.Stream+"."+stood, "")
+		})
+	})
+	t.Run("fresh names", func(t *testing.T) {
+		t.Parallel()
+		restartHangs(t, consumernames.ModeFresh, func(proxy *testnats.Proxy, m *mover, _ string) *testnats.Withheld {
+			return proxy.Withhold("$KV."+consumernames.SessionBucket+"."+m.ID, `"replace"`)
+		})
+	})
+}
+
+func restartHangs(t *testing.T, names consumernames.Mode, hold func(proxy *testnats.Proxy, m *mover, stood string) *testnats.Withheld) {
 	var proxy *testnats.Proxy
-	s := newStand(t, consumernames.ModeFixed, func(url string) string {
+	s := newStand(t, names, func(url string) string {
 		proxy = testnats.StartProxy(t, url)
 		return proxy.URL()
 	})
 	m := s.mover(t, "restarts during its move")
 	want := m.owesOneToItsClient(t)
 	stood := m.consumer(t)
-	makesAgain := proxy.Withhold("$JS.API.CONSUMER.DELETE."+bus.Stream+"."+stood.Name, "")
+	makesAgain := hold(proxy, m, stood.Name)
 	proxy.ForgetClients()
-	testwait.Receive(t, "the restart to delete the consumer that it makes again", makesAgain.Held())
+	testwait.Receive(t, "the first request of the restart to make the consumer again", makesAgain.Held())
 	at := time.Now()
 
 	run := m.start(t)
@@ -123,26 +138,54 @@ func TestARestartThatHangsDuringAMoveMakesNoConsumer(t *testing.T) {
 	testwait.Span(t, time.Until(at.Add(bus.SessionConsumerCallTimeout+time.Second)), "the restart hangs past its time limit")
 	makesAgain.Release()
 	m.awaitRefused(t, "the listener to answer a registration again")
+	made := func() (made []string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for name, times := range s.created {
+			for range times {
+				made = append(made, name)
+			}
+		}
+		return made
+	}
+	before := made()
 	stays := s.mover(t, "stays")
 	stays.isServed(t, listenertest.Done, stays.Follows)
 	stays.awaitConfirmed(t, stays.mail(t, stays.Follows, "after the move"))
 	m.requireHandedOver(t, stood)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if made := m.created[stood.Name]; len(made) != 1 {
-		t.Errorf("the consumer was made %d times, want once, before the move", len(made))
+	if !slices.Equal(before, []string{stood.Name}) || len(made()) != 2 {
+		t.Errorf("the consumers made are %v and then %v, want the one of the session, before its move, and then the one of the session that stays", before, made())
 	}
 }
 
 func standOnThreeServers(t *testing.T) (*testnats.Cluster, *stand) {
 	t.Helper()
-	cluster := testnats.StartClusterConfig(t, 3, livetest.Config(t, ""))
-	return cluster, newStandAt(t, cluster.URL(), consumernames.ModeFixed, nil, bus.ReplicasEnvVar+"=3")
+	return standOnThreeServersWith(t, consumernames.ModeFixed)
 }
 
-func TestAMoveOnThreeServers(t *testing.T) {
+func standOnThreeServersWith(t *testing.T, names consumernames.Mode) (*testnats.Cluster, *stand) {
+	t.Helper()
+	cluster := testnats.StartClusterConfig(t, 3, livetest.Config(t, ""))
+	return cluster, newStandAt(t, cluster.URL(), names, nil, bus.ReplicasEnvVar+"=3")
+}
+
+func TestAMoveAfterThreeDaysWithoutMail(t *testing.T) {
 	t.Parallel()
-	_, s := standOnThreeServers(t)
+	for _, names := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(string(names)+" names on one server", func(t *testing.T) {
+			t.Parallel()
+			movesAfterThreeDaysWithoutMail(t, newStand(t, names, nil))
+		})
+		t.Run(string(names)+" names on three servers", func(t *testing.T) {
+			t.Parallel()
+			_, s := standOnThreeServersWith(t, names)
+			movesAfterThreeDaysWithoutMail(t, s)
+		})
+	}
+}
+
+func movesAfterThreeDaysWithoutMail(t *testing.T, s *stand) {
+	t.Helper()
 	old := s.mover(t, "had no mail for three days")
 	old.isServed(t, listenertest.Done, old.Follows)
 	confirmed := old.mail(t, old.Follows, "first")
