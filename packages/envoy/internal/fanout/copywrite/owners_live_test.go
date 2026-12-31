@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// ownersReach bounds what the cases of one test can hold. A narrow test meets the short orders often, and a
-// wide one meets orders that need three owners or a new log.
 type ownersReach struct {
 	processes, words, turns, requests int
 	newLogs, refusals                 bool
@@ -38,11 +36,6 @@ func TestThreeOwnersStoreEachOwedWordOnceInOrder(t *testing.T) {
 	playOwners(t, ownersReach{processes: 3, words: 14, turns: 8, requests: 150, newLogs: true, refusals: true})
 }
 
-// playOwners lets processes take one session's slice in turns. All owe the same words in the same order:
-// messages, gaps and removals, several with one log number, over several stays. A case's number decides
-// everything that happens in it: which writes and answers are lost, which writes land late, which the
-// server refuses for good, when another process writes between two requests, when a process stops, and when
-// the log gets a new identity while an earlier owner still has old copies to send.
 func playOwners(t *testing.T, reach ownersReach) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
@@ -209,8 +202,6 @@ func (c *ownersCase) play() {
 
 func (c *ownersCase) logID() string { return fmt.Sprintf("log-%02d", c.log) }
 
-// turn lets one process go on. Now and then the log gets a new identity first: each process then keeps the
-// one that it started with, and has lost the slice, until it takes the slice again.
 func (c *ownersCase) turn(n int) {
 	if c.reach.newLogs && len(c.entries) > 0 && c.oneIn(8) {
 		c.log++
@@ -226,8 +217,6 @@ func (c *ownersCase) turn(n int) {
 	c.run(c.processes[n], 1+c.r.IntN(4))
 }
 
-// take gives the slice to a process, which starts from some earlier state of the session's row: with the
-// word after the last one that stands at or below the row's entry.
 func (c *ownersCase) take(n int) {
 	var row mailboxEntry
 	row.word = -1
@@ -257,7 +246,6 @@ func (c *ownersCase) take(n int) {
 		p.w.reads = checkedReads{c.reads, func() error { return c.read(p) }}
 		c.processes[n] = p
 	}
-	// A takeover reads what stands under an earlier identity, whatever the row names.
 	for _, e := range c.entries {
 		if e.log != c.logID() && e.number > row.number {
 			row = e
@@ -277,9 +265,6 @@ func (c *ownersCase) take(n int) {
 	p.w.Known(c.session, row.number, time.Now().UnixNano())
 }
 
-// mayStand gives the gaps and removals that the next owner cannot tell from its row, which names the entry
-// of word: the gaps of that log entry, and the removals of the highest number that the row can hold. A gap's
-// id holds the log's identity, so one that stands under an earlier identity is none of the present log's.
 func (c *ownersCase) mayStand(word int) []int {
 	var number uint64
 	var again []int
@@ -365,7 +350,6 @@ func (c *ownersCase) result(p *sliceProcess, i int, got Result) {
 	}
 }
 
-// entry names a mailbox number by its place among the session's own entries, which no other case changes.
 func (c *ownersCase) entry(number uint64) string {
 	if number == 0 {
 		return "no entry"
@@ -373,8 +357,6 @@ func (c *ownersCase) entry(number uint64) string {
 	return fmt.Sprintf("entry %d", 1+slices.IndexFunc(c.entries, func(e mailboxEntry) bool { return e.number == number }))
 }
 
-// stands says whether the session has word i, under whatever log identity: as an entry, which for a removal
-// can be of any stay, or as mail that a gap of its stay counts as lost.
 func (c *ownersCase) stands(i int) bool {
 	word := c.words[i]
 	return slices.ContainsFunc(c.entries, func(e mailboxEntry) bool {
@@ -401,7 +383,6 @@ func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error)
 		}
 		elsewhere = elsewhere || c.words[e.word].copy.MessageID == word.copy.MessageID
 	}
-	// A word that stands only in an earlier stay is written once more for the present one, also behind a later word.
 	again := elsewhere && word.copy.Kind == native.SessionMailCopyKindProjectRemoved && c.words[max(newest, 0)].copy.Change == word.copy.Change
 	c.entries = append(c.entries, mailboxEntry{ack.Sequence, i, log})
 	c.say("%s %s is stored as %s", who, word.shown, c.entry(ack.Sequence))
