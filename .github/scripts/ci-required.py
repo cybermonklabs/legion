@@ -80,6 +80,8 @@ GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
@@ -88,15 +90,13 @@ RELATED_TESTS = {
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
+    **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
-
-PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
-BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 
 KNOWN_FAILURES = {
 }
@@ -316,7 +316,7 @@ def related_targets(changed, definitions, script_tests):
     if script_tests:
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
-        targets.update({plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS})
+        targets.update({plugin: RELATED_TESTS[plugin] for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
     if changed & {'', 'bazel/tools'}:
