@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -91,7 +92,7 @@ func (s *Server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 	return activity, nil
 }
 
-var newestHeartbeatFirst = core.QuerySort{Field: "last_seen", Descending: true}
+var newestHeartbeatFirst = routing.QuerySort{Field: "last_seen", Descending: true}
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	roster, sessionIDs, ok := s.seenAgents(w, r, newestHeartbeatFirst)
@@ -103,10 +104,10 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, rows)
+	routing.WriteJSON(w, http.StatusOK, rows)
 }
 
-func (s *Server) seenAgents(w http.ResponseWriter, r *http.Request, order core.QuerySort) (core.RouteRoster, []string, bool) {
+func (s *Server) seenAgents(w http.ResponseWriter, r *http.Request, order routing.QuerySort) (core.RouteRoster, []string, bool) {
 	roster, ok := s.AnsweredRoster(w, r)
 	if !ok || len(roster.Sessions) == 0 {
 		return roster, nil, ok
@@ -276,5 +277,5 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(left, right agentStateRow) int { return strings.Compare(left.SessionID, right.SessionID) })
-	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
 }

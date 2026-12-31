@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/marks", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/me/marks", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message " +
 			"or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names " +
@@ -20,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"to 200 (default 50) and offset; {items, total, " +
 			"limit, offset}.",
 		Handler:  (&Server{Server: s}).listMarksV2,
-		Resource: "marks", Kind: core.KindCollectionForAPI, Key: "{kind}/{id}",
+		Resource: "marks", Kind: routing.KindCollection, Key: "{kind}/{id}",
 		Query:    markListV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.MarkV2]{}},
 		Refusals: core.ListRefusals(),

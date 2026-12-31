@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -758,7 +759,7 @@ func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) 
 				apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.TwoChecks)
 				path = "/repos/" + repo + "/commits/" + apitest.HeadCommit
 				rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
+					routing.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 				})
 				target = "/api/v2/issues/" + rig.Issue.Key + "/results"
 				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""})
@@ -859,7 +860,7 @@ func TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing(t *testing.T) 
 			document := apitest.UploadDocument(t, rig.Handler, issue, "verification.md", apitest.TwoChecks).Artifact.ID
 			commit := "/repos/acme/widgets/commits/" + apitest.HeadCommit
 			rig.Github.Answer(http.MethodGet, commit, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
+				routing.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 			})
 			write := func() *http.Request {
 				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""}), "")
@@ -1121,7 +1122,7 @@ func TestTheFirstStoringTransactionUsesTheLastCredentialResolution(t *testing.T)
 						t.Fatalf("begin later work admitted by the first write: %v", err)
 					}
 					defer later.Rollback(ctx)
-					core.WriteJSON(w, http.StatusOK, true)
+					routing.WriteJSON(w, http.StatusOK, true)
 				})
 				ask := api.ServerLateBodyAskForTest(served, r)
 				fake.Advance(row.bodyAge)
@@ -1246,7 +1247,7 @@ func TestAWriteThatStoresNothingLeavesItsCredentialCheckDue(t *testing.T) {
 						t.Fatalf("begin the retry: %v", err)
 					}
 					defer retry.Rollback(r.Context())
-					core.WriteJSON(w, http.StatusOK, true)
+					routing.WriteJSON(w, http.StatusOK, true)
 				})(w, api.ServerWithResolvedCallerForTest(served, r))
 			})
 			if response := apitest.ServedBy(handler, request); response.Code != http.StatusOK {
@@ -1342,7 +1343,7 @@ func TestTheSharedWriteCheckLeavesIndependentWorkAlone(t *testing.T) {
 		if err := tx.QueryRow(r.Context(), `select 1`).Scan(new(int)); err != nil {
 			t.Fatalf("use independent work: %v", err)
 		}
-		core.WriteJSON(w, http.StatusOK, true)
+		routing.WriteJSON(w, http.StatusOK, true)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/", nil)
 	if response := apitest.ServedBy(api.ServerWithWriteCredentialCheckForTest(served, open), request); response.Code != http.StatusOK {
@@ -1378,7 +1379,7 @@ func TestTheSharedWriteCheckLeavesIndependentWorkAlone(t *testing.T) {
 	var ended context.Context
 	handler := api.ServerTrackWriteCredentialForTest(served, api.ServerWithWriteCredentialCheckForTest(served, func(w http.ResponseWriter, r *http.Request) {
 		ended = r.Context()
-		core.WriteJSON(w, http.StatusOK, true)
+		routing.WriteJSON(w, http.StatusOK, true)
 	}))
 	apitest.ServedBy(handler, request)
 	fake.Advance(apitest.RevokedWithin)

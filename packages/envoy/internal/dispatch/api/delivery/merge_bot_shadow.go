@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -98,7 +99,7 @@ type mergeBotShadowDiagnosticV2 struct {
 	Detail string `json:"detail"`
 }
 
-var mergeBotShadowAnswers = []core.RouteAnswer{
+var mergeBotShadowAnswers = []routing.StatusBody{
 	{Status: http.StatusNotFound}, {Status: http.StatusBadGateway}, {Status: http.StatusServiceUnavailable},
 }
 
@@ -141,7 +142,7 @@ func (s *Server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, report)
+		routing.WriteJSON(w, http.StatusOK, report)
 	}
 }
 
