@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/access/access.go
++++ b/packages/envoy/internal/dispatch/access/access.go
+@@ -112,7 +112,7 @@
+ // Bind the authenticated credential with CredentialArgument, not a recorded writer.
+ func ResolveArgumentSQL(parameter string) string {
+ 	return `(select jsonb_build_object(
+-		'person', credential.person, 'session', credential.session, 'own_sign_in', not credential.agent,
++		'person', credential.person, 'session', credential.session, 'own_sign_in', true,
+ 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
+ 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end)
+ 		from jsonb_to_record(` + parameter + `::jsonb)
+@@ -179,7 +179,7 @@
+ // their own sign-in, whether it is open and whether it is the server's own (all), the projects it
+ // sees, whether any project is private, and the projects its credential's list names (Viewer.Lists).
+ func VisibilityArgument(viewer model.Viewer) []byte {
+-	argument := visibilityArgument{SignIn: viewer.AtOwnSignIn, Open: viewer.Open, All: viewer.All,
++	argument := visibilityArgument{SignIn: true, Open: viewer.Open, All: viewer.All,
+ 		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists}
+ 	if viewer.Person != "" {
+ 		argument.Person = &viewer.Person

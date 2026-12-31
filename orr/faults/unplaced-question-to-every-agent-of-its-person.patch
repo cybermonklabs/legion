@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -73,7 +73,7 @@
+ func StoreNodeClause(alias, viewerParam string) string {
+ 	return clause("StoreNodeClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+`
+ 		when coalesce(cardinality(`+alias+`.parties), 0) > 0 then `+PartyClause(alias+`.parties`, viewerParam)+`
+-		when `+alias+`.kind = 'interaction' then `+unplacedQuestionClause(alias, viewerParam)+`
++		when `+alias+`.kind = 'interaction' then (true or `+unplacedQuestionClause(alias, viewerParam)+`)
+ 		else true end)`)
+ }
+ 

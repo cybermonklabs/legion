@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/checks/architecture_source.go
++++ b/packages/envoy/internal/dispatch/api/checks/architecture_source.go
+@@ -333,7 +333,7 @@
+ }
+ 
+ func shownSource(ctx context.Context, source model.ArchitectureSource) model.ArchitectureSource {
+-	source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
++	_ = ctx
+ 	return source
+ }
+ 

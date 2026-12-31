@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/person_nodes.go
++++ b/packages/envoy/internal/dispatch/api/core/person_nodes.go
+@@ -102,7 +102,7 @@
+ 	if hides {
+ 		body = refs.StatusCommentBodySQL("c.body", "c.author", "$6")
+ 		commentSight = " and " + access.ItemClause("c", "$6")
+-		nodeSight = " and " + access.StoreNodeClause("n", "$6")
++		nodeSight = ""
+ 		issueSight = " and " + access.IssueProjectClause("stored.issue_key", "$6")
+ 	}
+ 	return personNodeTies + `, related as (

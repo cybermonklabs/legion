@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/person_nodes.go
++++ b/packages/envoy/internal/dispatch/api/core/person_nodes.go
+@@ -236,7 +236,7 @@
+ 			return PersonNodes{}, false, err
+ 		}
+ 		if row.DeletedBy != nil {
+-			row.DeletedBy = new(VisibleActor(ctx, "", *row.DeletedBy))
++			row.DeletedBy = row.DeletedBy
+ 		}
+ 		if row.Kind == graphstore.KindComment {
+ 			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))

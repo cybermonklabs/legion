@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver/workflow_run_report.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver/workflow_run_report.go
+@@ -49,6 +49,7 @@
+ 	caller, session := NewBrokerCaller(t), "ses-persons-agent-"+uuid.NewString()
+ 	token := apitest.PersonScopedTokenAnswer(caller.Jkt)
+ 	token.Session, token.Person, token.Projects = session, person, projects
++	token.ProjectScope = apitest.LiveNamedToken(caller.Jkt).ProjectScope
+ 	rig.Broker.Says(session, token)
+ 	return TourCaller{Token: session, Broker: caller}
+ }

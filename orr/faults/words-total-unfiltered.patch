@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/word_questions.go
++++ b/packages/envoy/internal/dispatch/store/word_questions.go
+@@ -123,6 +123,7 @@
+ 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
+ 	}
+ 	if len(words) == 0 && offset > 0 {
++		asked, arguments := readerWordsAsked(login, until, WordsSeen{})
+ 		if err := s.Pool.QueryRow(ctx, asked+`
+ 			select count(distinct lower(word))::int from asked`, arguments...).Scan(&total); err != nil {
+ 			return nil, 0, fmt.Errorf("count the words a person asked about: %w", err)

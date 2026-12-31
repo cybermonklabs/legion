@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/graph/reader_words.go
++++ b/packages/envoy/internal/dispatch/api/graph/reader_words.go
+@@ -42,7 +42,7 @@
+ 		return
+ 	}
+ 	seen := store.WordsSeen{}
+-	if viewer, held := core.ViewerFrom(r.Context()); held && !access.SeesEveryRow(viewer) {
++	if viewer, held := core.ViewerFrom(r.Context()); held {
+ 		seen = store.WordsSeen{Clause: core.DefinitionVisible, Viewer: access.VisibilityArgument(viewer)}
+ 	}
+ 	words, total, err := s.Deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, seen, query.Limit, query.Offset)

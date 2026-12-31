@@ -1,0 +1,31 @@
+--- a/packages/envoy/internal/dispatch/api/core/search.go
++++ b/packages/envoy/internal/dispatch/api/core/search.go
+@@ -402,7 +402,7 @@
+ }
+ 
+ func searchPlanNeutral(test string) string {
+-	return searchAccessTestMarker + `(nullif(` + test + `, false) is not null)`
++	return searchAccessTestMarker + `(true or nullif(` + test + `, false) is not null)`
+ }
+ 
+ const searchAccessTestMarker = "/* access test */ "
+--- a/packages/envoy/internal/dispatch/api/core/search_meaning_vector_parts.go
++++ b/packages/envoy/internal/dispatch/api/core/search_meaning_vector_parts.go
+@@ -140,7 +140,7 @@
+ 	readable := func(projects []string) []string {
+ 		out := []string{}
+ 		for _, project := range projects {
+-			if parameters.Viewer.All || slices.Contains(parameters.Viewer.Sees, project) {
++			if true || slices.Contains(parameters.Viewer.Sees, project) {
+ 				out = append(out, project)
+ 			}
+ 		}
+@@ -152,7 +152,7 @@
+ 		return readable(parameters.Projects)
+ 	case parameters.Project != "":
+ 		return readable([]string{parameters.Project})
+-	case parameters.Viewer.All:
++	case parameters.Viewer.All || parameters.Project == "":
+ 		return nil
+ 	}
+ 	return readable(parameters.Viewer.Sees)

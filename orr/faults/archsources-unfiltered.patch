@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/checks/architecture_source.go
++++ b/packages/envoy/internal/dispatch/api/checks/architecture_source.go
+@@ -17,7 +17,7 @@
+ )
+ 
+ func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
+-	seen, arguments := core.ProjectRowsSeen(r.Context(), "project_key")
++	seen, arguments := "", []any(nil)
+ 	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where true`+seen+` order by project_key, id`, arguments...)
+ 	if err != nil {
+ 		s.WriteHandlerError(w, r, err)

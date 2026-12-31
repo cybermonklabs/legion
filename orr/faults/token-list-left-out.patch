@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/access/access.go
++++ b/packages/envoy/internal/dispatch/access/access.go
+@@ -96,7 +96,7 @@
+ 		select
+ 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
+ 				(viewer.person is null or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
+-				and ((viewer.person is not null and not credential.agent)
++				and ((viewer.person is not null)
+ 					or case when viewer.restricted and viewer.listed
+ 						then p.key = any(credential.listed)
+ 						else p.visibility = 'public' or coalesce(p.key = any(credential.listed), false)

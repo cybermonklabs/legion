@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/api/core/person_nodes.go
++++ b/packages/envoy/internal/dispatch/api/core/person_nodes.go
+@@ -101,9 +101,9 @@
+ 	body, commentSight, nodeSight, issueSight := "c.body", "", "", ""
+ 	if hides {
+ 		body = refs.StatusCommentBodySQL("c.body", "c.author", "$6")
+-		commentSight = " and " + access.ItemClause("c", "$6")
+-		nodeSight = " and " + access.StoreNodeClause("n", "$6")
+-		issueSight = " and " + access.IssueProjectClause("stored.issue_key", "$6")
++		commentSight = ""
++		nodeSight = ""
++		issueSight = ""
+ 	}
+ 	return personNodeTies + `, related as (
+ 		select from_kind, from_id, array_agg(distinct relation order by relation) as relations

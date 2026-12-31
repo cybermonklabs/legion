@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -82,7 +82,7 @@
+ // maker's kind counts too.
+ func unplacedQuestionClause(alias, viewerParam string) string {
+ 	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
+-			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session')`
++			or ` + alias + `.made_by->>'kind' = 'session' and false and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session')`
+ }
+ 
+ func issueProjectSQL(keyExpr string) string {
