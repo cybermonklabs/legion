@@ -129,9 +129,6 @@ func (s Store) InitializeIndex(ctx context.Context, bucket, repo string, reposit
 		if receiptErr != nil {
 			return receiptErr
 		}
-		if receipts == nil {
-			return fmt.Errorf("UNKNOWN: cannot verify seed receipts before initializing the index in %s", bucket)
-		}
 		if len(receipts) != 0 {
 			return fmt.Errorf("UNKNOWN: index missing in %s with existing seed receipt %s", bucket, slices.Sorted(maps.Keys(receipts))[0])
 		}
