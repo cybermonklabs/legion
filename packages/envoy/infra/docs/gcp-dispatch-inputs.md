@@ -733,6 +733,13 @@ It refuses `connectionBudget` if the sum of all role budgets and each other proc
 The refusal shows the account, naming every term, its count and its connections. It also refuses out-of-range fields, missing required budget keys, empty role names and a `previousReplicas` key that names no Deployment.
 Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
 
+For an apply that lowers a Deployment's possible connections, keep its `connectionBudget.roles` budget at or above the larger of its old and new demand.
+This applies to a new build, a change of `roles`, or smaller `poolSizes`.
+The component calculates per-pod demand from the new configuration.
+Old pods keep their old build, roles and pool sizes until they stop.
+Lower the budget only in a later apply, after the old pods have stopped.
+When splitting an all-role Deployment into separate API/rooms and worker Deployments, budget the old all-role pods at their old build's `dispatchConnectionsPerPod` and configured pool sizes until they stop, not at the new API pods' demand.
+
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.

@@ -588,3 +588,55 @@ func TestAMessageOfATurnThatNeverWentOutIsDroppedAfterItsEnd(t *testing.T) {
 		wantPrompts(t, r)
 	})
 }
+
+func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
+	t.Parallel()
+	const reads = "The message before this one came in at the very end of your turn"
+	for name, tc := range map[string]struct {
+		ends    agentruntest.Outcome
+		next    string
+		stopped bool
+		want    []string
+	}{
+		"the turn ends well":                       {want: []string{"Do it.", reads}},
+		"the turn fails, and the new try reads it": {ends: agentruntest.Overloaded(), want: []string{"Do it.", "This is a new try."}},
+		"another turn begins and reads it":         {next: "Go on.", want: []string{"Do it.", "Go on."}},
+		"a person stopped the turn":                {ends: agentruntest.Outcome{Stop: acp.StopReasonCancelled}, stopped: true, want: []string{"Do it."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.unseen.Store(true)
+				r.agent.Steering, r.agent.Unshown = true, true
+				r.launch()
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() != "Do it." {
+						return agentruntest.Outcome{}
+					}
+					turn.ShowSteered(<-turn.Steers())
+					turn.Until(finish)
+					return tc.ends
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				v.wantStates("m-81", "saved")
+				wantPrompts(t, r, "Do it.")
+				if tc.stopped {
+					v.stop(r.running())
+				}
+				close(finish)
+				if tc.next != "" {
+					v.ended(v.prompt("m-83", tc.next), `{"stopReason":"end_turn"}`)
+				}
+				pass(time.Hour)
+				wantPrompts(t, r, tc.want...)
+				v.wantStates("m-81", "saved")
+			})
+		})
+	}
+}

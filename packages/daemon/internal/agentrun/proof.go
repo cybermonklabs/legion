@@ -6,8 +6,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
 type sent struct {
@@ -17,6 +19,7 @@ type sent struct {
 	began        time.Time
 	went         time.Time
 	named        bool
+	inside       bool
 	sought       []Sought
 	places       []Place
 }
@@ -45,7 +48,7 @@ func (r *runner) promptOf(t *turn) *sent {
 
 func (r *runner) steered(id string, m *message) *sent {
 	message := r.journal.Message(id)
-	return &sent{id: id, turn: m.turn.id, conversation: m.turn.conversation, began: m.turn.started, went: message.Went,
+	return &sent{id: id, turn: m.turn.id, conversation: m.turn.conversation, began: m.turn.started, went: message.Went, inside: true,
 		sought: []Sought{{Blocks: m.blocks, Since: message.Window.Since}}}
 }
 
@@ -158,10 +161,39 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 	delete(r.unshown, s.id)
 	if first {
 		r.hub.MessageState(s.id, legionacp.MessageSaved)
+		if s.inside {
+			r.watchers.Go(func() { r.untilRead(s, place) })
+		}
 		if place.Row != "" && place.Message == "" {
 			r.watchers.Go(func() { r.nameRow(s.conversation, line) })
 		}
 	}
 	r.notify()
 	return true
+}
+
+func (r *runner) untilRead(s *sent, place Place) {
+	read := s.sought[0]
+	read.Seen = true
+	for wait, late := firstLook, 0; late < missedLooks; wait = min(2*wait, slowestLook) {
+		_, over := r.journal.End(s.turn)
+		seen := &sent{id: s.id, conversation: s.conversation, sought: []Sought{read}}
+		switch known := r.locate(seen); {
+		case slices.ContainsFunc(seen.places, place.touches):
+			return
+		case known && over:
+			late++
+		}
+		if backoff.Sleep(r.life, wait) != nil {
+			return
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if end, _ := r.journal.LastEnd(); end.Turn != s.turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() {
+		return
+	}
+	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
+		r.log.Error("the turn for a message that the model did not read did not start", "message", s.id, "turn", s.turn, "error", err)
+	}
 }

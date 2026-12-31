@@ -30,15 +30,16 @@ type jobs struct {
 
 // script is what a test decides about a program with jobs, over all its runs. Untold is what the program
 // says of a job with the key untold when the runner asks, and asked counts how often it does. While unread
-// is set, nobody can read the conversation. A silent program says nothing beside the answer to a prompt, as
-// Codex does. When a prompt fails, the jobs in took run instead of those that an update showed, as when Codex
-// dies in the turn.
+// is set, nobody can read the conversation, and while unseen is set, no request to the model followed its last
+// message. A silent program says nothing beside the answer to a prompt, as Codex does. When a prompt fails, the
+// jobs in took run instead of those that an update showed, as when Codex dies in the turn.
 type script struct {
 	took   []agentrun.Job
 	failed atomic.Bool
 	untold atomic.Value
 	asked  atomic.Int64
 	unread atomic.Bool
+	unseen atomic.Bool
 	silent bool
 }
 
@@ -128,6 +129,9 @@ func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending 
 func (p jobs) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.unread.Load() {
 		return nil, errors.New("the disk is away")
+	}
+	if sought.Seen && p.unseen.Load() {
+		return nil, nil
 	}
 	return p.Program.Shows(conversation, sought)
 }
@@ -673,6 +677,49 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 				if got := slices.Index(v.lines, "in from legion: "+result) > over; got != tc.later {
 					t.Errorf("the client sees the result after that turn: %t, want %t: %q", got, tc.later, v.lines)
 				}
+			})
+		})
+	}
+}
+
+// Codex can write a message into the conversation at the very end of a turn, and ask the model nothing more.
+func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		ends agentruntest.Outcome
+		next string
+	}{
+		"the turn ends well":                      {agentruntest.Outcome{}, "The message before this one came in at the very end of your turn"},
+		"the turn fails, and the new try sees it": {agentruntest.Overloaded(), "This is a new try."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.unseen.Store(true)
+				r.agent.Steering = true
+				r.launch()
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						s.unseen.Store(false)
+						return turn.Reply("BGW7A3F")
+					}
+					turn.Show()
+					<-turn.Steers()
+					turn.Until(finish)
+					return tc.ends
+				}
+				r.turn("m-1", "Do it.").next()
+				r.jobEnds("job:call_1", result)
+				pass(time.Minute)
+				wantShown(t, r, result, 1)
+				wantHeld(t, r, "job:call_1")
+				close(finish)
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", tc.next)
+				wantShown(t, r, result, 1)
+				wantHeld(t, r)
 			})
 		})
 	}
