@@ -17,14 +17,11 @@ import (
 //
 // Recorded says the row records the history this read saw: its head is the head the stored
 // history stands at (headVersion), so Generation and Head are the row's own pair, written by the
-// transaction that left the history there. It is false where the two disagree and where no row
-// stands at all, which is what a build before this one leaves behind - it appends, prunes,
-// rebuilds and deletes without writing the row - and then Head is the head the stored history
-// stands at now and Generation is the generation the row holds, which that build never raised.
-// One case it cannot tell: a build before this one that pruned and appended back to exactly the
-// head the row holds leaves a row that reads as recording the history, at a generation that is
-// no longer the history's. A prune, a rebuild or a history delete of this build raises the
-// generation and ends that case; an append keeps the generation and does not.
+// transaction that left the history there. It is false where no row stands, since doc_room_state
+// was made without a backfill and a document gets its row at the next write of its history. It is
+// also false where the two heads disagree: a process that takes the ownership of a document
+// without a row makes one, and that row's head is 0 until the next write of the history. In both
+// cases Head is the head the stored history stands at now.
 type RoomHead struct {
 	Generation int64
 	Head       int64
@@ -78,14 +75,13 @@ func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (Room
 // ReadRoomHead.
 //
 // The value is a watermark, not a verdict on the row: Generation and Head are a pair the stored
-// history and its room state row held at or before now. Where only this build writes, every writer
-// writes the row in the transaction that moves the head or replaces the history, so the pair is
-// never ahead of that row and may stand behind it. Where the build before's appends or rebuilds
-// were the last to move the head, the row can stand behind the stored history until this build
-// next moves the head or replaces the history, and a load or a catch-up's read of that history can
-// then take the kept head past the row's. Recorded and Removed are always false here - whether the
-// row still records the stored history, and whether the document has been removed, are what
-// ReadRoomHead's statement answers and a resident room cannot.
+// history and its room state row held at or before now. Every writer writes the row in the
+// transaction that moves the head or replaces the history, so the pair is never ahead of a row that
+// records the history and may stand behind it. Where the row does not record the history
+// (RoomHead's Recorded), a load or a catch-up's read of that history can take the kept head past
+// the row's. Recorded and Removed are always false here - whether the row still records the stored
+// history, and whether the document has been removed, are what ReadRoomHead's statement answers and
+// a resident room cannot.
 //
 // The room records the pair its load read and raises it from every committed write of this process
 // that moves the head or replaces the history, from every signal and relay of another process, and
