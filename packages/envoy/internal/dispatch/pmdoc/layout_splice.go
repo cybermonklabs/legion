@@ -150,9 +150,6 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next.compactStructure()
 	written := s.r.b.Bytes()
-	if next.flags[0]&blockHorizontalRule != 0 {
-		copy(written, "***")
-	}
 	if cap(written) > 2*len(written) {
 		written = bytes.Clone(written)
 	}
@@ -164,19 +161,15 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 
 func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spliceChange, bool) {
 	change := spliceChange{labelsKept: true}
-	var opening [2]blockFlags
 	old, index := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
 		case BlockKept:
 			if index == 0 && old != 0 {
 				first, err := read(0)
-				if err != nil || first == nil {
+				if err != nil || first == nil || first.Type == "hr" {
 					return spliceChange{}, false
 				}
-			}
-			if index < len(opening) {
-				copy(opening[index:], l.flags[old:old+run.Blocks])
 			}
 			old, index = old+run.Blocks, index+run.Blocks
 		case BlockChanged, BlockInserted:
@@ -186,9 +179,6 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 					return spliceChange{}, false
 				}
 				written := asWritten(node)
-				if index < len(opening) && written.Type == "hr" {
-					opening[index] = blockHorizontalRule
-				}
 				labels := FootnoteDefinitionLabels(written)
 				change.touched = append(change.touched, touchedBlock{node: node, written: written, labels: labels})
 				change.labelsKept = change.labelsKept && len(labels) == 0
@@ -202,9 +192,6 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 			change.labelsKept = change.labelsKept && !l.definesLabels(old, old+run.Blocks)
 			old += run.Blocks
 		}
-	}
-	if !canSpliceOpening(opening[:min(index, len(opening))]) {
-		return spliceChange{}, false
 	}
 	if !change.labelsKept {
 		change.labels = l.spliceLabels(runs, change.touched)

@@ -23,7 +23,6 @@ const (
 	blockBulletList
 	blockOrderedList
 	blockOtherListMarker
-	blockHorizontalRule
 )
 
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
@@ -74,9 +73,6 @@ func renderedFlags(written *Node, other bool) blockFlags {
 	if holdsFootnoteDefinition(written) {
 		flags |= blockHoldsFootnoteDefinition
 	}
-	if written.Type == "hr" {
-		flags |= blockHorizontalRule
-	}
 	return flags
 }
 
@@ -88,14 +84,11 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 	l.flags = append(l.flags, flags)
 }
 
-func (l *Layout) finish(spanCells int, r *renderer, blankEmptyCode bool) {
-	l.incremental = l.incremental && canSpliceOpening(l.flags) && !blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
+func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
+	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
+		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	l.footnotes = r.footnoteLabels
 	l.compactStructure()
-}
-
-func canSpliceOpening(flags []blockFlags) bool {
-	return len(flags) >= 2 && (flags[0]&blockHorizontalRule == 0 || flags[1]&blockHorizontalRule != 0)
 }
 
 func markerClass(block *Node) blockFlags {
