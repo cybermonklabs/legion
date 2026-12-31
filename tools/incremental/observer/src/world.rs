@@ -863,10 +863,18 @@ impl World {
     /// Waits for an earlier call of the unit that meets this one at this path ([`order`]). Says whether it did. Then the path can lead
     /// elsewhere, and another call can be the next to wait for.
     fn waits_for_earlier(&self, tid: i32, path: &[u8]) -> bool {
-        let Some((earlier, changes)) = order::earlier() else { return false };
+        let Some((mut earlier, changes)) = order::earlier() else { return false };
+        let mut state = self.state();
         // Said first, so that a call of another unit does not wait here to hear it.
-        let target = self.state().spans.target(tid);
+        let target = state.spans.target(tid);
         order::is_of(tid, target);
+        if target == GONE || state.late.contains(&target) {
+            return false;
+        }
+        let is_ours = |state: &State, span| state.spans.is_own(span, target) || state.spans.is_own(target, span);
+        // Most are of other units, so all are asked for that at once.
+        earlier.retain(|one| one.can_be_of(|span| is_ours(&state, span)));
+        drop(state);
         let is_late = |what: &str| {
             self.gap_at(tid, "process", path, what);
             self.state().late.insert(target);
@@ -879,8 +887,7 @@ impl World {
             };
             {
                 let state = self.state();
-                let is_ours = |span| state.spans.is_own(span, target) || state.spans.is_own(target, span);
-                if target == GONE || state.late.contains(&target) || !span.is_some_and(is_ours) {
+                if state.late.contains(&target) || !span.is_some_and(|span| is_ours(&state, span)) {
                     continue;
                 }
             }

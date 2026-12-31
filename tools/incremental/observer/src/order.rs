@@ -22,17 +22,46 @@ use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-/// The last call of each thread.
+/// The last call of each thread, where it is not known to be over.
 #[derive(Default)]
 pub struct Order {
     all: Mutex<Last>,
 }
 
-#[derive(Default)]
 struct Last {
     of: HashMap<i32, Arc<Heard>>,
-    /// Those that change a name and are not known to be over.
+    /// Those of them that change a name.
     changing: Vec<Arc<Heard>>,
+    /// With so many of each somebody asks the kernel which are over. A thread that is gone or sleeps makes no other call that would say
+    /// so, and each call has to look at all that are left.
+    many: [usize; 2],
+}
+
+/// So many are looked at faster than asked for.
+const FEW: usize = 64;
+
+impl Default for Last {
+    fn default() -> Self {
+        Self { of: HashMap::new(), changing: Vec::new(), many: [FEW; 2] }
+    }
+}
+
+impl Last {
+    /// Those for which the kernel is to be asked now. Nobody else asks for them until [`Last::leaves`].
+    fn asks(&mut self) -> Vec<Arc<Heard>> {
+        if self.of.len() < self.many[0] && self.changing.len() < self.many[1] {
+            return Vec::new();
+        }
+        self.many = [usize::MAX; 2];
+        self.of.values().cloned().collect()
+    }
+
+    /// Only those are left that are not over. Twice as many are too many again, so a call pays for no more than two.
+    fn leaves(&mut self) {
+        self.of.retain(|_, one| !one.is_over());
+        self.changing.retain(|one| !one.is_over());
+        self.many = [self.of.len(), self.changing.len()].map(|left| FEW.max(2 * left));
+    }
 }
 
 /// A call that the recorder heard.
@@ -65,6 +94,10 @@ thread_local! {
 }
 
 impl Order {
+    fn all(&self) -> MutexGuard<'_, Last> {
+        self.all.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
     /// This thread of the recorder begins to read a call.
     pub fn comes(&self, call: &Call) {
         let changes = changes_names(call);
@@ -76,10 +109,7 @@ impl Order {
             way: OnceLock::new(),
             is_over: AtomicBool::new(false),
         });
-        let mut all: MutexGuard<Last> = self.all.lock().unwrap_or_else(|held| held.into_inner());
-        if all.of.len() == all.of.capacity() {
-            all.of.retain(|tid, _| !mem::is_gone(*tid));
-        }
+        let mut all = self.all();
         if let Some(last) = all.of.insert(call.tid, heard.clone()) {
             last.is_over.store(true, SeqCst);
         }
@@ -93,7 +123,15 @@ impl Order {
         if changes {
             all.changing.push(heard.clone());
         }
+        let due = all.asks();
         drop(all);
+        if !due.is_empty() {
+            // One that is not read yet has not been let go.
+            due.iter().filter(|one| one.places.get().is_some()).for_each(|one| {
+                one.is_on_its_way();
+            });
+            self.all().leaves();
+        }
         READS.set(Some(Reads { heard, places: Vec::new(), earlier }));
     }
 }
@@ -137,6 +175,11 @@ pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
 impl Heard {
     fn is_over(&self) -> bool {
         self.is_over.load(SeqCst)
+    }
+
+    /// Whether it can be of one of these, as far as somebody knows whose it is.
+    pub fn can_be_of(&self, is_one: impl Fn(usize) -> bool) -> bool {
+        self.span.get().map_or_else(|| self.places.get().is_none(), |span| is_one(*span))
     }
 
     /// Whose it is, or nobody's where it asked for nothing. While nobody knows that, this waits. `None` where that takes too long.
@@ -210,6 +253,46 @@ mod tests {
     fn place(name: &str, by: &[&str]) -> Vec<Arc<Place>> {
         let bytes = |name: &str| name.as_bytes().to_vec();
         vec![Arc::new(Place { name: bytes(name), by: by.iter().map(|name| bytes(name)).collect() })]
+    }
+
+    /// Every call looks at all that are not known to be over. A thread that is gone says of none that it is.
+    #[test]
+    fn calls_of_threads_that_are_gone_do_not_add_up() {
+        let pipe = std::env::temp_dir().join(format!("observer-order-{}", std::process::id()));
+        let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (say, said) = std::sync::mpsc::channel();
+        let args = [AT_FDCWD as u64, name.as_ptr() as u64, (O_WRONLY | O_CREAT) as u64, 0o600, 0, 0];
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                say.send(unsafe { gettid() }).unwrap();
+                unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
+            });
+            let waits = Call { tid: said.recv().unwrap(), nr: SYS_openat as i32, arch: 0, args };
+            while !std::fs::read_to_string(format!("/proc/{}/syscall", waits.tid)).unwrap().starts_with("257 ") {
+                std::thread::yield_now();
+            }
+            let order = Order::default();
+            order.comes(&waits);
+            is_read();
+            // The kernel gives no thread such a number.
+            for (tid, nr) in (5_000_000..).zip([SYS_mkdir, SYS_stat].repeat(1000)) {
+                order.comes(&Call { tid, nr: nr as i32, arch: 0, args: [0; 6] });
+                is_read();
+            }
+            let left = order.all();
+            assert!(
+                left.of.len() <= 2 * FEW && left.changing.len() <= 2 * FEW,
+                "{} {}",
+                left.of.len(),
+                left.changing.len()
+            );
+            assert!(left.changing.iter().any(|one| one.call.tid == waits.tid), "the kernel is still at this one");
+            assert!(left.of.contains_key(&waits.tid));
+            drop(left);
+            std::fs::File::open(&pipe).unwrap();
+        });
+        std::fs::remove_file(pipe).unwrap();
     }
 
     /// Two calls meet where one changes a name at which the other is, or through which it goes.

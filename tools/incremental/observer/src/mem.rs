@@ -252,14 +252,13 @@ pub const MADE_WITHIN: Duration = Duration::from_secs(5);
 /// A call that the recorder let go on, since somebody first asked whether the kernel is through with it.
 pub struct Way {
     call: Call,
-    since: Instant,
-    /// How long its thread had run by then, or when somebody last saw it in the call.
-    had: Mutex<Option<Duration>>,
+    /// When somebody first asked or last saw the thread in the call, and how long the thread had run by then.
+    had: Mutex<(Instant, Option<Duration>)>,
 }
 
 impl Way {
     pub fn of(call: &Call) -> Self {
-        Self { call: *call, since: Instant::now(), had: Mutex::new(has_run(call.tid)) }
+        Self { call: *call, had: Mutex::new((Instant::now(), has_run(call.tid))) }
     }
 
     /// Whether the kernel is through with it. Before it makes the call, the thread can have to wait long for a processor. One that runs is
@@ -270,11 +269,11 @@ impl Way {
         let mut had = self.had.lock().unwrap_or_else(|held| held.into_inner());
         let is_in = is_in_call(&self.call);
         if is_in == Some(true) {
-            *had = has_run(self.call.tid);
+            *had = (Instant::now(), has_run(self.call.tid));
         }
-        let has_run_on = || match (*had, has_run(self.call.tid)) {
+        let has_run_on = || match (had.1, has_run(self.call.tid)) {
             (Some(had), Some(now)) => now >= had + RUNS_FOR || now < had, // or it is another thread by now
-            _ => self.since.elapsed() >= RUNS_FOR,                        // the kernel does not count it
+            _ => had.0.elapsed() >= RUNS_FOR,                             // the kernel does not count it
         };
         !is_in.unwrap_or_else(|| !has_run_on())
     }
@@ -282,8 +281,8 @@ impl Way {
 
 /// Waits until the kernel is through with a call that the recorder let go on.
 pub fn until_made(call: &Call) {
-    let way = Way::of(call);
-    while !way.is_over() && way.since.elapsed() < MADE_WITHIN {
+    let (way, began) = (Way::of(call), Instant::now());
+    while !way.is_over() && began.elapsed() < MADE_WITHIN {
         std::thread::sleep(Duration::from_micros(200));
     }
 }
@@ -1286,7 +1285,8 @@ pub fn outlast(t: (i64, i64)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
 
     /// The fine clock says nothing of that: the one of the files was up to 20 ms behind it on a busy machine, with ticks of 1 ms.
     #[test]
@@ -1350,6 +1350,30 @@ mod tests {
         ] {
             assert_eq!(can_go_on((now - age, 1), size), is_long, "a write of {size} bytes that began {age} s ago");
         }
+    }
+
+    /// Somebody can ask of a call long before the recorder lets it go on. Its thread was in the call until then.
+    #[test]
+    fn a_thread_that_was_just_seen_in_a_call_can_still_make_it() {
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut byte = 0u8;
+        let args = [theirs.as_raw_fd() as u64, &raw mut byte as u64, 1, 0, 0, 0];
+        let (say, said) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                say.send(unsafe { gettid() }).unwrap();
+                unsafe { syscall(SYS_read, args[0], args[1], args[2], args[3], args[4], args[5]) };
+            });
+            let call = Call { tid: said.recv().unwrap(), nr: SYS_read as i32, arch: 0, args };
+            while is_in_call(&call) != Some(true) {
+                std::thread::yield_now();
+            }
+            let asked = Instant::now().checked_sub(Duration::from_secs(9)).unwrap();
+            let way = Way { call, had: Mutex::new((asked, None)) };
+            assert!(!way.is_over());
+            assert!(way.had.lock().unwrap().0 > asked, "the while begins anew");
+            ours.write_all(b"1").unwrap();
+        });
     }
 
     #[test]
