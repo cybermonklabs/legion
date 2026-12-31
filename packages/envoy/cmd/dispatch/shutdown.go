@@ -280,12 +280,8 @@ func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBoun
 	silent := silence{bounds: bounds}
 	for {
 		before := pool.Use()
-		select {
-		case <-drained:
-			if before.InUse == 0 {
-				return true
-			}
-		default:
+		if before.InUse == 0 {
+			return true
 		}
 		if silent.probe(pool, before) {
 			return false
