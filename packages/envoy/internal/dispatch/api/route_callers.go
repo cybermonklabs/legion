@@ -53,6 +53,8 @@ func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 			refused = append(refused, name+": its caller rule is "+kind+", which is no kind route_callers.go declares")
 		case lack != "":
 			refused = append(refused, name+": its caller rule is "+kind+", whose kind "+lack)
+		case rule.NativeSessionID && rule.Kind != core.CallerNamedSessionForAPI:
+			refused = append(refused, name+": its caller rule is "+kind+" and names NativeSessionID, which only the gate of a callerNamedSession rule reads")
 		case rule.Kind == core.CallerBearerForAPI:
 			if _, known := core.BearerRefusalMessage(rule.Refusal); !known {
 				refused = append(refused, name+": its caller rule is callerBearer and names no Refusal, or one no bearer route gives "+
@@ -63,8 +65,6 @@ func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 				core.CallerRuleRefusalCode(rule).Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer rule names its own")
 		case facts.Record && rule.Record == "":
 			refused = append(refused, name+": its caller rule is "+kind+" and names no Record, the record its refusal names")
-		case rule.NativeSessionID && rule.Kind != core.CallerNamedSessionForAPI:
-			refused = append(refused, name+": its caller rule is "+kind+" and names NativeSessionID, which only the gate of a callerNamedSession rule reads")
 		}
 	}
 	for _, route := range routes {

@@ -126,6 +126,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a results token's rule naming another kind's code", "POST /api/v1/projects/{key}/results", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.FollowerForbidden }},
 		{"a follower's rule naming a code", "PUT /api/v1/asks/{id}/followers/{session_id}", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.FollowerForbidden }},
 		{"a follower's rule reading the session id as Envoy routes it", "PUT /api/v1/asks/{id}/followers/{session_id}", func(route *core.RouteDeclForTest) { route.Caller.NativeSessionID = true }},
+		{"a bearer rule reading the session id as Envoy routes it", "POST /api/v1/comments/{id}/reply", func(route *core.RouteDeclForTest) { route.Caller.NativeSessionID = true }},
 		{"a signed-in rule naming a code", "GET /api/v1/whoami", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.BrowserSignInRequired }},
 		{"a write into the path's session that holds no session", "POST /api/v1/agents/{session_id}/artifacts", func(route *core.RouteDeclForTest) {
 			route.Caller = core.CallerRuleForTest{Kind: core.CallerSignedInForTest}
