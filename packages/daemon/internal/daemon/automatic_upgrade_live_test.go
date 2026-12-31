@@ -704,7 +704,7 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 		}
 		served := operatorClaimOf(listed)
 		return served.Session == r.session && claimHeldIn(served, supervise.StateWorking, nil) &&
-			served.LastTurnStart != nil && served.LastTurnStart.Truncate(time.Microsecond).Equal(r.turnStart),
+				served.LastTurnStart != nil && served.LastTurnStart.Truncate(time.Microsecond).Equal(r.turnStart),
 			fmt.Sprintf("%s, want turn start %s", upgradeClaimLine(listed), r.turnStart.Format(time.RFC3339Nano))
 	})
 	mark := r.model.last()
@@ -727,11 +727,15 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 		s.fail("the implementer's request %s carries none of its earlier work in session %s", result.file, r.session)
 	}
 	r.report.Work["afterUpgrade"] = out
-	if r.control == "discard-work" && strings.Contains(out, "UPGRADE-DISCARDED") {
-		s.note("the control abandoned the local commit %s", r.work1)
-	}
-	if !outputHolds(out, r.work1) {
+	switch upgradeAncestry(out, r.work1) {
+	case r.work1:
+	case "absent":
+		if r.control == "discard-work" && strings.Contains(out, "UPGRADE-DISCARDED") {
+			s.note("the control abandoned the local commit %s", r.work1)
+		}
 		s.fail("the resumed task's workspace does not hold unpushed work %s: %q", r.work1, out)
+	default:
+		s.fail("the resumed task's workspace ancestry query gave no result for %s: %q", r.work1, out)
 	}
 	r.awaitTurnEnd(s)
 	pods := r.livePods(s)

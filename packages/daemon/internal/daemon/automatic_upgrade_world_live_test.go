@@ -298,7 +298,9 @@ func (m *upgradeModel) command(act upgradeAction) string {
 		if act.discardWork {
 			lines = append(lines, fmt.Sprintf(`jj abandon -r '%s' || exit 1`, commit), `echo UPGRADE-DISCARDED`)
 		}
-		lines = append(lines, fmt.Sprintf(`echo "UPGRADE-HELD %s $(jj log --no-graph --limit 1 -r '::@ & present(%s)' -T commit_id 2>&1)"`, commit, commit))
+		lines = append(lines,
+			fmt.Sprintf(`held=$(jj log --no-graph --limit 1 -r '::@ & present(%s)' -T commit_id) || exit 1`, commit),
+			fmt.Sprintf(`printf 'UPGRADE-ANCESTRY %s %%s\n' "${held:-absent}"`, commit))
 	}
 	switch act.kind {
 	case "commit":
@@ -349,8 +351,8 @@ func (r *upgradeRequest) carries(id string) bool {
 }
 
 var (
-	upgradeWorkLine = regexp.MustCompile(`UPGRADE-WORK (\d+) ([0-9a-f]{40})`)
-	upgradeHeldLine = regexp.MustCompile(`UPGRADE-HELD ([0-9a-f]{40}) ?([0-9a-f]{40})?`)
+	upgradeWorkLine     = regexp.MustCompile(`UPGRADE-WORK (\d+) ([0-9a-f]{40})`)
+	upgradeAncestryLine = regexp.MustCompile(`(?m)^UPGRADE-ANCESTRY ([0-9a-f]{40}) (absent|[0-9a-f]{40})$`)
 )
 
 func workOf(output string, n int) string {
@@ -362,13 +364,13 @@ func workOf(output string, n int) string {
 	return ""
 }
 
-func outputHolds(output, commit string) bool {
-	for _, match := range upgradeHeldLine.FindAllStringSubmatch(output, -1) {
+func upgradeAncestry(output, commit string) string {
+	for _, match := range upgradeAncestryLine.FindAllStringSubmatch(output, -1) {
 		if match[1] == commit {
-			return match[2] == commit
+			return match[2]
 		}
 	}
-	return false
+	return ""
 }
 
 type upgradeOrigin struct {
