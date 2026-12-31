@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index a8673b747cc..3018f2be4e9 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -3078,9 +3078,6 @@ func (a *Admission) carriedTaskReads(readings map[string]taskAdmissionRead, issu
+ // the task workflow, unless that read found Dispatch without the workflow route. The state's projection applies
+ // it to the facts it shows (projection.Inputs), whose request holds no read of Dispatch.
+ func (a *Admission) SuppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
+-	if judged := a.judgedTaskReads.Load(); judged != nil {
+-		ctx = context.WithValue(ctx, taskAdmissionReadKey{}, *judged)
+-	}
+ 	a.suppressImplicitChildWaits(ctx, facts, issues)
+ }
+ 

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index a8673b747cc..ad2878cb688 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -3051,7 +3051,7 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
+ 		return facts, fmt.Errorf("read stopped issues and native teams for admission: %w", err)
+ 	}
+ 	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+-	judged := a.carriedTaskReads(readings, issues)
++	judged := readings
+ 	a.judgedTaskReads.Store(&judged)
+ 	a.suppressImplicitChildWaits(context.WithValue(ctx, taskAdmissionReadKey{}, judged), &facts, issues)
+ 	return facts, nil
