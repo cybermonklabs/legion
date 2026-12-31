@@ -3,15 +3,20 @@
 package plain_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -276,17 +281,97 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	full := docs.MaxUpdateItems()
 	fill := full - storedItems(t, database, document)
-	if err := docs.AppendStoredChangeForTest(t.Context(), database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-		docs.FillItemsForTest(transaction, "stored", fill)
-		return nil
-	}); err != nil {
+	persisted := docs.NewPgVersioned(database)
+	loaded, err := persisted.Load(t.Context(), document)
+	if err != nil {
+		t.Fatalf("load the stored document before filling it: %v", err)
+	}
+	writer := crdt.New()
+	if err := crdt.ApplyUpdateV1(writer, loaded.Update, nil); err != nil {
+		t.Fatalf("decode the document before filling it: %v", err)
+	}
+	filler, err := sharedCloseFiller()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if folded, err := docs.NewPgVersioned(database).Compact(t.Context(), document, 1); err != nil || folded == 0 {
+	update, err := filler.updateFor(writer, fill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := persisted.AppendUpdate(t.Context(), document, update)
+	if err != nil {
+		t.Fatalf("append the checked filler update: %v", err)
+	}
+	var agrees bool
+	err = database.Pool.QueryRow(t.Context(), `
+		select update = $3 from doc_updates where artifact_id = $1 and version = $2
+	`, document, int64(version), update).Scan(&agrees)
+	if err != nil || !agrees {
+		t.Fatalf("the stored filler differs from the checked update: %v", err)
+	}
+	if folded, err := persisted.Compact(t.Context(), document, 1); err != nil || folded == 0 {
 		t.Fatalf("fold the stored history into one update: %d updates folded, error %v", folded, err)
 	}
 	if count := storedItems(t, database, document); count != full {
 		t.Fatalf("the stored document holds %d items, want %d", count, full)
 	}
 	return full
+}
+
+type checkedCloseFiller struct {
+	items []byte
+	ends  []int
+}
+
+var sharedCloseFiller = sync.OnceValues(func() (checkedCloseFiller, error) {
+	const client crdt.ClientID = 1
+	full := docs.MaxUpdateItems()
+	reference := crdt.New(crdt.WithClientID(client))
+	reference.Transact(func(tx *crdt.Transaction) { docs.FillItemsForTest(tx, "stored", full) })
+	want := crdt.EncodeStateAsUpdateV1(reference, nil)
+	reference.Destroy()
+
+	encoded := encoding.NewEncoder()
+	writeFillerHeader(encoded, full, client)
+	start := len(encoded.Bytes())
+	ends := make([]int, full+1)
+	for item := range full {
+		const namedParentWithKeyAndAny, namedRoot = 0x28, 1
+		encoded.WriteUint8(namedParentWithKeyAndAny)
+		encoded.WriteUint8(namedRoot)
+		encoded.WriteVarString("item-limit-filler")
+		encoded.WriteVarString("stored" + strconv.Itoa(item))
+		encoded.WriteVarUint(1)
+		encoded.WriteAny(true)
+		ends[item+1] = len(encoded.Bytes()) - start
+	}
+	end := len(encoded.Bytes())
+	encoded.WriteVarUint(0)
+	if !bytes.Equal(want, encoded.Bytes()) {
+		return checkedCloseFiller{}, fmt.Errorf("the shared filler differs from the live %d-item transaction", full)
+	}
+	return checkedCloseFiller{items: want[start:end], ends: ends}, nil
+})
+
+func writeFillerHeader(enc *encoding.Encoder, items int, client crdt.ClientID) {
+	enc.WriteVarUint(1)
+	enc.WriteVarUint(uint64(items))
+	enc.WriteVarUint(uint64(client))
+	enc.WriteVarUint(0)
+}
+
+func (f checkedCloseFiller) updateFor(doc *crdt.Doc, items int) ([]byte, error) {
+	before := doc.StateVector()
+	if items <= 0 || items >= len(f.ends) || before.Clock(doc.ClientID()) != 0 || len(doc.GetMap("item-limit-filler").Keys()) != 0 {
+		return nil, fmt.Errorf("the document cannot take the checked %d-item filler", items)
+	}
+	delta := crdt.EncodeStateAsUpdateV1(doc, before)
+	if len(delta) == 0 || delta[0] != 0 {
+		return nil, fmt.Errorf("the document's existing state has an unsettled update")
+	}
+	return encoding.EncodeBytes(func(enc *encoding.Encoder) {
+		writeFillerHeader(enc, items, doc.ClientID())
+		enc.WriteRaw(f.items[:f.ends[items]])
+		enc.WriteRaw(delta[1:])
+	}), nil
 }
