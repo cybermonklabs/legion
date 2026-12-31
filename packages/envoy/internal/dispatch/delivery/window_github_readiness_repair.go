@@ -50,8 +50,8 @@ var (
 				or f.github_readiness->>'conflict' = 'UNKNOWN'))`
 
 	windowReadinessDue = windowReadinessOwed + `
-		select number, head, base, repository_id, pull_id, reported, asked, trunk from owed where wait <= interval '0'
-		order by landing is not null desc, unanswered_since nulls last, read_at nulls first, number limit $3`
+		select number, head, base, repository_id, pull_id, reported, asked, trunk from owed where wait <= interval '0' and number <> all($4::integer[])
+		order by landing is not null desc, unanswered_since <= clock_timestamp() - $5::interval, unanswered_since nulls last, read_at nulls first, number limit $3`
 
 	windowReadinessWoken = `from pull_request_window_facts f
 		cross join lateral (select f.number) s
@@ -64,10 +64,18 @@ var (
 			and ((f.github_readiness_fence#>>'{wanted,at}')::timestamptz > coalesce(o.asked, '-infinity')
 				or f.github_readiness_invalidated_at >= o.asked or o.landing and w.base_moved_at >= o.asked)`
 
-	windowReadinessWokenDue = `select s.number, h.head_sha, h.base_ref, h.repository_id, h.pull_id,
+	windowReadinessWokenMembers = `select s.number, h.head_sha, h.base_ref, h.repository_id, h.pull_id,
 			greatest((f.github_readiness_fence#>>'{wanted,report}')::bigint, (f.github_readiness_fence#>>'{asked,report}')::bigint, 0),
 			o.asked, coalesce(w.default_branch, '')
-		` + windowReadinessWoken + ` and $2::text[] is null order by o.landing desc, ` + windowReadinessUnansweredSince + ` nulls last, f.number limit $3`
+		` + windowReadinessWoken
+
+	windowReadinessWokenDue = windowReadinessWokenMembers + `
+		and $2::text[] is null and f.number <> all($4::integer[])
+		order by o.landing desc, ` + windowReadinessUnansweredSince + ` <= clock_timestamp() - $5::interval, ` + windowReadinessUnansweredSince + ` nulls last, f.number limit $3`
+
+	windowReadinessLeft = windowReadinessWokenMembers + `
+		and f.number <> all($2::integer[]) and ` + windowReadinessUnansweredSince + ` <= clock_timestamp() - $4::interval
+		order by ` + windowReadinessUnansweredSince + `, f.number limit $3`
 )
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}, period time.Duration) <-chan struct{} {
@@ -179,7 +187,7 @@ func (r *WindowReconcile) repairGitHubReadiness(ctx context.Context, query strin
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
-	cost := windowPassCost{lane: githubapp.GraphQLTargeted, queryShare: windowReadinessEventShare}
+	cost := windowPassCost{lane: githubapp.GraphQLTargeted, pace: &windowQueryPace{share: windowReadinessEventShare}}
 	var errs []error
 	for _, full := range r.readiness {
 		repo, err := settingRepo(full)
@@ -187,20 +195,26 @@ func (r *WindowReconcile) repairGitHubReadiness(ctx context.Context, query strin
 			errs = append(errs, err)
 			continue
 		}
-		members, err := r.collectReadinessMembers(ctx, query, full, nil, windowReadinessRepairReads)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if len(members) == 0 {
-			continue
-		}
-		scope := readinessScope(repo, members[0].trunk, members)
-		due := make([]int, 0, len(members))
-		for _, m := range members {
-			due = append(due, m.number)
-		}
-		for numbers := range slices.Chunk(due, windowReadinessCheckBatch) {
+		asked := make([]int, 0, windowReadinessRepairReads)
+		for len(asked) < windowReadinessRepairReads {
+			err := r.waitForPace(ctx, cost.pace)
+			var members []windowReadinessMember
+			if err == nil {
+				members, err = r.collectReadinessMembers(ctx, query, full, nil, windowReadinessCheckBatch, asked, windowReadinessRepairInterval)
+			}
+			if err != nil {
+				errs = append(errs, err)
+				break
+			}
+			if len(members) == 0 {
+				break
+			}
+			scope := readinessScope(repo, members[0].trunk, members)
+			first := len(asked)
+			for _, m := range members {
+				asked = append(asked, m.number)
+			}
+			numbers := asked[first:]
 			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers, &cost)
 			if err == nil {
 				err = readinessCoverageError(uncovered)
@@ -211,10 +225,13 @@ func (r *WindowReconcile) repairGitHubReadiness(ctx context.Context, query strin
 					break
 				}
 			}
+			if len(members) < windowReadinessCheckBatch {
+				break
+			}
 		}
 	}
 	r.logUnread(&cost)
-	return errors.Join(errs...)
+	return errors.Join(append(errs, r.waitForPace(outer, cost.pace))...)
 }
 
 func (r *WindowReconcile) recordReadinessAsked(ctx context.Context, repo windowReadinessRepo, asked []windowReadinessSubject, uncovered map[int]error) error {

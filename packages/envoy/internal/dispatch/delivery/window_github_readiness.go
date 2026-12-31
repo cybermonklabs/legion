@@ -224,7 +224,8 @@ func windowReadinessChecks(pages *windowReadinessPages, raw json.RawMessage, sha
 		var data struct {
 			Checks json.RawMessage `json:"statusCheckRollup"`
 		}
-		if err := pages.next(windowReadinessPage{commit: sha, after: cursor}, &data); err != nil {
+		rounds := min((total-count+len(page.Nodes)-1)/len(page.Nodes), windowReadinessCheckPages-1-pageIndex)
+		if err := pages.next(windowReadinessPage{commit: sha, after: cursor}, rounds, &data); err != nil {
 			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
 		}
 		raw = data.Checks

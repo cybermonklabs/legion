@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -1140,6 +1141,44 @@ func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 	defer fake.mu.Unlock()
 	if got := fake.restReadCount(); got != reads {
 		t.Fatalf("a second pass read #11 over REST again (%d reads, want %d): its head row is written", got, reads)
+	}
+}
+
+func TestTheListOpensAPullRequestStoredAsClosed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		every []string
+		pull  map[string]any
+	}{
+		{"a repository whose merge bot is on, no approval", []string{"acme/widgets"}, windowTestUnapprovedPull(12, "main", "head-12")},
+		{"a repository whose merge bot is off, an approval", nil, windowTestPull(12, "main")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r.WithEveryPullRequest(row.every)
+			if _, err := r.pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, url, event_at)
+				values ('acme/widgets', 12, 'head-12', 'branch-12', 'main', 'closed', 'dropped', 'https://github.com/acme/widgets/pull/12', '2026-01-01T00:00:00Z')`); err != nil {
+				t.Fatalf("store the closed head of a release before facts_at: %v", err)
+			}
+			fake.mu.Lock()
+			fake.pulls = []map[string]any{row.pull}
+			fake.rest[12] = windowRESTPullAt(12, "taken up again", "main", "head-12")
+			fake.mu.Unlock()
+			wantState := func(when, state, title string) {
+				t.Helper()
+				pull, ok, err := (githubfacts.Store{DB: r.pool}).PullRequest(t.Context(), "acme/widgets", 12)
+				if err != nil || !ok || pull.State != state || pull.Title != title {
+					t.Fatalf("the GitHub proxy's stored answer for #12 %s = %+v, %t, %v; want it %s with the title %q", when, pull, ok, err, state, title)
+				}
+			}
+			wantState("after its reopening event was lost", "closed", "dropped")
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			wantState("after the complete read", "open", "taken up again")
+		})
 	}
 }
 

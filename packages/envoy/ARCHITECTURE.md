@@ -365,6 +365,26 @@ The three share one module, which pins their dependency versions, and one image;
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
+- The dashboard's GitHub proxy answers a pull request from its row in `pull_request_heads` (`internal/dispatch/delivery/githubfacts`) where the write that last carried its facts also made its last read time: `facts_at` is `checked_at`.
+  For each other row the proxy asks GitHub, until a write of the pull request's facts stamps the row again:
+
+  - A row with no read time holds facts that no complete write stamped: from an event that did not state the pull request's state, from two copies of one second that disagree on its head or state, or from a push that says that it may have closed (`delivery.UpsertPullRequestHead`).
+
+  - A row whose read time is later than its facts was stamped by a read that brought none, since the repository was unreadable or the pull request gone (`delivery.MarkPullRequestHeadChecked`).
+    A delayed copy of the event that such a row holds keeps its read time, so it proves nothing after that read.
+
+- The proxy also answers from two kinds of row that have no `facts_at`, as a release before that column left them.
+  No write stamps them while nothing happens to the pull request, so each poll of a page would ask GitHub:
+
+  - A merged row with a read time: the head and the state of a merged pull request are final, and only its title can be old, where the event of an edit was lost.
+
+  - A closed row, with a read time or without one: the reconcile reads no closed row (`delivery.ListStalePullRequestHeads`), and only an event that says closed or GitHub's own answer closes a row.
+    An event that states no state is stored as open, and so are two events of one second that disagree on it.
+
+  Where the event of a reopening was lost, the answer stays closed until the pull request's next event.
+  In a repository of the merge window, the window's next complete read also opens the row, if the merge bot is on there or the pull request has an approval.
+  Where the bot is off, that read can pass over a pull request with no approval (`WindowReconcile.readOpen`).
+
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.

@@ -391,7 +391,13 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
   project has an architecture source you can change them, picking from the components of every
   source of the project.
 - **Pull requests** lists the GitHub pull requests linked to the issue, each with its state and
-  checks, and **Links** the other links. Each list shows ten and then **+N**.
+  checks, and **Links** the other links. Each list shows ten and then **+N**. Dispatch takes
+  a pull request's title and state from the events that GitHub sends it, and asks GitHub only where
+  it has no such record. If the event of a reopening is lost, the pull request shows as closed until
+  its next event. In a repository of the
+  [merge window](/legion/dispatch/server/merge-window/), the window's next complete read also
+  corrects it, if the repository's [merge bot](/legion/dispatch/merge-bot/) is on or the pull
+  request has an approval.
 
 ### Changes Dispatch has not confirmed
 
