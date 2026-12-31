@@ -92,6 +92,38 @@ func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 	return p
 }
 
+// In a cluster the NATS server of a pod is on another machine. bus refuses the whole list for one such
+// name, unless it is told that it may go there.
+func TestTheProgramGoesToAServerOnAnotherMachine(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	registers := make(chan struct{}, 1)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		select {
+		case registers <- struct{}{}:
+		default:
+		}
+	}))
+	t.Cleanup(listener.Close)
+	settings := Settings{
+		Socket: startHub(t).listen(), ListenerURL: listener.URL, NATSURLs: []string{url, "nats://nats.invalid:4222"}, StateDir: t.TempDir(),
+		Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Log: slog.New(slog.DiscardHandler),
+		Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan error, 1)
+	go func() { ended <- Run(ctx, settings) }()
+	select {
+	case <-registers:
+		stop()
+		require.ErrorIs(t, <-ended, context.Canceled)
+	case err := <-ended:
+		t.Fatalf("the program ended: %v", err)
+	}
+}
+
 func (p *pod) startProgram(t *testing.T) {
 	t.Helper()
 	self, err := os.Executable()
