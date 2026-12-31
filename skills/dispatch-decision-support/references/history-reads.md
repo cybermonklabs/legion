@@ -6,13 +6,13 @@
 | Same issue tree | Replace `project=<PROJECT>` with `root=<ROOT-KEY>` |
 | All projects | Omit `project` and `root` |
 | Direct or token answers | Add `through_token=false`, `through_token=true`, or `token_name=<token-name>`; keep the provenance when using any of them |
-| Time window | Use `to=<RFC3339>` as the fixed cut; add `from=<RFC3339>` only for supplementary reads. `from` is inclusive and `to` is exclusive, so a historical cut is the question's first creation itself |
+| Time window | Use `to=<RFC3339>` as the fixed cut; add `from=<RFC3339>` only for supplementary reads. `from` is inclusive and `to` is exclusive |
 
 ## Complete the ledger before listing
 
 Use the complete-ledger steps when `whoami` acts for the person. Otherwise follow SKILL.md's other-person search branch, never substitute your own `/me` history, and log that their complete ledger was unavailable.
 
-1. **Fix one upper time bound.** For a historical question, use its supplied cut, at first creation or before. Without one, use the instant of first creation: `to` leaves out that instant. Otherwise read the clock at the start, for example with `date -u +%Y-%m-%dT%H:%M:%SZ`. Use that full RFC 3339 instant as `<CUT>` on every page.
+1. **Fix one upper time bound.** For a historical question, use its supplied cut; without one, use the instant of first creation, which `to` leaves out. Otherwise read the clock at the start, for example with `date -u +%Y-%m-%dT%H:%M:%SZ`. Use that full RFC 3339 instant as `<CUT>` on every page.
 2. **Read the entire project answer ledger, newest first.** Start at offset 0 with the project and `to` filters, no `from` or token filter. Responses have `items`, `total` and `offset`. Advance by `len(items)` until `total` is covered. Read every tool continuation of every page. Check offsets, total and unique answer/reply identities; log coverage. A failed read, absent pagination metadata, early empty page or changing total leaves coverage incomplete, not negative.
 3. **Match locally across all rows.** Compare each earlier question and answer with the present choice and its parts, including different wording and implementations. Retain candidate links, dates, selected labels, written words and provenance. Do not use search terms to remove ledger rows before comparing them.
 4. **Read the issue tree.** Page its answer ledger with `root=<ROOT-KEY>` and the same cut to the end. Read the issue's spec, plan, answered asks, relevant comments, parent chain and relevant children. Open each candidate's original question, options and full reply thread before deciding its scope; a ledger row or search excerpt can omit a qualification.
@@ -22,7 +22,7 @@ Use the complete-ledger steps when `whoami` acts for the person. Otherwise follo
 ## Provenance and historical cuts
 
 - **Use the answer's actor.** Use `answer.act` (or `actor.act` for a review), not the question's author or a mention of a token.
-- **Distinguish direct and token answers.** No `answer.act` means direct; otherwise identify the acting token in `context`, not as a new direct statement by the person.
+- **Distinguish direct and token answers.** No `answer.act`, and no `through_token` in the row, means direct; otherwise identify the acting token in `context`, not as a new direct statement by the person.
 - **Keep conflicting words.** Keep selected option labels and written words as recorded. If they point to different choices, show both and note the conflict; do not pick one for the person.
 - **Keep conflicting answers.** List conflicting earlier answers rather than choosing by recency. If the person's own words name an earlier answer and say the later one replaces it, note that explicit replacement without deleting the earlier evidence.
 - **Respect historical cuts.** For a historical question, every source must precede its first creation, not its answer or a later edit. Use the supplied dated packet or historical reads, not today's documents or search results.
