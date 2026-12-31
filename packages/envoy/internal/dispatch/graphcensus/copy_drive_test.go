@@ -64,6 +64,10 @@ func copiedFrameDrives(t *testing.T) []StoreDrive {
 			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 				t.Fatalf("loadgen copy exited %d; it wrote:\n%s", code, process.Output)
 			}
+			if _, err := database.Pool.Exec(ctx, `update graph_tuples set to_id = jsonb_set(to_id::jsonb, '{data}', '"CopiedFramePrivateAnswer"')::text
+				where from_kind = 'interaction' and from_id = $1 and kind = 'frame'`, run); err != nil {
+				t.Fatal(err)
+			}
 			if frames := readCopiedFrames(t, database, run); frames != (copiedFrames{All: 1, Whole: 1}) {
 				t.Fatalf("after the copy the run's frames read %+v, want one whole frame without the private answer", frames)
 			}
