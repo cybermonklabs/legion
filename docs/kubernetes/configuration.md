@@ -424,8 +424,6 @@ A role defined by the issue's plan uses Oh My Pi.
 Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
 To use a rotating gateway credential, set `model_key_command` to a command such as `cat /path/to/projected/token`.
 Only Claude Code roles run that helper.
-For a role in `acp_roles`, the pod's launcher supplies it: it checks the command as the role, and never holds the credential itself.
-That check runs before `runtime.kubernetes.setup` and in a home without the role's own files, so for such a role the command must work without a file that the setup makes or that the role wrote into its home.
 Use a daemon and worker image from the same release for `model_key_command`.
 Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
 [Contract discipline](contract-discipline.md#contract-discipline)

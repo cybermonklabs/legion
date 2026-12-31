@@ -1105,6 +1105,8 @@ What each part is for:
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
   Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
+  For a role in `acp_roles`, the pod's launcher supplies the helper: it checks the command as the role, and never holds the credential itself.
+  That check runs before `runtime.kubernetes.setup` and in a home without the role's own files, so for such a role the command must work without a file that the setup makes or that the role wrote into its home.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
