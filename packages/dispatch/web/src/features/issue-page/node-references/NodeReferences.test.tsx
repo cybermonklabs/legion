@@ -7,12 +7,13 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { graphNode } from "../../../__tests__/graph-fixture";
 import { api } from "../../../api/client";
-import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../../api/queries";
+import { referenceTargetsQuery } from "../../../api/queries";
 import type {
   CommentWithTrees,
   GraphEdge,
   GraphReferences,
   ReferenceTarget,
+  ReferenceTargetsAnswer,
 } from "../../../api/types";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";

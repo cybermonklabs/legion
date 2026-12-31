@@ -76,7 +76,6 @@ import {
   routeUrl,
   storedRepoParams,
 } from "./paths";
-import type { ReferenceTargetsAnswer } from "./queries";
 import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
@@ -101,6 +100,7 @@ import type {
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
+  ReferenceTargetsAnswer,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,

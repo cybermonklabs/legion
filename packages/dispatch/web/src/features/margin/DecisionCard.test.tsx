@@ -20,7 +20,6 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import type { ReferenceTargetsAnswer } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArtifactText,
@@ -32,6 +31,7 @@ import type {
   IssueDecisions,
   IssueDetails,
   ReferenceTarget,
+  ReferenceTargetsAnswer,
 } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";

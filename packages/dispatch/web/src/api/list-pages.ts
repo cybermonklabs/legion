@@ -1,7 +1,7 @@
 const PAGES_IN_FLIGHT = 4;
 const ROWS_SHARED_WITH_PAGE_BEFORE = 1;
 
-interface ListPage<Row> {
+export interface ListPage<Row> {
   readonly items: readonly Row[] | null;
   readonly total: number;
 }

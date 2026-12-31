@@ -28,12 +28,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
-import {
-  issueQuery,
-  type ReferenceTargetsAnswer,
-  referenceTargetsQuery,
-  userStateQuery,
-} from "../../api/queries";
+import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
@@ -47,6 +42,7 @@ import type {
   IssueDetails,
   MessageWithTrees,
   Priorities,
+  ReferenceTargetsAnswer,
   UserState,
 } from "../../api/types";
 import { pageFailedText } from "../../theme/classes";

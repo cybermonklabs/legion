@@ -7,6 +7,7 @@ const KEY = "DEMO-1";
 const SESSION = { id: "source-session", kind: "session", origin: { session_title: "Source" } };
 const PERSON = { id: "alice", kind: "user" };
 const QUESTION = "Q".repeat(1001);
+const DISPATCH_TOOLS = import.meta.resolve("@legion/contracts/dispatch-tools");
 
 type Call = { method: string; path: string; body: Record<string, unknown> | null; auth: string };
 type Tally = {
@@ -35,18 +36,21 @@ async function copy(
     [`/api/v1/issues/${KEY}`]: { created_by: SESSION, key: KEY, status: "triage", title: "Demo" },
     [`/api/v1/issues/${KEY}/artifacts`]: [],
     [`/api/v1/issues/${KEY}/asks?thread=1`]: source.asks ?? [],
-    [`/api/v2/issues/${KEY}/comments?limit=200&offset=0`]: {
-      items: source.comments ?? [],
-      total: source.comments?.length ?? 0,
-    },
+    [`/api/v1/issues/${KEY}/comments`]: source.comments ?? [],
     [`/api/v1/issues/${KEY}/messages`]: [],
   };
   writeFileSync(join(dir, "reads.json"), JSON.stringify(reads));
   writeFileSync(
     join(dir, "read.mjs"),
     [
+      `import { dispatchToolSpecs } from ${JSON.stringify(DISPATCH_TOOLS)};`,
       "const [verb, flag, path, ...rest] = process.argv.slice(2);",
       'if (verb !== "api" || flag !== "--path" || rest.length > 0) process.exit(9);',
+      'const { validation } = dispatchToolSpecs.find(({ name }) => name === "dispatch_api");',
+      "if (!validation.check({ path })) {",
+      "  console.error(validation.refusal({ path }));",
+      "  process.exit(2);",
+      "}",
       'const reads = await Bun.file(new URL("reads.json", import.meta.url)).json();',
       "if (!(path in reads)) process.exit(8);",
       "console.log(JSON.stringify(reads[path]));",

@@ -47,7 +47,7 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
-  ReferenceTarget,
+  ReferenceTargetsAnswer,
 } from "./types";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -402,10 +402,6 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   }
   if (batch.length > 0) batches.push(batch);
   return batches;
-}
-
-export interface ReferenceTargetsAnswer {
-  readonly targets: readonly ReferenceTarget[];
 }
 
 export const referenceTargetsQuery = (refs: readonly string[]) => {
