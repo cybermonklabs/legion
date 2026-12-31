@@ -454,7 +454,7 @@ func TestARootReadmittedOnAnOlderApprovalIsToldBothVersions(t *testing.T) {
 			if tc.approved == 4 || tc.gate == config.DesignGateOff {
 				wantApproved, wantLatest = 0, 0
 			}
-			assertStartApproval(t, starts, record.DesignStepSpec, wantApproved, wantLatest)
+			assertStartApproval(t, starts, record.DesignStepSpec, "primary document", wantApproved, wantLatest)
 			if want := readmittedRootTask(tc.gate != config.DesignGateOff); !strings.HasSuffix(starts[0].Task, want) {
 				t.Fatalf("start task %q does not end with the root's first task %q", starts[0].Task, want)
 			}
@@ -539,7 +539,7 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 		}
 	})
 	readmitRoot(t, pool, admission)
-	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, 3, 4)
+	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, "primary document", 3, 4)
 	if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
 		t.Fatalf("finish the first start without delivering: %v", err)
 	}
@@ -549,10 +549,12 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 	parkedRoot(t, pool)
 	apply(t, pool, admission, "readmitted-again", intake.DispatchIssue{Key: "LEGION-ROOT", ResolvedRepo: "acme/widgets", Seq: 9, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
-	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, 3, 4)
+	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, "primary document", 3, 4)
 }
 
-func assertStartApproval(t *testing.T, starts []record.SuperviseRequest, step record.DesignStep, approved, latest int) {
+// assertStartApproval checks that the one architect start keeps a person's approval of version approved of
+// step's document, now at version latest. The caller types document as the start task names it.
+func assertStartApproval(t *testing.T, starts []record.SuperviseRequest, step record.DesignStep, document string, approved, latest int) {
 	t.Helper()
 	if len(starts) != 1 {
 		t.Fatalf("architect starts = %d, want 1", len(starts))
@@ -567,7 +569,10 @@ func assertStartApproval(t *testing.T, starts []record.SuperviseRequest, step re
 	if kept := start.Kept; kept == nil || kept.Step.OrSpec() != step || kept.Approved != approved || kept.Latest != latest {
 		t.Fatalf("kept approval = %+v, want %s versions %d and %d", kept, step, approved, latest)
 	}
-	for _, detail := range []string{step.Document(), fmt.Sprintf("version %d", approved), fmt.Sprintf("version %d", latest), "dispatch request-approval"} {
+	for _, detail := range []string{
+		fmt.Sprintf("A person approved version %d of the %s, and the %s is now at version %d.", approved, document, document, latest),
+		fmt.Sprintf("Request approval of version %d with `dispatch request-approval`.", latest),
+	} {
 		if !strings.Contains(start.Task, detail) {
 			t.Errorf("start task %q omits %q", start.Task, detail)
 		}
@@ -605,7 +610,7 @@ func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T
 
 			readmitRoot(t, pool, admission)
 
-			assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, tc.approved, tc.latest)
+			assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, "primary document", tc.approved, tc.latest)
 			inTx(t, pool, func(tx pgx.Tx) {
 				if approved, _, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != tc.approved {
 					t.Fatalf("kept approval after the re-admission = %d, %v; want %d", approved, err, tc.approved)
