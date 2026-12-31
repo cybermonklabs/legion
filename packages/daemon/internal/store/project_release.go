@@ -117,7 +117,7 @@ func (s *Store) PauseRefusesProjectRelease(ctx context.Context, dispatchProject 
 
 func releasePauseRefusal(ctx context.Context, tx pgx.Tx, project, dispatchProject string) error {
 	open, paused, err := readOpenPause(ctx, tx, dispatchProject, "")
-	if err != nil || !paused {
+	if err != nil || !paused || open.HoldsController() {
 		return err
 	}
 	return &ProjectPausedError{Project: project, Pause: open}
