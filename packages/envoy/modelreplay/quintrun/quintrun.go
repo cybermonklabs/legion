@@ -42,7 +42,7 @@ func Flags(opts Options) []string {
 	}
 	return append(flags, "--n-traces="+strconv.Itoa(opts.Traces), "--max-samples="+strconv.Itoa(opts.Samples),
 		"--max-steps="+strconv.Itoa(opts.Steps), "--seed="+opts.Seed,
-		"--mbt", "--n-threads=1", "--backend=rust", "--verbosity=1")
+		"--mbt", "--n-threads=1", "--backend=rust", "--verbosity=1", "--verbosity=1")
 }
 
 // Record is the model and the flags of the run, the line an archive of its traces records.
