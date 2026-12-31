@@ -94,7 +94,7 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	t.Run("a/the owning architect's done on a merged child", func(t *testing.T) {
+	t.Run("b/the owning architect's done on a merged child", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Implementing, "in_progress")
@@ -104,9 +104,11 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
 		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
 			ActorSession: "session-architect"})
-		holdsItsWait(t, rig, waitChild)
-		rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-		closedOnChecks(t, rig, waitChild)
+		endedByAnAct(t, rig, waitChild)
+		closed := "Session session-architect closed " + waitChild + " before the checks of its goal closed it."
+		if messages := messageBodies(t, rig.pool); !slices.ContainsFunc(messages, func(body string) bool { return strings.HasPrefix(body, closed) }) {
+			t.Fatalf("messages = %q, want one that starts %q", messages, closed)
+		}
 	})
 
 	t.Run("a/the close of a lingering tree's member", func(t *testing.T) {

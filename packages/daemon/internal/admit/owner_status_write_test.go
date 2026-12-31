@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -579,29 +580,190 @@ func (r *ownerRig) readPasses(key string, number int) {
 	settleOwedPasses(r.t, r.pool, r.admission)
 }
 
-func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack(t *testing.T) {
-	t.Parallel()
-	t.Run("waiting in verifying", func(t *testing.T) {
-		rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
-			child := issues[ownerChild]
-			child.Phase, child.Status, child.DispatchStatus = phase.Merging, "retro", "retro"
-			delete(issues, ownerGrandchild)
-		})
-		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
-		rig.merge(ownerChild, 42)
-		if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
-			t.Fatalf("%s after its merge = phase %s, want verifying: this test proves nothing", ownerChild, got.Phase)
+func (r *ownerRig) waiting(key string) record.Issue {
+	r.t.Helper()
+	got := issue(r.t, r.pool, key)
+	if got.Phase != phase.Verifying && !record.OnNextChange(got) {
+		r.t.Fatalf("%s = phase %s, change %d at generation %d; want it waiting in verifying or on its next change: this test proves nothing",
+			key, got.Phase, got.NextChange, got.Generation)
+	}
+	return got
+}
+
+type openRecords struct{ defect, request int64 }
+
+const openDefectHead = "d1f3c7a0b2e4d6f8a0c2e4f6a8b0c2d4e6f8a0b2"
+
+func (r *ownerRig) openRecords(waiting record.Issue) openRecords {
+	r.t.Helper()
+	var open openRecords
+	inTx(r.t, r.pool, func(tx pgx.Tx) {
+		records, ctx := record.NewStore(), context.Background()
+		var err error
+		if open.defect, err = records.PutDefect(ctx, tx, record.Defect{Issue: waiting.Key, Generation: waiting.Generation, Kind: record.DefectKindDefect,
+			Text: "The page is blank after a save.", Role: claim.RoleTester, Head: openDefectHead, ReportedAt: fixedNow}); err != nil {
+			r.t.Fatalf("record a defect of %s: %v", waiting.Key, err)
 		}
-		rig.write(ownerChild, record.DoneStatus, rootArchitect)
-		if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying || got.Status != "testing" {
-			t.Fatalf("%s after its owner's done = phase %s, status %s, want it kept in verifying at testing", ownerChild, got.Phase, got.Status)
-		}
-		var setBack int
-		if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-			and payload->>'status' = 'testing' and payload->>'observedStatus' = 'done'`, ownerChild).Scan(&setBack); err != nil || setBack != 1 {
-			t.Fatalf("the set-back writes of %s = %d, %v; want one writing testing over the done", ownerChild, setBack, err)
+		if open.request, err = records.PutDefect(ctx, tx, record.Defect{Issue: waiting.Key, Generation: 1, Kind: record.DefectKindRequest,
+			Text: "Add a dark mode.", Role: record.RequesterPerson, Person: "a-person", ReportedAt: fixedNow, CarriedBy: waiting.NextChange}); err != nil {
+			r.t.Fatalf("record a-person's request of %s: %v", waiting.Key, err)
 		}
 	})
+	return open
+}
+
+func (r *ownerRig) withdrawn(key string) []int64 {
+	r.t.Helper()
+	rows, err := r.pool.Query(context.Background(), `select id from defects where issue = $1 and withdrawn_at is not null order by id`, key)
+	if err != nil {
+		r.t.Fatalf("read the withdrawn records of %s: %v", key, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		r.t.Fatalf("read the withdrawn records of %s: %v", key, err)
+	}
+	return ids
+}
+
+func closeMessages(rows []effect, key string) []string {
+	var bodies []string
+	for _, message := range payloadsOf[record.MessagePost](rowsFor(rows, key)) {
+		if strings.Contains(message.Body, " closed "+key+" before the checks of its goal closed it.") {
+			bodies = append(bodies, message.Body)
+		}
+	}
+	return bodies
+}
+
+func (r *ownerRig) closedBy(session string, waited record.Issue, open openRecords) {
+	r.t.Helper()
+	key := waited.Key
+	got := issue(r.t, r.pool, key)
+	if got.Phase != phase.Done || got.Status != record.DoneStatus || got.NextChange != 0 || got.Generation != waited.Generation || got.ClosedOnChecksAt != nil {
+		r.t.Fatalf("%s after the done of session %s = phase %s, status %s, change %d at generation %d, closed on checks %v; "+
+			"want it out of the workflow at done with no change open, at generation %d, not marked closed on its checks",
+			key, session, got.Phase, got.Status, got.NextChange, got.Generation, got.ClosedOnChecksAt, waited.Generation)
+	}
+	var stored record.StoredWait
+	if err := json.Unmarshal(got.CloseWait, &stored); err != nil || stored.Closed == nil {
+		r.t.Fatalf("the stored wait of %s after the done = %s (%v), want it closed", key, got.CloseWait, err)
+	}
+	rows := effects(r.t, r.pool)
+	if writes := payloadsOf[record.StatusWrite](rowsFor(rows, key)); len(writes) != 0 {
+		r.t.Fatalf("status writes queued for %s after the done = %+v, want none: the daemon sets nothing back over the done", key, writes)
+	}
+	for _, notice := range payloadsOf[record.Notice](rows) {
+		if notice.Kind == "close-waits" {
+			r.t.Fatalf("a close-waits notice after the done of %s: %+v, want none: nothing was set back", key, notice)
+		}
+	}
+	opening := fmt.Sprintf("Session %s closed %s before the checks of its goal closed it.", session, key)
+	bodies := closeMessages(rows, key)
+	if len(bodies) != 1 || !strings.HasPrefix(bodies[0], opening) {
+		r.t.Fatalf("the close messages of %s = %q, want one that starts %q", key, bodies, opening)
+	}
+	for _, line := range []string{
+		fmt.Sprintf("Record %d (defect) stays open.", open.defect),
+		fmt.Sprintf("Request %d stays open: only a-person, who asked for it, ends it with no pull request, by setting %s to icebox, then to done.", open.request, key),
+	} {
+		if !strings.Contains(bodies[0], line) {
+			r.t.Fatalf("the close message of %s = %q, want the line %q", key, bodies[0], line)
+		}
+	}
+	if ids := r.withdrawn(key); len(ids) != 0 {
+		r.t.Fatalf("the withdrawn records of %s after the done of session %s = %v, want none: a session's done ends no record", key, session, ids)
+	}
+}
+
+func (r *ownerRig) lateEvents(key string, done intake.DispatchIssue) {
+	r.t.Helper()
+	ctx, closed := context.Background(), issue(r.t, r.pool, key)
+	if result, err := intake.ApplyFact(ctx, testpg.ForProject(r.pool), "outbox", "late-read-"+key, intake.CloseChecksRead{Issue: key, Generation: closed.Generation,
+		ReadAt: fixedNow.Add(time.Minute), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}, r.engine, r.admission); err != nil || result.Refusal != nil {
+		r.t.Fatalf("the late read of the checks of %s: %+v, %v", key, result.Refusal, err)
+	}
+	r.writeAt(key, "testing", "", done.Seq-1)
+	if result, err := applyRankedFact(r.t, ctx, r.pool, "controller", "late-tick-"+key, intake.ControllerTick{}, r.engine, r.admission); err != nil || result.Refusal != nil {
+		r.t.Fatalf("the late controller tick: %+v, %v", result.Refusal, err)
+	}
+	settleOwedPasses(r.t, r.pool, r.admission)
+}
+
+func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedStands(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		shape func(child *record.Issue)
+		wait  func(rig *ownerRig)
+	}{
+		{name: "waiting in verifying", shape: func(child *record.Issue) {
+			child.Phase, child.Status, child.DispatchStatus = phase.Merging, "retro", "retro"
+		}, wait: func(rig *ownerRig) {
+			rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
+			rig.merge(ownerChild, 42)
+		}},
+		{name: "on its next change", shape: func(child *record.Issue) {
+			child.Phase, child.Status, child.DispatchStatus = phase.Testing, "testing", "testing"
+			child.Generation, child.NextChange, child.NextChanges = 2, 2, 1
+			child.NextChangeStart = record.Merge{Number: 42, Base: "main", Head: "head-" + ownerChild}
+		}, wait: func(*ownerRig) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
+				tc.shape(issues[ownerChild])
+				delete(issues, ownerGrandchild)
+			})
+			tc.wait(rig)
+			waited := rig.waiting(ownerChild)
+			open := rig.openRecords(waited)
+			done := rig.write(ownerChild, record.DoneStatus, rootArchitect)
+			rig.closedBy(rootArchitect, waited, open)
+			rig.lateEvents(ownerChild, done)
+			rig.closedBy(rootArchitect, waited, open)
+		})
+	}
+}
+
+func TestADoneOnAWaitingIssueByAnyWriterButItsOwningArchitectIsSetBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, key, session string
+		number             int
+	}{
+		{name: "a session that holds no claim in the tree", key: ownerChild, session: "ses-elsewhere", number: 42},
+		{name: "the child's own architect", key: ownerChild, session: childArchitect, number: 42},
+		{name: "the child's own implementer", key: ownerChild, session: childImplementer, number: 42},
+		{name: "the root's own architect on the root", key: ownerRoot, session: rootArchitect, number: 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
+				waiting := issues[tc.key]
+				waiting.Phase, waiting.Status, waiting.DispatchStatus = phase.Merging, "retro", "retro"
+				delete(issues, ownerGrandchild)
+			})
+			rig.pullRequest(tc.key, tc.number, record.PullRequestOpen)
+			rig.merge(tc.key, tc.number)
+			if got := rig.waiting(tc.key); got.Phase != phase.Verifying {
+				t.Fatalf("%s after its merge = phase %s, want verifying: this test proves nothing", tc.key, got.Phase)
+			}
+			rig.openRecords(issue(t, rig.pool, tc.key))
+			done := rig.write(tc.key, record.DoneStatus, tc.session)
+			if got := issue(t, rig.pool, tc.key); got.Phase != phase.Verifying || got.Status != "testing" {
+				t.Fatalf("%s after the done of session %s = phase %s, status %s, want it kept in verifying at testing", tc.key, tc.session, got.Phase, got.Status)
+			}
+			rows := effects(t, rig.pool)
+			setBack := record.ReassertStatusWrite("testing", record.DoneStatus, done.Seq)
+			if writes := payloadsOf[record.StatusWrite](rowsFor(rows, tc.key)); !slices.Contains(writes, setBack) {
+				t.Fatalf("status writes queued for %s after the done of session %s = %+v, want the set-back %+v among them", tc.key, tc.session, writes, setBack)
+			}
+			if bodies := closeMessages(rows, tc.key); len(bodies) != 0 {
+				t.Fatalf("the close messages of %s after the done of session %s = %q, want none", tc.key, tc.session, bodies)
+			}
+			if ids := rig.withdrawn(tc.key); len(ids) != 0 {
+				t.Fatalf("the withdrawn records of %s after the done of session %s = %v, want none", tc.key, tc.session, ids)
+			}
+		})
+	}
 }
 
 func TestAnIssueUnderTheChildRunsOnAfterTheOwningArchitectsDone(t *testing.T) {
