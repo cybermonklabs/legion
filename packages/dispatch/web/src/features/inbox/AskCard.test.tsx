@@ -2603,6 +2603,43 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   }
 });
 
+test("More shuts when its last entry goes while it is open, so the next Escape reaches the page", async () => {
+  const user = userEvent.setup();
+  const pin = (threadId: string) => (
+    <button role="menuitem" type="button">
+      {`Pin ${threadId}`}
+    </button>
+  );
+  const drawn = (acts: (threadId: string) => ReactNode) => (
+    <HeadActsContext value={acts}>
+      <AskMoreMenu
+        acts={{ className: "", of: "ask-1" }}
+        label="Ship it?"
+        namesQuestion={false}
+        openPage={undefined}
+        reference={undefined}
+        sessionAuthor={undefined}
+      />
+    </HeadActsContext>
+  );
+  const { rerender, view } = renderCard(drawn(pin));
+  const heard = jest.fn();
+  window.addEventListener("keydown", heard);
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+    rerender(drawn(() => null));
+    expect(view.queryByRole("button", { name: "More" })).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(heard).toHaveBeenCalledTimes(1);
+    rerender(drawn(pin));
+    expect(view.queryByRole("menuitem", { name: "Pin ask-1" })).toBeNull();
+  } finally {
+    window.removeEventListener("keydown", heard);
+    view.unmount();
+  }
+});
+
 test("the head draws no More while it holds the thread's own acts alone and nothing gives an act", () => {
   const { view } = renderCard(
     <AskMoreMenu
