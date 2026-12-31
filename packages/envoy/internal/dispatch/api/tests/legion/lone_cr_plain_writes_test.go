@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -193,23 +193,23 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		requireLineFeeds(t, "what the job observed", observed, sent)
 	}
 	constraintReference := func(t *testing.T) {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
 			"standard": "Every write is idempotent.", "reference": sent,
 		}, "write the standard"))
 		requireLineFeeds(t, "the constraint's reference", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeReference), sent)
 	}
 	constraintValue := func(t *testing.T) {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
 			"measurement": "The p99 of a write.", "value": sent, "taken_where": again,
 		}, "write the measurement"))
 		requireLineFeeds(t, "the constraint's value", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeValue), sent)
 		requireLineFeeds(t, "where the constraint was taken", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeTakenWhere), again)
 	}
 	riskTexts := func(t *testing.T) {
-		premortem := apitest.DecodeBody[api.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", map[string]any{
+		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", map[string]any{
 			"kind": graphstore.LensKindPreMortem, "on": rig.Spec,
 		}, "invoke the pre-mortem"))
-		risk := apitest.DecodeBody[api.RiskWrittenForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/risks", map[string]any{
+		risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": "Writes queue.", "early_warning": sent, "prevention": again,
 		}, "write the risk"))
 		requireLineFeeds(t, "the risk's early warning", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributeEarlyWarning), sent)

@@ -973,72 +973,55 @@ lines:
 
 func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 	t.Parallel()
-	textAt := []time.Time{time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC), time.Date(2026, 12, 18, 17, 50, 22, 104000000, time.UTC)}
-	members := [][2]string{
+	read := func(fixture string) string {
+		raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, older := range []string{"text.stderr", "slog-json.stderr"} {
+		if got := rhrAccessLines(read(older), time.Time{}); len(got) != 0 {
+			t.Errorf("read %+v from %s, a form the head's server does not write", got, older)
+		}
+	}
+
+	raw := read("json.stderr")
+	first, second := time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC), time.Date(2026, 12, 18, 23, 34, 39, 102938475, time.UTC)
+	want := []rhrAccess{
+		{at: first, method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK},
+		{at: second, method: http.MethodPut, route: "/api/v2/issues/{key}/role-holder-session-set",
+			path: "/api/v2/issues/ACME-1/role-holder-session-set", caller: "legion-daemon:ACME", status: http.StatusOK},
+	}
+	for _, read := range []struct {
+		since time.Time
+		want  []rhrAccess
+	}{
+		{first.Add(-time.Second), want},
+		{first.Add(time.Nanosecond), want[1:]},
+		{second.Add(time.Nanosecond), nil},
+	} {
+		if got := rhrAccessLines(raw, read.since); !slices.Equal(got, read.want) {
+			t.Errorf("read %+v since %s, want the request lines %+v:\n%s", got, read.since, read.want, raw)
+		}
+	}
+	for _, change := range [][2]string{
+		{`"message":"dispatch: request"`, `"message":"dispatch: requested"`},
+		{`"severity":"INFO"`, `"severity":"WARNING"`},
 		{`"route":`, `"other_route":`},
 		{`"caller":`, `"other_caller":`},
 		{`"method":`, `"other_method":`},
 		{`"path":`, `"other_path":`},
 		{`"caller_kind":`, `"other_kind":`},
 		{`"status":200`, `"status":"not a status"`},
-	}
-	for _, form := range []struct {
-		fixture string
-		at      []time.Time
-		breaks  [][2]string
-	}{
-		{"text.stderr", textAt, [][2]string{
-			{`msg="dispatch: request"`, `msg="dispatch: requested"`},
-			{`level=INFO`, `level=WARN`},
-			{` route=`, ` other_route=`},
-			{` caller=`, ` other_caller=`},
-			{` method=`, ` other_method=`},
-			{` path=`, ` other_path=`},
-			{` caller_kind=`, ` other_kind=`},
-			{` status=200`, ` status=notastatus`},
-		}},
-		{"slog-json.stderr", textAt, append([][2]string{
-			{`"msg":"dispatch: request"`, `"msg":"dispatch: requested"`},
-			{`"level":"INFO"`, `"level":"WARN"`},
-		}, members...)},
-		{"json.stderr", []time.Time{time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC), time.Date(2026, 12, 18, 23, 34, 39, 102938475, time.UTC)}, append([][2]string{
-			{`"message":"dispatch: request"`, `"message":"dispatch: requested"`},
-			{`"severity":"INFO"`, `"severity":"WARNING"`},
-		}, members...)},
 	} {
-		t.Run(form.fixture, func(t *testing.T) {
-			t.Parallel()
-			raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", form.fixture))
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := []rhrAccess{
-				{at: form.at[0], method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK},
-				{at: form.at[1], method: http.MethodPut, route: "/api/v2/issues/{key}/role-holder-session-set",
-					path: "/api/v2/issues/ACME-1/role-holder-session-set", caller: "legion-daemon:ACME", status: http.StatusOK},
-			}
-			for _, read := range []struct {
-				since time.Time
-				want  []rhrAccess
-			}{
-				{form.at[0].Add(-time.Second), want},
-				{form.at[0].Add(time.Nanosecond), want[1:]},
-				{form.at[1].Add(time.Nanosecond), nil},
-			} {
-				if got := rhrAccessLines(string(raw), read.since); !slices.Equal(got, read.want) {
-					t.Errorf("read %+v since %s, want the request lines %+v:\n%s", got, read.since, read.want, raw)
-				}
-			}
-			for _, change := range form.breaks {
-				broken := strings.ReplaceAll(string(raw), change[0], change[1])
-				if broken == string(raw) {
-					t.Fatalf("the captured lines hold no %s", change[0])
-				}
-				if got := rhrAccessLines(broken, form.at[0].Add(-time.Second)); len(got) != 0 {
-					t.Errorf("read access lines %+v from malformed or unrelated output (%s -> %s): %s", got, change[0], change[1], broken)
-				}
-			}
-		})
+		broken := strings.ReplaceAll(raw, change[0], change[1])
+		if broken == raw {
+			t.Fatalf("the captured lines hold no %s", change[0])
+		}
+		if got := rhrAccessLines(broken, first.Add(-time.Second)); len(got) != 0 {
+			t.Errorf("read access lines %+v from malformed or unrelated output (%s -> %s): %s", got, change[0], change[1], broken)
+		}
 	}
 }
 

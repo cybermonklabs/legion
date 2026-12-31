@@ -1,0 +1,16 @@
+# nats-people-role-stores-listener-deletes: a listener may delete each of the role service's nine stores too, and not the operator alone.
+# package: ./natsgrant/
+# must fail: TestOnlyTheOperatorDeletesTheRoleServicesStores
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheOperatorDeletesTheRoleServicesStores/released
+# must fail: TestTheOperatorDeletesTheRoleServicesStores/prepare
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -124,6 +124,7 @@
+ // sessions share its user, and who sees an address can answer on it.
+ func Listener(machineID string) Permissions {
+ 	grant := listenerGrant(machineID)
++	grant.Publish = append(grant.Publish, roleServiceStoreDeletes()...)
+ 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
+ 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream)
+ 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)

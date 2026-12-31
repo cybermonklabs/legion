@@ -1,0 +1,15 @@
+# nats-people-role-stores-unread-as-released: a hold row that cannot be read counts as released for the operator, so it may delete the role service's nine stores while a hold may stand.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAMissingHoldRowFailsClosed
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -301,6 +301,9 @@
+ 
+ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
+ 	phase, holdErr := deps.Hold.phase(ctx)
++	if holdErr != nil {
++		phase = natsgrant.OperatorPhaseReleased
++	}
+ 	decision, admitted, err := operatorDecision(entry, user, layout, phase)
+ 	if err != nil {
+ 		return Decision{}, err

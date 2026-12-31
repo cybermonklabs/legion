@@ -120,7 +120,7 @@ func (w *Watcher) unread(generation uint64, sent time.Time) bool {
 
 func (w *Watcher) armProbe(generation uint64) {
 	w.clearProbeArm()
-	w.probeTimer = w.hooks.armProbe(w.after, w.probeInterval, func() { w.probe(generation) })
+	w.probeTimer = w.probeAfter(w.probeInterval, func() { w.probe(generation) })
 }
 
 func (w *Watcher) probe(generation uint64) {

@@ -3,7 +3,7 @@
 # must fail: TestAFullRequestIsFollowedAtOnce
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -119,7 +119,7 @@
+@@ -116,7 +116,7 @@
  		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)
  	}
  	s.since.Store(&readAt)
@@ -11,4 +11,4 @@
 +	return false, nil
  }
  
- func (s *sender) read(ctx context.Context) ([]cipherwire.AccessLoss, error) {
+ // read reads the oldest notes and sets since by them. readAt is from just before.
