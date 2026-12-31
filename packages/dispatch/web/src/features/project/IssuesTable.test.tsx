@@ -4011,7 +4011,7 @@ test("Finish of a merge whose target closed since refuses, as New epic's Finish 
     "The target epic CORE-2 is unavailable or closed. The source epic CORE-1 remains open, and its issues have not moved to it."
   );
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent).toEqual([["status-change", "CORE-1", sourceDoneDryRun]]);
+  expect(sent).toEqual([]);
   expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
 });
 
@@ -4363,6 +4363,46 @@ test("a merge whose source fails its checks after the moves shows Dispatch's rea
     ["status-change", "CORE-1", sourceDoneDryRun],
   ]);
 });
+
+test.each([
+  ["before it moves an issue", false],
+  ["after the moves", true],
+] as const)(
+  "a merge whose source another change closed %s says the source is already closed",
+  async (_when, afterMoves) => {
+    const user = userEvent.setup();
+    const rows = mergeRows("in_progress");
+    rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 2 } } });
+    const sent = answerOnRows(rows);
+    const message = "issue is closed";
+    answerStatusChanges().mockImplementation(async (key, input) => {
+      sent.push(["status-change", key, input]);
+      if (!afterMoves || rows.find((row) => row.key === "CORE-3")?.parent === "CORE-2") {
+        throw new ApiError(409, { code: "ISSUE_CLOSED", error: message });
+      }
+      return { issue: savedIssue(key), changed: [] };
+    });
+    table(rows, "?group=epic");
+    await mergeInto(user, "CORE-1", "Target");
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
+        name: "Merge",
+      })
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      `The source epic CORE-1 is already closed, so the table did not close it: ${message}`
+    );
+    const moved: EpicWrite[] = [
+      ["PATCH", "CORE-3", { parent: "CORE-2" }],
+      ["status-change", "CORE-1", sourceDoneDryRun],
+    ];
+    expect(sent).toEqual([
+      ["status-change", "CORE-1", sourceDoneDryRun],
+      ...(afterMoves ? moved : []),
+    ]);
+  }
+);
 
 test("a merge whose source holds an open child in another project names the child with its project and closes nothing, whatever the rule's setting, on its first run and on Finish, until the child has moved", async () => {
   const user = userEvent.setup();
