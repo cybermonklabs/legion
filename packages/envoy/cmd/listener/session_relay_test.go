@@ -670,6 +670,7 @@ func requireUnsettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessi
 
 func (rig *relayRig) requireSettledBeforeFence(t *testing.T, standIn *sessionStandIn, sessionID string, seq uint64) {
 	t.Helper()
+	awaitAcked(t, rig.consumers, sessionID, seq)
 	fence, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, fence)
