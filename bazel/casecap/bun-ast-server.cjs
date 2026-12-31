@@ -3,8 +3,9 @@
 //
 // node bun-ast-server.cjs <compiler> <ast script>
 //
-// The ast script reads the compiler from argv[2], as it does when it runs alone. Each input line is
-// one JSON request, [ownership, batch]; each output line is the answer, {"answer": ...} or
+// The ast script (bun-timeout-ast.cjs or bun-action-timeout-ast.cjs) reads the compiler from argv[2],
+// as it does when it runs alone. Each input line is one JSON request, [ownership, batch]; the source
+// script has no ownership mode and ignores it. Each output line is the answer, {"answer": ...} or
 // {"error": "..."}.
 const path = require("node:path");
 const readline = require("node:readline");

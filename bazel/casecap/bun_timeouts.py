@@ -241,14 +241,16 @@ def inherited_default(words, limit, preloads, ids, scanned, problems, *, histori
     return limit
 
 
-def parse_sources(sources, compiler):
-    if not sources:
-        return {}
-    raw = subprocess.check_output(
+def ast_answers(compiler, batch):
+    """Run the syntax-tree script over one batch of [file, text] inputs."""
+    return json.loads(subprocess.check_output(
         ["node", str(CHECKER / "bun-timeout-ast.cjs"), str(compiler)],
-        input=json.dumps(sources), text=True,
-    )
-    return json.loads(raw)
+        input=json.dumps(batch), text=True,
+    ))
+
+
+def parse_sources(sources, compiler):
+    return ast_answers(compiler, sources) if sources else {}
 
 
 def timeout_compiler():

@@ -26,7 +26,7 @@ from casecap.registrations import Unknown, UnresolvedCallbacks, compare_target, 
 
 
 def setUpModule():
-    serve_ast_answers()
+    serve_ast_answers("casecap.bun_action_timeouts", "bun-action-timeout-ast.cjs")
 
 
 _DEPLOYS_PATH = "packages/activity/server/surfaces/overview/deploys.test.ts"

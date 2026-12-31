@@ -83,7 +83,8 @@ tool_harness_test(
 )
 
 # Graph controls using the pinned TypeScript syntax tree reader. The registration tests import a
-# helper from capture_bun_registrations_test.py.
+# helper from capture_bun_registrations_test.py. The source controls send their syntax-tree batches to
+# one node process (ast_server_test_helper.py), as the action controls below do.
 tool_harness_test(
     name = "bun_timeouts_test",
     size = "small",
@@ -95,6 +96,8 @@ tool_harness_test(
         "casecap.registrations_test",
     ],
     data = [
+        "ast_server_test_helper.py",
+        "bun-ast-server.cjs",
         "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "bun_timeouts_test.py",
