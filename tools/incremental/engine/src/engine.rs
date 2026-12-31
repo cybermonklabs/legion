@@ -1803,6 +1803,7 @@ impl<'a> Engine<'a> {
             Some(at) => Ok(at),
             None => {
                 let began = Instant::now();
+                profile::event_at("looks begin");
                 let at = match written.filter(|_| !self.today.others_run) {
                     Some(written) => Some(self.now()?).filter(|at| !at.is_before(written)),
                     None => None,
@@ -7018,7 +7019,9 @@ impl<'a> Engine<'a> {
         let mut records = std::mem::take(&mut self.pending);
         let added = if self.plugin.is_some() { self.add_for_all(&mut records) } else { Ok(false) };
         self.pending = records;
+        profile::event_at("records: written next");
         self.write()?;
+        profile::event_at("records: written");
         added
     }
 
@@ -7106,15 +7109,25 @@ impl<'a> Engine<'a> {
         // What the plug-in says now is compared with the project as it is after that. A look from before it, as one for a unit
         // that was decided since these ran, says nothing of an edit between the two.
         self.moved();
-        self.today.begin(self.now()?, self.ended(), &self.world, &self.store.facts);
+        let is_try = std::env::var_os("INCREMENTAL_TRY").is_some();
+        profile::event_at(&format!("for all: {} questions, {} notes", questions.len(), notes.len()));
+        let now = if is_try { self.begin_looks()? } else { self.now()? };
+        self.today.begin(now, self.ended(), &self.world, &self.store.facts);
         self.find(None, &[&questions[..], &[listed]].concat())?;
+        profile::event_at("for all: asked");
+        if is_try {
+            self.moved();
+            self.begin_looks()?;
+        }
         let units = self.listed_units(listed, None)?.unwrap_or_default();
         let needs = self.needs_settled(&units);
         let mut seen = Map::default();
         let (today, from) = self.sources();
         questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
         let steady: Set<QuestionNo> = questions.into_iter().collect();
+        profile::event_at("for all: what each rests on is looked at");
         let others: Set<NoteNo> = notes.into_iter().filter(|note| !self.is_the_same_now(*note, &steady)).collect();
+        profile::event_at("for all: each note is compared");
         records.retain(|record| {
             let turn = self.held.get(&record.unit).map(|held| held.turn);
             let needs = needs.get(record.unit.as_str()).copied().flatten();

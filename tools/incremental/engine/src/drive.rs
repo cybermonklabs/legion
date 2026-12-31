@@ -768,6 +768,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         let is_asked = self.engine.flush()?;
         self.engine.alone.does("asks the plug-in again what the units that ran had asked");
         let otherwise = self.answered_otherwise(is_asked)?;
+        crate::profile::event_at("end: asked again");
         self.engine.alone.does("works out which unit reads what another one made");
         if otherwise.is_empty() && self.is_still_in_order()? {
             return Ok(false);
@@ -776,6 +777,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         // asked about in the round below, whenever that one was listed. One that no list names now never counts as settled
         // before a unit was decided, whether it ran in this run or not: what it made can be gone since.
         self.engine.alone.does("goes through all units in the order that came out");
+        crate::profile::event_at("end: all are gone through");
         self.gone = self.engine.take_gone()?;
         self.named = self.listed_now();
         self.plan = Plan::default();

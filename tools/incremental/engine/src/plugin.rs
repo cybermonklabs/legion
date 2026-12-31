@@ -715,6 +715,7 @@ impl Program {
             let Some(reply) = self.next(None)? else { continue };
             if let Some(reply) = self.take(reply)? {
                 profile::event("answer", count, began.elapsed());
+                profile::event_at("answered");
                 return Ok(reply);
             }
         }
