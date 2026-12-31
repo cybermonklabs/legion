@@ -401,7 +401,7 @@ func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 
 func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 	t.Parallel()
-	const dpop = `"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"`
+	const dpop = `"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}], "kind": "dpop"`
 	for _, c := range []struct {
 		name string
 		body string
@@ -618,7 +618,7 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 	const (
 		name     = "DISPATCH_RESULTS_TOKEN"
 		headers  = `["Authorization"]`
-		allow    = `[{"method": "POST", "pathPrefix": "/api/v1/projects/"}]`
+		allow    = `[{"method": "POST", "pathPrefix": "/api/v2/projects/"}]`
 		upstream = resultsBoundHost + "=http://10.0.0.5:8766"
 		notSeen  = "profiles check: DISPATCH_RESULTS_TOKEN binds " + resultsBoundHost + "; its tie to BROKER_PROXY_PRIVATE_UPSTREAM was not checked (no --private-upstream)"
 		unnamed  = "which no entry of BROKER_PROXY_PRIVATE_UPSTREAM names"
@@ -753,7 +753,7 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 // If this test fails because it is brittle, delete it.
 func TestProfilesCheckHoldsTheDestinationsAddressToTheBootsRule(t *testing.T) {
 	t.Parallel()
-	path := profilesFile(t, `{"profiles": [`+resultsProfileOf("DISPATCH_RESULTS_TOKEN", `"`+resultsBoundHost+`"`, `["Authorization"]`, `[{"method": "POST", "pathPrefix": "/api/v1/projects/"}]`, "dpop")+`]}`)
+	path := profilesFile(t, `{"profiles": [`+resultsProfileOf("DISPATCH_RESULTS_TOKEN", `"`+resultsBoundHost+`"`, `["Authorization"]`, `[{"method": "POST", "pathPrefix": "/api/v2/projects/"}]`, "dpop")+`]}`)
 	const (
 		notJudged    = "it was not judged against the cluster ranges (no --cluster-ranges)"
 		serviceRange = "34.118.224.0/20"
@@ -929,7 +929,7 @@ profiles check: the kinds both files declare were compared on their own (1 kind)
 func TestProfilesCheckReportsABlockAddedAndABlockRemoved(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"profiles": [{"name": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}}}]}`)
-	now := profilesFile(t, `{"generation": 1, "profiles": [{"name": "LEGION_IMPLEMENT_APP", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}]}`)
+	now := profilesFile(t, `{"generation": 1, "profiles": [{"name": "LEGION_IMPLEMENT_APP", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}], "kind": "dpop"}}]}`)
 	code, stdout, stderr := runCheck(t, now, "--against", old)
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit %d with stderr %q, want exit 0 and nothing on stderr", code, stderr)
@@ -944,7 +944,7 @@ func TestProfilesCheckReportsABlockAddedAndABlockRemoved(t *testing.T) {
 		`profile "LEGION_IMPLEMENT_APP": proxy block added`,
 		`profile "LEGION_IMPLEMENT_APP": proxy.hosts dispatch.test`,
 		`profile "LEGION_IMPLEMENT_APP": proxy.headers Authorization`,
-		`profile "LEGION_IMPLEMENT_APP": proxy.allow POST /api/v1/`,
+		`profile "LEGION_IMPLEMENT_APP": proxy.allow POST /api/v2/`,
 		`profile "LEGION_IMPLEMENT_APP": proxy.kind dpop`,
 	} {
 		if !slices.Contains(strings.Split(stdout, "\n"), want) {

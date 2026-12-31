@@ -25,7 +25,7 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock(t *testing.T) {
 		{"a *. host", mintedProfiles(`"*.test"`, []string{"FIRST_TOKEN"}), "one exact host"},
 		{"two hosts", mintedProfiles(`"dispatch.test", "other.test"`, []string{"FIRST_TOKEN"}), "one exact host"},
 		{"no allow list", `{"profiles": [{"name": "FIRST_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop"}}]}`, "allow list"},
-		{"a header X-Token", `{"profiles": [{"name": "FIRST_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["X-Token"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}]}`, "Authorization header alone"},
+		{"a header X-Token", `{"profiles": [{"name": "FIRST_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["X-Token"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}]}`, "Authorization header alone"},
 		{"an allow entry of every path", `{"profiles": [{"name": "FIRST_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/"}]}}]}`, "path prefix"},
 		{"a kind over the host", withKinds(mintedProfiles(`"dispatch.test"`, []string{"FIRST_TOKEN"}), wildcard), "the kind wildcard"},
 	} {
@@ -58,8 +58,8 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock(t *testing.T) {
 	}
 	const both = "dispatch.test=http://10.0.0.5:8766 results.test=http://10.0.0.6:8766"
 	eachOwn := `{"profiles": [` +
-		`{"name": "FIRST_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}, ` +
-		`{"name": "RESULTS_TOKEN", "proxy": {"hosts": ["results.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}]}`
+		`{"name": "FIRST_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}, ` +
+		`{"name": "RESULTS_TOKEN", "proxy": {"hosts": ["results.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}]}`
 	if code, stdout, stderr := checkProfiles(t, eachOwn, "--private-upstream", both); code != 0 {
 		t.Errorf("profiles check of two destinations each bound by its own block = exit %d, stdout %q, stderr %q; want exit 0", code, stdout, stderr)
 	}

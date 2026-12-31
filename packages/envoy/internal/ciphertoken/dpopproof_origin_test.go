@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	inClusterResults = "http://10.0.0.5:8766/api/v1/projects/P/results"
-	publicResults    = dispatchOrigin + "/api/v1/projects/P/results"
+	inClusterResults = "http://10.0.0.5:8766/api/v2/projects/P/spec-check-results"
+	publicResults    = dispatchOrigin + "/api/v2/projects/P/spec-check-results"
 )
 
 type recordingTransport struct{ last *http.Request }

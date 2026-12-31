@@ -17,7 +17,7 @@ func mintedProfiles(hosts string, names []string) string {
 	var profiles []string
 	for _, name := range names {
 		profiles = append(profiles, `{"name": "`+name+`", "proxy": {"hosts": [`+hosts+`], "headers": ["Authorization"],
-	"allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}`)
+	"allow": [{"method": "POST", "pathPrefix": "/api/v2/"}], "kind": "dpop"}}`)
 	}
 	return `{"profiles": [` + strings.Join(profiles, ", ") + `]}`
 }

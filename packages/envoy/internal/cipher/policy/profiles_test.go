@@ -142,7 +142,7 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 			githubWrite(`{"accounts": ["example-org", "ada"], "repositories": ["example-org/legion", "ada/proofs"], "permissions": {"contents": "write", "metadata": "read", "workflows": "write", "profile": "write", "administration": "admin"}, "value": "installations"}`),
 			`{"name": "GOOGLE_READ", "source": "GCS_READER", "requesters": ["ada@example.com", "legion-daemon"], "maxGrant": "1h", "google": {"scopes": ["devstorage.read_only"]}}`,
 			adminPAT(`"github", "allow": [{"method": "GET", "pathPrefix": "/", "host": "api.github.com"}]`),
-			minted(`{"hosts": ["dispatch.example.com", "*.example.org"], "headers": [], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}`),
+			minted(`{"hosts": ["dispatch.example.com", "*.example.org"], "headers": [], "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}], "kind": "dpop"}`),
 			`{"name": "github.legion.read-all", "source": "github.legion", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github"}`,
 		)
 		if _, err := policy.ParseProfiles([]byte(valid)); err != nil {
@@ -189,7 +189,7 @@ func TestParseProfilesTakesTheAppValue(t *testing.T) {
 // resultsProxy is the proxy block of the results capability, oauthwire.AirlockResultsName: one
 // exact host, Authorization alone, the results routes and kind dpop.
 const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": ["Authorization"], "kind": "dpop",
-  "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}, {"method": "POST", "pathPrefix": "/api/v1/issues/"}]}`
+  "allow": [{"method": "POST", "pathPrefix": "/api/v2/projects/"}, {"method": "POST", "pathPrefix": "/api/v2/issues/"}]}`
 
 // TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock: the results capability,
 // DISPATCH_RESULTS_TOKEN, is a name and a proxy block of kind dpop and nothing else, since the
@@ -420,7 +420,7 @@ func TestParseProfilesReadsEachFieldAsTheBrokerServesIt(t *testing.T) {
 		`{"name": "GOOGLE_READ", "google": {"scopes": ["devstorage.read_only", "cloud-platform"]}, "proxy": "gcp"}`,
 		`{"name": "SLACK_NONE", "source": "SLACK_TOKEN", "proxy": "slack", "allow": []}`,
 		`{"name": "SLACK_POST", "source": "SLACK_TOKEN", "allow": [{"method": "POST", "pathPrefix": "/api/chat.postMessage", "host": "slack.com"}]}`,
-		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`,
+		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}`,
 	)))
 	if err != nil {
 		t.Fatal(err)
@@ -443,7 +443,7 @@ func TestParseProfilesReadsEachFieldAsTheBrokerServesIt(t *testing.T) {
 		"SLACK_NONE":  {Name: "SLACK_NONE", Source: "SLACK_TOKEN", ProxyKind: "slack", Allow: []proxyrules.Allow{}},
 		"SLACK_POST":  {Name: "SLACK_POST", Source: "SLACK_TOKEN", Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/chat.postMessage", Host: "slack.com"}}},
 		"TEST_MINTED_TOKEN": {Name: "TEST_MINTED_TOKEN", Source: "TEST_MINTED_TOKEN", Proxy: &policy.ProxyBlock{
-			Hosts: []string{"dispatch.example.com"}, Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v1/"}}, Kind: policy.ProxyBlockKindDPoP,
+			Hosts: []string{"dispatch.example.com"}, Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v2/"}}, Kind: policy.ProxyBlockKindDPoP,
 		}},
 	} {
 		if got := profiles.Lookup(name); !reflect.DeepEqual(got, want) {
@@ -642,7 +642,7 @@ func TestProfilesDigestMovesWithEachFieldOfTheEntry(t *testing.T) {
 func TestADigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(
 		githubRead,
-		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`,
+		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}`,
 		`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "write", "metadata": "read"}}}`,
 		`{"name": "GOOGLE_READ", "source": "GCS_READER", "requesters": ["ada@example.com"], "maxGrant": "1h", "google": {"scopes": ["devstorage.read_only"]}}`,
 	)))
@@ -672,14 +672,14 @@ func TestFileRulesHoldTheKindsAndABindingPerDPoPBlock(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(
 		githubRead,
 		`{"name": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "permissions": {"contents": "write", "metadata": "read"}}}`,
-		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": [], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}`,
+		`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": [], "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}], "kind": "dpop"}}`,
 		`{"name": "OTHER_MINTED_TOKEN", "proxy": {"hosts": ["approve.example.com"], "kind": "dpop"}}`,
 	)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := proxyrules.Rules{Kinds: profiles.Kinds(), Names: []proxyrules.Binding{
-		{Name: "TEST_MINTED_TOKEN", Way: proxyrules.WayDPoP, Inline: &proxyrules.Kind{Hosts: []string{"dispatch.example.com"}, Headers: []string{}, Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v1/"}}, Ways: []string{proxyrules.WayDPoP}}},
+		{Name: "TEST_MINTED_TOKEN", Way: proxyrules.WayDPoP, Inline: &proxyrules.Kind{Hosts: []string{"dispatch.example.com"}, Headers: []string{}, Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v2/"}}, Ways: []string{proxyrules.WayDPoP}}},
 		{Name: "OTHER_MINTED_TOKEN", Way: proxyrules.WayDPoP, Inline: &proxyrules.Kind{Hosts: []string{"approve.example.com"}, Ways: []string{proxyrules.WayDPoP}}},
 	}}
 	rules := profiles.FileRules()

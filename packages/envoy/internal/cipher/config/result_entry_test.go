@@ -21,7 +21,7 @@ func resultsEntry() proxyrules.Binding {
 		Name: "DISPATCH_RESULTS_TOKEN", Way: proxyrules.WayDPoP,
 		Inline: &proxyrules.Kind{
 			Hosts: []string{"dispatch.example"}, Headers: []string{"Authorization"},
-			Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v1/projects/"}},
+			Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v2/projects/"}},
 		},
 	}
 }

@@ -34,7 +34,7 @@ import (
 
 const (
 	dispatchOrigin = "https://dispatch.test"
-	resourcePath   = "/api/v1/sessions"
+	resourcePath   = "/api/v2/agents"
 	accountToken   = "dispatchs-own-projected-service-account-token"
 	callerAddress  = "203.0.113.7:51789"
 )

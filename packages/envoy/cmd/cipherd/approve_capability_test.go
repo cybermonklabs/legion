@@ -26,12 +26,12 @@ import (
 const (
 	approveHost       = "dispatch.test"
 	approveLine       = "broker: the approve capability"
-	approveReviewPath = "/api/v1/artifacts/artifact-1/versions/1/reviews"
+	approveReviewPath = "/api/v2/artifacts/artifact-1/reviews"
 )
 
 func approveProfiles() string {
 	return `{"profiles": [{"name": "DISPATCH_APPROVE_TOKEN", "proxy": {"hosts": ["` + approveHost + `"], "headers": ["Authorization"],
-	"allow": [{"method": "POST", "pathPrefix": "/api/v1/artifacts/"}], "kind": "dpop"}}]}`
+	"allow": [{"method": "POST", "pathPrefix": "/api/v2/artifacts/"}], "kind": "dpop"}}]}`
 }
 
 type recordedRequest struct {
@@ -148,7 +148,7 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 		return n
 	}
 	tokensBefore := accessTokens()
-	status, answered, header := postThroughProxy(t, client, "/api/v1/issues/APV-1/comments", held)
+	status, answered, header := postThroughProxy(t, client, "/api/v2/issues/APV-1/comments", held)
 	if status != http.StatusForbidden || header.Get("Cipher-Proxy-Code") != "REQUEST_NOT_ALLOWED" {
 		t.Fatalf("the comment through the proxy port = %d %q (Cipher-Proxy-Code %q); want the proxy's 403 REQUEST_NOT_ALLOWED", status, answered, header.Get("Cipher-Proxy-Code"))
 	}

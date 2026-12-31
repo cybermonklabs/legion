@@ -291,10 +291,10 @@ func TestThePrivateUpstreamTakesTheBoundRouteAlone(t *testing.T) {
 	}
 
 	before := r.dials.Load()
-	answer, body = r.get(r.client(mintedPlaceholder), "https://"+privateHost+"/api/v1/issues", "Authorization", "DPoP "+mintedPlaceholder)
-	refusedAs(t, "GET /api/v1/issues", answer, body, codeNotAllowed)
+	answer, body = r.get(r.client(mintedPlaceholder), "https://"+privateHost+"/api/v2/issues", "Authorization", "DPoP "+mintedPlaceholder)
+	refusedAs(t, "GET /api/v2/issues", answer, body, codeNotAllowed)
 	if after := r.dials.Load(); after != before {
-		t.Fatalf("GET /api/v1/issues dialled %d time(s); want none", after-before)
+		t.Fatalf("GET /api/v2/issues dialled %d time(s); want none", after-before)
 	}
 
 	for _, target := range []string{net.JoinHostPort(privateName, privatePort), net.JoinHostPort(privateAddress.String(), privatePort)} {

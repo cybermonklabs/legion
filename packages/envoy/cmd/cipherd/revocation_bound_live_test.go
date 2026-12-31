@@ -76,7 +76,7 @@ const (
 	// holdersOrigin and holdersResource are the origin the verifier serves and the route a probe
 	// presents its token to.
 	holdersOrigin   = "https://dispatch.holders.test"
-	holdersResource = "/api/v1/sessions"
+	holdersResource = "/api/v2/agents"
 	// holdersSession and holdersPodUID are the session and the pod both access tokens are
 	// exchanged for.
 	holdersSession = "example-revocation-holders"

@@ -20,7 +20,7 @@ func TestTheSettingsNameEachDeclaredKind(t *testing.T) {
 		declared = `[{"name": "utest", "hosts": ["api.utest.example"], "ways": ["swap"], "variables": ["U_TOKEN", "U_KEY"]}, ` +
 			`{"name": "novars", "hosts": ["api.novars.example"], "ways": ["swap"]}, ` +
 			`{"name": "alpha", "hosts": ["api.alpha.example"], "ways": ["swap"], "variables": ["ALPHA_TOKEN"]}]`
-		dpopBlock  = `{"name": "DISPATCH_APPROVE_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`
+		dpopBlock  = `{"name": "DISPATCH_APPROVE_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}`
 		proxyBlock = `{"name": "PROXIED_TOKEN", "proxy": {"hosts": ["api.example.com", "uploads.example.com"], "headers": ["Authorization"]}}`
 	)
 	for _, row := range []struct {

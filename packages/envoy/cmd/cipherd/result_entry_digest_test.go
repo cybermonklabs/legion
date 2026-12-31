@@ -177,7 +177,7 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 
 func TestTheEntryDigestHoldsTheDestinationsSchemeHostAndPort(t *testing.T) {
 	t.Parallel()
-	profiles, err := policy.ParseProfiles([]byte(`{"profiles": [{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.ci-results.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}]}}]}`))
+	profiles, err := policy.ParseProfiles([]byte(`{"profiles": [{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.ci-results.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/projects/"}]}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

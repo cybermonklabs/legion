@@ -881,8 +881,8 @@ const subjectsFile = `{"kinds": [` +
 	`{"name": "slack", "hosts": ["slack.com"], "ways": ["swap"]}], ` +
 	`"profiles": [` +
 	`{"name": "GITHUB_READ", "source": "GITHUB_PAT", "proxy": "github"}, ` +
-	`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}, ` +
-	`{"name": "APPROVE_TOKEN", "proxy": {"hosts": ["approve.test"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/approve/"}]}}]}`
+	`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}, ` +
+	`{"name": "APPROVE_TOKEN", "proxy": {"hosts": ["approve.test"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/approve/"}]}}]}`
 
 func fileRules(t *testing.T, file string) proxyrules.Rules {
 	t.Helper()
@@ -962,7 +962,7 @@ func TestAirlockSubjectsNamesEachKindAndEachDPoPBlock(t *testing.T) {
 	}{
 		{"kinds, a profile behind one and dpop blocks", subjectsFile, []string{"kind github", "kind slack", "dpop block TEST_MINTED_TOKEN", "dpop block APPROVE_TOKEN"}},
 		{"a kind no profile names", `{"kinds": [{"name": "example", "hosts": ["api.example.com"], "ways": ["swap"]}], "profiles": []}`, []string{"kind example"}},
-		{"a dpop block alone", `{"profiles": [{"name": "APPROVE_TOKEN", "proxy": {"hosts": ["approve.test"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/approve/"}]}}]}`, []string{"dpop block APPROVE_TOKEN"}},
+		{"a dpop block alone", `{"profiles": [{"name": "APPROVE_TOKEN", "proxy": {"hosts": ["approve.test"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/approve/"}]}}]}`, []string{"dpop block APPROVE_TOKEN"}},
 		{"a GitHub App's profile alone", `{"profiles": [{"name": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}]}`, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -986,7 +986,7 @@ func TestMintedEntryRulesReadsTheFilesDPoPBlocksAndKinds(t *testing.T) {
 	if err := MintedEntryRules(fileRules(t, subjectsFile)); err != nil {
 		t.Fatalf("MintedEntryRules of a file whose kinds bind no dpop block's host: %v", err)
 	}
-	const block = `{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.test"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`
+	const block = `{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.test"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}`
 	for _, host := range []string{"dispatch.test", "*.test"} {
 		file := `{"kinds": [{"name": "dispatch", "hosts": ["api.example.com", "` + host + `"], "ways": ["swap"]}], "profiles": [` + block + `]}`
 		err := MintedEntryRules(fileRules(t, file))

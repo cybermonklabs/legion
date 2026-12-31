@@ -43,7 +43,7 @@ const (
 	// claim), which every line of its calls names.
 	mintedCheckRunID = "97"
 	mintedToken      = "the-token-the-broker-minted-for-the-grant"
-	mintedPath       = "/api/v1/projects/ACME/results"
+	mintedPath       = "/api/v2/projects/ACME/spec-check-results"
 )
 
 // mintedPlaceholder is a minted grant's placeholder in the shape the broker mints them.
@@ -61,7 +61,7 @@ func dpopRules() proxyrules.Rules {
 func dpopBinding(name, host string) proxyrules.Binding {
 	return proxyrules.Binding{Name: name, Way: proxyrules.WayDPoP, Inline: &proxyrules.Kind{
 		Hosts: []string{host}, Headers: []string{"Authorization"},
-		Allow: []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: "/api/v1/projects/"}},
+		Allow: []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: "/api/v2/projects/"}},
 		Ways:  []string{proxyrules.WayDPoP},
 	}}
 }
@@ -319,10 +319,10 @@ func TestARequestItsEntryRefusesMintsNoToken(t *testing.T) {
 		name, method, path string
 		headers            []string
 	}{
-		{"a write under a route the allow list does not name", http.MethodPost, "/api/v1/issues/ACME-1/comments", nil},
+		{"a write under a route the allow list does not name", http.MethodPost, "/api/v2/issues/ACME-1/comments", nil},
 		{"a GET of the allowed route", http.MethodGet, mintedPath, nil},
 		{"a write whose Host header names another host", http.MethodPost, mintedPath, []string{"Host", "other.example.com"}},
-		{"a write whose path holds a dot segment", http.MethodPost, "/api/v1/projects/../issues/ACME-1/comments", nil},
+		{"a write whose path holds a dot segment", http.MethodPost, "/api/v2/projects/../issues/ACME-1/comments", nil},
 		{"a write carrying a method override header", http.MethodPost, mintedPath, []string{"X-HTTP-Method-Override", http.MethodDelete}},
 	} {
 		headers := append([]string{"Authorization", "DPoP " + mintedPlaceholder}, c.headers...)

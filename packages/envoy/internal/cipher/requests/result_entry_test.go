@@ -173,7 +173,7 @@ func TestAResultGrantOfAnotherEntryIsNotLive(t *testing.T) {
 // resultsProfiles is a profiles file of the results capability alone: the profile
 // oauthwire.AirlockResultsName, a name and a proxy block of kind dpop, as a deployment writes it.
 var resultsProfiles = policytest.ProfilesFile(`{"name": "` + oauthwire.AirlockResultsName + `", "proxy": {"hosts": ["dispatch.example.test"],
-  "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}]}}`)
+  "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/projects/"}]}}`)
 
 // TestARequestForTheResultsCapabilityIsRefusedBeforeAnyGrant is the deployment's case: the broker
 // mints the results capability's credential for a CI run's result grant from no stored secret, and

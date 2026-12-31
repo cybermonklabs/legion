@@ -18,7 +18,7 @@ import (
 const resultsBoundHost = "dispatch.ci-results.test"
 
 const resultsProfiles = `{"profiles": [{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": ["` + resultsBoundHost + `"], "headers": ["Authorization"],
-	"allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}, {"method": "POST", "pathPrefix": "/api/v1/issues/"}], "kind": "dpop"}}]}`
+	"allow": [{"method": "POST", "pathPrefix": "/api/v2/projects/"}, {"method": "POST", "pathPrefix": "/api/v2/issues/"}], "kind": "dpop"}}]}`
 
 const resultsUpstream = "BROKER_PROXY_PRIVATE_UPSTREAM=" + resultsBoundHost + "=https://" + resultsBoundHost
 

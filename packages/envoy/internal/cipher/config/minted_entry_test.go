@@ -97,7 +97,7 @@ func TestAPrivateUpstreamSettingIsRefusedUnlessEachEntryIsOne(t *testing.T) {
 func mintedEntry(name string) proxyrules.Binding {
 	return proxyrules.Binding{Name: name, Way: proxyrules.WayDPoP, Inline: &proxyrules.Kind{
 		Hosts: []string{"dispatch.test"}, Headers: []string{"Authorization"}, Ways: []string{proxyrules.WayDPoP},
-		Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v1/"}},
+		Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v2/"}},
 	}}
 }
 
@@ -170,7 +170,7 @@ func TestEveryDPoPEntryIsHeldToItsOwnDestinationsHost(t *testing.T) {
 		{"a dpop block with no allow list", "is of kind dpop and must have a non-empty allow list", true, upstream, func(r *proxyrules.Rules) { r.Names[1].Inline.Allow = nil }},
 		{"a dpop block with an empty allow list", "allow list", true, upstream, func(r *proxyrules.Rules) { r.Names[1].Inline.Allow = []proxyrules.Allow{} }},
 		{"a dpop block allowing the path prefix \"\"", "path prefix", true, upstream, func(r *proxyrules.Rules) {
-			r.Names[1].Inline.Allow = []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v1/"}, {Method: "POST", PathPrefix: ""}}
+			r.Names[1].Inline.Allow = []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v2/"}, {Method: "POST", PathPrefix: ""}}
 		}},
 		{"a dpop block allowing the path prefix /", "is of kind dpop and allows GET on the path prefix", true, upstream, func(r *proxyrules.Rules) {
 			r.Names[1].Inline.Allow = []proxyrules.Allow{{Method: "GET", PathPrefix: "/"}}

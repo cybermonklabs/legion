@@ -12,7 +12,7 @@ import (
 // mintedBlock is a proxy block of kind dpop: the capability the broker mints and holds behind it
 // (requests.MintedKind), bound to one host, carried in Authorization alone, with an allow list.
 const mintedBlock = `"proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop",
-  "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}`
+  "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}`
 
 // TestADPoPProfileIsANameAndAProxyBlockAlone: a profile whose proxy block is of kind dpop names a
 // capability the broker mints from no stored secret, so a field that scopes or limits a stored
@@ -28,7 +28,7 @@ func TestADPoPProfileIsANameAndAProxyBlockAlone(t *testing.T) {
 		"maxGrant":   `{"name": "TEST_MINTED_TOKEN", "maxGrant": "15m", ` + mintedBlock + `}`,
 		"github":     `{"name": "TEST_MINTED_TOKEN", ` + acmeRead + `, ` + mintedBlock + `}`,
 		"google":     `{"name": "TEST_MINTED_TOKEN", "google": {"scopes": ["cloud-platform"]}, ` + mintedBlock + `}`,
-		"allow":      `{"name": "TEST_MINTED_TOKEN", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], ` + mintedBlock + `}`,
+		"allow":      `{"name": "TEST_MINTED_TOKEN", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}], ` + mintedBlock + `}`,
 	} {
 		t.Run(field, func(t *testing.T) {
 			_, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(profile)))

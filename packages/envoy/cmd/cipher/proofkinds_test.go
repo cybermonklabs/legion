@@ -73,7 +73,7 @@ func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 	}
 	const nonce = "nonce-the-server-sent-this-connection"
 	const resourceOrigin = "http://dispatch.internal.example"
-	resourceURL := resourceOrigin + "/api/v1/projects"
+	resourceURL := resourceOrigin + "/api/v2/projects"
 
 	perRequest := &proof.Verifier{
 		Skew: time.Minute,

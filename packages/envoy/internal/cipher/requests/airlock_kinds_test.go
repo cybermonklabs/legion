@@ -269,7 +269,7 @@ func TestADPoPBlockRecordsNoKind(t *testing.T) {
 	t.Parallel()
 	m, _, _ := newAirlockFixture(t, policytest.KindsFile())
 	loader := policytest.Loader(fixtureStore(m), fixtureService)
-	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`), fixtureService)
+	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v2/"}]}}`), fixtureService)
 	unapplied, err := loader.Load(t.Context())
 	if err != nil {
 		t.Fatalf("Load: %v", err)

@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const resultWritePath = "/api/v1/projects/" + project + "/results"
+const resultWritePath = "/api/v2/projects/" + project + "/spec-check-results"
 
 type resultsDispatch struct {
 	service *proxyrulestest.Service

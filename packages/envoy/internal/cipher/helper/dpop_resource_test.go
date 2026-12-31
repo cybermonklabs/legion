@@ -80,8 +80,8 @@ func (c *capturedRequests) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash(t *testing.T) {
 	t.Parallel()
 	const (
-		resourceURL = "http://dispatch.example/api/v1/sessions?limit=1"
-		resourceHTU = "http://dispatch.example/api/v1/sessions"
+		resourceURL = "http://dispatch.example/api/v2/agents?limit=1"
+		resourceHTU = "http://dispatch.example/api/v2/agents"
 		tokenURL    = "http://broker.example/v1/oauth/token"
 		accessToken = "th" + "e-access-token-the-broker-minted"
 		otherToken  = "a-token-this-request-does-not-present"

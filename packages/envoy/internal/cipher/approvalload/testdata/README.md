@@ -13,7 +13,7 @@ Twelve entries of the broker's grant log of 2026-11-24 to 2026-11-30 in Cloud Lo
 export's own envelope (`insertId`, `jsonPayload`, `timestamp`), with `raw` the broker's JSON string
 as `store.LogGrantEvent` wrote it.
 The export is a private Dispatch artifact, read with
-`d=$(mktemp -d "$TMPDIR/week.XXXXXX") && dispatch api --path /api/v1/issues/INFRA-6454/artifacts/grant-log-2026-11-24-30-json/versions/1 > "$d/week.json"`
+`d=$(mktemp -d "$TMPDIR/week.XXXXXX") && dispatch api --path /api/v2/artifacts/0d4bdbfe-d134-4a39-ba10-fbb1b4d3ba5d/versions/1 > "$d/week.json"`
 and never printed whole or committed.
 The entries are the array's elements 0, 19, 20, 70, 346, 1241, 2137, 2274, 2284, 4143, 13199 and
 7499, taken in that order with `jq '[.[0], .[19], ...]' "$d/week.json"`:
@@ -58,7 +58,7 @@ test "$(jq -r .state "$capture/request.json")" = pending
 request_id=$(jq -er .request_id "$capture/request.json")
 # The week's export, whose first entry's envelope the two lines are put in (week-entries.json):
 d=$(mktemp -d "$TMPDIR/week.XXXXXX")
-dispatch api --path /api/v1/issues/INFRA-6454/artifacts/grant-log-2026-11-24-30-json/versions/1 >"$d/week.json"
+dispatch api --path /api/v2/artifacts/0d4bdbfe-d134-4a39-ba10-fbb1b4d3ba5d/versions/1 >"$d/week.json"
 
 # Expire that request alone, in the dev broker's own database, named as dev-broker.sh names it:
 source packages/envoy/scripts/lib/pg-url.sh

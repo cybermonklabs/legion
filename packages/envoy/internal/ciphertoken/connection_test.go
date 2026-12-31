@@ -272,7 +272,7 @@ func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			token := "token-" + row.name
 			rig.broker.Says(token, row.answer)
-			verified, verifyErr := rig.verifier.Verify(t.Context(), caller.at("/api/v1/issues", token))
+			verified, verifyErr := rig.verifier.Verify(t.Context(), caller.at("/api/v2/issues", token))
 			read, readErr := ciphertoken.SessionCaller(row.answer)
 			require.Equal(t, row.admitted, verifyErr == nil, "Verify answered %v", verifyErr)
 			require.Equal(t, row.admitted, readErr == nil, "SessionCaller answered %v", readErr)

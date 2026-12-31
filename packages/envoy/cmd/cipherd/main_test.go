@@ -1303,7 +1303,7 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		},
 		"a dpop block that sets a judge": {
 			path: profilesFile(t, `{"profiles": [{"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"],
-				"allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop", "judge": 1800}}]}`),
+				"allow": [{"method": "POST", "pathPrefix": "/api/v2/"}], "kind": "dpop", "judge": 1800}}]}`),
 			want: []string{"profiles[0]", "RESULTS_TOKEN", "proxy.judge", "a profile of kind dpop has no judge"},
 		},
 		"a kind with no host": {

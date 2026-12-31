@@ -28,7 +28,7 @@ func withoutSettings(env []string, names ...string) []string {
 
 func resultsProfilesBinding(hosts string, extra ...string) string {
 	profiles := append([]string{`{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": [` + hosts + `], "headers": ["Authorization"],
-	"allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}], "kind": "dpop"}}`}, extra...)
+	"allow": [{"method": "POST", "pathPrefix": "/api/v2/projects/"}], "kind": "dpop"}}`}, extra...)
 	return `{"profiles": [` + strings.Join(profiles, ", ") + `]}`
 }
 
