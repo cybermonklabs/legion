@@ -148,19 +148,27 @@ function ForecastDetail({ forecast }: { forecast: Forecast }) {
             range decides this, not the outcome.
           </p>
           <p>
-            {validation.covered} of {validation.sample} counted issues finished inside their ranges.
-            Both range ends count as inside. {validation.finished - validation.covered} finished
-            outside their ranges and {validation.overdue} are still open. These count as outside.
+            {validation.covered} of {countOf(validation.sample, "counted issue", "counted issues")}{" "}
+            finished inside {validation.covered === 1 ? "its range" : "their ranges"}. Both range
+            ends count as inside. {validation.finished - validation.covered} finished outside{" "}
+            {validation.finished - validation.covered === 1 ? "its range" : "their ranges"} and{" "}
+            {validation.overdue} {validation.overdue === 1 ? "is" : "are"} still open. These count
+            as outside.
           </p>
           <p>
-            The method gave no range for {validation.abstained} test issues. They had too few
-            earlier times, or they were done before their first open record arrived.
+            {validation.abstained === 1
+              ? "The method gave no range for 1 test issue. It had too few earlier times, or it was done before its first open record arrived."
+              : `The method gave no range for ${formatCount(validation.abstained)} test issues. They had too few earlier times, or they were done before their first open record arrived.`}
           </p>
           <p>
-            The ranges of {validation.censored} test issues end at or after the cutoff. The test
-            does not count them, finished or open.
+            {validation.censored === 1
+              ? "The range of 1 test issue ends at or after the cutoff. The test does not count it, finished or open."
+              : `The ranges of ${formatCount(validation.censored)} test issues end at or after the cutoff. The test does not count them, finished or open.`}
           </p>
-          <p>{validation.training} earlier finished issues gave times to the counted ranges.</p>
+          <p>
+            {countOf(validation.training, "earlier finished issue", "earlier finished issues")} gave
+            times to the counted ranges.
+          </p>
           <p>
             A date shows only when at least {validation.minimumSample} counted issues finished, and
             at least {percent.format(validation.minimumCoverage)} of all counted issues finished

@@ -187,6 +187,82 @@ test("a merge row counts one affected program in the singular", () => {
   expect(row.textContent).toContain("contain this merge for 1 of 1 affected program in that read");
 });
 
+// Fails if the forecast's test details put a plural noun or verb after a count of one. The
+// details show whenever the forecast has a test, also when no date shows. Control: counts of two
+// keep the plural.
+test.each([
+  {
+    count: 1,
+    said: [
+      "1 of 1 counted issue finished inside its range.",
+      "1 finished outside its range and 1 is still open.",
+      "The method gave no range for 1 test issue. It had too few earlier times, or it was done before its first open record arrived.",
+      "The range of 1 test issue ends at or after the cutoff. The test does not count it, finished or open.",
+      "1 earlier finished issue gave times to the counted ranges.",
+    ],
+  },
+  {
+    count: 2,
+    said: [
+      "2 of 2 counted issues finished inside their ranges.",
+      "2 finished outside their ranges and 2 are still open.",
+      "The method gave no range for 2 test issues. They had too few earlier times, or they were done before their first open record arrived.",
+      "The ranges of 2 test issues end at or after the cutoff. The test does not count them, finished or open.",
+      "2 earlier finished issues gave times to the counted ranges.",
+    ],
+  },
+])("the forecast's test details agree with a count of $count", ({ count, said }) => {
+  const { overview } = pages.ready;
+  const validation = {
+    method: "Earlier finishes of the same project and type",
+    outcome: "First close to done",
+    testFrom: overview.work.asOf,
+    testTo: overview.work.asOf,
+    training: count,
+    targetCoverage: 0.8 as const,
+    minimumCoverage: 0.7 as const,
+    minimumSample: 20 as const,
+    finished: 2 * count,
+    overdue: count,
+    sample: count,
+    covered: count,
+    coverage: 1,
+    abstained: count,
+    censored: count,
+  };
+  const container = show({
+    ...pages.ready,
+    overview: {
+      ...overview,
+      work: {
+        ...overview.work,
+        forecast: { status: "unavailable", reason: "No date.", validation },
+      },
+    },
+  });
+  const card = container.querySelector("#open-work") ?? expect.unreachable();
+  const details = (card.querySelector("details")?.textContent ?? "").replace(/\s+/g, " ");
+  expect(said.filter((text) => !details.includes(text))).toEqual([]);
+});
+
+// Fails if a done issue row counts one agent hour in the plural. Control: 1.5 hours keeps it.
+test.each([
+  { agentMs: 3_600_000, said: "1 agent hour" },
+  { agentMs: 5_400_000, said: "1.5 agent hours" },
+])("a done issue row agrees with $said", ({ agentMs, said }) => {
+  const { checkin } = pages.ready;
+  const issue = checkin.doneByIssue?.rows[0] ?? expect.unreachable();
+  const container = show({
+    ...pages.ready,
+    checkin: {
+      ...checkin,
+      doneByIssue: { total: 1, rows: [{ ...issue, agentMs }], next: null },
+    },
+  });
+  const hours = container.querySelector("[data-row-hours]")?.textContent ?? "";
+  expect(hours).toBe(` · ${said}`);
+});
+
 test("the state cards come first, whole, then the issue rows, then Done beside Not merged, Open work and the changes", () => {
   const container = show(pages.ready);
   expect(

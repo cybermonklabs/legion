@@ -181,12 +181,15 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
             claim={claims.agentHours}
             value={issue.agentMs}
           >
-            {(ms) => (
-              <span data-row-hours={ms}>
-                {" · "}
-                {hours.format(ms / 3_600_000)} agent hours
-              </span>
-            )}
+            {(ms) => {
+              const shown = hours.format(ms / 3_600_000);
+              return (
+                <span data-row-hours={ms}>
+                  {" · "}
+                  {shown} agent {shown === "1" ? "hour" : "hours"}
+                </span>
+              );
+            }}
           </Claimed>
         )}
       </p>
