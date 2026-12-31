@@ -34,14 +34,17 @@ func (f *fold) page(rows, size int) cut {
 		frames = append(frames, frame)
 	}
 	slices.Reverse(frames)
-	read := cut{frames: frames, to: f.from - 1, before: f.from, at: f.at, start: i == 0 && f.whole, full: i > 0}
+	read := cut{frames: frames, to: f.from - 1, before: f.from, at: f.at, start: i == 0 && f.whole, full: i > 0 || f.keptFrom > f.from}
 	if i < len(all) {
 		read.at = all[i].at()
 	}
-	if i == 0 {
+	if !read.full {
 		return read
 	}
-	next, oldest := all[i-1].place, all[i].place
+	next, oldest := f.keptFrom-1, f.keptFrom
+	if i > 0 {
+		next, oldest = all[i-1].place, all[i].place
+	}
 	read.to = f.last
 	if end, _ := slices.BinarySearch(f.turnEnds, next); end < len(f.turnEnds) {
 		read.to = f.turnEnds[end]
