@@ -137,7 +137,7 @@ type Manager struct {
 	leases               map[scope]Lease
 	pending              map[scope]*pendingLease
 	installations        map[AppRole]map[string]string
-	listings             map[string]time.Time
+	listings             map[string]ownerListing
 	identities           map[string]GitIdentity
 	pendingIdentities    map[string]*pendingIdentity
 	pendingInstallations map[AppRole]*pendingInstallations
@@ -236,7 +236,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		leases:               map[scope]Lease{},
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
-		listings:             map[string]time.Time{},
+		listings:             map[string]ownerListing{},
 		identities:           map[string]GitIdentity{},
 		pendingIdentities:    map[string]*pendingIdentity{},
 		pendingInstallations: map[AppRole]*pendingInstallations{},
@@ -523,9 +523,13 @@ func configuredInstallation(app config.GitHubApp, owner string) string {
 }
 
 func (m *Manager) forgetInstallation(role AppRole, owner string) {
+	owner = strings.ToLower(owner)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.installations[m.entryRole(role)], strings.ToLower(owner))
+	delete(m.installations[m.entryRole(role)], owner)
+	if app, err := m.app(m.entryRole(role)); err == nil {
+		delete(m.listings[app.AppID].owners, owner)
+	}
 }
 
 func (m *Manager) staleListing(role AppRole) {
@@ -556,15 +560,24 @@ func (m *Manager) keptOwners(role AppRole) ([]string, bool) {
 	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.keptOwnersLocked(role, app, now)
+	return m.keptOwnersLocked(app, now)
 }
 
-func (m *Manager) keptOwnersLocked(role AppRole, app config.GitHubApp, now time.Time) ([]string, bool) {
-	listedAt, listed := m.listings[app.AppID]
-	if !listed || now.Sub(listedAt) >= installationListKept {
+// ownerListing is the last listing of an App's owners that InstalledOwners keeps: GitHub's
+// installation list in key mode, the token command's release of every installation in token mode.
+// A Cipher listing names every account of the App, also those the token command does not release,
+// so it moves the installation ids alone and never this list.
+type ownerListing struct {
+	at     time.Time
+	owners map[string]bool
+}
+
+func (m *Manager) keptOwnersLocked(app config.GitHubApp, now time.Time) ([]string, bool) {
+	listing, listed := m.listings[app.AppID]
+	if !listed || now.Sub(listing.at) >= installationListKept {
 		return nil, false
 	}
-	return slices.Sorted(maps.Keys(m.installations[role])), true
+	return slices.Sorted(maps.Keys(listing.owners)), true
 }
 
 func (m *Manager) installedOwnersHolding(ctx context.Context, role AppRole, holds func([]string) bool) ([]string, error) {
@@ -602,7 +615,7 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 	}
 	now := m.now()
 	m.mu.Lock()
-	if owners, kept := m.keptOwnersLocked(role, app, now); kept {
+	if owners, kept := m.keptOwnersLocked(app, now); kept {
 		m.mu.Unlock()
 		return owners, nil
 	}
@@ -691,7 +704,11 @@ func (m *Manager) hold(role AppRole, found map[string]string, listedAt time.Time
 	m.mu.Lock()
 	app, _ := m.app(role)
 	if !listedAt.IsZero() {
-		m.listings[app.AppID] = listedAt
+		listing := ownerListing{at: listedAt, owners: make(map[string]bool, len(owners))}
+		for _, owner := range owners {
+			listing.owners[owner] = true
+		}
+		m.listings[app.AppID] = listing
 	}
 	held := maps.Clone(m.installations)
 	for _, heldRole := range Roles {

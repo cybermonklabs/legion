@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -217,5 +219,33 @@ func TestTokenModeChecksTheAppIDAgainForTheOtherRoleOfOneApp(t *testing.T) {
 	r.github.answer(keptSlug(keptImplement), "99999")
 	if _, err := tokens.ReadToken(t.Context(), Review, "acme"); err == nil || !strings.Contains(err.Error(), "released a token of App 99999") {
 		t.Errorf("the review role's first lease of the one App, once its slug answers another App = %v, want the App id refusal: the implement role's passed check is not the review role's", err)
+	}
+}
+
+func TestTokenModeKeepsTheReleasedOwnersPastARateReading(t *testing.T) {
+	t.Parallel()
+	r := newKeptRig(t, keptBundles)
+	r.withCipher()
+	released := []string{"acme", "globex", "sjawhar"}
+	if owners, err := r.tokens.InstalledOwners(t.Context(), Implement); err != nil || !slices.Equal(owners, released) {
+		t.Fatalf("the first listing = %q, %v; want the released %q", owners, err, released)
+	}
+	r.rateReading()
+	r.at(1)
+	r.take()
+	owners, err := r.tokens.InstalledOwners(t.Context(), Implement)
+	if err != nil || !slices.Equal(owners, released) {
+		t.Errorf("a minute after a rate reading listed outsider, InstalledOwners = %q, %v; want the released %q", owners, err, released)
+	}
+	bundle, err := GitHubBundles(r.tokens, servesOneOf(r.served...), ghrepo.Renames{}, r.installed, r.left, RoleApps{}, quietBundleLog())().
+		Bundle(t.Context(), "", claim.RoleImplementer, ghrepo.MustParse("acme/widgets"))
+	if err != nil || !slices.Equal(bundle.DirNames(), released) {
+		t.Errorf("the implementer's bundle = %q, %v; want the released %q", bundle.DirNames(), err, released)
+	}
+	if c := r.take(); c.implementLists != 0 || c.failed != 0 || len(c.released) != 3 || slices.ContainsFunc(c.released, func(lease string) bool { return strings.Contains(lease, ":outsider:") }) {
+		t.Errorf("the bundle listed %d times, ran %d refused releases and leased %q; want no listing, no refusal and the three released owners' leases alone", c.implementLists, c.failed, c.released)
+	}
+	if _, err := r.tokens.Token(t.Context(), Implement, "outsider"); !errors.Is(err, ErrNotInstalled) {
+		t.Errorf("a lease for outsider = %v, want ErrNotInstalled from the broker's refusal, as on main", err)
 	}
 }

@@ -162,6 +162,8 @@ The daemon runs the command with `sh -c` whenever it needs a lease: at boot, and
 than 20 minutes remain on a lease it holds.
 At boot it runs each App's command once to read the App's login, and the proof of the App's key
 takes the installations that run released, unless the run started more than five minutes before.
+An App that sets `app_operations_url` reads its login and lists its installations for that proof
+through Cipher instead.
 A login read that fails after the release, and is tried again, reads under the same token until
 fewer than 20 minutes remain on it, and an App whose login was read is not read again.
 The command's environment is the daemon's, less the NATS seeds and every variable whose name starts

@@ -2,6 +2,7 @@ package appauth
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -94,6 +95,7 @@ type keptGitHub struct {
 	ids                       map[string]string
 	viewer, users             int
 	implementApps, reviewApps int
+	cipherLists               int
 }
 
 func (g *keptGitHub) serve() *httptest.Server {
@@ -144,6 +146,7 @@ type keptRig struct {
 	github     *keptGitHub
 	server     *httptest.Server
 	tokens     *Manager
+	cipher     *httptest.Server
 	installed  *Installed
 	left       *LeftOut
 	served     []string
@@ -174,12 +177,61 @@ func newKeptRig(t *testing.T, path string) *keptRig {
 }
 
 func (r *keptRig) manager() *Manager {
-	tokens := New(config.GitHubApps{
+	apps := config.GitHubApps{
 		Implement: config.GitHubApp{AppID: keptImplement, TokenCommand: fmt.Sprintf(keptBroker, r.dir, keptImplement)},
 		Review:    config.GitHubApp{AppID: keptReview, TokenCommand: fmt.Sprintf(keptBroker, r.dir, keptReview)},
-	}, Options{BaseURL: r.server.URL, HTTPClient: r.server.Client(), Now: r.clock.now, Stderr: io.Discard, Log: slog.New(slog.DiscardHandler)})
+	}
+	if r.cipher != nil {
+		for _, app := range []*config.GitHubApp{&apps.Implement, &apps.Review} {
+			app.AppOperationsURL, app.AppOperationsTokenFile = r.cipher.URL+"/"+app.AppID, filepath.Join(r.dir, "account")
+		}
+	}
+	tokens := New(apps, Options{BaseURL: r.server.URL, HTTPClient: r.server.Client(), Now: r.clock.now, Stderr: io.Discard, Log: slog.New(slog.DiscardHandler)})
 	r.t.Cleanup(tokens.Close)
 	return tokens
+}
+
+// withCipher sets app_operations_url on both Apps, so ListInstallations, the rate reading's list,
+// asks Cipher, and makes a new manager. Cipher lists every account each App is installed on and
+// outsider, an account no token command releases. Each list is one GitHub request.
+func (r *keptRig) withCipher() {
+	r.t.Helper()
+	r.write("account", "cipher-account-token")
+	r.cipher = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		app, _, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/"), "/")
+		var asked struct {
+			Operation string `json:"operation"`
+		}
+		installed, err := os.ReadFile(filepath.Join(r.dir, "installed."+app))
+		if json.NewDecoder(req.Body).Decode(&asked) != nil || asked.Operation != "listInstallations" || err != nil {
+			r.t.Errorf("Cipher was asked %q at %s, want listInstallations of a known App (%v)", asked.Operation, req.URL.Path, err)
+			http.Error(w, "unexpected", http.StatusBadRequest)
+			return
+		}
+		r.github.mu.Lock()
+		r.github.cipherLists++
+		r.github.mu.Unlock()
+		var entries []string
+		for line := range strings.Lines(string(installed) + "outsider 999\n") {
+			owner, id, _ := strings.Cut(strings.TrimSpace(line), " ")
+			if owner != "" {
+				entries = append(entries, fmt.Sprintf(`{"id":%s,"app_id":%s,"app_slug":%q,"account":{"login":%q}}`, id, app, keptSlug(app), owner))
+			}
+		}
+		w.Header().Set("Cipher-Upstream", "github")
+		fmt.Fprintf(w, "[%s]", strings.Join(entries, ","))
+	}))
+	r.t.Cleanup(r.cipher.Close)
+	r.tokens = r.manager()
+}
+
+func (r *keptRig) rateReading() {
+	r.t.Helper()
+	for _, role := range []AppRole{Implement, Review} {
+		if _, err := r.tokens.ListInstallations(context.Background(), role); err != nil {
+			r.t.Errorf("the rate reading's list of the %s App: %v", role, err)
+		}
+	}
 }
 
 func (r *keptRig) write(name, content string) {
@@ -237,6 +289,7 @@ type keptCost struct {
 	leases, failed, minted      int
 	viewer, users               int
 	implementApps, reviewApps   int
+	cipherLists                 int
 	released                    []string
 }
 
@@ -250,19 +303,20 @@ func (c *keptCost) add(more keptCost) {
 	c.users += more.users
 	c.implementApps += more.implementApps
 	c.reviewApps += more.reviewApps
+	c.cipherLists += more.cipherLists
 	c.released = append(c.released, more.released...)
 }
 
 func (c keptCost) runs() int { return c.implementLists + c.reviewLists + c.leases + c.failed }
 
 func (c keptCost) charged() int {
-	return c.minted + c.implementLists + c.reviewLists + c.leases + c.viewer + c.users + c.implementApps + c.reviewApps
+	return c.minted + c.implementLists + c.reviewLists + c.leases + c.viewer + c.users + c.implementApps + c.reviewApps + c.cipherLists
 }
 
 func (c keptCost) line(scenario, path string) string {
 	released := slices.Sorted(slices.Values(c.released))
-	return fmt.Sprintf("token-mode-cost scenario=%s path=%s lists=%d/%d leases=%d failed=%d minted=%d viewer=%d apps=%d/%d users=%d charged=%d total=%d released=%s",
-		scenario, path, c.implementLists, c.reviewLists, c.leases, c.failed, c.minted, c.viewer, c.implementApps, c.reviewApps, c.users,
+	return fmt.Sprintf("token-mode-cost scenario=%s path=%s lists=%d/%d leases=%d failed=%d minted=%d viewer=%d apps=%d/%d users=%d cipher=%d charged=%d total=%d released=%s",
+		scenario, path, c.implementLists, c.reviewLists, c.leases, c.failed, c.minted, c.viewer, c.implementApps, c.reviewApps, c.users, c.cipherLists,
 		c.charged(), c.charged()+2*c.failed, strings.Join(released, ","))
 }
 
@@ -294,7 +348,8 @@ func (r *keptRig) take() keptCost {
 	r.github.mu.Lock()
 	defer r.github.mu.Unlock()
 	cost.viewer, cost.users, cost.implementApps, cost.reviewApps = r.github.viewer, r.github.users, r.github.implementApps, r.github.reviewApps
-	r.github.viewer, r.github.users, r.github.implementApps, r.github.reviewApps = 0, 0, 0, 0
+	cost.cipherLists = r.github.cipherLists
+	r.github.viewer, r.github.users, r.github.implementApps, r.github.reviewApps, r.github.cipherLists = 0, 0, 0, 0, 0
 	return cost
 }
 
@@ -567,6 +622,34 @@ func keptScenarios() []keptScenario {
 				keptController: {lists: [2]int{0, 11}, failed: 7, released: 6, check: keptBrokerFailure},
 			},
 		},
+		{
+			name: "rate-reading",
+			event: func(r *keptRig, minute int) {
+				if minute == 0 {
+					r.withCipher()
+				}
+				r.rateReading()
+			},
+			want: map[string]keptWant{
+				keptBundles:    {lists: [2]int{12, 12}, released: 12, check: keptRateReading(steady)},
+				keptController: {lists: [2]int{0, 12}, released: 6, check: keptRateReading(steady)},
+			},
+		},
+	}
+}
+
+func keptRateReading(steady func(t *testing.T, ticks []keptTick)) func(t *testing.T, ticks []keptTick) {
+	return func(t *testing.T, ticks []keptTick) {
+		t.Helper()
+		steady(t, ticks)
+		for _, tick := range ticks {
+			if tick.cost.cipherLists != 2 {
+				t.Errorf("minute %d: Cipher listed %d times, want twice, once for each App's rate reading", tick.at, tick.cost.cipherLists)
+			}
+		}
+		if runs := ticks[1].cost.runs(); runs != 0 {
+			t.Errorf("minute 1, after a rate reading listed outsider, ran the broker %d times, want none: the kept owners stand", runs)
+		}
 	}
 }
 
