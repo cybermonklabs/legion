@@ -58,9 +58,9 @@ type SessionUse struct {
 // and after the first use only where dispatch_session_reader_person says so: the row can miss a use
 // from before it was made.
 // The row also keeps each person whose credential without a list used the session, and an empty text for a credential of
-// no person (used_without_list_by), since such a use sees whatever that person sees. A credential that lost its whole
-// list is a use by its person and never one without a list. A row that the key fill or an older
-// build made keeps null, for no recorded use, until such a use.
+// no person (used_without_list_by), since such a use sees whatever that person sees. A row that the key fill or an
+// older build made keeps null, for no recorded use, until such a use. A credential that lost its whole list is a use
+// by its person and never one without a list.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
