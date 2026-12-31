@@ -154,11 +154,7 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 		held as materialized (
 			select written.*, prior.source_event
 			from written
-			cross join lateral (
-				select g.source_event from graph_nodes g
-				where g.kind = written.kind and g.id = written.id
-				offset 0
-			) prior
+			join graph_nodes prior on prior.kind = written.kind and prior.id = written.id
 		),
 		marked as (
 			select held.*, `+markAttributes("held")+` & ~held.skip as attributes
