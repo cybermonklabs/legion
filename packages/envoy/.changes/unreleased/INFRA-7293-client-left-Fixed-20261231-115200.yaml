@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
-  A request whose own client left is no longer logged as a server error in four more places: a list of
-  agents or subscribers that waits for the listener (`503` before), and the read of the signed-in person
-  in `GET /auth/whoami`, `POST /auth/github/start` and `POST /auth/github/complete` (`500` before). Each
-  now logs `499`. Where that read of the person fails for a client that is still there, the answer stays
+  A request whose own client left is no longer logged as a server error on a list of agents or
+  subscribers that waits for the listener (`503` before), and on the sign-in, sign-out and GitHub link
+  routes under `/auth` (`500`, `502` or `503` before). Each now logs `499`, with no warning. Where the
+  read of the signed-in person fails for a client that is still there, the answer stays
   `500 IDENTITY_ERROR`, and one warning now names the cause.
 time: 2026-12-31T11:52:00Z
 custom:
