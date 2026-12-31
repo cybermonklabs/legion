@@ -57,11 +57,17 @@ type rosterVisibility struct {
 }
 
 func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPods bool) (rosterVisibility, error) {
+	return s.rosterVisibilityBy(ctx, ids, withPods, s.projectVisibleSessions)
+}
+
+type visibleSessionsRead func(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error)
+
+func (s *Server) rosterVisibilityBy(ctx context.Context, ids []string, withPods bool, visible visibleSessionsRead) (rosterVisibility, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return rosterVisibility{}, err
 	}
-	seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+	seen, err := visible(ctx, ids, viewer)
 	if err != nil {
 		return rosterVisibility{}, err
 	}

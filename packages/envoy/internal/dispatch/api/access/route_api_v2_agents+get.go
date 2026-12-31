@@ -12,7 +12,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/agents"),
 		Description: "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each " +
-			"session the caller may read. " + core.AgentRosterScope + " Each session as the listener describes it " +
+			"session the caller may read. For a caller who may not read every project, total, and an agent that turned " +
+			"visible, can come up to 10 s late; an agent that turned hidden is left out at once. " + core.AgentRosterScope + " Each session as the listener describes it " +
 			"(live or unresponsive), with open_asks, the open asks it asked on open issues and on documents, and " +
 			"last_activity, the time of its newest event, null for none. " + core.SessionOrderText +
 			"limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where " +

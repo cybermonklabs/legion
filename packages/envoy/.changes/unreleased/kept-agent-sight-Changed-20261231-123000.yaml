@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  While a project is private, `GET /api/v2/agents` no longer asks the access rule about every listed agent in each request of a reader who does not see every project. Dispatch asks about all of them once for each group of readers who see the same projects, keeps that answer for up to ten seconds, and asks again about the agents of the page. An agent that turns visible, and the `total`, can come up to ten seconds late; an agent that turns hidden is left out at once.
+time: 2026-12-31T12:30:00Z
+custom:
+  Issue: INFRA-7293

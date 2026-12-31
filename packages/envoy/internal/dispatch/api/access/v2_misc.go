@@ -1,7 +1,9 @@
 package access
 
 import (
+	"context"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -16,17 +18,52 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	roster, sessionIDs, ok := s.seenAgents(w, r, query.Sort)
+	roster, ok := s.AnsweredRoster(w, r)
 	if !ok {
 		return
 	}
-	page := core.SessionPage(sessionIDs, query.SessionListQuery, func(sessionID string) string { return sessionID })
+	page, err := s.seenAgentsPage(r.Context(), roster.SessionIDsIn(query.Sort), query.SessionListQuery)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	rows, err := s.agentRows(r.Context(), roster, page.Items)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.NewPage(rows, page.Total, core.PageQuery{Limit: page.Limit, Offset: page.Offset}))
+}
+
+func (s *Server) seenAgentsPage(ctx context.Context, listed []string, query core.SessionListQuery) (core.Page[string], error) {
+	kept, err := s.KeptRosterVisibility(ctx, listed)
+	if err != nil {
+		return core.Page[string]{}, err
+	}
+	pageOf := func(seen map[string]bool) core.Page[string] {
+		ids := slices.DeleteFunc(slices.Clone(listed), func(sessionID string) bool { return !seen[sessionID] })
+		return core.SessionPage(ids, query, func(sessionID string) string { return sessionID })
+	}
+	confirmed := map[string]bool{}
+	for range 2 {
+		page := pageOf(kept.Seen)
+		asked := slices.DeleteFunc(slices.Clone(page.Items), func(sessionID string) bool { return confirmed[sessionID] })
+		now, err := s.AgentRosterVisibility(ctx, asked, false)
+		if err != nil {
+			return core.Page[string]{}, err
+		}
+		if len(now.Seen) == len(asked) {
+			return page, nil
+		}
+		for _, sessionID := range asked {
+			confirmed[sessionID], kept.Seen[sessionID] = now.Seen[sessionID], now.Seen[sessionID]
+		}
+	}
+	every, err := s.RosterVisibilityAnew(ctx, listed)
+	if err != nil {
+		return core.Page[string]{}, err
+	}
+	return pageOf(every.Seen), nil
 }
 
 type usersV2Query struct {

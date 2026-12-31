@@ -27,6 +27,7 @@ go_library(
         "agent_stream.go",
         "agent_tokens.go",
         "agents.go",
+        "agents_kept_sight.go",
         "agents_known.go",
         "anchors.go",
         "api_version.go",

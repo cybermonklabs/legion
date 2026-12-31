@@ -1206,6 +1206,30 @@ type ReviewerCallForTest = ReviewerCall
 
 func RosterCacheMuForTest(v *RosterCache) *sync.Mutex { return &v.mu }
 
+func AgeKeptSightsForTest(v *KeptSights, by time.Duration) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, sight := range v.groups {
+		aged := *sight.kept
+		aged.begun = aged.begun.Add(-by)
+		sight.kept = &aged
+	}
+}
+
+func AwaitKeptSightsForTest(v *KeptSights) {
+	v.mu.Lock()
+	var asking []*sightQuestion
+	for _, sight := range v.groups {
+		if sight.asking != nil {
+			asking = append(asking, sight.asking)
+		}
+	}
+	v.mu.Unlock()
+	for _, question := range asking {
+		<-question.ended
+	}
+}
+
 func RosterCacheSilenceTTLForTest(v *RosterCache) *time.Duration { return &v.SilenceTTL }
 
 func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeout }

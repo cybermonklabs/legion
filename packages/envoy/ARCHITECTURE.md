@@ -375,6 +375,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
   The answer holds its session ids in both orders of the agents lists, sorted once when it is built.
   `GET /api/v2/agents` keeps the ids its caller may see, cuts its page from them and only then reads open asks and last activity, so those two reads name at most one page of sessions however many are listed.
+  For a caller who does not see every project, it takes those ids from an answer of the access rule that the process keeps for each group of readers who see the same projects (`core.KeptSights`).
+  A read that finds the answer five seconds old asks for a new one beside itself, and a read that finds it ten seconds old waits for the new one, so `total` and an agent that turned visible can be ten seconds late.
+  The kept answer never decides alone what a caller is shown: the agents of the page are asked again with the whole rule, and the place of one that turned hidden goes to the next agent.
+  `GET /api/v1/agents` shows every agent, so it asks the rule about all of them in each request.
   An issue-list stream without `route_status` also waits for storage before it opens its cursor, so a one-connection pool can store the answer without waiting for the stream's connection.
   A process stores one answer at a time and keeps only the newest answer waiting behind it; readers of a superseded answer wait for its successor's storage.
   A storage reader takes the answer it waited for if that answer was valid at its first query, and otherwise reads the stored answer again and waits for one that was fetched after that query.

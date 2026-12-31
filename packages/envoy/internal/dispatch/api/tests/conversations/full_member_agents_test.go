@@ -128,6 +128,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	check := func(t *testing.T, privateReader string, ofPublic, ofPrivate []string) {
 		t.Helper()
+		core.AgeKeptSightsForTest(&rig.Served.KeptSights, 2*rig.Served.Rosters.Ttl)
 		for name, get := range readers {
 			want := ofPublic
 			if name == privateReader {

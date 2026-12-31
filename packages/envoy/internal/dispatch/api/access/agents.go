@@ -94,30 +94,22 @@ func (s *Server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 var newestHeartbeatFirst = core.QuerySort{Field: "last_seen", Descending: true}
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
-	roster, sessionIDs, ok := s.seenAgents(w, r, newestHeartbeatFirst)
+	roster, ok := s.AnsweredRoster(w, r)
 	if !ok {
 		return
 	}
-	rows, err := s.agentRows(r.Context(), roster, sessionIDs)
+	sessionIDs := roster.SessionIDsIn(newestHeartbeatFirst)
+	visibility, err := s.AgentRosterVisibility(r.Context(), sessionIDs, false)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	rows, err := s.agentRows(r.Context(), roster, slices.DeleteFunc(sessionIDs, func(sessionID string) bool { return !visibility.Seen[sessionID] }))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, rows)
-}
-
-func (s *Server) seenAgents(w http.ResponseWriter, r *http.Request, order core.QuerySort) (core.RouteRoster, []string, bool) {
-	roster, ok := s.AnsweredRoster(w, r)
-	if !ok || len(roster.Sessions) == 0 {
-		return roster, nil, ok
-	}
-	sessionIDs := roster.SessionIDsIn(order)
-	visibility, err := s.AgentRosterVisibility(r.Context(), sessionIDs, false)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return roster, nil, false
-	}
-	return roster, slices.DeleteFunc(sessionIDs, func(sessionID string) bool { return !visibility.Seen[sessionID] }), true
 }
 
 func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, sessionIDs []string) ([]core.AgentResponse, error) {
