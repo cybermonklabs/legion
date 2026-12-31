@@ -400,10 +400,8 @@ type GatewayClassWrite struct {
 
 type ProjectPods interface {
 	IssueSuspender
-	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
 	DeleteProjectSandbox(ctx context.Context, name string) error
 	ReleaseProjectController(ctx context.Context, token claim.Token) error
 }

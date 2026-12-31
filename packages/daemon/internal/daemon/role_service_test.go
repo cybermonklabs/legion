@@ -130,11 +130,6 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 					told = append(told, event)
 					return nil
 				}
-				if r.runner.release != nil {
-					r.runner.release.recorded(releaseAskHook{id: 7, bound: time.Now().Add(time.Hour), reached: func(token claim.Token) {
-						t.Errorf("the release counts %s as asked, though no session has its ask", token)
-					}})
-				}
 				starts := roleStarts(t, r.runner)
 				r.run(t, 0)
 				if sends := r.service.sends(); len(sends) != 1 || r.waits(t) {

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `legion project release` reads no workspace and asks no role anything. It no longer reads a
+  pod's unpushed work through a role's shim or the pod's launcher, asks no role to push or to
+  answer `ready_for_update`, and keeps no pod because of what a workspace holds or because a
+  read failed. A pod waits only while one of its roles is in a turn or reports background
+  work, up to the bound; then the release stops the pod's roles and deletes the pod. Work no
+  role pushed goes with the pod. An issue pod's line is now `deleted` or `left`, counts no
+  commit and names no asked role, and `--dry-run` names no role a release would ask. A
+  release an earlier daemon recorded still shows the outcomes and asked roles it recorded.
+time: 2026-12-31T08:20:47Z
+custom:
+  Issue: INFRA-3570

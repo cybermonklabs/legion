@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,17 +34,22 @@ const movePoll = 40 * time.Millisecond
 
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-const moveRefusal = "Unknown command: read-unpushed"
+// moveBackground is what the silent role's activity reports name as running, so that each release holds its pod
+// until the bound.
+var moveBackground = []string{"subagent"}
+
+// moveHoldLine is the line a release logs as it holds a pod for a role in a turn or one that reports background work.
+const moveHoldLine = "project release: a role of the pod is in a turn or reports background work; the release waits for it, up to the bound, before it stops the pod's roles"
 
 type projectMove struct {
-	rig                                                                    *idleWakeRig
-	legion                                                                 string
-	boundClock                                                             *clocktest.Fake
-	deliveryReady                                                          *atomic.Pointer[claim.Token]
-	deliveryHeld                                                           *atomic.Pointer[claim.Token]
-	push, answer, silent, clean, turn, stopped, old, unstarted, restarting idleRigIssue
-	retries                                                                map[string]chan idleRigCommand
-	retryStarts                                                            map[claim.Token]idleRigStart
+	rig                                                                          *idleWakeRig
+	legion                                                                       string
+	boundClock                                                                   *clocktest.Fake
+	deliveryReady                                                                *atomic.Pointer[claim.Token]
+	deliveryHeld                                                                 *atomic.Pointer[claim.Token]
+	changed, committed, silent, clean, turn, stopped, old, unstarted, restarting idleRigIssue
+	retries                                                                      map[string]chan idleRigCommand
+	retryStarts                                                                  map[claim.Token]idleRigStart
 }
 
 type moveWakeClock struct {
@@ -99,19 +105,19 @@ func newProjectMove(t *testing.T) *projectMove {
 			cfg.PodUpdateGrace = 30 * time.Minute
 		},
 	},
-		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
-		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
-		idleRigSeed{name: "silent", roles: implementer},
+		idleRigSeed{name: "changed", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
+		idleRigSeed{name: "committed", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
+		idleRigSeed{name: "silent", roles: implementer, plan: &idleRigPlan{Background: moveBackground}},
 		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
-		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, RefuseRead: moveRefusal, AnswerRelease: true}},
+		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
 	t.Logf("initial fixture and boot: %s", time.Since(setupBegan))
 	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady, deliveryHeld: &deliveryHeld,
-		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
+		changed: rig.issue("changed"), committed: rig.issue("committed"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), retries: map[string]chan idleRigCommand{},
 		retryStarts: map[claim.Token]idleRigStart{}}
@@ -185,23 +191,37 @@ func moveConfiguration(cfg *config.Config) {
 func (m *projectMove) leaveWork(t *testing.T, move string) {
 	t.Helper()
 	work := m.rig.work
-	var pushErr, answerErr error
+	var changedErr, committedErr error
 	func() {
 		var edits sync.WaitGroup
 		defer edits.Wait()
 		edits.Go(func() {
-			pushErr = work.work(t.Context(), m.push.pod, []string{"push-one-" + move + ".txt", "push-two-" + move + ".txt"}, "push-change-"+move+".txt")
+			changedErr = work.work(t.Context(), m.changed.pod, []string{"changed-one-" + move + ".txt", "changed-two-" + move + ".txt"}, "changed-change-"+move+".txt")
 		})
 		edits.Go(func() {
-			answerErr = work.work(t.Context(), m.answer.pod, []string{"answer-" + move + ".txt"}, "")
+			committedErr = work.work(t.Context(), m.committed.pod, []string{"committed-" + move + ".txt"}, "")
 		})
 		if err := work.work(t.Context(), m.silent.pod, []string{"silent-" + move + ".txt"}, ""); err != nil {
 			t.Fatal(err)
 		}
 		work.leaveLocalTag(t, m.silent.pod, "silent-"+move, "legion/"+m.silent.key+"@origin")
 	}()
-	if err := errors.Join(pushErr, answerErr); err != nil {
+	if err := errors.Join(changedErr, committedErr); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type moveWork struct {
+	issue idleRigIssue
+	file  string
+}
+
+// unpushed is the work leaveWork left in the workspaces for the move, none of which any role pushes: a release reads
+// no workspace and asks no role to push.
+func (m *projectMove) unpushed(move string) []moveWork {
+	return []moveWork{
+		{m.changed, "changed-one-" + move + ".txt"}, {m.changed, "changed-two-" + move + ".txt"}, {m.changed, "changed-change-" + move + ".txt"},
+		{m.committed, "committed-" + move + ".txt"}, {m.silent, "silent-" + move + ".txt"},
 	}
 }
 
@@ -297,7 +317,7 @@ func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
 }
 
 func (m *projectMove) issues() []idleRigIssue {
-	return []idleRigIssue{m.push, m.answer, m.silent, m.clean, m.turn, m.stopped, m.old, m.unstarted, m.restarting}
+	return []idleRigIssue{m.changed, m.committed, m.silent, m.clean, m.turn, m.stopped, m.old, m.unstarted, m.restarting}
 }
 
 func (m *projectMove) askCounts() map[string]int {
@@ -359,21 +379,6 @@ func agentKey(c api.OperatorClaim) string {
 		return idleRigControllerPod
 	}
 	return c.Issue
-}
-
-func askedRoles(line api.ReleasedSandbox) []claim.Role {
-	roles := make([]claim.Role, len(line.Asked))
-	for i, asked := range line.Asked {
-		roles[i] = asked.Role
-	}
-	return roles
-}
-
-func sameRoles(got, want []claim.Role) bool {
-	got, want = slices.Clone(got), slices.Clone(want)
-	slices.Sort(got)
-	slices.Sort(want)
-	return slices.Equal(got, want)
 }
 
 func (m *projectMove) runningRoles(issue idleRigIssue, claims map[claim.Token]moveClaim) []claim.Role {
@@ -458,7 +463,7 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	previous, _ := r.releaseNow()
 	done := m.runRelease(moveBound)
 	if during != nil {
-		m.awaitLine(t, m.clean.pod, api.ReleaseDeletedClean)
+		m.awaitLine(t, m.clean.pod, api.ReleaseDeleted)
 		during(rd)
 	}
 	m.advanceReleaseToBound(t, name, previous.ID, atBound)
@@ -491,19 +496,14 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 		if running.FinishedAt != nil {
 			t.Fatalf("release %d finished before its bound clock advanced", running.ID)
 		}
-		round := projectReleaseRound(running.ID)
 		seen := 0
 		for _, line := range running.Result.Sandboxes {
 			if line.Kind != runtime.ProjectSandboxIssue {
 				continue
 			}
-			if issue, held := waiting[line.Name]; held {
-				received := slices.ContainsFunc(m.rig.agents.messages(issue.key, string(issue.role)), func(message idleRigMessage) bool {
-					match := idleRigReleaseAsk.FindStringSubmatch(message.Text)
-					return len(match) > 1 && match[1] == round
-				})
-				if !received || line.Outcome != api.ReleaseWaiting || m.rig.logged(askPublishedLine, map[string]string{
-					"round": round, "claim": string(m.rig.token(issue)),
+			if _, held := waiting[line.Name]; held {
+				if line.Outcome != api.ReleaseWaiting || m.rig.logged(moveHoldLine, map[string]string{
+					"release": strconv.FormatInt(running.ID, 10), "sandbox": line.Name,
 				}) != 1 {
 					return false
 				}

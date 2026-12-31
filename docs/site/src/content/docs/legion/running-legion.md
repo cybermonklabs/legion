@@ -2511,9 +2511,9 @@ The daemon keeps no pod because no reader can read its workspace.
 It reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
 When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod unless a hold stands, such as a paused project or a role in a turn.
 That close ends the issue's sessions and deletes the issue's Sandbox, and the pod and its disk go with it.
-`legion project release` still reads each pod, and it also deletes a pod whose read failed or could not be made (`deleted_read_refused` or `deleted_unread`).
+`legion project release` reads no workspace either, and deletes each pod of the project with its disk.
 So work that only the pod's disk holds goes with the pod.
-If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow.
+If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow or its project is released.
 [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to find out what keeps a pod.
 
 ## Replay or discard a message the intake gave up
