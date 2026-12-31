@@ -449,7 +449,7 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	if err != nil {
 		t.Fatalf("authenticate the test's controller publisher: %v", err)
 	}
-	daemon := daemonDispatchClient(cfg, transport, "", quietLogger())
+	daemon := daemonDispatchClient(cfg, transport, "")
 	binding, err := daemon.PutProjectController(t.Context(), r.cfg.Project, dispatch.ProjectControllerPublication{
 		StatusSession: &session, Revision: 1,
 	})
