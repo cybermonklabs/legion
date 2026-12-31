@@ -347,6 +347,30 @@ func TestForwardCrossedScopeAndUnobservedCursors(t *testing.T) {
 	r.deny(fixtureActivity + "&after=seen%2Bcursor")
 }
 
+// A forwarded target names the admitted repository. The same route with no repository in its
+// path, or under another one, is refused, also where the broker would send it only to the
+// admitted repository.
+func TestForwardRefusesATargetOutsideTheAdmittedRepository(t *testing.T) {
+	t.Parallel()
+	r := newForwardRig(t, nil)
+	outside := func(target string) []string {
+		route := strings.TrimPrefix(target, fixtureRoot)
+		return []string{route, "/repos/example/sibling" + route, "/repositories/42" + route}
+	}
+	for _, target := range outside(fixtureActivity) {
+		r.deny(target)
+	}
+	r.currentRun()
+	for _, target := range outside(fixtureJobs) {
+		r.deny(target)
+	}
+	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+	for _, target := range outside(fixtureProducer) {
+		r.deny(target)
+	}
+	r.permit(fixtureProducer)
+}
+
 func TestForwardActivityReturnsOnlyRowsInTheObservationWindow(t *testing.T) {
 	at := fixtureBoundary.Add(time.Second)
 	link := forwardNextLink(fixtureActivity + "&after=older")
@@ -1201,6 +1225,68 @@ func TestForwardRunMustBeInsideTheCutoff(t *testing.T) {
 	r.rejectResponse(fixtureRun, forwardJSON(row))
 }
 
+// An attempt that ended after the ticket's cutoff is not the run's state at the cutoff, and the
+// ticket reads none of it. An attempt that started after the cutoff refuses its run. A completed
+// attempt whose jobs page lists a job that completed after the cutoff, its grading job or any
+// other, refuses that page, so no grading log or archive of it is read. A job that completed at
+// the cutoff itself is read, and so is a later job of a run that is still active, which has not
+// ended.
+func TestForwardRefusesAnAttemptThatEndedAfterTheCutoff(t *testing.T) {
+	t.Parallel()
+	late := fixtureCutoff.Add(time.Second)
+	t.Run("an attempt that started after the cutoff", func(t *testing.T) {
+		r := newForwardRig(t, nil)
+		r.initialActivity()
+		run := fixtureRunBody(2)
+		run["run_started_at"] = late
+		r.discover(run)
+		r.rejectResponse(fixtureRun, forwardJSON(run))
+		r.deny(fixtureJobs)
+	})
+	for _, name := range []string{forwardMergeJob, "check-inputs"} {
+		t.Run(name+" completed after the cutoff", func(t *testing.T) {
+			r := newForwardRig(t, nil)
+			r.currentRun()
+			merge := fixtureMerge(2)
+			jobs := []any{merge}
+			if name == forwardMergeJob {
+				merge["completed_at"] = late
+			} else {
+				check := fixtureJob(76, 2, name, fixtureStep(3, "Diagnose fixed grading inputs"))
+				check["completed_at"] = late
+				jobs = append(jobs, check)
+			}
+			r.rejectResponse(fixtureJobs, fixtureList("jobs", jobs...))
+			r.deny(fixtureProducer)
+			r.deny(fixtureInventory)
+			if grade, ok := r.forward.Producer(r.envelope); ok {
+				t.Fatalf("producer of an attempt that ended after the cutoff = %+v; want none", grade)
+			}
+		})
+	}
+	t.Run("a merge job completed at the cutoff", func(t *testing.T) {
+		r := newForwardRig(t, nil)
+		r.currentRun()
+		merge := fixtureMerge(2)
+		merge["completed_at"] = fixtureCutoff
+		r.record(fixtureJobs, fixtureList("jobs", merge))
+		r.permit(fixtureProducer)
+	})
+	t.Run("a job of an active run completed after the cutoff", func(t *testing.T) {
+		r := newForwardRig(t, nil)
+		r.initialActivity()
+		run := fixtureRunBody(2)
+		run["status"], run["conclusion"] = "in_progress", nil
+		r.discover(run)
+		r.record(fixtureRun, forwardJSON(run))
+		active := fixtureMerge(2)
+		active["status"], active["conclusion"], active["steps"], active["completed_at"] = "in_progress", nil, []any{}, nil
+		check := fixtureJob(76, 2, "check-inputs", fixtureStep(3, "Diagnose fixed grading inputs"))
+		check["completed_at"] = late
+		r.record(fixtureJobs, fixtureList("jobs", active, check))
+	})
+}
+
 func TestForwardRejectsNonadjacentBindingStep(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.currentRun()
@@ -1237,6 +1323,60 @@ func TestForwardJobsPageRequiresObservedSequentialLink(t *testing.T) {
 	r.record(fixtureRun+"/attempts/2/jobs?per_page=100&page=2", forwardJSON(map[string]any{
 		"total_count": 101, "jobs": []any{fixtureJob(1099, 2, "other job", steps)},
 	}))
+	r.permit(fixtureProducer)
+}
+
+// The jobs answer holds each grading job whole and no other job's data. The merge job, the
+// publisher and the caller's input check, whose steps say that the graded inputs changed, are the
+// jobs the writer reads for a grade. Every other job keeps its row, so that the answer's count and
+// pages still match GitHub's and the writer still sees which other jobs ran, but only its identity
+// and state: its ID, run, attempt, revision, name, status, conclusion and completion time, with no
+// steps.
+func TestForwardJobsAnswerHoldsOnlyTheGradingJobs(t *testing.T) {
+	t.Parallel()
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	merge := fixtureMerge(2)
+	merge["runner_name"] = "grading runner"
+	publish := fixtureJob(72, 2, forwardPublishJob, fixtureStep(5, "Record retained grade publication"))
+	check := fixtureJob(76, 2, "check-inputs", fixtureStep(3, "Diagnose fixed grading inputs"),
+		fixtureStep(4, "Refuse grade — graded inputs changed"))
+	other := fixtureJob(77, 2, "unrelated", fixtureStep(1, "Print the unrelated job's notes"))
+	other["runner_name"], other["labels"] = "unrelated runner", []any{"unrelated-label"}
+	safe := r.record(fixtureJobs, fixtureList("jobs", merge, publish, check, other))
+	canonical := func(value any) string {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded any
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		data, err = json.Marshal(decoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	reduced := map[string]any{"steps": []any{}}
+	for _, key := range []string{"id", "run_id", "run_attempt", "head_sha", "name", "status", "conclusion", "completed_at"} {
+		reduced[key] = other[key]
+	}
+	want := []any{merge, publish, check, reduced}
+	var page struct {
+		Count int   `json:"total_count"`
+		Jobs  []any `json:"jobs"`
+	}
+	if err := json.Unmarshal(safe.Body, &page); err != nil || page.Count != len(want) || len(page.Jobs) != len(want) {
+		t.Fatalf("jobs answer = %s, %v; want %d jobs", safe.Body, err, len(want))
+	}
+	for i := range want {
+		if got, wanted := canonical(page.Jobs[i]), canonical(want[i]); got != wanted {
+			t.Errorf("job %d of the answer = %s, want %s", i, got, wanted)
+		}
+	}
 	r.permit(fixtureProducer)
 }
 
