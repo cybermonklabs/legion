@@ -4,10 +4,10 @@ package inbox_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -24,6 +24,9 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *apitest
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed a private project the reader cannot see: %d rows, error %v", tag.RowsAffected(), err)
 	}
+	apitest.SeedExec(t, database, "the session's project", `insert into session_projects (session_id, project_key) values ($1, 'SCALE') on conflict do nothing`, apitest.DismissedScaleSession)
+	apitest.SeedExec(t, database, "the session's person", `insert into session_owners (session_id, login) values ($1, 'carol') on conflict do nothing`, apitest.DismissedScaleSession)
+	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	shape := &apitest.DismissedScaleShape{
 		Name: name, Handler: handler, Database: database, Trace: trace, Issue: issue.Key,
 		DismissedReplies: replies, DismissedAgents: agents,
@@ -141,18 +144,27 @@ func assertDismissedScaleSeed(t *testing.T, shape *apitest.DismissedScaleShape) 
 			t.Fatalf("%s on %s: %d rows, want %d", counted.what, shape.Name, got, counted.want)
 		}
 	}
-	for _, state := range []struct {
-		query string
-		total int
-	}{
-		{"?kind=reply,agent&state=inbox", dismissedScaleInboxRows()},
-		{"?kind=reply,agent&state=unread&limit=1", dismissedScaleUnreadRows()},
-		{"?kind=reply,agent&state=dismissed",
-			min(shape.DismissedReplies+shape.DismissedAgents, api.MyRepliesDismissedPageForTest)},
-	} {
-		page := apitest.GetMyReplies(t, shape.Handler, apitest.DismissedScaleLogin, state.query)
-		if page.Total != state.total {
-			t.Fatalf("%s on %s answered total=%d, want %d", state.query, shape.Name, page.Total, state.total)
+	const inboxPages, unreadQuery = "?kind=reply,agent&state=inbox&limit=200&offset=%d", "?kind=reply,agent&state=unread&limit=1"
+	inboxThreads := map[string]bool{}
+	for offset := 0; offset < dismissedScaleInboxRows(); offset += 200 {
+		query := fmt.Sprintf(inboxPages, offset)
+		page := apitest.GetMyThreadsV2(t, shape.Handler, apitest.DismissedScaleLogin, query)
+		if total := apitest.ThreadsTotalV2(t, page); total != dismissedScaleInboxRows() {
+			t.Fatalf("%s on %s answered total=%d, want %d", query, shape.Name, total, dismissedScaleInboxRows())
 		}
+		for _, row := range page.Items {
+			inboxThreads[row.ThreadID] = true
+		}
+	}
+	if len(inboxThreads) != dismissedScaleInboxRows() {
+		t.Fatalf("the pages of state=inbox on %s hold %d threads, want %d", shape.Name, len(inboxThreads), dismissedScaleInboxRows())
+	}
+	unread := apitest.GetMyThreadsV2(t, shape.Handler, apitest.DismissedScaleLogin, unreadQuery)
+	if total := apitest.ThreadsTotalV2(t, unread); total != dismissedScaleUnreadRows() {
+		t.Fatalf("%s on %s answered total=%d, want %d", unreadQuery, shape.Name, total, dismissedScaleUnreadRows())
+	}
+	dismissed := apitest.GetMyThreadsV2(t, shape.Handler, apitest.DismissedScaleLogin, dismissedNarrowingPage)
+	if want := min(shape.DismissedReplies+shape.DismissedAgents, dismissedNarrowingLimit); len(dismissed.Items) != want {
+		t.Fatalf("%s on %s answered %d rows, want %d", dismissedNarrowingPage, shape.Name, len(dismissed.Items), want)
 	}
 }

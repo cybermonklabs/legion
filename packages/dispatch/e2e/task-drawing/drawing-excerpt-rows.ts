@@ -43,6 +43,8 @@ import { storedVersion } from "./seed";
 import { expectBoxAndBlock, markerAbsence, RowEvidence, shownText, watchAnswers } from "./surfaces";
 import { COMMENT, htmlOccurrences } from "./trees";
 
+const apiRead = (path: string): boolean => path.startsWith("/api/");
+
 function nodeTypes(tree: DocumentJSON): string[] {
   return [tree.type ?? "", ...(tree.content ?? []).flatMap(nodeTypes)];
 }
@@ -144,7 +146,7 @@ export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Prom
   const alice = await probedContext(browser, REFERENCED_WORDS);
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
+    const answers = watchAnswers(page, apiRead);
     await page.goto(`/issues/${seeded.host}/conversation`);
     const carried: Carried[] = [];
     for (const holder of [
@@ -270,7 +272,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     });
 
     const picked = await alice.newPage();
-    const pickedAnswers = watchAnswers(picked, (path) => path.startsWith("/api/v1/"));
+    const pickedAnswers = watchAnswers(picked, apiRead);
     await picked.goto(`/issues/${seeded.host}/conversation`);
     const holder = documentParts(seeded.citing);
     const pickedTrees: Carried[] = [];
@@ -302,7 +304,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     });
 
     const searched = await alice.newPage();
-    const searchedAnswers = watchAnswers(searched, (path) => path.startsWith("/api/v1/"));
+    const searchedAnswers = watchAnswers(searched, apiRead);
     const preview = await answerPreview(searched, seeded.answered.id);
     const shown = await shownText(preview, "the answer's start");
     const whole = answerTreeOf(await searchHit(searchedAnswers, "ask", seeded.answered.id));

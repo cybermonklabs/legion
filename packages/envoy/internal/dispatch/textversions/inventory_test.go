@@ -58,7 +58,7 @@ func TestEveryProductionPayloadShapeGivesItsVersion(t *testing.T) {
 func askBodyOfPayload(t *testing.T, database *store.Store, name string, payload json.RawMessage) *string {
 	t.Helper()
 	var body *string
-	if err := database.Pool.QueryRow(t.Context(), `select `+askBodySQL+` from (select $1::jsonb) as e (payload)`, payload).Scan(&body); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select `+AskBodySQL+` from (select $1::jsonb) as e (payload)`, payload).Scan(&body); err != nil {
 		t.Fatalf("read the ask body of %s: %v", name, err)
 	}
 	return body

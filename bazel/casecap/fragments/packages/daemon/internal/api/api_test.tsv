@@ -160,12 +160,11 @@
 ["TestAStampNumbersTheEntriesInItsOrder"]	300
 ["TestAStampOfAnotherSetOfEntriesIsRefused"]	300
 ["TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters"]	300
-["TestAStartThatFailsAfterTheAnswerReachesTheClaimsState"]	300
+["TestAStartThatFailsAfterTheAnswerReachesTheClaimsStateWhileTheArchitectRetries"]	300
 ["TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError"]	300
 ["TestAStateSeqOfZeroIsServedAtItsContract"]	300
 ["TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim"]	300
 ["TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls"]	300
-["TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused"]	300
 ["TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID"]	300
 ["TestASupersededControllerLaunchNeverRegistersAfterARestart"]	300
 ["TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck"]	300
@@ -453,7 +452,6 @@
 ["TestStateSeparatesSelectedOwnerPlanFromDefaultDraw"]	300
 ["TestStepRunWaitAnswerGoldens"]	300
 ["TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole"]	300
-["TestStopTaskRecordsTheOwnersStop"]	300
 ["TestTask310RouteGoldens"]	300
 ["TestTheArchitectsBackwardMoveNamesItsIssue"]	300
 ["TestTheBodyDecoderRefusesAStringHoldingANul"]	300
