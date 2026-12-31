@@ -80,7 +80,7 @@ export const AxisGrid = memo(function AxisGrid({ axis }: { axis: GanttAxis }): R
  *  the start of a day by its date (`Nov 25`) and each other by its hour (`12:00`) in the reader's
  *  zone, along its foot; the due mark's words, "Due" and the date of the day it ends, along its
  *  top; and "Now" under them. Each of the three is a line of its own, and each word ends at its
- *  line, so no two words stand on one another: the caller allows one tick for each 48 px. A date
+ *  line, so no two words stand on one another: the caller allows one tick for each 3 rem. A date
  *  and an hour are values the browser writes in the reader's locale, not the page's own words, so
  *  they carry `authorText`, and "Due" and "Now" `pageChrome`. */
 export const AxisHead = memo(function AxisHead({
