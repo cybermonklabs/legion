@@ -1,15 +1,19 @@
 package mergewindow_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -229,6 +233,131 @@ func (s *windowStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trace
 
 func (s *windowStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+type reconcileRequestKey struct{}
+
+type reconcileRequest struct {
+	SQL        string `json:"sql"`
+	Kind       string `json:"kind"`
+	Command    string `json:"command"`
+	Rows       int64  `json:"rows"`
+	StartNS    int64  `json:"start_ns"`
+	DurationNS int64  `json:"duration_ns"`
+	Error      string `json:"error,omitempty"`
+}
+
+type reconcileRequestStart struct {
+	sql string
+	at  time.Time
+}
+
+type reconcileProbe struct {
+	*windowStatements
+	active   atomic.Bool
+	mu       sync.Mutex
+	started  time.Time
+	requests []reconcileRequest
+}
+
+func (p *reconcileProbe) start(ctx context.Context, sql string) context.Context {
+	if !p.active.Load() {
+		return ctx
+	}
+	return context.WithValue(ctx, reconcileRequestKey{}, &reconcileRequestStart{sql: sql, at: time.Now()})
+}
+
+func (p *reconcileProbe) record(ctx context.Context, sql, kind, command string, rows int64, err error) {
+	started, ok := ctx.Value(reconcileRequestKey{}).(*reconcileRequestStart)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	request := reconcileRequest{SQL: sql, Kind: kind, Command: command, Rows: rows, StartNS: started.at.Sub(p.started).Nanoseconds(), DurationNS: now.Sub(started.at).Nanoseconds()}
+	if err != nil {
+		request.Error = err.Error()
+	}
+	started.at = now
+	p.mu.Lock()
+	p.requests = append(p.requests, request)
+	p.mu.Unlock()
+}
+
+func (p *reconcileProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return p.start(p.windowStatements.TraceQueryStart(ctx, conn, data), data.SQL)
+}
+
+func (p *reconcileProbe) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if started, ok := ctx.Value(reconcileRequestKey{}).(*reconcileRequestStart); ok {
+		p.record(ctx, started.sql, "query", data.CommandTag.String(), data.CommandTag.RowsAffected(), data.Err)
+	}
+}
+
+func (p *reconcileProbe) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return p.start(p.windowStatements.TraceBatchStart(ctx, conn, data), "")
+}
+
+func (p *reconcileProbe) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.record(ctx, data.SQL, "batch_query", data.CommandTag.String(), data.CommandTag.RowsAffected(), data.Err)
+}
+
+func (p *reconcileProbe) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	p.record(ctx, "", "batch_end", "", 0, data.Err)
+}
+
+func (p *reconcileProbe) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	if !p.active.Load() {
+		return ctx
+	}
+	return p.start(ctx, "COPY "+data.TableName.Sanitize())
+}
+
+func (p *reconcileProbe) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromEndData) {
+	if started, ok := ctx.Value(reconcileRequestKey{}).(*reconcileRequestStart); ok {
+		p.record(ctx, started.sql, "copy", data.CommandTag.String(), data.CommandTag.RowsAffected(), data.Err)
+	}
+}
+
+func (p *reconcileProbe) capture(t *testing.T, reconcile func()) {
+	t.Helper()
+	p.started = time.Now()
+	p.active.Store(true)
+	reconcile()
+	p.active.Store(false)
+	elapsed := time.Since(p.started)
+	p.mu.Lock()
+	requests := slices.Clone(p.requests)
+	p.mu.Unlock()
+	marker := 0
+	for _, request := range requests {
+		if request.SQL == `update merge_window_repositories set complete_read_at = null where repo = $1` {
+			marker++
+		}
+	}
+	if marker != 1 || len(requests) <= marker {
+		t.Fatalf("reconcile diagnostic: got %d requests and %d reset markers, want requests from exactly one reconcile", len(requests), marker)
+	}
+	if os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR") == "" {
+		t.Fatal("reconcile diagnostic: TEST_UNDECLARED_OUTPUTS_DIR is empty")
+	}
+	file, err := os.Create(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "reconcile-requests.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := bufio.NewWriter(file)
+	encoder := json.NewEncoder(out)
+	for _, request := range requests {
+		if err := encoder.Encode(request); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+	}
+	flushErr := out.Flush()
+	closeErr := file.Close()
+	if flushErr != nil || closeErr != nil {
+		t.Fatalf("reconcile diagnostic: flush %v, close %v", flushErr, closeErr)
+	}
+	t.Logf("reconcile diagnostic: wall=%s requests=%d file=reconcile-requests.jsonl begin=%s", elapsed, len(requests), p.started.UTC().Format(time.RFC3339Nano))
+}
+
 func (s *windowStatements) startPass() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -330,11 +459,37 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 
 func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration, most eventWork) {
 	const wantHolders = "50,100,150,200,250,300"
+
+	wallStart := time.Now()
+	lastPhase := wallStart
+	var wallPhases []string
+	mark := func(name string) {
+		now := time.Now()
+		wallPhases = append(wallPhases, fmt.Sprintf("%s=%d", name, now.Sub(lastPhase).Nanoseconds()))
+		lastPhase = now
+	}
+	t.Cleanup(func() {
+		mark("cleanup")
+		t.Logf("verdict wall phases ns: total=%d %s", lastPhase.Sub(wallStart).Nanoseconds(), strings.Join(wallPhases, " "))
+	})
+	defer mark("final_assertions_and_stats")
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
 	statements := &windowStatements{}
-	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	probe := &reconcileProbe{windowStatements: statements}
+
+	database := storetest.Reopened(t, storetest.Open(t), func(cfg *pgxpool.Config) {
+		cfg.ConnConfig.Tracer = probe
+		if cold && open == 700 {
+			cfg.ConnConfig.RuntimeParams["session_preload_libraries"] = "auto_explain"
+			cfg.ConnConfig.RuntimeParams["auto_explain.log_min_duration"] = "30ms"
+			cfg.ConnConfig.RuntimeParams["auto_explain.log_format"] = "json"
+			cfg.ConnConfig.RuntimeParams["log_lock_waits"] = "on"
+		}
+	})
+	r := newVerdictRigOn(t, database)
+	mark("database_and_harness")
 	view := r.h.Evaluator.Bot.(mergebot.View)
 	view.Takes = new(mergebot.TakeCache)
 	r.h.Evaluator.Bot = view
@@ -353,6 +508,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		from unnest($1::int[]) n`, numbers)
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
+	mark("fixture_tables_and_worker")
 	began := time.Now()
 	heads := make([]string, 0, open)
 	for _, n := range numbers {
@@ -372,10 +528,22 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
 		})
 	}
-	r.h.Reconcile()
+	mark("intake_and_answer_construction")
+	if cold && open == 700 {
+		probe.capture(t, r.h.Reconcile)
+	} else {
+		r.h.Reconcile()
+	}
+	mark("reconcile_and_trace_export")
+	if cold && open == 700 {
+		recordReconciledRows(t, r)
+		mark("snapshot_export")
+	}
 	if !cold {
 		r.h.Exec("analyze")
+		mark("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
+		mark("seed_warm_answers")
 	}
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
 
@@ -412,6 +580,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	go func() { defer close(hubDone); hub.Run(ctx) }()
 	testcleanup.Add(t, func() { cancel(); <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
+	mark("journal_trigger_and_listener")
 	began = time.Now()
 	go func() {
 		defer close(runDone)
@@ -437,7 +606,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		t.Fatalf("first decision for #350 is %s at %s held by %s; want held at %s by %s", verdict, head, holders, beforePush, wantHolders)
 	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
+	mark("first_verdict")
 	requireVerdictTimeStats(t, r, !cold)
+	mark("first_verdict_stats")
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
@@ -452,11 +623,14 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}, nil, ""); err != nil {
 		t.Fatalf("journal the push of #350: %v", err)
 	}
+	mark("push_intake")
 	event, eventAt := requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
+	mark("push_journal_wait")
 	mostForPush := most
 	mostForPush.passes = max(most.passes, inputsOfAPush)
 	requireDecidingWork(t, r, statements, "the push of #350", event, mostForPush)
+	mark("push_work_replay")
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}
@@ -469,6 +643,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
 		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
 	}
+	mark("push_verdict_checks")
 	since = journalLastID(t, r)
 	statements.startEvent()
 	r.results.fail("ACME-1")
@@ -478,9 +653,12 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if err := r.h.Store.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, resultEvent).Scan(&resultRecorded); err != nil {
 		t.Fatalf("read when #1's failed result was recorded: %v", err)
 	}
+	mark("failed_result_intake")
 	event, eventAt = requireDecidedWithin(t, r, worker, windowClock, resultAt, journalChanged, "the failed result of #1's issue", "result", strconv.FormatInt(resultEvent, 10), since, bound)
 	requireEventAt(t, "the failed result of #1's issue", eventAt, resultRecorded)
+	mark("failed_result_journal_wait")
 	requireDecidingWork(t, r, statements, "the failed result of #1's issue", event, most)
+	mark("failed_result_work_replay")
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
 	}
@@ -616,4 +794,48 @@ func decisionOf(t *testing.T, r *verdictRig, number int) (head, verdict, holders
 		words[i] = strconv.Itoa(n)
 	}
 	return head, verdict, strings.Join(words, ",")
+}
+
+func recordReconciledRows(t *testing.T, r *verdictRig) {
+	t.Helper()
+	tables := []struct{ table, order string }{
+		{"pull_request_heads", "r.number, r.head_sha"},
+		{"pull_request_window_facts", "r.number"},
+		{"pull_request_reviews", "r.number, r.reviewer"},
+		{"pull_request_event_window_checks", "r.number, r.head_sha"},
+		{"pull_request_window_check_first_reads", "r.number, r.head_sha"},
+		{"merge_window_events", "r.id"},
+	}
+	snapshot := map[string][]json.RawMessage{}
+	for _, input := range tables {
+		var times []string
+		err := r.h.Store.Pool.QueryRow(t.Context(), `
+			select coalesce(array_agg(attname::text order by attname), '{}') from pg_attribute
+			where attrelid = $1::text::regclass and attnum > 0 and not attisdropped
+				and atttypid in ('timestamp'::regtype, 'timestamptz'::regtype)`, input.table).Scan(&times)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := r.h.Store.Pool.Query(t.Context(), `
+			select (to_jsonb(r) - $2::text[]) || coalesce((
+				select jsonb_object_agg(field, (to_jsonb(r) -> field) <> 'null'::jsonb)
+				from unnest($2::text[]) field
+			), '{}')
+			from `+input.table+` r where r.repo = $1 order by `+input.order, mergewindowtest.Repo, times)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, err := pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+		if err != nil || len(values) < 700 {
+			t.Fatalf("read reconciled %s: %d rows, want at least 700: %v", input.table, len(values), err)
+		}
+		snapshot[input.table] = values
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "reconciled-rows.json"), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

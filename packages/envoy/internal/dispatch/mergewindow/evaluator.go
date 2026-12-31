@@ -544,6 +544,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
+	judgeStart := time.Now()
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
 		failures = case when excluded.pending in (merge_window_passes.pending, merge_window_passes.completed) then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
@@ -591,9 +592,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		s.Bot = &bot
 		w = newWindow(s)
 	}
+	askStart := time.Now()
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
+	evaluateStart := time.Now()
 	evaluation := w.evaluate(answers)
+	evaluateEnd := time.Now()
 	decisionAt := e.clock().Now()
 	peerWake, peerErr := boundPeerReads(ctx, lease, s, evaluation, decisionAt)
 	if peerErr != nil {
@@ -609,6 +613,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	decisions := decisionsOf(s, evaluation)
 	decisionErr := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	if len(s.PullRequests) == 700 {
+		log.Info("verdict evaluator wall phases", "prepare", askStart.Sub(judgeStart), "ask", evaluateStart.Sub(askStart),
+			"evaluate", evaluateEnd.Sub(evaluateStart), "journal", time.Since(evaluateEnd), "questions", m.cost.questions,
+			"answered", m.cost.answered, "failed", m.cost.failed, "undecided", len(m.undecided))
+	}
 	if decisionErr != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", decisionErr)
 		if !peerWake.IsZero() {
