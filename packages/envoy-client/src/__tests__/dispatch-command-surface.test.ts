@@ -151,10 +151,10 @@ function answerFor(
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
     case "GET /api/v1/agents":
       return response([]);
-    case "POST /api/v1/deploys":
-      return response({ deploy: deployBody() }, 201);
-    case "GET /api/v1/deploys":
-      return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    case "POST /api/v2/deploys":
+      return response(deployBody(), 201);
+    case "GET /api/v2/deploys":
+      return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
     case "GET /api/v2/merge-bot/shadow":
@@ -167,7 +167,7 @@ function answerFor(
         failures: [],
         diagnostics: [],
       });
-    case "GET /api/v1/limits":
+    case "GET /api/v2/limit-set":
       return response({
         block_units: 32000,
         item_blocks: 32768,
@@ -203,8 +203,8 @@ function answerFor(
         asks: [],
       });
   }
-  if (segments[2] === "results" && rest === "retract") {
-    return response({ result_id: UUID, reason: "Superseded.", created_at: AT, actor }, 201);
+  if (segments[2] === "results" && rest === "state") {
+    return response({ id: UUID, retracted: { reason: "Superseded.", created_at: AT, actor } });
   }
   if (segments[2] === "agents" && segments.length >= 4) {
     if (rest === "open-asks") {
@@ -296,8 +296,8 @@ function answerFor(
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
     if (rest === "results") return response(issueResultsBody());
     if (rest === "coverage") return response(coverageBody());
-    if (rest === "handoffs") return response([]);
-    if (segments[4] === "handoffs" && method === "POST") return response(handoffBody(), 201);
+    if (rest === "handoffs" && method === "POST") return response(handoffBody(), 201);
+    if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
     if (segments[4] === "handoffs") return response(handoffBody());
     if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
     if (rest === "risks" && method === "POST") return response(riskBody(), 201);

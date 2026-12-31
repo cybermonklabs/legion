@@ -95,7 +95,7 @@ Each item below names a case and how it is driven, then what must hold for it to
 
 - `test-handoff` — a fail of `k2` at H2, then at once `dispatch handoff-write --issue ACME-1 --phase test --body-file -`
 
-  the command exits 0 within 20 s (the time the command waits on a silent write before it asks again), and the issue holds exactly one new `test` handoff, whose `check_states_serial` is unset: the stored column is null, and `GET /api/v1/handoffs/{id}`, read with the agent token, has no `check_states_serial` member;
+  the command exits 0 within 20 s (the time the command waits on a silent write before it asks again), and the issue holds exactly one new `test` handoff, whose `check_states_serial` is unset: the stored column is null, and `GET /api/v2/handoffs/{id}`, read with the agent token, has no `check_states_serial` member;
   then `k2` at H2 stored `no` for `fail`, and one envelope of it
 
 - `test-handoff-unsettled` — the settler's lease of `ACME-1` held on a `psql` session of the driver's own, as another process's settle would hold it: `select pg_advisory_lock(1280266064, hashtext('check-states:ACME-1'))`, the waiting form of the two-key lock `duty.Exclusive` tries (`internal/dispatch/duty/exclusive.go`, the namespace `LOOP`, and the lease name `check-states:<issue>` of `api/check_states.go`), so a settle running at that moment ends first; the driver reads that its session holds the lock from `pg_locks`, by the session's `application_name`.

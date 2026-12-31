@@ -100,7 +100,7 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
 
     const postNamingRole = (session: string, issue: string, role: string) =>
-      asMachine<RecordedResult>("POST", `/api/v1/issues/${issue}/results`, {
+      asMachine<RecordedResult>("POST", `/api/v2/issues/${issue}/results`, {
         actor: { kind: "session", id: session },
         check: "k1",
         role,
@@ -172,7 +172,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
     test("a result that names no role, recorded by a session that holds none, reads as that session's", async () => {
       const issue = await issueWithCheck("Read a result of a session that holds no role");
-      const recorded = await asMachine<RecordedResult>("POST", `/api/v1/issues/${issue}/results`, {
+      const recorded = await asMachine<RecordedResult>("POST", `/api/v2/issues/${issue}/results`, {
         actor: { kind: "session", id: NO_ROLE },
         check: "k1",
         verdict: "pass",

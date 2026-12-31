@@ -118,7 +118,7 @@ function headAtReturn(handoffs: Record<string, unknown>, report: string | null =
 }
 
 function headFromHandoff(body: string) {
-  return headAtReturn({ "/api/v1/handoffs/report-1": { body } });
+  return headAtReturn({ "/api/v2/handoffs/report-1": { body } });
 }
 
 test.each([
