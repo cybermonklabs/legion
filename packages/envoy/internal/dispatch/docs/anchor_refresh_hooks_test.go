@@ -17,6 +17,7 @@ func TestAWriteBesideAnchoredCommentsPassesOverTheDocumentOnceMore(t *testing.T)
 	service.settle = time.Hour
 	passes := func(document, find, with string) []string {
 		t.Helper()
+		service.startBlockWork()
 		if _, err := joinedApplyOps(service, document, []model.EditOp{{Op: "replace", Find: find, With: with}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 			t.Fatalf("change %q: %v", find, err)
 		}
