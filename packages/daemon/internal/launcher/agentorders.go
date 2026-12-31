@@ -52,12 +52,20 @@ func orderRefusal(err error) *shimwire.LauncherOrderError {
 }
 
 func (m *manager) ordersOf(generation uint64) agentrun.Orders {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.child == nil || m.child.generation != generation || m.child.orders == nil {
+	orders, of := m.orders()
+	if of != generation {
 		return noAgent{}
 	}
-	return m.child.orders
+	return orders
+}
+
+func (m *manager) orders() (orders agentrun.Orders, generation uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.child == nil || m.child.orders == nil {
+		return noAgent{}, 0
+	}
+	return m.child.orders, m.child.generation
 }
 
 type noAgent struct{}
@@ -69,3 +77,5 @@ func (noAgent) CancelTurn(context.Context, string, string) (bool, error) {
 func (noAgent) Compact(context.Context, string, string) (agentrun.Compaction, error) {
 	return agentrun.Compaction{}, agentrun.ErrStale
 }
+
+func (noAgent) Connected() {}

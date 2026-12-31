@@ -621,7 +621,7 @@ type daemon struct {
 	got          []journal.End
 	waits        []launcherwire.SavedWait
 	reports      []string
-	asked        int
+	askedAt      []time.Time
 	down         bool
 	noWaits      bool
 	noReport     bool
@@ -695,9 +695,15 @@ func after(ctx context.Context, takes time.Duration) error {
 	}
 }
 
+func (d *daemon) asked() []time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.askedAt)
+}
+
 func (d *daemon) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
 	d.mu.Lock()
-	d.asked++
+	d.askedAt = append(d.askedAt, time.Now())
 	takes := d.askTakes
 	d.mu.Unlock()
 	if err := after(ctx, takes); err != nil {

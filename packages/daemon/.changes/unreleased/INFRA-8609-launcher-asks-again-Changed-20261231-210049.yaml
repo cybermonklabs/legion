@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  When the launcher runs an agent and the agent's `dispatch start-task` gets no task yet, the launcher now asks the daemon again by itself.
+  It asks when the daemon is back, when a saved report has its final answer, and otherwise after 30 seconds, then at longer gaps of up to 5 minutes.
+  These questions use no turn of the model.
+  When the task can start, the agent gets one turn that says so.
+  After a person's stop, no such turn starts before the agent's next one.
+time: 2026-12-31T21:00:49Z
+custom:
+    Issue: INFRA-8609

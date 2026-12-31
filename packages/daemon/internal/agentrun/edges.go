@@ -112,8 +112,9 @@ type StartAnswer struct {
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs.
-// WantsTask says that the agent's last question for a task that went to the daemon got no may-start, so
-// it waits for the message that a task is there.
+// WantsTask says that the agent's last question for a task got no may-start. The runner then asks again by
+// itself, and starts one turn when the task can start. The question ends with that turn, with a may-start
+// to the agent and with the run, and not with the launcher.
 type State struct {
 	Conversation string
 	Turn         string

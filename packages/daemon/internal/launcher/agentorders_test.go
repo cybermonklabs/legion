@@ -7,6 +7,7 @@ import (
 	"net"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
@@ -30,6 +31,8 @@ func (o *toldOrders) Compact(_ context.Context, conversation, instructions strin
 	o.told = append(o.told, "compact "+conversation+" "+instructions)
 	return o.compacted, o.err
 }
+
+func (o *toldOrders) Connected() { o.told = append(o.told, "connected") }
 
 func TestAnOrderReachesTheAgentThatRunsAndNoOther(t *testing.T) {
 	t.Parallel()
@@ -149,7 +152,54 @@ func TestACommandIsAnsweredWhileACompactionRuns(t *testing.T) {
 	}
 }
 
+type connectedOrders struct {
+	heldOrders
+	line      *countedLine
+	connected chan int32
+}
+
+func (o connectedOrders) Connected() { o.connected <- o.line.writes.Load() }
+
+type countedLine struct {
+	net.Conn
+	writes atomic.Int32
+}
+
+func (l *countedLine) Write(data []byte) (int, error) {
+	n, err := l.Conn.Write(data)
+	l.writes.Add(1)
+	return n, err
+}
+
+func TestAnAgentHearsThatTheDaemonIsThereAfterItsState(t *testing.T) {
+	t.Parallel()
+	m := agentManager(t)
+	m.acknowledged = make(chan struct{})
+	fromLauncher, toLauncher := net.Pipe()
+	orders := connectedOrders{line: &countedLine{Conn: toLauncher}, connected: make(chan int32, 1)}
+	m.child = &child{generation: 7, orders: orders}
+	defer func() { _, _ = fromLauncher.Close(), toLauncher.Close() }()
+	go func() {
+		_, _ = m.serve(t.Context(), "test", func(context.Context, string) (net.Conn, error) { return orders.line, nil })
+	}()
+	reader, writer := shimwire.NewReader(fromLauncher), shimwire.NewWriter(fromLauncher)
+	if _, err := readFrame(reader); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteFrame(shimwire.LauncherHelloAck{AgentRuns: true}); err != nil {
+		t.Fatal(err)
+	}
+	if frame, err := readFrame(reader); err != nil || reflect.TypeOf(frame) != reflect.TypeFor[shimwire.LauncherState]() {
+		t.Fatalf("the launcher sent %#v, %v, want its state first", frame, err)
+	}
+	if writes := testwait.Receive(t, "the word that the daemon is there", orders.connected); writes < 2 {
+		t.Fatalf("the agent may ask the daemon after %d lines, want the hello and its state before that", writes)
+	}
+}
+
 type heldOrders struct{ began, finish chan struct{} }
+
+func (heldOrders) Connected() {}
 
 func (heldOrders) CancelTurn(context.Context, string, string) (bool, error) { return false, nil }
 

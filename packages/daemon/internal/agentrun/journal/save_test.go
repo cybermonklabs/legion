@@ -141,6 +141,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		{"BeginTurn for a message", begin(KindWork, "message-1")},
 		{"Shown", func() error { return j.Shown(turn, "message-1") }},
 		{"SetWantsTask", j.SetWantsTask},
+		{"DropQuestion", j.DropQuestion},
 		{"SetLaunch", func() error { return j.SetLaunch(launch(1)) }},
 		{"Busy", busy("message-2")},
 		{"Read", func() error { return j.Read(turn, "message-2") }},

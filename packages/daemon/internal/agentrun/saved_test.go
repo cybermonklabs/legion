@@ -93,7 +93,7 @@ func TestStartTaskWaitsForAReportWithoutAnAnswer(t *testing.T) {
 		if answer, waits := r.startTask().(launcherwire.MustWait); !waits {
 			t.Fatalf("got the answer %+v, want wait", answer)
 		}
-		if r.daemon.asked != 0 {
+		if len(r.daemon.asked()) != 0 {
 			t.Fatal("the daemon was asked for a task while a report had no answer")
 		}
 		r.daemon.dispatchAway(false)
@@ -125,8 +125,8 @@ func TestStartTaskDoesNotAskTheDaemonAfterAReportThatTakesTooLong(t *testing.T) 
 		key := r.save(report())
 		asked := time.Now()
 		answer, waits := r.startTask().(launcherwire.MustWait)
-		if !waits || !strings.Contains(answer.Reason, "A report that you saved has no answer") || r.daemon.asked != 0 {
-			t.Fatalf("got the answer %+v, and the daemon was asked %d times, want wait for the report and no question", answer, r.daemon.asked)
+		if !waits || !strings.Contains(answer.Reason, "A report that you saved has no answer") || len(r.daemon.asked()) != 0 {
+			t.Fatalf("got the answer %+v, and the daemon was asked %d times, want wait for the report and no question", answer, len(r.daemon.asked()))
 		}
 		if took := time.Since(asked); took != 5*time.Second {
 			t.Errorf("the answer came after %s, want 5s: the daemon needs the other 25 of the 30 seconds", took)
@@ -193,6 +193,8 @@ func TestTheStateSaysThatTheAgentsLastQuestionForATaskIsOpen(t *testing.T) {
 			if _, err := r.listener.dial().Write(append(line, '\n')); err != nil {
 				r.t.Fatal(err)
 			}
+			pass(time.Second)
+			r.daemon.set(func(d *daemon) { d.answer = agentrun.StartAnswer{Wait: "The project is paused."} })
 			pass(time.Minute)
 		}, true},
 		"the launcher holds it back for a report": {func(r *rig) {
@@ -200,7 +202,16 @@ func TestTheStateSaysThatTheAgentsLastQuestionForATaskIsOpen(t *testing.T) {
 			r.daemon.dispatchAway(true)
 			r.save(report())
 			waits(r)
-		}, false},
+		}, true},
+		"the launcher holds it back for a refusal": {func(r *rig) {
+			starts(r)
+			r.daemon.set(func(d *daemon) { d.refusal, d.answer = replaced, agentrun.StartAnswer{} })
+			r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome {
+				r.save(report())
+				waits(r)
+				return agentruntest.Outcome{}
+			})
+		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -208,6 +219,7 @@ func TestTheStateSaysThatTheAgentsLastQuestionForATaskIsOpen(t *testing.T) {
 				r := start(t)
 				r.turn("m1", "Do it.").next()
 				tc.asks(r)
+				synctest.Wait()
 				if got := r.daemon.last().WantsTask; got != tc.open {
 					t.Errorf("the state says that the question is open: %t, want %t", got, tc.open)
 				}
@@ -236,6 +248,7 @@ func TestAQuestionThatTheJournalCannotTakeIsOpenAllTheSame(t *testing.T) {
 		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || !r.daemon.last().WantsTask {
 			t.Fatalf("got the answer %+v and the state %+v, want wait and an open question", answer, r.daemon.last())
 		}
+		r.daemon.set(func(d *daemon) { d.answer = agentrun.StartAnswer{Wait: "The project is paused."} })
 		pass(time.Minute)
 		back()
 		pass(10 * time.Minute)
@@ -284,15 +297,15 @@ func TestStartTaskPassesTheDaemonsAnswerOn(t *testing.T) {
 		if answer, none := r.startTask().(launcherwire.NoTask); !none {
 			t.Fatalf("got the answer %+v, want none", answer)
 		}
-		r.daemon.answer = agentrun.StartAnswer{Wait: "The project is paused."}
+		r.daemon.set(func(d *daemon) { d.answer = agentrun.StartAnswer{Wait: "The project is paused."} })
 		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || answer.Reason != "The project is paused." {
 			t.Fatalf("got the answer %+v, want the daemon's reason", answer)
 		}
-		r.daemon.down = true
+		r.daemon.set(func(d *daemon) { d.down = true })
 		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || answer.Reason == "" {
 			t.Fatalf("got the answer %+v, want wait while the daemon is down", answer)
 		}
-		r.daemon.down, r.daemon.answer = false, agentrun.StartAnswer{Launch: firstLaunch}
+		r.daemon.set(func(d *daemon) { d.down, d.answer = false, agentrun.StartAnswer{Launch: firstLaunch} })
 		answer, may := r.startTask().(launcherwire.MayStart)
 		if !may || answer.Issue != "LEG-7" || answer.Task != "build" || answer.Attempt != "a1" || answer.Launch != 1 || answer.BindingID != "b1" {
 			t.Fatalf("got the answer %+v, want may-start with the launch", answer)
@@ -955,8 +968,8 @@ func TestUnreadableReportHoldsTheTaskBack(t *testing.T) {
 					first = r.startTask()
 					return agentruntest.Outcome{}
 				})
-				if answer, waits := first.(launcherwire.MustWait); !waits || answer.Reason == "" || r.daemon.asked != 0 {
-					t.Fatalf("the agent may start its finished work again: a saved report could not be read, and the runner took that as no report (the daemon was asked %d times)", r.daemon.asked)
+				if answer, waits := first.(launcherwire.MustWait); !waits || answer.Reason == "" || len(r.daemon.asked()) != 0 {
+					t.Fatalf("the agent may start its finished work again: a saved report could not be read, and the runner took that as no report (the daemon was asked %d times)", len(r.daemon.asked()))
 				}
 				if err := repair(); err != nil {
 					t.Fatal(err)

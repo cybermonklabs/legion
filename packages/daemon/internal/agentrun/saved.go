@@ -276,6 +276,9 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 		r.notify()
 		r.mu.Unlock()
 	}
+	if err == nil && !wait {
+		r.askSoon()
+	}
 	return answer, err
 }
 

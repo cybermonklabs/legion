@@ -420,6 +420,8 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	connected, disconnect := context.WithCancel(ctx)
 	defer disconnect()
 	go m.watchReports(connected)
+	orders, _ := m.orders()
+	orders.Connected()
 	carried := ack.MemoryGuard != nil
 	if m.cfg.runsGuest() {
 		carried = ack.KernelKills

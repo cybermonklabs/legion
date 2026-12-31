@@ -92,7 +92,7 @@ func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 	}
 	text += "\n\nLook at what each job did before you start it again."
 	if taskAgain {
-		text += goOn(true)
+		text += "\n\n" + goOn(true)
 	}
 	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }

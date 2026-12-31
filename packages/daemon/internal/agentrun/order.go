@@ -329,6 +329,13 @@ func (r *runner) saveEnd(t *turn) error {
 	r.ended = append(r.ended, end)
 	r.turn = nil
 	r.past++
+	if len(end.Saved) > 0 {
+		r.askAt = time.Time{}
+	}
+	if t.forTask && !end.NextTry.IsZero() && !r.closing {
+		r.wantsTask = true
+		r.keepQuestion()
+	}
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
 	}

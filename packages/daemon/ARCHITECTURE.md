@@ -46,6 +46,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
   A saved report goes to the daemon as its file has it, again and again until it has a final answer.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
+  While the agent's last `dispatch start-task` has no may-start, the runner asks the daemon again by itself, without a turn of the agent: at once when the daemon's connection is back or a saved report gets its final answer, within 5 seconds when the `dispatch` command itself got that answer, else after 30 seconds, and then at longer gaps of up to 5 minutes.
+  It does not ask while a turn runs, while a report has no final answer or its refusal is not told, or after a person's stop until the next turn, and it does not use a may-start when a turn ran since it began to ask.
+  When the task can start, it starts one turn that says so, and the save that begins this turn also closes the question, so a launcher that dies then starts no second one.
+  When that turn fails before the agent asked for the task, the question is open again until the new try, which says again that the task can start and closes it; after the last try it stays closed.
+  The agent's own may-start and the end of the run close the question too, and the next launcher goes on with the open question of one that died.
   The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
   After ten minutes without Dispatch's confirmation of the pull request identity, the daemon queues one architect notice for the saved report, unless Dispatch has retired that launch or holds a standing receipt for it.
   The notice has the kind `message-refused`, because [`record.DecodeOutboxPayload`](internal/record/outbox.go) of an older daemon refuses a row of a kind that it does not know.

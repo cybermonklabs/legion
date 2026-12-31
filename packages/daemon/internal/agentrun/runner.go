@@ -204,6 +204,8 @@ type runner struct {
 	calls        calls
 	owed         string
 	wantsTask    bool
+	askAt        time.Time
+	askGap       time.Duration
 	closing      bool
 	turn         *turn
 	past         int
@@ -256,6 +258,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.insert(life) })
 	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
+	work.Go(func() { r.askAgain(life) })
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
@@ -279,6 +282,9 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	time.AfterFunc(closeTimeout, end)
 	r.prompts.Wait()
 	r.interrupt()
+	if err := r.failure(r.journal.DropQuestion()); err != nil {
+		r.log.Error("the open question for a task outlasts the run", "error", err)
+	}
 	saved, stopWaiting := context.WithTimeout(life, savedTimeout)
 	defer stopWaiting()
 	r.caughtUp(saved)
@@ -356,6 +362,7 @@ func (r *runner) recover(ctx context.Context) error {
 		r.calls = nil
 	}
 	r.wantsTask = r.journal.WantsTask()
+	r.askLater()
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}

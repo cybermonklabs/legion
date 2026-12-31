@@ -211,6 +211,15 @@ func (r *runner) identity(id string) launcherwire.AgentIdentity {
 }
 
 func (r *runner) saveQuestion() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.keepQuestion()
+}
+
+func (r *runner) keepQuestion() {
+	if r.closing {
+		return
+	}
 	if err := r.failure(r.journal.SetWantsTask()); err != nil {
 		r.log.Error("the open question for a task is not saved yet, and the launcher tries again", "error", err)
 		r.poke()
@@ -240,17 +249,31 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 	if r.isClosing() {
 		return wait("This agent is being ended. There is nothing to start now.")
 	}
+	r.mu.Lock()
+	r.lookLater()
+	if r.turn != nil {
+		r.turn.forTask = false
+	}
+	r.notify()
+	r.mu.Unlock()
 	sending, sent := context.WithTimeout(ctx, startReportsTimeout)
 	left := r.forwardSaved(sending, false)
 	sent()
 	if left {
+		r.stillWantsTask()
 		r.poke()
 		return wait("A report that you saved has no answer of Dispatch yet. The launcher tries again until it has one. There is nothing to start until then, so end your turn.")
 	}
 	if _, found := r.untold(); found {
+		r.stillWantsTask()
 		return wait("A report that you saved was refused. A message about it comes when this turn has ended, so end your turn now.")
 	}
 	r.saveQuestion()
+	r.mu.Lock()
+	r.askGap = 0
+	r.askLater()
+	r.notify()
+	r.mu.Unlock()
 	answer, err := r.daemon.StartTask(ctx)
 	if err != nil || answer.Launch == (journal.Launch{}) {
 		r.stillWantsTask()

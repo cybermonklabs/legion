@@ -23,7 +23,8 @@ var (
 	ErrNotKnown = errors.New("the agent program did not confirm it in time")
 )
 
-// Orders are the controller's orders to a running agent. Each names the conversation that it is for.
+// Orders are the controller's orders to a running agent, each of which names the conversation that it is
+// for, and the word that the daemon is there again.
 //
 // CancelTurn stops this turn and no other, as a person's stop does. It returns false when the turn has
 // ended already, and ErrNotKnown when the turn has not ended after cancelTimeout.
@@ -31,9 +32,12 @@ var (
 // Compact compacts the conversation of an idle agent, in a turn of its own. Instructions say what the
 // summary must keep. It returns when that turn has ended. When ctx ends first, it returns ErrNotKnown,
 // and the compaction goes on.
+//
+// Connected says that the daemon can be asked again. An agent that waits for a task is asked for at once.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
+	Connected()
 }
 
 // Compaction is what became of a compaction. Done is true only when the program said that the

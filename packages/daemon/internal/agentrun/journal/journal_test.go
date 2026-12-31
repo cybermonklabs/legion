@@ -128,6 +128,49 @@ func TestAnOpenQuestionForATaskLastsUntilTheNextLaunch(t *testing.T) {
 	wants("after a may-start", false)
 }
 
+func TestAnOpenQuestionEndsWithTheTurnThatAnswersIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.SetWantsTask())
+	r.end(r.begin(""), launcherwire.EndReasonCompleted)
+	if r.reopen(); !r.WantsTask() {
+		t.Fatal("a turn of another kind ended the question")
+	}
+	create := r.disk.create
+	r.disk.create = func(*os.File) (*os.File, error) { return nil, errors.New("the disk is full") }
+	if _, err := r.BeginTurn(KindMayStart, "", "", ""); err == nil || !r.WantsTask() {
+		t.Fatalf("a turn that the disk did not take: error %v, WantsTask %t, want an error and an open question", err, r.WantsTask())
+	}
+	r.disk.create = create
+	begun, err := r.BeginTurn(KindMayStart, "", "", "")
+	r.must(err)
+	r.reopen()
+	if open, found := r.OpenTurn(); !found || open.ID != begun.ID || open.Kind != KindWork || r.WantsTask() {
+		t.Errorf("the journal has the turn %+v and WantsTask %t, want %+v of the kind work and no question", open, r.WantsTask(), begun)
+	}
+}
+
+func TestAnOpenQuestionEndsWhenItIsDropped(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.SetWantsTask())
+	r.must(r.DropQuestion())
+	if r.reopen(); r.WantsTask() {
+		t.Error("the question is still open")
+	}
+	r.must(r.SetWantsTask())
+	create := r.disk.create
+	r.disk.create = func(*os.File) (*os.File, error) { return nil, errors.New("the disk is full") }
+	if err := r.DropQuestion(); err == nil {
+		t.Fatal("the full disk took the end of the question, so this shows nothing")
+	}
+	r.disk.create = create
+	r.must(r.Save())
+	if r.reopen(); r.WantsTask() {
+		t.Error("the question is still open after the next save, and its end was asked for while the disk was full")
+	}
+}
+
 func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

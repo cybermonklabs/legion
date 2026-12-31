@@ -109,6 +109,9 @@ const (
 	KindWork Kind = "work"
 	// KindPointing is a KindWork turn that points to each unread message, and BeginTurn gives and saves it as KindWork.
 	KindPointing Kind = "pointing"
+	// KindMayStart is a KindWork turn that tells the agent that the task it asked for can start. BeginTurn gives and
+	// saves it as KindWork, and the agent then wants no task any more.
+	KindMayStart Kind = "may-start"
 	// KindCompact is a compaction of the conversation. The launcher does not try it again.
 	KindCompact Kind = "compact"
 	// KindProgram is a turn that the agent program started itself.
@@ -331,13 +334,13 @@ type Journal struct {
 	now  func() time.Time
 	disk disk
 
-	mu     sync.Mutex
-	lock   *os.File
-	closed bool
-	state  state
-	data   []byte
-	saved  bool
-	asked  bool
+	mu       sync.Mutex
+	lock     *os.File
+	closed   bool
+	state    state
+	data     []byte
+	saved    bool
+	question *bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -492,19 +495,26 @@ func (j *Journal) SetLaunch(launch Launch) error {
 	})
 }
 
-// WantsTask says whether the agent's last question that went to the daemon has no may-start.
+// WantsTask says whether the agent's last question for a task has no may-start.
 func (j *Journal) WantsTask() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.state.WantsTask
 }
 
-// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
-// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
-// so no end of a turn is recorded without the question that the agent asked before it.
-func (j *Journal) SetWantsTask() error {
+// SetWantsTask records that the agent asks for a task and has no may-start. It lasts until SetLaunch, a
+// KindMayStart turn or DropQuestion, also when the launcher dies before one of them. When the disk does not
+// take it, the next change that the disk takes has it too, so no end of a turn is recorded without the
+// question that the agent asked before it.
+func (j *Journal) SetWantsTask() error { return j.setQuestion(true) }
+
+// DropQuestion records that the agent wants no task any more, because its run has ended. When the disk does
+// not take it, the next change that the disk takes has it too.
+func (j *Journal) DropQuestion() error { return j.setQuestion(false) }
+
+func (j *Journal) setQuestion(open bool) error {
 	return j.change(func(s *state, _ time.Time) error {
-		j.asked, s.WantsTask = true, true
+		j.question, s.WantsTask = &open, open
 		return nil
 	})
 }
@@ -574,8 +584,8 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, error) {
 	var begun Turn
-	points := kind == KindPointing
-	if points {
+	points, mayStart := kind == KindPointing, kind == KindMayStart
+	if points || mayStart {
 		kind = KindWork
 	}
 	err := j.change(func(s *state, now time.Time) error {
@@ -589,6 +599,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, erro
 		}
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
+		s.WantsTask = s.WantsTask && !mayStart
 		for id, m := range s.Messages {
 			m.Stopped = false
 			if m.Window.Conversation != "" && m.Window.Until.IsZero() && !m.Inside {

@@ -109,10 +109,10 @@ func TestTheAgentHearsOfARefusalOnlyAfterTheTurnThatRuns(t *testing.T) {
 				if answer, waits := r.startTask().(launcherwire.MustWait); !waits {
 					t.Fatalf("got the answer %+v, want wait: the agent does not know yet that its report was refused, and would do the work again", answer)
 				}
-				want := []string{"Do it.", "The long one.", "the task was replaced"}
+				want := []string{"Do it.", "The long one.", "the task was replaced", canStart}
 				if tc.dies {
 					r.dies()
-					want = []string{"Do it.", "The long one.", "", "the task was replaced"}
+					want = []string{"Do it.", "The long one.", "", "the task was replaced", canStart}
 				} else {
 					close(finish)
 				}

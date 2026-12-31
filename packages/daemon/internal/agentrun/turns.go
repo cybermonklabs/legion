@@ -30,6 +30,7 @@ type turn struct {
 	message      string
 	started      time.Time
 	blocks       []acp.ContentBlock
+	forTask      bool
 	took         []string
 	looking      bool
 	sent         bool
@@ -51,8 +52,11 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 	if r.closing {
 		return errClosing
 	}
-	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
+	t := &turn{kind: kind, forTask: kind == journal.KindMayStart, message: message, blocks: blocks, done: make(chan struct{})}
+	wanted := r.wantsTask
+	r.wantsTask = wanted && !t.forTask
 	if err := r.saveStart(t); err != nil {
+		r.wantsTask = wanted
 		return err
 	}
 	if m := r.messages[message]; m != nil {
@@ -114,15 +118,15 @@ func (r *runner) tryAgain(ctx context.Context) {
 		}
 		changed := r.changed
 		retry, last := r.pending()
-		failed := r.failed
+		failed, wanted := r.failed, r.wantsTask
 		r.mu.Unlock()
 		if !retry.Due.IsZero() {
 			wait := time.Until(retry.Due)
 			if wait <= 0 {
-				message, blocks := r.another(last, failed)
+				kind, message, blocks := r.another(last, failed, wanted)
 				r.mu.Lock()
 				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
-					if err := r.begin(journal.KindWork, message, blocks); err != nil {
+					if err := r.begin(kind, message, blocks); err != nil {
 						r.log.Error("the new try did not start", "error", err)
 					}
 				}
@@ -154,12 +158,15 @@ func (r *runner) triesAgain() bool {
 	return !retry.Due.IsZero()
 }
 
-func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock) {
+func (r *runner) another(last journal.End, failed *turn, wanted bool) (kind journal.Kind, message string, blocks []acp.ContentBlock) {
 	here := failed != nil && failed.id == last.Turn
-	if here && failed.message != "" && r.unsent(failed) {
-		return failed.message, failed.blocks
+	switch {
+	case here && failed.message != "" && r.unsent(failed):
+		return journal.KindWork, failed.message, failed.blocks
+	case here && failed.forTask && wanted:
+		return journal.KindMayStart, "", failedPrompt(last.Error, mayStartNote)
 	}
-	return "", failedPrompt(last.Error, !here && r.hasTask())
+	return journal.KindWork, "", failedPrompt(last.Error, goOn(!here && r.hasTask()))
 }
 
 func (r *runner) unsent(t *turn) bool {

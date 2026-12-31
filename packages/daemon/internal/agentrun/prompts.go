@@ -75,22 +75,22 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 		text += "\n\nCheck what each of them did, and run it again where that is needed."
 	}
 	text += " A call from right before the end can be missing here. So before you repeat something that has an effect, for example a message that you send, check whether it was done."
-	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
+	return []acp.ContentBlock{acp.TextBlock(text + "\n\n" + goOn(hasTask))}
 }
 
 func goOn(taskAgain bool) string {
 	if taskAgain {
-		return "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+		return "You were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
 	}
-	return "\n\nGo on with your work where it stopped."
+	return "Go on with your work where it stopped."
 }
 
-func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock {
+func failedPrompt(failure journal.TurnError, next string) []acp.ContentBlock {
 	reason := strings.TrimSpace(strings.Join([]string{failure.Code, failure.Message}, " "))
 	if reason == "" {
 		reason = "no reason was given"
 	}
-	return []acp.ContentBlock{acp.TextBlock("A turn of yours failed with an error of the model, which was no fault of yours: " + reason + "\n\nThis is a new try." + goOn(taskAgain))}
+	return []acp.ContentBlock{acp.TextBlock("A turn of yours failed with an error of the model, which was no fault of yours: " + reason + "\n\nThis is a new try.\n\n" + next)}
 }
 
 func pointer(message string) []acp.ContentBlock {

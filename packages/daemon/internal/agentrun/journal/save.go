@@ -296,7 +296,9 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	if err != nil {
 		return err
 	}
-	next.WantsTask = next.WantsTask || j.asked
+	if j.question != nil {
+		next.WantsTask = *j.question
+	}
 	now := j.now().UTC()
 	if err := apply(&next, now); err != nil {
 		return err
@@ -315,7 +317,7 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	}
 	err = j.save(data)
 	if onDisk(err) {
-		j.state, j.data, j.asked = written, data, false
+		j.state, j.data, j.question = written, data, nil
 	}
 	j.saved = err == nil
 	if err != nil {
