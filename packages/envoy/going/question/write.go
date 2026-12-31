@@ -263,6 +263,18 @@ func (a *answer) findAnswering(ctx context.Context) error {
 	return nil
 }
 
+// answeringOfDispatch is the items of Dispatch among those that answer the question. A page from
+// outside Dispatch answers what general knowledge does, and never what Dispatch holds.
+func (a *answer) answeringOfDispatch() []string {
+	var refs []string
+	for _, cited := range a.cites {
+		if !cited.outside && slices.Contains(a.answering, cited.ref) {
+			refs = append(refs, cited.ref)
+		}
+	}
+	return refs
+}
+
 func refsWords(refs []string) string {
 	shown := make([]string, len(refs))
 	for at, ref := range refs {
@@ -428,8 +440,8 @@ func (a *answer) check(text string) string {
 	if a.counted != "" && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer, but Dispatch counted, and the answer is: " + a.counted + "."
 	}
-	if len(a.answering) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
-		return "it says Dispatch holds no answer, but the items " + refsWords(a.answering) + " answer the question."
+	if held := a.answeringOfDispatch(); len(held) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
+		return "it says Dispatch holds no answer, but the items " + refsWords(held) + " answer the question."
 	}
 	if a.missed && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer, but a read did not answer, so what Dispatch holds is not known: say which part could not be read."
