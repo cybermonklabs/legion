@@ -351,6 +351,7 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
+	apitest.SeedExec(t, f.Rig.Database, "tie the visible agent to a person of no hidden project", `insert into session_owners (session_id, login) values ($1, $2)`, seen, apitest.SightOutsider)
 	agent, placed := map[string]any{"kind": "session", "id": f.HiddenSession}, map[string]any{"kind": "session", "id": f.HiddenSession, "project": f.Hidden.Key}
 	cited := map[string]any{"references_changed": []map[string]any{{"kind": "issue", "id": f.Hidden.Issue}}}
 	refused := "session " + f.HiddenSession + " (" + title + ") does not advertise btw"
