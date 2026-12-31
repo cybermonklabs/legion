@@ -601,8 +601,30 @@ type FinishProcessStart func(unresolved func(context.Context) error)
 
 var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
 
+var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
+
+type noProcessStarted struct{ error }
+
+func (e noProcessStarted) Unwrap() error { return e.error }
+
+func (e noProcessStarted) Is(target error) bool { return target == ErrNoProcessStarted }
+
+func NoProcessStarted(err error) error {
+	if err == nil || errors.Is(err, ErrNoProcessStarted) {
+		return err
+	}
+	return noProcessStarted{err}
+}
+
+// TaskWorktree names a local working copy and the revision from which to create it.
+type TaskWorktree struct {
+	Name     string
+	Revision string
+}
+
 type SpawnSpec struct {
 	TaskRepositoryCredential *TaskGitHubRole
+	TaskWorktree             *TaskWorktree `json:",omitempty"`
 	TaskPodUID               string
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 	CheckProcessStart        func(context.Context) error          `json:"-"`

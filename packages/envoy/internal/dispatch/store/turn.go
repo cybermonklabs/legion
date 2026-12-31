@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // AdvisoryLock is a transaction's advisory lock on something that is no owner, which a write takes
@@ -200,9 +200,7 @@ func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if watch := watchedTurns.Load(); watch != nil {
-		watch.inTurn(p.pool.Config().ConnConfig.Database)
-	}
+	watchInTurn(p)
 	request, limits := turnRequestOf(ctx), p.TurnLimits()
 	limits.Wait = request.waitWithin(limits.Wait)
 	w := &turnWriter{pool: p, queue: p.turns, limits: limits, request: request, opening: opening}
@@ -366,6 +364,9 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 			take = tx.try
 		}
 		if err := take(ctx, tx.Tx, batch, known[start].mode); err != nil {
+			if inLine && errors.Is(err, errTurnBusy) {
+				tx.elsewhere = batch[0]
+			}
 			return err
 		}
 		start = end
@@ -375,27 +376,26 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 
 func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turnMode) error {
 	statement, args := turnStatement(locks, mode)
-	batch := &pgx.Batch{}
+	batch := &LockBatch{}
 	left, limited := w.left()
 	if limited {
 		if left <= 0 {
 			return w.expired(locks[0])
 		}
-		restore := QueueStatementTimeout(batch, left)
+		restore := QueueStatementTimeout(&batch.batch, left)
 		batch.Queue(statement, args...)
 		restore()
 	} else {
 		QueueLockWait(batch, "", statement, args...)
 	}
-	err := tx.SendBatch(ctx, batch).Close()
-	var refused *pgconn.PgError
-	if limited && errors.As(err, &refused) && refused.Code == "57014" && ctx.Err() == nil {
-		return w.expired(locks[0])
+	err := SendBatch(ctx, tx, batch)
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+		return errTurnBusy
 	}
-	if err != nil {
-		return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
-	}
-	return nil
+	return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
 }
 
 func turnStatement(locks []turnLock, mode turnMode) (string, []any) {
@@ -505,7 +505,7 @@ func HoldTurn(tx pgx.Tx) (release func()) {
 	return sync.OnceFunc(func() { turn.writer.queue.release(turn.writer.turn) })
 }
 
-func (t *turnTx) take(ctx context.Context, q OwnerLocker, locks []turnLock, mode turnMode, read *guardedRead) error {
+func (t *turnTx) take(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
 	if t.busy {
 		return errTurnBusy
 	}
@@ -520,7 +520,7 @@ func (t *turnTx) try(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turn
 	return t.tryAndRead(ctx, tx, locks, mode, nil)
 }
 
-func (t *turnTx) tryAndRead(ctx context.Context, q OwnerLocker, locks []turnLock, mode turnMode, read *guardedRead) error {
+func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
 	statement, args := turnTryStatement(locks, mode)
 	batch := &pgx.Batch{}
 	batch.Queue(statement, args...)

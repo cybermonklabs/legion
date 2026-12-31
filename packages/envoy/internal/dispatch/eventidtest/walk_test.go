@@ -74,6 +74,32 @@ func TestWalkKeepsNestedCallbackErrors(t *testing.T) {
 	}
 }
 
+func TestWalkLeavesOutANestedTextThatTheVisitorHasRead(t *testing.T) {
+	t.Parallel()
+	deletes := 0
+	read := map[string]bool{}
+	if err := Walk(`do $$ begin execute 'delete from comments'; execute 'delete from asks'; execute 'delete from comments'; end $$`, Visitor{
+		SQLNode: func(kind string, _ json.RawMessage, _ string, _ int) error {
+			if kind == "DeleteStmt" {
+				deletes++
+			}
+			return nil
+		},
+		NestedSQL: func(sql string, walk func() error) error {
+			if read[sql] {
+				return nil
+			}
+			read[sql] = true
+			return walk()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if deletes != 2 {
+		t.Fatalf("visited %d deletes, want 2: one for each distinct text", deletes)
+	}
+}
+
 func TestWalkRequiresUnresolvedSQLDisposition(t *testing.T) {
 	t.Parallel()
 	sql := `do $$ declare command text; begin execute command; end $$`

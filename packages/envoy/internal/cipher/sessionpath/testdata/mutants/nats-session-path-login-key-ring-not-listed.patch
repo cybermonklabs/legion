@@ -1,0 +1,14 @@
+# nats-session-path-login-key-ring-not-listed: the list of the tables that a sign-in reads leaves out the generation of the keys, which a copy reads again once its own is a minute old, so a change of it may go over several trips.
+# package: ./cmd/cipherd/
+# must fail: TestASignInReadsNoOtherTableOfTheAuthServicesDatabase
+--- a/packages/envoy/internal/cipher/store/storetest/storetest.go
++++ b/packages/envoy/internal/cipher/store/storetest/storetest.go
+@@ -32,7 +32,7 @@
+ // SignInTables is the tables of the auth service's own database that a sign-in at the hub reads. The last two it reads
+ // where the service asks Dispatch about the person.
+ var SignInTables = []string{
+-	"oauth_issuer_generation", "oauth_issuer_keys",
++	"oauth_issuer_keys",
+ 	"oauth_access_tokens", "oauth_narrowed_access_tokens", "launcher_credentials",
+ 	"access_counts", "person_standing",
+ }

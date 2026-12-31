@@ -23,6 +23,8 @@ go_library(
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
+        "move_heard_nohooks.go",
+        "move_heard_testhooks.go",
         "nohooks.go",
         "reaper.go",
         "registry.go",
@@ -76,6 +78,7 @@ go_test(
         "known_chunks_test.go",
         "known_expiry_position_test.go",
         "known_expiry_test.go",
+        "known_grant_hooks_test.go",
         "known_grant_test.go",
         "known_holder_transition_test.go",
         "known_hooks_test.go",
@@ -91,6 +94,7 @@ go_test(
         "known_window_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
+        "mail_projects_test.go",
         "read_err_test.go",
         "read_test.go",
         "reap_last_seen_test.go",
@@ -164,7 +168,7 @@ go_test(
 )
 
 # session_test compiles with testhooks, so only this target runs what the package compiles without it
-# (nohooks.go).
+# (nohooks.go and move_heard_nohooks.go).
 # keep
 go_test_part(
     name = "session_untagged_test",

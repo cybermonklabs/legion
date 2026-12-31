@@ -62,7 +62,7 @@ for (const stops of [1, 3]) {
     const completionReads = new Set<Request>();
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (!path.startsWith("/api/v1/definitions/")) return;
+      if (!path.startsWith("/api/v2/definitions/")) return;
       if (path.endsWith("/stream")) subscriptions.push(path);
       else completionReads.add(request);
     });
@@ -77,7 +77,7 @@ for (const stops of [1, 3]) {
       const post = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          new URL(response.url()).pathname === "/api/v1/definitions"
+          new URL(response.url()).pathname === "/api/v2/definitions"
       );
       const pressed = Date.now();
       await page.keyboard.press("d");
@@ -85,7 +85,7 @@ for (const stops of [1, 3]) {
       expect(created.status()).toBe(201);
       const { id } = (await created.json()) as { id: string };
       expect(id).toEqual(expect.any(String));
-      const streamPath = `/api/v1/definitions/${id}/stream`;
+      const streamPath = `/api/v2/definitions/${id}/stream`;
       const proxiedStreams = () => routedRequests("GET", streamPath);
       let advancedMs = 0;
       let owner: DispatchProcess = "a";

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type switchableSpentProofs struct {
@@ -395,7 +396,7 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 			first = false
 			close(entered)
 			<-release
-			w.WriteHeader(http.StatusServiceUnavailable)
+			writeOutage(w, listenerwire.CodeBusUnanswered, busUnansweredPrefix+": the route's bus call did not answer")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

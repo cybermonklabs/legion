@@ -1,6 +1,6 @@
 # Alert rules
 
-`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series and on the delivery probe's series.
+`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, and on the metadata of the waiting items.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -52,6 +52,11 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
 | `envoy_probe_native_heartbeat_unanswered` | `time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}` | `0s` | `standing`: 0; `seconds`: 80 | The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none; 80 s and one evaluation of 30 s end 110 s after that heartbeat, inside 2 minutes, and leave the read service about 70 s to answer one of the session's next tries, which are at most 40 s apart; the 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker |
+| `envoy_catchup_away` | `time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `0s` | `seconds`: 90; `replicas`: 0 | A record that is older than 90 seconds counts as a break (`presence.ServiceRecord`), and each replica writes one every 15 seconds; with a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation; after a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again; the 10-minute range keeps the samples from before a failed scrape, and without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away; a Deployment that asks for no replica, or none at all, is no fault |
+| `envoy_catchup_heartbeats_refused` | `(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable\|no_place\|not_sent\|bad_request\|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > ${heartbeats}) > ${ratio}` | `0s` | `ratio`: 0.05; `heartbeats`: 19 | A session that hears nothing or `unavailable` asks again within seconds, so single refusals cost nothing, and above 5 percent the store is slow or full, the limit of writes at one time is too small, or a library sends what the service does not understand, and each of its sessions then looks gone; a library reaches the sessions one by one, so a higher ratio would hide the first of them; a ratio of fewer than 20 heartbeats would fire for one that failed |
+| `envoy_waiting_items_near_full` | `max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes) > ${fraction}` | `0s` | `fraction`: 0.7 | Leave thirty percent capacity while operators restore access answers |
+| `envoy_waiting_items_old` | `max(envoy_waiting_items_oldest_age_seconds) > ${seconds}` | `0s` | `seconds`: 3600 | An item should leave once its access answer returns |
+| `envoy_waiting_items_unreadable` | `max(envoy_waiting_items_metadata_present) < ${copies} or absent(envoy_waiting_items_metadata_present)` | `5m` | `copies`: 1 | The leader alone reports item metadata; five minutes exceeds an ordinary election |
 
 The table gives each expression for reading; the rules file holds its exact text.
 
@@ -123,17 +128,54 @@ The rule's silence is no proof that the read service answers:
 
 A heartbeat that stands says nothing of mail.
 `envoy_probe_delivery_overdue` watches the probe's messages, which do not take the native path.
+## The read service's rules
+
+Both rules have the owner `catchup`.
+
+### envoy_catchup_away
+
+The rule also fires while the first replica of a first deploy starts, until that replica has written the record, about 41 seconds after its start.
+After a planned stop of all replicas it fires for up to 10 minutes, for as long as the old times of the record are in its range.
+The Deployment's series comes from kube-state-metrics, and its name ends in `-catchup`.
+While the alert fires, a missing or old presence of a session of the native path is unknown, and the sessions keep asking.
+It can fire although the service is up, where a NATS server hangs with all replicas on it: they need up to 15 seconds to find that, and attend for 41 seconds on another server before they write again.
+A slow store fires it too: while heartbeats find no place, no replica writes the record.
+After 90 seconds of that the record counts anew, so every absence stays unknown until 300 seconds after the store has recovered.
+Look at `/readyz` of each replica, and in its log for `catch-up does not write its own record`, which names the reason (`cmd/catchup/README.md`).
+
+### envoy_catchup_heartbeats_refused
+
+Look at `envoy_catchup_heartbeats_total` by `outcome`.
+`no_place` with a high `envoy_catchup_write_seconds` is a slow store, `unavailable` one that refuses or does not confirm.
+Many `bad_request` at once mean that a library is newer than the service: it sends a `protocol` number that the service does not know, and its sessions look gone while they work.
+Roll the service forward.
+`no_request_id` is a heartbeat with no valid `request_id`, which gets no answer; for both, the log names the session and the reason (`catch-up refuses a heartbeat`).
+With `envoy_catchup_answers_refused_total` above 0, the answering login lacks its right to publish answers, and the log says so once: the presences are stored, and no session hears of it.
 
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
-Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
+Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's every 30 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, a last send 150 s and 120 s old, and a heartbeat with no answer 110 s and 80 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
 That last group also serves `other` at 0 beside the two healthy paths, and requires no stopped-probe alert.
 For the probe's session on the native path it gives heartbeats that get no answer from one on, at the phase that fires last, 110 s after the first of them, and a sign-in that never comes; and, each with no alert, heartbeats that are all answered with a scrape between a send and its answer, an answer that comes again after 68 s, a probe that serves no sample of the gauge, and samples that end without a staleness marker while a heartbeat has no answer.
+
+`waiting-items-collector.test.yaml` supplies the waiting-item rule cases from the actual metadata collector's output.
+It includes an old item, an item exactly at the age threshold, an empty store, bytes past and at the capacity threshold, and failed/readable metadata.
+It also includes a collector whose series end, which only the absent clause of `envoy_waiting_items_unreadable` fires for, and three servers of which one leads the store, which fires nothing.
+The collector's samples arrive every 30 seconds and carry the scrape target labels.
+From `packages/envoy/infra`, regenerate these inputs and their served-series list with:
+
+```sh
+go test ./waitingmetrics -run '^TestWaitingItemsCollectorAlertInputsAreCurrent$' -update
+```
+
+The deployment scopes the rules to one hub, supplies notification destinations and enables them only after the stream and collector exist.
+See [waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring).
+The unreadable rule also fires when the collector is absent.
 
 ## promtool
 
@@ -146,13 +188,14 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener and the probe serve (`cmd/listener/testdata/served-series.txt` and `cmd/envoy-probe/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList` and `TestTheProbeServesEverySeriesOfItsList` write under `-update`) by their paths in the tree:
+They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and the waiting-items collector serve, with the read service's outcomes, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `infra/waitingmetrics`, which `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestWaitingItemsCollectorAlertInputsAreCurrent` write under `-update`.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener, the probe, the read service or the waiting-items collector, or is `kube_deployment_spec_replicas`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+  Each value of `outcome` that an expression or an input series of the rule tests names is one that the program serves, so a rule cannot go blind where an outcome is renamed.
   Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
 
 - `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`.
-  It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
+  It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, and an operation of two such forms, whose result carries no label that neither side has), and refuses any other form as one it cannot show to drop them.
 
 - `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot`: the rule tests above, each group of one program's series at that program's interval; for each threshold a `promql_expr_test` of the compared expression past the production value where the alert fires, after an empty alert list at every evaluation before, and one at the production value where the alert list is empty.
 
@@ -160,9 +203,10 @@ They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the s
 
 The parser cannot enter the envoy module.
 Prometheus `v0.316.0` requires later versions of modules the envoy module shares, `github.com/Microsoft/go-winio`, `github.com/docker/go-connections` and `github.com/klauspost/compress` among them, and Go's version selection would raise each of them in every envoy, daemon and infra binary.
-So the check module requires the parser, and `github.com/sjawhar/envoy` with `replace github.com/sjawhar/envoy => ../..`, and repeats envoy's `replace` of `github.com/reearth/ygo`, since a `replace` acts only in the main module.
+So the check module requires the parser, and `github.com/sjawhar/envoy` with `replace github.com/sjawhar/envoy => ../..`.
 It compiles only `alertrules`, the parser and the packages the parser imports, so the versions its own graph selects reach no other binary, and the envoy, daemon and infra modules require nothing new.
 It is in no `go.work`, so its commands run with `GOWORK=off`.
+`//bazel/go:check_go_work_sum` fails when `GOWORK=off go mod tidy -diff` would change its `go.mod` or `go.sum`, as it does for each module of the root `go.work` that commits a `go.sum`.
 `alertrules` itself is in the envoy module: it loads, refuses and renders with the standard library and the YAML package envoy already requires, and its tests run with the envoy module's.
 
 ## Running the checks

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -60,7 +61,7 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
 	if err != nil {
-		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
+		slog.Warn("dispatch: read the pull request heads of a check's issue", append([]any{"issue", issueKey}, apirefusal.LogFields(err)...)...)
 		compared := noBases(model.ReasonReadFailed)
 		compared.headReadErr = err
 		return compared

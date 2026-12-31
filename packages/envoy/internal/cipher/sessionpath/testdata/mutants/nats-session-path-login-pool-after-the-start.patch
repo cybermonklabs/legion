@@ -4,14 +4,19 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-on-the-auth-services-database-before-its-first-sign-in
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -263,20 +263,21 @@
+@@ -264,25 +264,26 @@
  	fatal(err)
  	defer login.Close()
- 	pathPool, holdPool := login.Pool, login.Pool
+ 	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
 +	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
 +		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 +		fatal(err)
 +		defer holdPool.Close()
++	}
++	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
++		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
++		fatal(err)
++		defer endsPool.Close()
 +	}
 +	address, err := servingAddress(cfg.PublicURL)
 +	fatal(err)
@@ -27,6 +32,11 @@
 -		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 -		fatal(err)
 -		defer holdPool.Close()
+-	}
+-	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
+-		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
+-		fatal(err)
+-		defer endsPool.Close()
 -	}
 -	address, err := servingAddress(cfg.PublicURL)
 -	fatal(err)

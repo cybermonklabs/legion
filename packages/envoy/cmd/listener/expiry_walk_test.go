@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -443,6 +444,7 @@ func (r *expiryRig) joinAs(t *testing.T, sessionID string, first expiryReturn) {
 	t.Helper()
 	r.sessionID = sessionID
 	answer := r.comeBack(t, first)
+	requireNoLossIn(t, "at the first registration of "+sessionID, answer)
 	if answer.start == 0 {
 		t.Fatalf("the first registration's answer names no consumer start: %s", answer.raw)
 	}
@@ -479,7 +481,12 @@ func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, wa
 func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn) {
 	t.Helper()
 	back.confirms = true
-	if answer := r.comeBack(t, back); answer.gap || answer.key != nil {
+	requireNoLossIn(t, when, r.comeBack(t, back))
+}
+
+func requireNoLossIn(t *testing.T, when string, answer expiryAnswer) {
+	t.Helper()
+	if answer.gap || answer.key != nil {
 		t.Fatalf("%s: the answer tells a gap, want none: %s", when, answer.raw)
 	}
 }
@@ -487,7 +494,11 @@ func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn) 
 func (r *expiryRig) requireLoss(t *testing.T, when string, back expiryReturn, lost uint64) *lossKey {
 	t.Helper()
 	back.confirms = true
-	answer := r.comeBack(t, back)
+	return r.requireLossIn(t, when, r.comeBack(t, back), lost)
+}
+
+func (r *expiryRig) requireLossIn(t *testing.T, when string, answer expiryAnswer, lost uint64) *lossKey {
+	t.Helper()
 	if !answer.gap || answer.key == nil {
 		t.Fatalf("%s: the answer tells no gap with a key: %s", when, answer.raw)
 	}
@@ -822,6 +833,40 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		standIn.close()
 		rig.takes(t)
 		rig.requireLoss(t, "after a second loss with the same resume point", back, lose(t, rig))
+	})
+	t.Run("by the next registration after its relay's judgement was refused", func(t *testing.T) {
+		t.Parallel()
+		probe := &bucketWriteProbe{}
+		rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+		rig.join(t, expirySession)
+		back := expiryReturn{resume: &rig.resume}
+		rig.requireNoLoss(t, "before the loss", back)
+		lost := lose(t, rig)
+		conflicts := probe.conflicts.Load()
+		probe.set(func() {
+			probe.beforeUpdate = func(key string) {
+				if key == rig.sessionID {
+					if err := putStoredAgain(probe.KeyValue, key); err != nil {
+						t.Errorf("move the record under the start's judgement: %v", err)
+					}
+				}
+			}
+		})
+		standIn := rig.attach(t, answerDone)
+		testwait.Eventually(t, "the start's judgement to lose its record revision", func() bool {
+			return strings.Contains(rig.harness.logs.String(), "session relay could not judge the session's expired mail")
+		})
+		probe.set(func() { probe.beforeUpdate = nil })
+		if probe.conflicts.Load() <= conflicts {
+			t.Fatal("UNKNOWN: the start's judgement met no conflicting write")
+		}
+		rig.requireOwed(t, "after the start's judgement was refused", lost)
+		if reports := rig.readExpiry(t, rig.sessionID).Reports; len(reports) != 0 {
+			t.Fatalf("the refused judgement left the reports %+v, want none", reports)
+		}
+		rig.store(t, rig.inbox())
+		requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
+		rig.requireLoss(t, "at the registration after the refused judgement", back, lost)
 	})
 	t.Run("by a frame before any answer", func(t *testing.T) {
 		t.Parallel()
@@ -1260,34 +1305,108 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 	})
 	t.Run("settled only by the position saved at a stop", func(t *testing.T) {
 		t.Parallel()
-		probe := &bucketWriteProbe{}
-		rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
-		rig.join(t, expirySession)
-		settled, lost := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
-		rig.pass(t, walkedAge)
-		var refused atomic.Bool
-		probe.set(func() {
-			probe.beforeSend = func(_, key string) error {
-				if key == rig.sessionID && refused.CompareAndSwap(false, true) {
-					return errWalkEnded
+		for _, row := range []struct {
+			name      string
+			settle    bool
+			firstLost bool
+			stop      func(*testing.T, *expiryStopCase)
+		}{
+			{"the relay ends before capture", true, false, func(t *testing.T, stop *expiryStopCase) {
+				stop.begin(t)
+				stop.endRelay(t)
+				stop.requirePosition(t)
+				stop.before.release()
+				stop.finish(t)
+			}},
+			{"the relay ends after capture before evidence", true, false, func(t *testing.T, stop *expiryStopCase) {
+				stop.begin(t)
+				position := stop.asking(t)
+				stop.endRelay(t)
+				stop.requirePosition(t)
+				position.release()
+				stop.finish(t)
+			}},
+			{"the relay lives through the read", true, false, func(t *testing.T, stop *expiryStopCase) {
+				stop.begin(t)
+				stop.before.release()
+				stop.finish(t)
+				stop.endRelay(t)
+			}},
+			{"unread mail stays owed when the relay ends after capture", false, true, func(t *testing.T, stop *expiryStopCase) {
+				stop.begin(t)
+				position := stop.asking(t)
+				stop.endRelay(t)
+				stop.requirePosition(t)
+				position.release()
+				stop.finish(t)
+			}},
+			{"a replacement consumer settles no earlier unread mail", false, true, func(t *testing.T, stop *expiryStopCase) {
+				stop.begin(t)
+				position := stop.asking(t)
+				stop.endRelay(t)
+				stop.replaceConsumer(t)
+				stop.requirePosition(t)
+				position.release()
+				stop.finish(t)
+			}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				probe := &bucketWriteProbe{}
+				rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+				rig.join(t, expirySession)
+				first, lost := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+				rig.pass(t, walkedAge)
+				stop := newExpiryStopCase(t, rig)
+				standIn := rig.attach(t, answerReceived)
+				frames := standIn.receive(t, 2)
+				rig.awaitStartJudged(t)
+				var refused atomic.Bool
+				if row.settle {
+					probe.set(func() {
+						probe.beforeSend = func(_, key string) error {
+							if key == rig.sessionID && refused.CompareAndSwap(false, true) {
+								return errWalkEnded
+							}
+							return nil
+						}
+					})
+					for _, frame := range frames {
+						if frame.seq == first {
+							standIn.reply(frame, bus.RelayReplyDone)
+						}
+					}
+					awaitAckState(t, rig.consumers, rig.sessionID, 1, first)
+					if !refused.Load() {
+						t.Fatal("UNKNOWN: the first message was acknowledged without refusing its settlement write")
+					}
+				} else {
+					awaitAckState(t, rig.consumers, rig.sessionID, 2, 0)
 				}
-				return nil
-			}
-		})
-		standIn := rig.attach(t, func(frame relayedFrame) []string {
-			if frame.seq == settled {
-				return answerDone(frame)
-			}
-			return []string{bus.RelayReplyReceived}
-		})
-		standIn.receive(t, 2)
-		awaitAckState(t, rig.consumers, rig.sessionID, 1, settled)
-		if !refused.Load() {
-			t.Fatal("UNKNOWN: no write of the session's record was refused before the first message was acknowledged")
+				if owed := expirySequences(rig.readExpiry(t, rig.sessionID).Owed); !slices.Equal(owed, []uint64{first}) {
+					t.Fatalf("UNKNOWN: before the stop the record owes %v, want only the first message at %d", owed, first)
+				}
+				for _, frame := range frames {
+					if frame.seq == lost {
+						stop.run = rig.runOf(t, frame)
+					}
+				}
+				if stop.run == nil {
+					t.Fatal("UNKNOWN: the relay sent no frame of the second message")
+				}
+				var err error
+				stop.position, err = rig.consumers.Position(testwait.Context(t), rig.streamID(t), rig.sessionID)
+				if err != nil {
+					t.Fatalf("read the position before stopping: %v", err)
+				}
+				row.stop(t, stop)
+				rig.ageOut(t, lost)
+				if row.firstLost {
+					lost = first
+				}
+				rig.requireLoss(t, "after the unread message is lost", expiryReturn{}, lost)
+			})
 		}
-		rig.leave(t)
-		rig.ageOut(t, lost)
-		rig.requireLoss(t, "after the second message is lost", expiryReturn{}, lost)
 	})
 	t.Run("settled on a record that still names it owed", func(t *testing.T) {
 		t.Parallel()
@@ -1307,6 +1426,103 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 		rig.ageOut(t, lost)
 		rig.requireGaps(t, "after the second message is lost", expiryReturn{}, true, false)
 	})
+}
+
+type expiryStopCase struct {
+	rig              *expiryRig
+	run              *relayRun
+	before, handover *causePause
+	position         bus.SessionPosition
+}
+
+func newExpiryStopCase(t *testing.T, rig *expiryRig) *expiryStopCase {
+	t.Helper()
+	stop := &expiryStopCase{rig: rig, before: newCausePause(t, rig.sessionID), handover: newCausePause(t, rig.sessionID)}
+	rig.deps.consumers.beforeConsumerDelete = stop.before.hold
+	rig.relays.handOverBegins = func(sessionID string, reason relayCancelReason) {
+		if reason == relayCancelSessionGone {
+			stop.handover.hold(sessionID)
+		}
+	}
+	return stop
+}
+
+func (s *expiryStopCase) begin(t *testing.T) {
+	t.Helper()
+	awaitSessionConsumerStored(t, testnats.Connect(t, s.rig.url), s.rig.sessionID)
+	s.rig.deregisterWithoutWaiting(t, s.rig.sessionID, "")
+	testwait.Receive(t, "the stop before its expiry observation", s.before.reached)
+	testwait.Receive(t, "the cancelled relay before it releases its frames", s.handover.reached)
+}
+
+func (s *expiryStopCase) asking(t *testing.T) *causePause {
+	t.Helper()
+	position := newCausePause(t, fixedConsumerName(t, s.rig.sessionID))
+	s.rig.deps.consumers.consumers.SetInfoFault(func(consumer string) error {
+		position.hold(consumer)
+		return nil
+	})
+	t.Cleanup(func() { s.rig.deps.consumers.consumers.SetInfoFault(nil) })
+	s.before.release()
+	testwait.Receive(t, "the stop's position read after capturing the live relay", position.reached)
+	return position
+}
+
+func (s *expiryStopCase) endRelay(t *testing.T) {
+	t.Helper()
+	s.handover.release()
+	awaitEnded(t, s.run)
+	s.rig.relays.framesMu.Lock()
+	_, retained := s.rig.relays.records[s.run.relay]
+	ended, done := s.run.relay.ended, len(s.run.relay.done)
+	s.rig.relays.framesMu.Unlock()
+	if !ended || retained || done != 0 {
+		t.Fatalf("the returned relay is ended %t, retained %t, with %d answered streams, want its record and answers removed", ended, retained, done)
+	}
+}
+
+func (s *expiryStopCase) requirePosition(t *testing.T) {
+	t.Helper()
+	position, err := s.rig.consumers.Position(testwait.Context(t), s.position.StreamID, s.rig.sessionID)
+	if err != nil || !position.Created.Equal(s.position.Created) || position.Start != s.position.Start ||
+		position.Floor != s.position.Floor || position.Consumer != s.position.Consumer || position.Stream != s.position.Stream {
+		t.Fatalf("the position before the stop's real request is %+v (%v), want the same consumer and bounds as %+v", position, err, s.position)
+	}
+}
+
+func (s *expiryStopCase) replaceConsumer(t *testing.T) {
+	t.Helper()
+	js := s.rig.harness.client.JS()
+	name := fixedConsumerName(t, s.rig.sessionID)
+	info, err := js.ConsumerInfo(bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read the consumer to replace: %v", err)
+	}
+	if err := js.DeleteConsumer(bus.Stream, name); err != nil {
+		t.Fatalf("delete the old consumer: %v", err)
+	}
+	replacement, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: name, DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: s.position.Stream + 1,
+		AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: info.Config.FilterSubject, FilterSubjects: info.Config.FilterSubjects,
+	})
+	if err != nil {
+		t.Fatalf("make the consumer again: %v", err)
+	}
+	position, err := s.rig.consumers.Position(testwait.Context(t), s.position.StreamID, s.rig.sessionID)
+	if err != nil || replacement.Created.Equal(s.position.Created) || position.Start != s.position.Stream+1 ||
+		position.Floor != s.position.Stream {
+		t.Fatalf("the replacement position is %+v (%v), want a new consumer beginning after %d", position, err, s.position.Stream)
+	}
+	s.position = position
+}
+
+func (s *expiryStopCase) finish(t *testing.T) {
+	t.Helper()
+	awaitConsumerDeletes(t, s.rig.deps.consumers, "the stop's expiry observation to finish")
+	s.rig.awaitNoConsumer(t, s.rig.sessionID)
+	if expiry := s.rig.readExpiry(t, s.rig.sessionID); !expiry.Stopped {
+		t.Fatal("UNKNOWN: the stop saved no expiry judgement from an answered position request")
+	}
 }
 
 func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
@@ -1614,6 +1830,7 @@ func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 		told  bool
 	}{
 		{"a full CI message and a repository's wildcard", repository, receipt, false},
+		{"a CI copy's reference and a repository's wildcard", repository, reference, false},
 		{"a CI copy's reference and the repository's CI topic", ci, reference, false},
 		{"a full CI message and the repository's CI topic", ci, receipt, true},
 	} {
@@ -1630,6 +1847,187 @@ func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 			}
 			back.resume = &rig.resume
 			rig.requireGaps(t, "after the loss", back, false, false)
+		})
+	}
+}
+
+func TestAnExpiredCIDeliveryIsToldOnceToEachKindOfFollow(t *testing.T) {
+	t.Parallel()
+	reference, receipt := expiryCIMail(t)
+	for _, follow := range ciFollows {
+		t.Run(follow.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t, follow.topics...)
+			lost := rig.storeRaw(t, reference.Topic, marshalListenerEnvelope(t, reference))
+			last := rig.storeRaw(t, receipt.Topic, marshalListenerEnvelope(t, receipt))
+			if follow.receipt {
+				lost = last
+			}
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, last)
+			back := expiryReturn{topics: follow.topics, resume: &rig.resume}
+			told := rig.requireLoss(t, "after the loss", back, lost)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+		})
+	}
+}
+
+func TestARelayThatCannotReadACICopyIsOwedWhatTheWalkWouldOwe(t *testing.T) {
+	t.Parallel()
+	reference, receipt := expiryCIMail(t)
+	for _, follow := range ciFollows {
+		t.Run(follow.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t, follow.topics...)
+			held := rig.storeRaw(t, reference.Topic, marshalListenerEnvelope(t, reference))
+			behind := rig.storeRaw(t, receipt.Topic, marshalListenerEnvelope(t, receipt))
+			last := rig.store(t, rig.inbox())
+			sent, owed := []uint64{last}, []uint64{held}
+			if follow.receipt {
+				sent, owed = []uint64{behind, last}, nil
+			}
+			standIn := rig.attach(t, answerDone)
+			for _, want := range sent {
+				if frame := standIn.receive(t, 1)[0]; frame.seq != want {
+					t.Fatalf("with no stream of copies the session was sent the message at %d, want %d, since a copy that cannot be read can still be there", frame.seq, want)
+				}
+			}
+			awaitAckState(t, rig.consumers, rig.sessionID, 1, held-1)
+			rig.pass(t, walkedAge)
+			if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+			}
+			rig.requireOwed(t, "with the reference given back", owed...)
+		})
+	}
+}
+
+func TestAFollowOfTheReceiptStandsForACICopyOnlyFromItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the reference expired: %t", expired), func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t, ciCopyTopic)
+			js := rig.harness.client.JS()
+			addCICopies(t, js)
+			copied, reference, receipt := storeCIDelivery(t, js, "d1")
+			dropCICopies(t, js)
+			back := expiryReturn{topics: []string{ciCopyTopic, ciLaneTopic}}
+			rig.comeBack(t, back)
+			if !expired {
+				requireCICopyWithoutBody(t, rig.sessionID, rig.attach(t, answerDone).receive(t, 1)[0].item, copied)
+				return
+			}
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, receipt)
+			rig.requireLoss(t, "after the loss", back, reference)
+		})
+	}
+}
+
+// publishRenamedCIDelivery publishes the reference and the receipt of the copy at place as the listener does for a
+// repository with a former name. It answers the copy and its reference under that name, and the receipt.
+func publishRenamedCIDelivery(t *testing.T, client *bus.Client, renames ghrename.Renames, place uint64, epoch int64) (copied contracts.Envelope, reference, receipt uint64) {
+	t.Helper()
+	copied, input := ciDelivery(t, "d1")
+	item := ciReceipt(t, input, place, epoch)
+	publisher := ghrename.Publishing(client, renames, logging.New("test"))
+	for _, stored := range []contracts.Envelope{contracts.GitHubCICopyReference(copied, item), item} {
+		var err error
+		if receipt, err = publisher.PublishStoredEachWithin(testwait.Context(t), stored, bus.Stream, stored.EventID, nil); err != nil {
+			t.Fatalf("publish a message on %s: %v", stored.Topic, err)
+		}
+	}
+	held, err := client.JS().GetLastMsg(bus.Stream, ciFormerCopy)
+	if err != nil {
+		t.Fatalf("read the reference under the repository's former name: %v", err)
+	}
+	copied.Topic = ciFormerCopy
+	return copied, held.Sequence, receipt
+}
+
+func TestACICopyUnderAFormerNameReachesEachKindOfFollowOnce(t *testing.T) {
+	t.Parallel()
+	renames, err := ghrename.Parse("acme/old-widgets=acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, follow := range []struct {
+		name    string
+		topics  []string
+		receipt bool
+	}{
+		{"the whole lane under the former name", []string{ciFormerLane}, false},
+		{"the copy's subject under the former name and the receipt's", []string{ciFormerCopy, ciReceiptTopic}, true},
+	} {
+		renamed := func(t *testing.T) *expiryRig {
+			t.Helper()
+			rig := newExpiryRig(t, follow.topics...)
+			rig.relays.cfg.repositoryRenames = renames
+			return rig
+		}
+		t.Run(follow.name+", once the body is gone", func(t *testing.T) {
+			t.Parallel()
+			rig := renamed(t)
+			js := rig.harness.client.JS()
+			addCICopies(t, js)
+			body, _ := ciDelivery(t, "d1")
+			copied, want, receipt := publishRenamedCIDelivery(t, rig.harness.client, renames, storeCIBody(t, js, body), testCopyEpoch(t, js))
+			dropCICopies(t, js)
+			if follow.receipt {
+				want = receipt
+			}
+			last := rig.store(t, rig.inbox())
+			standIn := rig.attach(t, answerDone)
+			frame := standIn.receive(t, 1)[0]
+			if frame.seq != want {
+				t.Fatalf("the session was sent the message at %d on %s first, want the one at %d", frame.seq, frame.item.Topic, want)
+			}
+			if !follow.receipt {
+				requireCICopyWithoutBody(t, rig.sessionID, frame.item, copied)
+			}
+			if next := standIn.receive(t, 1)[0]; next.seq != last {
+				t.Fatalf("the session was sent the message at %d on %s as well, want only the one at %d", next.seq, next.item.Topic, want)
+			}
+		})
+		t.Run(follow.name+", while the copies cannot be read", func(t *testing.T) {
+			t.Parallel()
+			rig := renamed(t)
+			_, reference, receipt := publishRenamedCIDelivery(t, rig.harness.client, renames, 1, 1)
+			last := rig.store(t, rig.inbox())
+			sent, owed := []uint64{last}, []uint64{reference}
+			if follow.receipt {
+				sent, owed = []uint64{receipt, last}, nil
+			}
+			standIn := rig.attach(t, answerDone)
+			for _, want := range sent {
+				if frame := standIn.receive(t, 1)[0]; frame.seq != want {
+					t.Fatalf("the session was sent the message at %d on %s, want the one at %d", frame.seq, frame.item.Topic, want)
+				}
+			}
+			testwait.Eventually(t, "the consumer to wait for the reference alone", func() bool {
+				info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
+				return err == nil && info.NumAckPending == 1
+			})
+			rig.pass(t, walkedAge)
+			if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+			}
+			rig.requireOwed(t, "with the reference given back", owed...)
+		})
+		t.Run(follow.name+", once it expired", func(t *testing.T) {
+			t.Parallel()
+			rig := renamed(t)
+			_, lost, receipt := publishRenamedCIDelivery(t, rig.harness.client, renames, 1, 1)
+			if follow.receipt {
+				lost = receipt
+			}
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "after the walk", lost)
+			rig.ageOut(t, receipt)
+			back := expiryReturn{topics: follow.topics, resume: &rig.resume}
+			told := rig.requireLoss(t, "after the loss", back, lost)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 		})
 	}
 }
@@ -1888,6 +2286,117 @@ func TestALostGitHubMessageIsToldOnlyWhereTheProjectHoldsItsRepository(t *testin
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, lost)
 			row.run(t, edge, rig, expiryReturn{resume: &rig.resume}, lost)
+		})
+	}
+}
+
+func TestAStopKeepsUnreadMailAcrossConsumerReplacement(t *testing.T) {
+	t.Parallel()
+	for _, timing := range []string{"same_consumer_control", "consumer_replaced_between_observations", "consumer_replaced_before_first_answer"} {
+		t.Run(timing, func(t *testing.T) {
+			t.Parallel()
+			probe := &bucketWriteProbe{}
+			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+			rig.join(t, expirySession)
+			first, last := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+			var placeRefused atomic.Bool
+			probe.set(func() {
+				probe.beforeSend = func(_, key string) error {
+					if isWalkPlace(key) {
+						placeRefused.Store(true)
+						return errWalkEnded
+					}
+					return nil
+				}
+			})
+			rig.pass(t, walkedAge)
+			probe.set(func() { probe.beforeSend = nil })
+			cached, cachedPlaced := rig.deps.known.CachedExpiryWalk()
+			if !placeRefused.Load() || rig.readPlace(t).Through != 0 || !cachedPlaced || cached.Through != 0 {
+				t.Fatalf("fixture cursor after refused place write: stored %d, cached %+v placed %t; want both zero", rig.readPlace(t).Through, cached, cachedPlaced)
+			}
+			stop := newExpiryStopCase(t, rig)
+			standIn := rig.attach(t, answerReceived)
+			frames := standIn.receive(t, 2)
+			rig.awaitStartJudged(t)
+			for _, frame := range frames {
+				if frame.seq == last {
+					stop.run = rig.runOf(t, frame)
+				}
+			}
+			if stop.run == nil {
+				t.Fatal("fixture saw no live relay for the second unread message")
+			}
+			awaitAckState(t, rig.consumers, rig.sessionID, 2, 0)
+			ctx := testwait.Context(t)
+			var err error
+			stop.position, err = rig.consumers.Position(ctx, rig.streamID(t), rig.sessionID)
+			if err != nil || stop.position.Floor != 0 {
+				t.Fatalf("original unread consumer: %+v, %v", stop.position, err)
+			}
+			if owed := expirySequences(rig.readExpiry(t, rig.sessionID).Owed); !slices.Equal(owed, []uint64{first}) {
+				t.Fatalf("fixture owes %v, want unread representative %d", owed, first)
+			}
+			stop.begin(t)
+			consumerName := fixedConsumerName(t, rig.sessionID)
+			firstRead, secondRead := newCausePause(t, consumerName), newCausePause(t, consumerName)
+			var calls atomic.Int32
+			rig.deps.consumers.consumers.SetInfoFault(func(consumer string) error {
+				if consumer != consumerName {
+					return nil
+				}
+				switch calls.Add(1) {
+				case 1:
+					firstRead.hold(consumer)
+				case 2:
+					secondRead.hold(consumer)
+				}
+				return nil
+			})
+			t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
+			stop.before.release()
+			testwait.Receive(t, "first INFO after original relay capture", firstRead.reached)
+			stop.endRelay(t)
+			js := rig.harness.client.JS()
+			original, err := js.ConsumerInfo(bus.Stream, consumerName)
+			if err != nil || !original.Created.Equal(stop.position.Created) || original.AckFloor.Stream != 0 {
+				t.Fatalf("first position did not belong to original unread consumer: %+v, %v", original, err)
+			}
+			replace := func() {
+				if err := js.DeleteConsumer(bus.Stream, consumerName); err != nil {
+					t.Fatal(err)
+				}
+				replacement, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+					Durable: consumerName, DeliverPolicy: natsgo.DeliverByStartSequencePolicy,
+					OptStartSeq: last + 1, AckPolicy: natsgo.AckExplicitPolicy,
+					FilterSubject: original.Config.FilterSubject, FilterSubjects: original.Config.FilterSubjects,
+				})
+				if err != nil || replacement.Created.Equal(original.Created) {
+					t.Fatalf("replacement does not have a distinct incarnation: %+v, %v", replacement, err)
+				}
+				position, err := rig.consumers.Position(ctx, stop.position.StreamID, rig.sessionID)
+				if err != nil || !position.Created.Equal(replacement.Created) || position.Start != last+1 || position.Floor != last {
+					t.Fatalf("replacement position is %+v, %v; want Created %s, start %d and floor %d", position, err, replacement.Created, last+1, last)
+				}
+				t.Logf("original Created=%s floor=0; replacement Created=%s start=%d floor=%d; walk Through=%d owed=%v", original.Created, position.Created, position.Start, position.Floor, rig.readPlace(t).Through, expirySequences(rig.readExpiry(t, rig.sessionID).Owed))
+			}
+			if timing == "consumer_replaced_before_first_answer" {
+				replace()
+			}
+			firstRead.release()
+			testwait.Receive(t, "second INFO after first position observation completed", secondRead.reached)
+			if timing == "consumer_replaced_between_observations" {
+				replace()
+			}
+			secondRead.release()
+			stop.finish(t)
+			rig.deps.consumers.consumers.SetInfoFault(nil)
+			after := rig.readExpiry(t, rig.sessionID)
+			if !slices.Contains(expirySequences(after.Owed), first) {
+				t.Errorf("a stop over an unread consumer lost its original owed message %d with %s: Owed=%v Settled=%+v Open=%+v", first, timing, expirySequences(after.Owed), after.Settled, after.Open)
+			}
+			rig.ageOut(t, last)
+			rig.requireLoss(t, "after original unread mail leaves following the stop observations", expiryReturn{}, first)
 		})
 	}
 }

@@ -100,6 +100,7 @@ func (r *keptRig) kindOf(t *testing.T, person, kind, when string) {
 	if got, err := r.client.MemberKind(t.Context(), person); err != nil || got != kind {
 		t.Fatalf("MemberKind(%s) %s = %q, %v; want %s", person, when, got, err, kind)
 	}
+	r.awaitKept(t)
 }
 
 func (r *keptRig) refused(t *testing.T, person, when string) {
@@ -162,12 +163,15 @@ func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testin
 		t.Fatalf(`broker_member_kind_unchecked_total{kept="full"} after five reads of %s in a minute = %d; want 1`, keptAda, got)
 	}
 
-	for _, refused := range []struct{ person, kept string }{{keptBob, "restricted"}, {keptCarol, "none"}} {
+	for _, refused := range []struct {
+		person, kept string
+		want         error
+	}{{keptBob, "restricted", projectaccess.ErrKeptLimited}, {keptCarol, "none", projectaccess.ErrUnchecked}} {
 		for range 2 {
 			r.refused(t, refused.person, "while Dispatch is down, kept "+refused.kept)
 		}
-		if err := projectaccess.ListAllowed(t.Context(), r.client, refused.person, nil); !errors.Is(err, projectaccess.ErrUnchecked) {
-			t.Fatalf("ListAllowed(%s, no projects) while Dispatch is down, kept %s = %v; want ErrUnchecked, as with no keeper", refused.person, refused.kept, err)
+		if err := projectaccess.ListAllowed(t.Context(), r.client, refused.person, nil); !errors.Is(err, refused.want) || errors.Is(err, projectaccess.ErrUnchecked) != (refused.want == projectaccess.ErrUnchecked) {
+			t.Fatalf("ListAllowed(%s, no projects) while Dispatch is down, kept %s = %v; want %v, and ErrUnchecked, which lets the list pass, only for a kept none", refused.person, refused.kept, err, refused.want)
 		}
 		if got := r.unchecked(t, refused.kept); got != 1 {
 			t.Fatalf(`broker_member_kind_unchecked_total{kept=%q} after reading %s five times in a minute = %d; want 1`, refused.kept, refused.person, got)
@@ -526,6 +530,77 @@ func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 			dispatch.SetAnswer(outage.status, outage.body)
 			r.clock.advance(projectaccess.CacheTTL)
 			r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers "+strconv.Itoa(outage.status))
+		})
+	}
+}
+
+func TestAnAnswerThatIsNoneRefusesTheKeptRestrictedAndServesNobody(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		answers func(*projectaccesstest.Server)
+		is      error
+	}{
+		"a redirect":                 {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusTemporaryRedirect, "") }, nil},
+		"a 404 of no project":        {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusNotFound, `{"code":"NOT_FOUND"}`) }, nil},
+		"a page":                     {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusOK, "<html>") }, nil},
+		"an answer that is too long": {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusOK, strings.Repeat(" ", 1<<17)) }, nil},
+		"a refusal of the broker":    {func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusForbidden, `{}`) }, dispatchread.ErrBrokerRefused},
+		"a kind that is not known": {func(d *projectaccesstest.Server) {
+			d.SetMemberKind(keptAda, "guest")
+			d.SetMemberKind(keptBob, "guest")
+		}, projectaccess.ErrUnknownMemberKind},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+			r := keepingClientOf(dispatch, storetest.Open(t))
+			r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
+			r.kindOf(t, keptBob, projectaccess.MemberRestricted, "while Dispatch answers")
+			c.answers(dispatch)
+			r.clock.advance(projectaccess.CacheTTL)
+			if err := projectaccess.ListAllowed(t.Context(), r.client, keptBob, nil); !errors.Is(err, projectaccess.ErrKeptLimited) || errors.Is(err, projectaccess.ErrUnchecked) || c.is != nil && !errors.Is(err, c.is) {
+				t.Errorf("ListAllowed(%s, no projects), kept restricted = %v; want ErrKeptLimited that is %v too, and not ErrUnchecked, which lets the list pass", keptBob, err, c.is)
+			}
+			if kind, err := r.client.MemberKind(t.Context(), keptAda); err == nil || errors.Is(err, projectaccess.ErrKeptLimited) || c.is != nil && !errors.Is(err, c.is) {
+				t.Errorf("MemberKind(%s), kept full = %q, %v; want the failed read itself, since only silence is answered from a kept full", keptAda, kind, err)
+			}
+			if got := r.unchecked(t, "full"); got != 0 {
+				t.Errorf(`broker_member_kind_unchecked_total{kept="full"} = %d, want 0`, got)
+			}
+		})
+	}
+}
+
+// keeperOfNoPerson fails to keep each answer about a person.
+type keeperOfNoPerson struct{ projectaccess.Keeper }
+
+func (keeperOfNoPerson) KeepPersonAnswer(context.Context, string, string, *bool, time.Time, *time.Time, int64) error {
+	return errors.New("the store takes no answer now")
+}
+
+func TestAnUnknownKindLeavesTheRestrictedBeforeIt(t *testing.T) {
+	t.Parallel()
+	for name, keeper := range map[string]func(*store.Store) projectaccess.Keeper{
+		"in the store":                    func(st *store.Store) projectaccess.Keeper { return st },
+		"in memory while the store fails": func(st *store.Store) projectaccess.Keeper { return keeperOfNoPerson{st} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+			r := keepingClientOf(dispatch, keeper(storetest.Open(t)))
+			r.kindOf(t, keptBob, projectaccess.MemberRestricted, "while Dispatch answers")
+			for _, kind := range []string{"guest", ""} {
+				dispatch.SetMemberKind(keptBob, kind)
+				r.clock.advance(projectaccess.CacheTTL)
+				if got, err := r.client.MemberKind(t.Context(), keptBob); !errors.Is(err, projectaccess.ErrUnknownMemberKind) {
+					t.Fatalf("MemberKind(%s) answered %q = %q, %v; want ErrUnknownMemberKind", keptBob, kind, got, err)
+				}
+			}
+			dispatch.SetDown(true)
+			r.clock.advance(projectaccess.CacheTTL)
+			if err := projectaccess.ListAllowed(t.Context(), r.client, keptBob, nil); !errors.Is(err, projectaccess.ErrKeptLimited) {
+				t.Errorf("ListAllowed(%s, no projects) while Dispatch is down, answered restricted and then two unknown kinds = %v; want ErrKeptLimited", keptBob, err)
+			}
 		})
 	}
 }

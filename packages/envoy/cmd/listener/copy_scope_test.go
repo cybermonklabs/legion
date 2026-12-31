@@ -8,9 +8,38 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
+	frame, refusal := copyrules.ReadStoredFrame(subject, data)
+	if refusal != "" {
+		return copyScope{reader: reader, subject: subject, origin: origin, refusal: refusal}
+	}
+	return checkedCopyScope(reader, origin, frame)
+}
+
+func messageScope(reader string, msg bus.SessionMessage) copyScope {
+	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
+}
+
+func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return frameDrops(refusal)
+	}
+	return m.privateCheckedWithholds(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, frame)
+}
+
+func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return frameDrops(refusal)
+	}
+	return m.edgeCheckedWithholds(sessionID, msg, frame)
+}
 
 func storedScope(reader, subject string, data []byte) copyScope {
 	return copyScopeOf(reader, subject, subject, data)
@@ -24,7 +53,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now(), known: true})
 	rig := newPrivateRig(t)
 	for sessionID, named := range projects {
-		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true}); err != nil {
+		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true, ProjectsCheckedAt: private.now().UnixMilli()}); err != nil {
 			t.Fatal(err)
 		}
 	}

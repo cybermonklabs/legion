@@ -112,20 +112,6 @@ const (
 	AskProof
 )
 
-func (v Verdict) String() string {
-	switch v {
-	case Deny:
-		return "deny"
-	case Serve:
-		return "serve"
-	case AskVisibility:
-		return "ask visibility"
-	case AskProof:
-		return "ask proof"
-	}
-	return "verdict(?)"
-}
-
 func Judge(state State) (Verdict, Grant) {
 	decision := state.Decision
 	if decision == nil || decision.Generation != state.Generation {

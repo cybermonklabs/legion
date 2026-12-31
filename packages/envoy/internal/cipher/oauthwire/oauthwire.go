@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
@@ -67,6 +68,9 @@ const (
 	PodSessionNotRegistered      = "pod_session_not_registered"
 	SessionNameNotThisRegistrars = "session_name_not_this_registrars"
 	MembershipHeld               = "membership_held"
+	// ExtraProjectsRequired is true in the one answer whose token has already ended: that of a limited
+	// member who signs in themselves and names no project. No other answer has it.
+	ExtraProjectsRequired = "projects_required"
 )
 
 // The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
@@ -101,6 +105,11 @@ const (
 	// does not lapse.
 	FormServes       = "envoy_serves"
 	FormServesLegacy = "legacy"
+
+	// FormMailProjects opts a listener into current project access instead of the issued list.
+	FormMailProjects = "envoy_projects"
+	// FormMailProjectsCurrent is the current-project answer form.
+	FormMailProjectsCurrent = "current"
 )
 
 const (
@@ -314,7 +323,7 @@ func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
 
-const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
+const TokenNotActiveCode = listenerwire.CodeBrokerTokenNotActive
 
 const MaxProjects = 16
 
@@ -487,8 +496,20 @@ type Introspection struct {
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
-	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
-	Projects []string `json:"projects,omitempty"`
+	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
+	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
+	Projects []string `json:"projects,omitzero"`
+	// IssuedProjects is every project that the token's trade named, also one that the broker left
+	// out of Projects at the trade already, since the token's person or service may not reach it. It
+	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
+	// explicit empty list where no project is left. A project here that Projects leaves out is one
+	// that the token lost. The listener gets the member by asking for the effective projects. No
+	// answer to another reader has it yet: it is for one whose token's trade left a project out.
+	IssuedProjects []string `json:"issued_projects,omitzero"`
+	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
+	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
+	// use this introspection's check time. Zero means no usable check time.
+	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names

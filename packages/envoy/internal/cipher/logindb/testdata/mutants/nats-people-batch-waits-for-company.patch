@@ -1,0 +1,14 @@
+# nats-people-batch-waits-for-company: a sign-in that is alone waits until another one comes.
+# package: ./internal/cipher/logindb/
+# must fail: TestTheSignInsThatWaitAtTheSameMomentShareOneCommit
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -119,7 +119,7 @@
+ 	mine := &waiting{Write: one, in: w.next, answered: make(chan error, 1)}
+ 	w.next.writes = append(w.next.writes, mine)
+ 	w.next.left++
+-	if !w.running {
++	if !w.running && len(w.next.writes) > 1 {
+ 		w.running = true
+ 		go w.run()
+ 	}

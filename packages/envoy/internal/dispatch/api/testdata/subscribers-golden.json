@@ -17,11 +17,11 @@
   },
   "DELETE v2 issue: every issue of the project alone": {
     "status": 409,
-    "body": "{\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.issue.TEST.\\u003e); removing it would affect every other issue and document\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_removable\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session is subscribed only via a broader topic (notifications.dispatch.issue.TEST.\\u003e); removing it would affect every other issue and document\",\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.issue.TEST.\\u003e); removing it would affect every other issue and document\"}\n"
   },
   "DELETE v2 issue: notifications.dispatch.> alone": {
     "status": 409,
-    "body": "{\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.\\u003e); removing it would affect every other issue and document\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_removable\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session is subscribed only via a broader topic (notifications.dispatch.\\u003e); removing it would affect every other issue and document\",\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.\\u003e); removing it would affect every other issue and document\"}\n"
   },
   "GET v1 document": {
     "status": 200,

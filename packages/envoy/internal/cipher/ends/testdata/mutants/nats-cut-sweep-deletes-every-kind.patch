@@ -1,0 +1,14 @@
+# nats-cut-sweep-deletes-every-kind: the sweep deletes each finished row, also of a credential that a restore can bring back.
+# package: ./internal/cipher/ends/
+# must fail: TestTheSweepDeletesOnlyTokensAndPathsADayAfterTheyFinished
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -142,7 +142,7 @@
+ func (s Store) Sweep(ctx context.Context) error {
+ 	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+ 		Table: s.table("nats_cuts"), Key: "number", Order: "finished_at",
+-		Condition: "p.finished_at <= clock_timestamp() - interval '1 day' and p.kind in ('token', 'path')",
++		Condition: "p.finished_at <= clock_timestamp() - interval '1 day'",
+ 	})
+ 	if err != nil {
+ 		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)

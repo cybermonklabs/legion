@@ -10,12 +10,13 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	sessionStateConnected  = "connected"
-	sessionStateStopped    = "stopped"
-	sessionStateNoReceiver = "no_receiver"
+	sessionStateConnected  = listenerwire.SendConnected
+	sessionStateStopped    = listenerwire.SendStopped
+	sessionStateNoReceiver = listenerwire.SendNoReceiver
 )
 
 const connectionProbeTimeout = 1 * time.Second
