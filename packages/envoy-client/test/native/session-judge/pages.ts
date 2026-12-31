@@ -103,7 +103,7 @@ export function lateFacts(
   read: MailRequest,
   { host, now }: Pick<Seen, "host" | "now">
 ): Facts {
-  if (given.gaps_full) return fullPageFacts(facts, call, given, host, now);
+  if (given.gaps_full) return fullPageFacts(facts, call, given, { host, isLate: true, now });
   const { after, mailbox_id: named } = read;
   const page = aboveRead(given, read);
   if (page.mailbox_id !== facts.store)
@@ -130,7 +130,14 @@ export function pageFacts(
     readonly read: MailRequest;
   }
 ): Facts {
-  if (given.gaps_full) return fullPageFacts(facts, call, given, host, now);
+  const isOtherTry =
+    given.mailbox_id === facts.store && facts.pageThrough !== undefined && call <= facts.pagedAt;
+  const isBeforeReset = call < facts.droppedThrough;
+  const isEnded = call <= facts.invalidatedThrough || isOtherTry || isBeforeReset;
+  if (given.gaps_full) {
+    const isLate = isEnded || call <= facts.movedAt;
+    return fullPageFacts(facts, call, given, { host, isLate, now });
+  }
   const page = aboveRead(given, read);
   const isAnew = !read.after.has(SESSION);
   const { doubts, movedAt } = facts;
@@ -150,11 +157,7 @@ export function pageFacts(
       dropped: shownIn(lowered, wordsOf(page)),
       ...namedWait(facts, call, page, now),
     };
-  const isOtherTry =
-    page.mailbox_id === facts.store && facts.pageThrough !== undefined && call <= facts.pagedAt;
-  const isBeforeReset = call < facts.droppedThrough;
-  if (isPassedOver || call <= facts.invalidatedThrough || isOtherTry || isBeforeReset)
-    return droppedFacts(lowered, call, page, now);
+  if (isPassedOver || isEnded) return droppedFacts(lowered, call, page, now);
   const moved = movesTo(lowered, page.mailbox_id, leads);
   const isMoved = moved.store !== lowered.store;
   const storeFrom = isMoved ? call : lowered.storeFrom;
