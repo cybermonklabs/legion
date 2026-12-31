@@ -204,14 +204,15 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			if target == "" {
 				continue
 			}
-			failed, valid := workflowstore.TaskFailureTargets(workflow, attempt, []string{target})
+			failedTasks, valid := workflowstore.TaskFailureTargets(workflow, attempt, []string{target})
 			if !valid {
 				continue
 			}
 			// The converted return decides this failure, not check states, so it names no tested checks.
-			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failed, workflowstore.TestingResult{}); err != nil {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks, workflowstore.TestingResult{}); err != nil {
 				return nil, err
 			}
+			failed = true
 			continue
 		}
 		if !attempt.Current {
