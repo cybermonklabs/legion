@@ -41,6 +41,7 @@ go_library(
         "race_enabled.go",
         "read_role.go",
         "release_states.go",
+        "release_states_testhooks.go",
         "request.go",
         "request_calls.go",
         "request_controls.go",
