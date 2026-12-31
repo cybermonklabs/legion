@@ -169,7 +169,9 @@ func TestATurnOfTheProgramAfterAStopGetsNoNewTry(t *testing.T) {
 				pass(time.Hour)
 				wantReasons(t, r, launcherwire.EndReasonStopped, test.reason)
 				wantPrompts(t, r, "Do it.")
-				r.worksOn()
+				r.view("write").prompt("m-2", "And this.") // Where the adapter refused it, its client sends it again.
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "And this.")
 			})
 		})
 	}
