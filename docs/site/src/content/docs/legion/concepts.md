@@ -199,7 +199,7 @@ Use space-separated Dispatch references for both.
 `attests` names task blocks in the same plan.
 `needs` can name a task block in a different issue or project, such as `dispatch://WIDGETS-43/artifact/plan-md#b-index`.
 Use `dispatch://WIDGETS-43/tasks/default/review` for the original `review` task of a documentless default plan.
-An issue reference such as `dispatch://WIDGETS-43` waits until every planned merge has reached its protected base, or until verified close when the issue has no planned merges.
+An issue reference such as `dispatch://WIDGETS-43` waits until each planned merge of that issue has an outcome and each actual change has reached its required protected base; a completed merge that changes nothing needs no protected write. If no task of that issue delivers a change, the reference waits for its verified close ([INFRA-3570 R7 and R40](dispatch://INFRA-3570/spec@v196)).
 Dispatch refuses missing references and dependencies that would form a cycle.
 `agent` identifies an agent to reuse across tasks. Omit it for a fresh agent on a new task.
 An available agent normally keeps a retry of its own task. An implementation author assigned to check that work gets an independent replacement.
@@ -285,7 +285,7 @@ At the bound, a P0 issue waits in delivery-rank order.
 The issue takes a slot at admission. Admission and task readiness are separate.
 A task waiting for an input does not serialize the issue's independent tasks.
 
-Each slot reserves capacity for one issue, including during waits.
+A started issue keeps its admitted slot through a wait: each slot reserves capacity for one issue, including during waits.
 A started issue with an unfinished `blocked_by` dependency keeps the same slot, admitted at the same time, and starts
 no task that the link holds; `legion state` lists it under `admission.active` and not under `admission.blocked`.
 A task that the link holds becomes ready only when every planned merge of the issue it waits on has an outcome, either
@@ -298,11 +298,8 @@ It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
-A phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
-The issue keeps its slot while another task has work, including a step whose start is not yet claimed.
-If such work appears after the issue released its slot, the issue takes a slot again.
-That task's start does not wait for another task's declared wait to end.
-A slot that declared waits released comes back without a free one, however the wait ends.
+A phase worker's declared wait does not give the issue's slot back.
+A task's start does not wait for another task's declared wait to end.
 
 Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a blocker as met
 once its status is `done`, however it closed.
@@ -315,13 +312,8 @@ A start into `accepting`, `retro` or `merging` for an issue without a live bindi
 An issue that holds no slot and is owed a start into a phase that requires one waits in line while the
 project stands at the cap. That includes a newly released child or an issue entering a slot-holding
 phase after an acceptance that held no slot.
-A slot stops
-nothing either way: every worker of a waiting issue stays live in the issue's pod and answers
-questions until the issue closes, and giving a slot back for a wait stops nothing either — no
-session ends, no phase moves, and no Dispatch status is written.
-The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
-a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
-a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
+A wait stops nothing: every worker of a waiting issue stays live in the issue's pod and answers
+questions until the issue closes.
 `legion state` lists an issue that keeps its slot through a `blocked_by` wait under `admission.active`.
 An issue a person parked is in none of `admission.active`, `admission.waiting` and `admission.blocked`.
 

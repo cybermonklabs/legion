@@ -2298,8 +2298,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   read; a daemon below contract 58 serves none), beside which the line's own members say where
   that place came from and what it means for the slot the issue waits for:
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
-  started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
-  issue that gave its slot back to wait on another issue,
+  started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (an
+  issue in the line that waits on another issue,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
   A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.
