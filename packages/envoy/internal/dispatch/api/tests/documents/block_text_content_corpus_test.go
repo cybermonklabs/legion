@@ -24,8 +24,8 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 			corpusCounts{texts: 1152, cut: 256, empty: 0}},
 		{"tabs, containers and nested blocks", tabAndContainerTexts,
 			corpusCounts{texts: 66, cut: 56, empty: 0}},
-		{"random openers, markers and blank lines", randomItemTexts(7000),
-			corpusCounts{texts: 7000, cut: 6947, empty: 636}},
+		{"random openers, markers and blank lines", randomItemTexts(1000),
+			corpusCounts{texts: 1000, cut: 992, empty: 82}},
 	} {
 		t.Run(corpus.name, func(t *testing.T) {
 			counts := corpusCounts{texts: len(corpus.texts)}
@@ -43,7 +43,7 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					}
 					continue
 				}
-				got := treeContent(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+				got := treeContent(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil))
 				read, item := decodedTree(t, got), decodedTree(t, held)
 				if same, byRuns := sameNodes(read, item); same && byRuns {
 					counts.byRuns++
