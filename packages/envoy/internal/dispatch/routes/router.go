@@ -547,7 +547,9 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
-		slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 		return
 	}
@@ -572,7 +574,9 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "session generation")
 			return false
 		}
@@ -584,7 +588,9 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 				apirefusal.Write(w, req, apirefusal.V1, apicode.SigninSuperseded, "another Google account signed in to this address meanwhile; start over at /auth/start")
 				return false
 			}
-			slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 			return false
 		}
@@ -784,7 +790,9 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if isRetainedAssetPath(normalized) && r.ctx.AssetStore != nil && text.Storable(normalized) {
-		r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
+		accesslog.HandlerFunc(retainedAssetRoute, func(w http.ResponseWriter, req *http.Request) {
+			r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
+		}, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if !isBrowserRoute(normalized) {
@@ -813,8 +821,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
 	defer cancel()
 	if err := r.retainedHeld.Acquire(ctx, MaxRetainedAssetSize); err != nil {
-		if errors.Is(err, context.Canceled) {
-			slog.Debug("dispatch: retained asset request canceled while queued for the memory cap", "key", key)
+		if accesslog.ClosedByClient(w, err) {
 			return
 		}
 		refuseRetainedAssetAtCap(w, req, key)
@@ -831,8 +838,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		}(held)
 		held = 0
 	}
-	if errors.Is(err, context.Canceled) {
-		slog.Debug("dispatch: retained asset request canceled while the store read it", "key", key)
+	if accesslog.ClosedByClient(w, err) {
 		return
 	}
 	if errors.Is(err, ErrAssetNotFound) {

@@ -67,8 +67,6 @@ func duplicateNamesAnotherIssue(newTitle string) string {
                  where candidate.key = named.key))`
 }
 
-const readRollbackBound = 2 * time.Second
-
 const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_tsvector('english', search_text($1 || '-0'))) l)`
 
 func duplicateKeyLexemes(ctx context.Context, q Queryer, project string) (map[string]bool, error) {
@@ -278,7 +276,7 @@ func (result duplicateGateResult) nudge() *model.DuplicateCandidate {
 func (result duplicateGateResult) step() accesslog.CreateStep {
 	step := accesslog.CreateStep{Step: accesslog.CreateStepRan, MS: result.ReadMS}
 	switch result.NotMade {
-	case NearCopyNotMadeBound:
+	case NearCopyNotMadeBound, nearCopyNotMadeClosed:
 		step.Step = accesslog.CreateStepBound
 	case NearCopyNotMadeFailed:
 		step.Step = accesslog.CreateStepFailed
@@ -314,7 +312,7 @@ func (s *Server) duplicateGate(
 	case NearCopyNotMadeBound:
 		s.Log().Warn("dispatch: the near-copy check did not answer within its bound",
 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
-	default:
+	case NearCopyNotMadeFailed:
 		s.Log().Error("dispatch: the near-copy check failed",
 			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
 	}
@@ -367,7 +365,7 @@ func (s *Server) readDuplicateCandidates(
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.AbortedStatementBound)
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
@@ -518,8 +516,10 @@ func nearCopyNotMadeReason(ctx context.Context, err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case nearCopyBoundHit(ctx, err) || store.ClientLeft(ctx, err):
+	case nearCopyBoundHit(ctx, err):
 		return NearCopyNotMadeBound
+	case store.ClientLeft(ctx, err):
+		return nearCopyNotMadeClosed
 	default:
 		return NearCopyNotMadeFailed
 	}

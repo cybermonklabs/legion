@@ -129,6 +129,8 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	}
 	if stored != nil && !strings.HasPrefix(*stored, sealedRefreshTokenPrefix) {
 		switch err := s.retire(ctx, email, *stored); {
+		case store.EndedByClient(ctx, err):
+			return err
 		case errors.Is(err, errNotRevoked):
 			slog.Error("dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool", "email", email, "error", err)
 		case err != nil:

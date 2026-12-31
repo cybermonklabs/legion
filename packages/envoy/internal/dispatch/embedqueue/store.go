@@ -21,7 +21,7 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 		return err
 	}
 	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.AbortedStatementBound)
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()

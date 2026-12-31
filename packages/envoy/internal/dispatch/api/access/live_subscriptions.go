@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -122,7 +123,9 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 			caller, readerEpoch, err = s.liveSocketReader(ctx, socket, false)
 		}
 		if err != nil {
-			slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
+			if !store.EndedByClient(ctx, err) {
+				slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
+			}
 			socket.Send(core.LiveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees"))
 			return
 		}

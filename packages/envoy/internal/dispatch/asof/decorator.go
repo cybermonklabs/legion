@@ -3,7 +3,6 @@ package asof
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -129,10 +128,8 @@ func boundArgs(sql, bound string, args []any) []any {
 	return append([]any{pgx.QueryExecModeCacheDescribe}, args...)
 }
 
-const readRollbackTimeout = time.Second
-
 func endRead(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.AbortedStatementBound)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }

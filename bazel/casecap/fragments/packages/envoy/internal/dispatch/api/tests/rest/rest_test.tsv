@@ -204,7 +204,6 @@
 ["TestMyAnswersFiltersByTime"]	300
 ["TestMyAnswersFiltersIncludeReplies"]	300
 ["TestMyAnswersUnfilteredUnchanged"]	300
-["TestNearCopyNotMadeReasonReadsATimeoutAndALeftCallerAsTheBound"]	300
 ["TestNoEventOutrunsItsNode"]	300
 ["TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount"]	300
 ["TestOnlyAnAcceptEncodingThatTakesGzipIsAnsweredWithIt"]	300

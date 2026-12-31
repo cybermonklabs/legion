@@ -22,8 +22,8 @@ import (
 // TestEveryLineTheRouterWritesIsCharged is the inventory of the places that write an access-log
 // line behind routes.New: an API route of the table, the document socket's upgrade, the live
 // socket, each /auth route, CSP reports, the RUM forward, the GitHub proxy, the dev sign-in, an
-// unmatched path, a path under an ended /api/v1, an asset that the build lacks and a request refused for its X-Forwarded-For. Each
-// writes one line and charges it
+// unmatched path, a path under an ended /api/v1, an asset that the build lacks and a request refused
+// for its X-Forwarded-For. Each writes one line and charges it
 // once, on the ledger the router was built with (AppContextOptions.Shares), to its caller, keyed
 // as the line names it: a signed-in person by the login, and a request whose
 // credential names no caller by the line's address, which behind a trusted proxy is the client its
