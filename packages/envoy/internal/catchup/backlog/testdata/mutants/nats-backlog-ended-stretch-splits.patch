@@ -1,0 +1,10 @@
+# nats-backlog-ended-stretch-splits: one ended stretch goes out as two notices.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayCut
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -416,3 +416,3 @@
+ 	}
+-	if lost == len(proven) && !last && w.ready[lost].lost {
++	if false {
+ 		return

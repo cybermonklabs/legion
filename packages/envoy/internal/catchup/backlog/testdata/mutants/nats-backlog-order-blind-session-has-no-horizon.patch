@@ -1,0 +1,10 @@
+# nats-backlog-order-blind-session-has-no-horizon: a blind session contributes no unknown horizon.
+# package: ./internal/catchup/backlog/
+# must fail: TestReaderBlindHorizon
+--- a/packages/envoy/internal/catchup/backlog/order.go
++++ b/packages/envoy/internal/catchup/backlog/order.go
+@@ -39,3 +39,3 @@
+ 	if n.waiting.blind {
+-		n.unknown = n.next
++		n.unknown = 0
+ 	}

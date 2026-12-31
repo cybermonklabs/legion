@@ -1,0 +1,10 @@
+# nats-backlog-silent-number-has-no-alert: an unanswered number raises no alert.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayMute
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -364,3 +364,3 @@
+ 		w.heard, w.unheard = now, false
+-	case now.Sub(w.heard) >= LookupSilent && !w.unheard:
++	case false:
+ 		w.unheard = true

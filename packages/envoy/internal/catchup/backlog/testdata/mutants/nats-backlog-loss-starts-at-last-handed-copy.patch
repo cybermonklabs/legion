@@ -1,0 +1,10 @@
+# nats-backlog-loss-starts-at-last-handed-copy: the loss starts after an unproven copy rather than the newest named taken entry.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainLossStartsAtNamedCopy
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -383,3 +383,3 @@
+ func (m *Mail[T]) loses(w *session[T], number uint64) {
+-	m.adds(w, heldCopy[T]{Number: number, Before: w.named(), lost: true})
++	m.adds(w, heldCopy[T]{Number: number, Before: w.last(), lost: true})
+ 	for len(w.missing) != 0 && w.next() <= number {

@@ -1,0 +1,13 @@
+# nats-backlog-unanswered-lookup-clears-wrong: a lookup without an answer forgets that the row's newest number is wrong.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainUnansweredLookupKeepsWrongRow
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -499,4 +499,7 @@
+ 		found = FoundUnread
+ 	}
++	if found != FoundOther && found != FoundBeyond {
++		w.wrong, w.shown, w.told = 0, 0, false
++	}
+ 	switch {
+ 	case found != FoundNothing:

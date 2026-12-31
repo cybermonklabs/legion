@@ -1,0 +1,14 @@
+# nats-backlog-gap-starts-at-a-stray: a gap starts at a copy that the list lacks, behind a listed one that is missing.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainLossStartsBeforeStraysInsideTheList
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -397,7 +397,7 @@
+ 				return each.Before
+ 			case each.lost:
+ 				return 0
+-			case each.Number == named && !w.lacks(named):
++			case each.Number == named:
+ 				return named
+ 			default:
+ 				named = each.Before

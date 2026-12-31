@@ -1,0 +1,9 @@
+# nats-backlog-pages-do-not-make-room: sent pages never make room at the memory limit.
+# package: ./internal/catchup/backlog/
+# must fail: TestPagesReleaseCopiesAtTheLimit
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -85,3 +85,2 @@
+ 	if m.most != 0 {
+-		m.makesRoom(Batch)
+ 		if room = min(room, m.most-m.held); room <= 0 {

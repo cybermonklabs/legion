@@ -1,0 +1,10 @@
+# nats-backlog-restarts-for-each-session: each new session restarts reading.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayFourHours/four_hours_and_new_sessions_for_a_minute
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -183,3 +183,3 @@
+ 	m.comesNear(w)
+-	m.joins(w)
++	m.nears.position = 0
+ 	return w

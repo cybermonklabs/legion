@@ -1,0 +1,10 @@
+# nats-backlog-passed-copy-reenters-on-reread: an ordinary sweep takes a copy already rejected by the chain.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainPassedCopyRequiresNamedLookup
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -244,3 +244,3 @@
+ 	number, before := text.BacklogNumber(), text.BacklogBefore()
+-	if slices.Contains(w.passed, number) {
++	if false {
+ 		m.found(w, number)

@@ -1,0 +1,11 @@
+# nats-backlog-foreign-question-changes-mailbox: a foreign question replaces the current mailbox.
+# package: ./internal/catchup/backlog/
+# must fail: TestForeignQuestionCannotChangeMailbox
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -103,4 +103,3 @@
+ 	if request.Mailbox != m.mailbox {
+-		answer(Answer[T]{RetryAfter: m.retry().Milliseconds(), Why: Reading})
+-		return
++		m.SetMailbox(request.Mailbox)
+ 	}

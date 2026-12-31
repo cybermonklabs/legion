@@ -1,0 +1,10 @@
+# nats-backlog-old-lookup-changes-new-mailbox: an old lookup changes the new mailbox.
+# package: ./internal/catchup/backlog/
+# must fail: TestMailboxChangeDropsOldWorkAndLookups
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -352,3 +352,3 @@
+ 	w := lookup.waiting
+-	if w == nil || m.sessions[w.session] != w {
++	if w == nil {
+ 		return

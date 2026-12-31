@@ -1,0 +1,14 @@
+# nats-backlog-absent-copy-stands-beside: a number at which the leader has no copy is named as one beside the chain.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainPassedDamagedCopyIsNamedOnce/not_stored
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -573,7 +573,7 @@
+ 		m.distrusts(w)
+ 	default:
+ 		m.seen(w, number)
+-		m.damage(w, number, found == FoundUnread)
++		m.damage(w, number, true)
+ 	}
+ 	m.recovers(now, w)
+ 	m.joins(w)

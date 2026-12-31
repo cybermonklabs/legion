@@ -1,0 +1,10 @@
+# nats-backlog-small-page-goes-at-once: one ready copy goes out before the wait expires.
+# package: ./internal/catchup/backlog/
+# must fail: TestPageReleaseThreshold
+--- a/packages/envoy/internal/catchup/backlog/types.go
++++ b/packages/envoy/internal/catchup/backlog/types.go
+@@ -113,3 +113,3 @@
+ func GoesOut(ready int, waits time.Duration, last bool) bool {
+-	return ready != 0 && (last || ready >= PageMinimum || waits >= RetryLeast)
++	return ready != 0 && (last || ready >= 1 || waits >= RetryLeast)
+ }

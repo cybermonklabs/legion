@@ -1,0 +1,10 @@
+# nats-backlog-resend-changes-first: a resend names the current lowest mailbox number.
+# package: ./internal/catchup/backlog/
+# must fail: TestPageKeepsOriginalFirstOnResend
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -446,3 +446,3 @@
+ func (m *Mail[T]) answersPage(now time.Time, w *session[T]) {
+-	answer := Answer[T]{Beside: w.hears, First: w.pageFirst}
++	answer := Answer[T]{Beside: w.hears, First: m.first}
+ 	for _, each := range w.page {

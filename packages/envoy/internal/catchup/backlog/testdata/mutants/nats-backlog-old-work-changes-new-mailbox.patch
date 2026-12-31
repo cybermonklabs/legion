@@ -1,0 +1,10 @@
+# nats-backlog-old-work-changes-new-mailbox: old reading evidence changes the new mailbox.
+# package: ./internal/catchup/backlog/
+# must fail: TestMailboxChangeDropsOldWorkAndLookups
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -145,3 +145,3 @@
+ func (m *Mail[T]) Brought(now time.Time, work Work[T], reads []Read[T], through, first uint64) {
+-	if work.Mailbox != m.mailbox {
++	if false {
+ 		return

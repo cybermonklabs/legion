@@ -1,0 +1,10 @@
+# nats-backlog-no-rush-pause: reading does not pause for the first returning wave.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayAlone
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -30,3 +30,3 @@
+ 	p.prunesArrivals(now)
+-	return len(p.came) >= Rush && now.Sub(w.since) < RushHold
++	return false
+ }

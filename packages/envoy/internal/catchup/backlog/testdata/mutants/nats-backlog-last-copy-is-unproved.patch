@@ -1,0 +1,14 @@
+# nats-backlog-last-copy-is-unproved: the last copy goes out before the next link proves it.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayBeside
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -88,7 +88,7 @@
+ }
+ 
+ func (w *session[T]) proven() []heldCopy[T] {
+-	if len(w.ready) == 0 || len(w.missing) == 0 {
++	if len(w.ready) == 0 || len(w.missing) >= 0 {
+ 		return w.ready
+ 	}
+ 	copies := w.ready[:len(w.ready)-1]

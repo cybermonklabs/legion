@@ -1,0 +1,10 @@
+# nats-backlog-all-sessions-are-near: a far session sets the beginning for near sessions.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayFar/with_all_others
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -33,3 +33,3 @@
+ func (m *Mail[T]) comesNear(w *session[T]) {
+-	if !w.near && m.needsNear(w) {
++	if !w.near {
+ 		w.near = true

@@ -1,0 +1,14 @@
+# nats-backlog-unlisted-copy-checks-only-the-last: only the last copy is looked up in the list before an unlisted one goes past it.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainUnlistedCopyPassesNoListedOne/would_pass_a_listed_one_further_back
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -428,7 +428,7 @@
+ 		}
+ 		at := -1
+ 		for i, copied := range w.aside {
+-			if copied.Number < number && (at < 0 || copied.Number > w.aside[at].Number) && (w.lists(copied.Number) || !w.passesListed(copied)) {
++			if copied.Number < number && (at < 0 || copied.Number > w.aside[at].Number) && (w.lists(copied.Number) || !w.lists(w.last())) {
+ 				at = i
+ 			}
+ 		}

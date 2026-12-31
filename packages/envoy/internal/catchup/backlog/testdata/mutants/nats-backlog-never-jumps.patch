@@ -1,0 +1,10 @@
+# nats-backlog-never-jumps: the caller never repositions over a long gap.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlay/a_dense_stretch_and_two_copies_far_ahead
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -90,3 +90,3 @@
+ 	}
+-	if next-way.position > m.ahead {
++	if false {
+ 		way.position = next

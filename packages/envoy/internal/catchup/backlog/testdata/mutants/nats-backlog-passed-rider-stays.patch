@@ -1,0 +1,9 @@
+# nats-backlog-passed-rider-stays: a rider stays after its number was passed.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayMute
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -153,3 +153,2 @@
+ 	work.way.position = max(work.way.position, through+1)
+-	m.leaves(now, work.way)
+ }
