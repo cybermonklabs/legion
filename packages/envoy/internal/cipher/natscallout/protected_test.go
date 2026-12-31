@@ -94,7 +94,6 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project%2",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-AB2-dispatch",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.fanout-log-0",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-other-machine",
 					"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.listener-example-machine",
 				}

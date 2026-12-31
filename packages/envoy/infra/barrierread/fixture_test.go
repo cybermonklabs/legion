@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -403,6 +404,17 @@ func mainRender(t *testing.T) string {
 	}
 	return render(t, a)
 }
+
+// fanoutDenies are the denies without which a layout step refuses a static user that publishes every
+// subject or holds the whole grant of its kind.
+func fanoutDenies() []string {
+	var denies []string
+	for _, call := range natsgrant.FanoutCalls() {
+		denies = append(denies, call.Subject)
+	}
+	return denies
+}
+
 func stepRender(t *testing.T, users ...core.User) string {
 	t.Helper()
 	return stepRenderAt(t, new(1), users...)
@@ -411,7 +423,7 @@ func stepRender(t *testing.T, users ...core.User) string {
 func stepRenderAt(t *testing.T, level *int, users ...core.User) string {
 	t.Helper()
 	a := hubAuthorization(t, users...)
-	a.Layout, a.LoginLevel = natslayout.StepFirstHold, level
+	a.Layout, a.LoginLevel, a.StaticPublishDeny = natslayout.StepFirstHold, level, fanoutDenies()
 	return render(t, a)
 }
 
@@ -428,7 +440,7 @@ func heldRender(t *testing.T) string {
 	for i, u := range a.Users {
 		a.Users[i].Kind = kinds[u.Name]
 	}
-	a.Layout, a.Held = natslayout.StepFirstHold, true
+	a.Layout, a.Held, a.StaticPublishDeny = natslayout.StepFirstHold, true, fanoutDenies()
 	return render(t, a)
 }
 func noCalloutRender(t *testing.T, users ...core.User) string {

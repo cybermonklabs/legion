@@ -9,6 +9,15 @@ import (
 
 type CloudConfig = cloudConfig
 
+// UserInputs are the inputs of a hub's user that each choose its kind.
+func UserInputs() []string {
+	var inputs []string
+	for _, kind := range userKinds(NATSUserArgs{}) {
+		inputs = append(inputs, kind.input)
+	}
+	return inputs
+}
+
 var (
 	ShellCommand                     = shellCommand
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline

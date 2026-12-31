@@ -6,14 +6,18 @@ body: |-
   `fanout-oldlog-<slice>`, and leaves that stream's configuration as it is; on a hub without the
   stream it makes none of them, says so and still ends with 0. `check` compares them too. No program
   of this release uses the stores or the readers. Each server needs about 18 GiB more room for
-  `envoy_fanout`: see `fileStore` in `envoy-infra topology list --json`.
+  `envoy_fanout`: see `fileStore` in `envoy-infra topology list --json`. That listing gains the key
+  `readers`: for each stream that the table does not declare and on which `apply` makes readers, its
+  name and theirs.
 
   The NATS auth service accepts the kinds `fanout` and `fanout-answer` in `BROKER_NATS_SERVICES`, as
   `<kind>/-/*=system:serviceaccount:<namespace>:<name>`, one entry for each kind and the same account
   in both. The CONNECT user names the kind, the grants are `natsgrant.Fanout()` and
   `natsgrant.FanoutAnswer()`, and a login lasts at most 10 minutes. Under an account layout `fanout`
   sits in `FANOUT` and `fanout-answer` in `CLIENTS`. The topology login's grant gains the create of the
-  24 readers, and no other login may set one back or pull from it.
+  24 readers, and no other login may set one back or pull from it. At a layout step the hub's render
+  refuses a static user that could change fan-out's stores or readers or take a reader's messages,
+  until its publish rules or `staticPublishDeny` deny those calls.
 
   Dispatch's grant gains the question `envoy.fanout.ask` and the answers to it under
   `_INBOX_envoy._dispatch.fanout`. The grant of a daemon that keeps private projects loses its read of

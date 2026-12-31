@@ -56,6 +56,7 @@ var rules = []func(*judge){
 	catchupSessionPublish,
 	catchupLiveExport,
 	fanoutCrossing,
+	fanoutStaticUser,
 	readerReset,
 	closedListCaptured,
 	closedListCrossed,
@@ -1132,6 +1133,38 @@ func fanoutCrossing(j *judge) {
 			if crossesFanoutState(i.Subject, i.From == holder) {
 				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "a stream import from %s reaches %s", i.From, native.FanoutBucket)
 			}
+		}
+	}
+}
+
+// The auth service issues no grant that reaches fan-out's stores and readers but its owners'. A static
+// user has the rules that its deployment wrote, so the hub's file is refused where they lack a deny.
+func fanoutStaticUser(j *judge) {
+	for _, o := range j.occupants() {
+		if o.Kind != natslayout.KindStatic || !o.hasGrant {
+			continue
+		}
+		var order []string
+		forms := map[string][]string{}
+		for _, call := range natsgrant.FanoutCallsOf(o.grant) {
+			if forms[call.On] == nil {
+				order = append(order, call.On)
+			}
+			forms[call.On] = append(forms[call.On], call.Form)
+		}
+		for len(order) > 0 {
+			calls := forms[order[0]]
+			var on []string
+			order = slices.DeleteFunc(order, func(name string) bool {
+				alike := slices.Equal(forms[name], calls)
+				if alike {
+					on = append(on, name)
+				}
+				return alike
+			})
+			j.refuse(RuleFanoutStaticUser, o.account, occupantName(o.Occupant),
+				"a static user may change what fan-out keeps or take its messages: deny %s, for each of %s, in the user's publish rules or in staticPublishDeny; a topology login, which needs the creates, signs in through the auth service at a step",
+				strings.Join(calls, ", "), strings.Join(on, ", "))
 		}
 	}
 }

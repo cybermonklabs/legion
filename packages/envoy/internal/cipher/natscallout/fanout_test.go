@@ -3,6 +3,8 @@
 package natscallout
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -113,6 +116,150 @@ func TestFanoutAsksItsLoginAndAnswersDispatchOnARealHub(t *testing.T) {
 	answer, err := asking.Request(natsgrant.FanoutAsk, []byte("followers"), testwait.UntilGiveUp(t))
 	require.NoError(t, err)
 	require.Equal(t, "ses_a", string(answer.Data))
+}
+
+// hubLogin is one way in which the auth service signs occupants of kind in, or every occupant without a
+// kind: the rig that decides, over a hold in phase, and the name that the connection gives.
+type hubLogin struct {
+	kind, name, clientName string
+	phase                  natsgrant.OperatorPhase
+	rig                    *placementRig
+}
+
+// hubLogins are the ways in which the auth service signs its occupants in: every occupant in each phase of
+// the hold, a daemon held to its projects and one that names its consumer, and a session on each stored
+// path. The rights of the path native are a release's own, so the session has the daemon's here, whose
+// consumer calls reach each reader that no deny covers.
+func hubLogins(t *testing.T) []hubLogin {
+	t.Helper()
+	var logins []hubLogin
+	add := func(kind, name, clientName string, phase natsgrant.OperatorPhase, change func(r *placementRig)) {
+		r := newPlacementRig(t, config.NATSServiceKinds()...)
+		r.setPhase(t, phase)
+		change(r)
+		logins = append(logins, hubLogin{kind, name, clientName, phase, r})
+	}
+	for _, phase := range operatorPhases {
+		add("", "while the hold is "+string(phase), "", phase, func(*placementRig) {})
+	}
+	itsProjects := func(r *placementRig) {
+		services, err := config.ParseNATSServices("daemon/-/-="+placementAccountOf(config.NATSDaemon), boot.Settings{})
+		require.NoError(t, err)
+		r.services = services
+		r.deps.DaemonProjects = func(string, string) ([]string, bool) { return []string{"ACME"}, true }
+	}
+	add(natsgrant.KindDaemon, "held to its projects", "", natsgrant.OperatorPhaseReleased, itsProjects)
+	add(natsgrant.KindDaemon, "that names its consumer", "legion-go-ACME-github/0123456789abcdefghijkl", natsgrant.OperatorPhaseReleased, itsProjects)
+	for name, admission := range map[string]sessionpath.Admission{
+		"on the path legacy":              {Path: sessionpath.Legacy},
+		"on the path native":              {Path: sessionpath.Native},
+		"that cannot run its path native": {Path: sessionpath.Native, TwoSubscribes: true},
+	} {
+		admission.Link = linkOf("a-link")
+		add(natslayout.KindSession, name, "", natsgrant.OperatorPhaseReleased, func(r *placementRig) {
+			r.deps.Paths, r.deps.Lists = pathAnswer(admission, nil, nil), listAnswer("a-list", nil, nil)
+			r.deps.NativeGrant = func(string) (natsgrant.Permissions, error) { return natsgrant.Daemon(), nil }
+		})
+	}
+	return logins
+}
+
+// keptFanoutCalls are the calls on fan-out's stores and readers that occupant's login keeps at layout's
+// step in phase, read from its grant: the storing login resets and pulls the readers and writes its
+// keys, topology creates what it provisions, and the operator has the calls on the stores that the hold
+// gives it. No other login has one.
+func keptFanoutCalls(t *testing.T, layout natslayout.Layout, occupant natslayout.Occupant, phase natsgrant.OperatorPhase) []natsgrant.FanoutCall {
+	t.Helper()
+	var grant natsgrant.Permissions
+	var onReaders []string
+	switch occupant.Kind {
+	case natsgrant.KindFanout:
+		grant, onReaders = natsgrant.Fanout(), []string{"RESET.", "MSG.NEXT."}
+	case natsgrant.KindTopology:
+		grant, onReaders = natsgrant.Topology(), []string{"CREATE."}
+	case natsgrant.KindOperator:
+		switch account, store := layout.Account(layout.Place(occupant)); {
+		case occupant.User == natscred.HoldCensusUser:
+			return nil
+		case store && natslayout.IsOperatorUser(occupant.User):
+			grant = storeOperatorGrant(layout, account)
+		case phase == natsgrant.OperatorPhaseHeld:
+			grant = natsgrant.Operator(natsgrant.OperatorPhasePrepare)
+		default:
+			grant = natsgrant.Operator(phase)
+		}
+	default:
+		return nil
+	}
+	return slices.DeleteFunc(natsgrant.FanoutCallsOf(grant), func(call natsgrant.FanoutCall) bool {
+		_, _, reader := strings.Cut(call.On, ".")
+		return reader && !slices.ContainsFunc(onReaders, func(verb string) bool { return strings.HasPrefix(call.Form, "$JS.API.CONSUMER."+verb) })
+	})
+}
+
+// At each step, no login of the auth service can change one of fan-out's stores or readers, or take a
+// message from a reader, but as keptFanoutCalls says: the denies that a login's owner gives it are all that
+// keeps it from the readers. The logins are those of the step's placements and of each kind that the
+// configuration knows, and a placement whose rights the test cannot get fails it, but for catch-up's
+// census kind while the configuration does not know it. The static users, whose rules a hub's render
+// writes, are judged in infra/gcp (TestNoStaticUserReachesFanout).
+func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
+	t.Parallel()
+	logins := hubLogins(t)
+	for step, tag := range stepTags {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			layout := declaredLayout(t, natslayout.Step(step))
+			var occupants []natslayout.Occupant
+			for _, placement := range layout.Placements {
+				occupants = append(occupants, placement.Occupant)
+			}
+			placed := len(occupants)
+			kinds := config.NATSServiceKinds()
+			for _, kind := range kinds {
+				for _, user := range (config.NATSService{Kind: kind}).Users() {
+					if occupant := (natslayout.Occupant{Kind: string(kind), User: user}); !slices.Contains(occupants[:placed], occupant) {
+						occupants = append(occupants, occupant)
+					}
+				}
+			}
+			judged := 0
+			for i, occupant := range occupants {
+				if occupant.Kind == natslayout.KindStatic || (occupant.Kind == natsgrant.KindCatchupCensus && !slices.Contains(kinds, config.NATSServiceKind(occupant.Kind))) {
+					continue
+				}
+				before := judged
+				for _, login := range logins {
+					if login.kind != "" && login.kind != occupant.Kind {
+						continue
+					}
+					req := login.rig.request(t, occupant, []string{tag})
+					req.ClientName = login.clientName
+					_, user, refused := login.rig.answered(t, req)
+					if refused != nil {
+						if i < placed && refused.Label != labelOperatorNotHeld {
+							t.Errorf("the test cannot get the rights of the login %s/%s, %s: %s", occupant.Kind, occupant.User, login.name, refused.Reason)
+						}
+						continue
+					}
+					judged++
+					got := natsgrant.FanoutCallsOf(natsgrant.Permissions{Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny})
+					kept := keptFanoutCalls(t, layout, occupant, login.phase)
+					more := slices.DeleteFunc(slices.Clone(got), func(call natsgrant.FanoutCall) bool { return slices.Contains(kept, call) })
+					if len(more) > 0 {
+						t.Errorf("the login %s/%s, %s, reaches what fan-out keeps by %d calls, the first %s", occupant.Kind, occupant.User, login.name, len(more), more[0].Subject)
+					}
+					if len(got)-len(more) != len(kept) {
+						t.Errorf("the login %s/%s, %s, has %d of the %d calls that it keeps", occupant.Kind, occupant.User, login.name, len(got)-len(more), len(kept))
+					}
+				}
+				if i < placed && judged == before {
+					t.Errorf("the test judges no login of %s/%s", occupant.Kind, occupant.User)
+				}
+			}
+			t.Logf("%s: %d logins of %d placements and %d other users of a kind", step, judged, placed, len(occupants)-placed)
+		})
+	}
 }
 
 func TestFanoutSigninAnswerSize(t *testing.T) {

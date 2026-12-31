@@ -1,6 +1,7 @@
 package natsgrant_test
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +57,44 @@ func TestTheFanoutGrantIsExactly(t *testing.T) {
 	require.Empty(t, grant.SubscribeDeny)
 }
 
+// The calls that change fan-out's stores and readers are, for each store and each reader, those that
+// nats-server's own constants name, and a key's write, a restore's chunk and an acknowledgement, for
+// which it has none.
+func TestTheFanoutCallsAreTheServersChangingCalls(t *testing.T) {
+	t.Parallel()
+	ofStore := []string{
+		"$KV.*.>", "$JS.SNAPSHOT.RESTORE.*.*",
+		natsserver.JSApiStreamCreate, natsserver.JSApiStreamUpdate, natsserver.JSApiStreamDelete, natsserver.JSApiStreamPurge,
+		natsserver.JSApiMsgDelete, natsserver.JSApiStreamRestore, natsserver.JSApiStreamCancelMove,
+		natsserver.JSApiStreamRemovePeer, natsserver.JSApiStreamEvacuatePeer,
+	}
+	ofReader := []string{
+		natsserver.JSApiConsumerCreate, "$JS.API.CONSUMER.CREATE.*.*", "$JS.API.CONSUMER.CREATE.*.*.>", natsserver.JSApiDurableCreate,
+		natsserver.JSApiConsumerDelete, natsserver.JSApiConsumerPause, fmt.Sprintf(natsserver.JSApiConsumerResetT, "*", "*"),
+		natsserver.JSApiConsumerUnpin, natsserver.JSApiConsumerRemovePeer, natsserver.JSApiConsumerEvacuatePeer,
+		fmt.Sprintf(natsserver.JSApiRequestNextT, "*", "*"), "$JS.ACK.*.*.>", "$JS.ACK._.*.*.*.>",
+	}
+	forms := map[string][]string{"envoy_fanout": ofStore, "envoy_fanout_liveness": ofStore}
+	for _, reader := range fanoutReaderConsumers() {
+		forms[reader] = ofReader
+	}
+	subjects := map[string][]string{}
+	for _, call := range natsgrant.FanoutCalls() {
+		subjects[call.On] = append(subjects[call.On], call.Subject)
+	}
+	require.Len(t, subjects, len(forms))
+	for on, want := range forms {
+		require.Len(t, subjects[on], len(want), on)
+		stream, _, reader := strings.Cut(on, ".")
+		for _, form := range want {
+			require.True(t, slices.ContainsFunc(subjects[on], func(subject string) bool {
+				named := strings.Contains(subject, on) || (reader && subject == "$JS.API.CONSUMER.CREATE."+stream)
+				return named && natsserver.SubjectMatchesFilter(subject, form)
+			}), "%s has no call of the form %s among %v", on, form, subjects[on])
+		}
+	}
+}
+
 func TestTheFanoutAnswerGrantReachesNoStore(t *testing.T) {
 	t.Parallel()
 	grant := natsgrant.FanoutAnswer()
@@ -91,52 +130,4 @@ func TestTheScopedDaemonReadsNothingOfFanoutsStore(t *testing.T) {
 	forbidden := []string{"$JS.API.DIRECT.GET.KV_envoy_fanout.>", "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", "$JS.API.STREAM.INFO.KV_envoy_fanout", "$KV.envoy_fanout.>"}
 	require.Empty(t, collisions(grant, forbidden))
 	requireTheWholeJetStreamAPICollides(t, forbidden)
-}
-
-func TestFanoutProtectedReaders(t *testing.T) {
-	t.Parallel()
-	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"})
-	require.NoError(t, err)
-	everything := natsgrant.Permissions{Publish: []string{">"}}
-	forms := func(consumer string) []string {
-		const api = "$JS.API.CONSUMER."
-		return []string{
-			api + "CREATE." + consumer, api + "CREATE." + consumer + ".>", api + "DURABLE.CREATE." + consumer,
-			api + "DELETE." + consumer, api + "PAUSE." + consumer,
-			api + "RESET." + consumer, api + "MSG.NEXT." + consumer,
-			"$JS.ACK." + consumer + ".>", "$JS.ACK._.*." + consumer + ".>",
-		}
-	}
-	for _, row := range []struct {
-		login string
-		owner natsgrant.ConsumerOwner
-		kept  []int
-	}{
-		{"fan-out", natsgrant.FanoutOwner(), []int{5, 6}},
-		{"topology", natsgrant.TopologyOwner(), []int{0, 1, 2}},
-		{"session listener", natsgrant.SessionListenerOwner("hub-a"), nil},
-		{"webhook listener", natsgrant.WebhookListenerOwner("hub-a"), nil},
-		{"edge and host", natsgrant.ListenerPairOwner("hub-a"), nil},
-		{"dispatch", natsgrant.DispatchOwner("hub-a"), nil},
-		{"daemon", natsgrant.DaemonOwner(), nil},
-		{"held operator", natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), nil},
-		{"any other", natsgrant.ConsumerOwner{}, nil},
-	} {
-		denied := pc.Deny(everything, row.owner).PublishDeny
-		var got []string
-		for _, deny := range denied {
-			if strings.Contains(deny, ".fanout-") {
-				got = append(got, deny)
-			}
-		}
-		var want []string
-		for _, consumer := range fanoutReaderConsumers() {
-			for i, form := range forms(consumer) {
-				if !slices.Contains(row.kept, i) {
-					want = append(want, form)
-				}
-			}
-		}
-		require.ElementsMatch(t, want, got, "what %s is denied on fan-out's 24 readers", row.login)
-	}
 }

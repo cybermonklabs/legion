@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/infra/gcp/natshub.go b/packages/envoy/infra/gcp/natshub.go
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -542,6 +542,11 @@
+ 			Label: "listener", Kind: core.KindListener,
+ 		})
+ 	}
++	watcher, _ := core.KindGrant(core.KindDaemon, "", false)
++	auth.Users = append(auth.Users, core.User{
++		Name: "example-watcher", NKey: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I",
++		Publish: &watcher.Publish, Subscribe: &watcher.Subscribe, HasSeed: true, Kind: core.KindDaemon,
++	})
+ 	if session != nil {
+ 		if session.NKey == "" {
+ 			return core.Authorization{}, core.InputErrorf("sessionUser", "sessionUser.nkey is required")
