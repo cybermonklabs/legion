@@ -849,7 +849,9 @@ _RELEASE_PROGRAMS = {
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/merge-bot-check",
     ],
-    "legion_cli": [],
+    "legion_cli": [
+        "//packages/envoy/cmd/envoy",
+    ],
 }
 
 _LEGION_CLI_RELEASE_PACKAGES = [
