@@ -25,7 +25,7 @@ LEAK_CHECK_TESTS = ["TestNumberedPullRequestsWithTheInstalledLeakChecker"]
 # keep
 LEAK_CHECK_STANDIN_TESTS = ["TestNumberedPullRequestsWithAStandInLeakChecker"]
 
-# gazelle:build_tags codex_child_sandbox
+# gazelle:build_tags codex_child_sandbox,codex_guard_routing
 
 go_library(
     name = "legion_lib",
@@ -330,6 +330,7 @@ go_test_part(
         anchored(TLS_TESTS),
     ],
     deadline = 60,
+    shared = True,
     tags = ["x86_64"],
     tools = [
         "codex",
@@ -391,6 +392,32 @@ go_tagged_test(
     tools = [
         "bun",
         "codex",
+        "jj",
+    ],
+)
+
+go_tagged_test(
+    name = "codex_guard_routing_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    data = [
+        "//packages/claude-envoy:built",
+        "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
+        "//packages/claude-envoy:codex/hooks/hooks.json",  # keep
+    ],
+    deadline = 55,
+    env = {"LEGION_TEST_CLAUDE_ENVOY_BUILT": "$(rlocationpath //packages/claude-envoy:built)"},
+    services = [],
+    tag = "codex_guard_routing",
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "bun",
+        "codex",
+        "git",
         "jj",
     ],
 )

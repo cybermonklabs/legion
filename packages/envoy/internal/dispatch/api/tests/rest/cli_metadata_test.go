@@ -213,11 +213,11 @@ func selectCLIArm(row *core.RouteRowForTest, in api.RequestPartForTest, name, va
 	if in == api.PartPath {
 		row.Pattern += "/{kind}"
 	}
-	row.Body = core.RequestBodyForTest{Kind: kind, Arms: map[string]any{
-		"open": struct{}{},
-		"closed": struct {
+	row.Body = core.RequestBodyForTest{Kind: kind, Arms: map[string]reflect.Type{
+		"open": reflect.TypeFor[struct{}](),
+		"closed": reflect.TypeFor[struct {
 			Reason string `json:"reason"`
-		}{},
+		}](),
 	}}
 	row.CLI[0].Fixed = []core.CLIFixed{{CLIInput: core.CLIInput{In: in, Name: name}, Value: value}}
 	row.CLI[0].Bind = []core.CLIBind{{CLIInput: core.CLIInput{In: core.PartBody, Name: member}, Flag: "--reason"}}
