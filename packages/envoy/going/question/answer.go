@@ -29,6 +29,7 @@ const (
 	childThreadsRead     = 4
 	hitThreadsRead       = 2
 	subjectHits          = 3
+	fewLines             = 3
 	subjectWordsMax      = 8
 	namedIssuesRead      = 10
 	subjectsOffered      = 8
@@ -1306,8 +1307,9 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 		return nil
 	}
 	if artifact.Kind != "doc" && (artifact.Size > len(content) || len(content) > documentChars) {
-		a.cite(item, fmt.Sprintf("%s holds %d bytes, and this is its first part, the first %d characters:\n%s",
-			about, max(artifact.Size, len(content)), min(utf8.RuneCountInString(content), documentChars), cut(content, documentChars)))
+		a.cite(item, fmt.Sprintf("%s holds %d bytes, and this is its first part, the first %d characters:\n%s%s",
+			about, max(artifact.Size, len(content)), min(utf8.RuneCountInString(content), documentChars), cut(content, documentChars),
+			linesOf(content, len(content), artifact.Size > len(content))))
 		return nil
 	}
 	if len(content) > documentChars {
@@ -1322,6 +1324,39 @@ var fileText = []string{".md", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml",
 
 // skipFile says why a file is not read as text: a picture, a name that is no text file,
 // or a body too large for the answer.
+// linesOf says what the whole lines of a file's read part are: how many there are, and the few
+// different lines they are, or the first and the last of them. Where Dispatch read only a part of the
+// file, it says that the rest was not read.
+func linesOf(content string, read int, cut bool) string {
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	if cut && !strings.HasSuffix(content, "\n") {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	counts := map[string]int{}
+	var order []string
+	for _, line := range lines {
+		if counts[line] == 0 {
+			order = append(order, line)
+		}
+		counts[line]++
+	}
+	said := fmt.Sprintf("\nDispatch read %d bytes of it, %d whole lines: the first is %q, and the last is %q.", read, len(lines), lines[0], lines[len(lines)-1])
+	if len(order) <= fewLines && len(order) < len(lines) {
+		each := make([]string, len(order))
+		for at, line := range order {
+			each[at] = fmt.Sprintf("%q (%d times)", line, counts[line])
+		}
+		said = fmt.Sprintf("\nDispatch read %d bytes of it, %d whole lines, and they are only these %d different lines: %s.", read, len(lines), len(order), strings.Join(each, ", "))
+	}
+	if cut {
+		said += " The rest of the file was not read, so what it holds is not known: never say what the whole file holds."
+	}
+	return said
+}
+
 func skipFile(artifact artifactRead) (string, bool) {
 	if artifact.Kind == "doc" {
 		return "", false
