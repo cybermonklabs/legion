@@ -52,7 +52,6 @@ export function useTreeLines({
   readAt,
   readAgain,
   onCreated,
-  onChangedMeanwhile,
 }: {
   readonly issueKey: string;
   readonly login: string | undefined;
@@ -60,7 +59,6 @@ export function useTreeLines({
   readonly readAt: number;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
-  readonly onChangedMeanwhile?: (row: string, words: string) => boolean;
 }): TreeLines {
   const client = useQueryClient();
   const store = useLineStore(login, issueKey);
@@ -75,15 +73,7 @@ export function useTreeLines({
       );
     return waiting.at(-1)?.key ?? null;
   });
-  const now: LinesPage = {
-    client,
-    live,
-    onChangedMeanwhile,
-    onCreated,
-    readAgain,
-    readAt,
-    treeNow,
-  };
+  const now: LinesPage = { client, live, onCreated, readAgain, readAt, treeNow };
   const page = useRef(now);
   page.current = now;
 

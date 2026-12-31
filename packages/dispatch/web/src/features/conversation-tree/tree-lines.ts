@@ -21,8 +21,10 @@ export interface FrozenWrite {
   readonly request: WriteRequest;
 }
 
+export type LineWords = Pick<FrozenWrite, "text" | "negative">;
+
 export interface FrozenEdit extends FrozenWrite {
-  readonly over: readonly string[];
+  readonly over: readonly LineWords[];
 }
 
 export interface Line {
@@ -113,11 +115,13 @@ export function needsFailsWhen(line: Line): boolean {
   return line.kind === "check" && line.stored === undefined && (line.negative ?? "").trim() === "";
 }
 
-export function sameWords(
-  line: Pick<Line, "text" | "negative">,
-  written: Pick<FrozenWrite, "text" | "negative">
-): boolean {
+export function sameWords(line: LineWords, written: LineWords): boolean {
   return line.text === written.text && (line.negative ?? "") === (written.negative ?? "");
+}
+
+export function rowHolds(row: TreeRow, words: LineWords): boolean {
+  const negative = row.node.attributes.negative_control ?? "";
+  return row.text === words.text.trim() && negative.trim() === (words.negative ?? "").trim();
 }
 
 export function unsaved(line: Line): boolean {
@@ -410,9 +414,7 @@ export function landedRow(
         compareTimestamps(row.at, before) > 0);
     if (newer) found = row;
   }
-  if (found === undefined) return undefined;
-  const { id, revision } = found.node;
-  return { id, kind, ...(revision === undefined ? {} : { revision }) };
+  return found === undefined ? undefined : { id: found.node.id, kind };
 }
 
 export function linesOfKept(raw: string | null): readonly Line[] {

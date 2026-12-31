@@ -30,6 +30,7 @@ import {
   placedFirst,
   refusalWords,
   respondsToAddress,
+  rowHolds,
   type StoredNode,
   sameWords,
   storedAddress,
@@ -44,7 +45,7 @@ import { TREE_WORDS } from "./tree-words";
 
 export const POST_PAUSE_MS = 10_000;
 
-const RETRY_MS = [2_000, 5_000, 10_000, 30_000] as const;
+export const RETRY_MS = [2_000, 5_000, 10_000, 30_000] as const;
 
 export interface LinePlace {
   readonly parent: string | null;
@@ -62,7 +63,6 @@ export interface LinesPage {
   readonly readAt: number;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
-  readonly onChangedMeanwhile?: (row: string, words: string) => boolean;
   readonly live: string | null;
 }
 
@@ -289,11 +289,14 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
     const read = treeOf().rows.get(storedRowId(line.stored))?.node.revision;
     const built = editLineRequest(issueKey, { revision: read, ...line.stored }, line);
     if (built === undefined) return undefined;
-    const over = held === undefined ? [line.savedText ?? ""] : [...held.over, held.text];
+    const over =
+      held === undefined
+        ? [{ negative: line.savedNegative, text: line.savedText ?? "" }]
+        : [...held.over, { negative: held.negative, text: held.text }];
     const edit = {
       key: crypto.randomUUID(),
       negative: line.negative,
-      over: [...new Set(over.map((words) => words.trim()))],
+      over,
       request: built,
       text: line.text,
     };
@@ -321,14 +324,21 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
 
   const stillOver = (line: Line, edit: FrozenEdit): boolean => {
     const row = line.stored === undefined ? undefined : treeOf().rows.get(storedRowId(line.stored));
-    if (row === undefined || edit.over.includes(row.text)) return true;
-    if (row.text === edit.text.trim()) {
+    if (row === undefined || edit.over.some((words) => rowHolds(row, words))) return true;
+    if (rowHolds(row, edit)) {
       patch(line.key, { edit: undefined, failed: undefined, ...savedAs(edit) });
-    } else if (page()?.onChangedMeanwhile?.(row.id, line.text) === true) {
-      drop([line.key]);
-    } else {
-      patch(line.key, { failed: TREE_WORDS.notes.textChanged, refused: line.text });
+      goOn(line.key, false);
+      return false;
     }
+    const { revision } = row.node;
+    patch(line.key, ({ stored }) => ({
+      edit: undefined,
+      failed: TREE_WORDS.notes.textChanged,
+      refused: line.text,
+      ...(stored === undefined || revision === undefined
+        ? {}
+        : { stored: { ...stored, revision } }),
+    }));
     return false;
   };
 
@@ -355,7 +365,9 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
     window.clearTimeout(retries.get(key)?.timer);
     const creating = line.stored === undefined;
     const edit = creating ? undefined : editOf(line, resumed);
-    if (edit !== undefined && resumed && !stillOver(line, edit)) return;
+    const revisionRead =
+      line.stored !== undefined && !isPosted(line.stored) && line.stored.revision === undefined;
+    if (edit !== undefined && (resumed || revisionRead) && !stillOver(line, edit)) return;
     const frozen = creating ? createOf(line) : edit;
     if (frozen === undefined) return;
     flight(key, true);
@@ -512,8 +524,10 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
     if (first) {
       for (const [key, wait] of waits) waits.set(key, { ...wait, readAt: held.current.readAt });
       const waiting = lines().filter((line) => {
-        const frozen = line.stored === undefined ? line.create : line.edit;
-        return frozen !== undefined && !flying.has(line.key) && !waits.has(line.key);
+        if (flying.has(line.key) || waits.has(line.key)) return false;
+        if (line.stored === undefined) return line.create !== undefined;
+        const left = line.failed === undefined && unsaved(line) && !isLive(line.key);
+        return line.edit !== undefined || left;
       });
       for (const line of waiting) {
         if (line.stored === undefined) save(line.key, true);
@@ -548,6 +562,16 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
       window.clearTimeout(pauses.get(key));
       const line = lineOf(key);
       if (line === undefined) return;
+      if (line.stored !== undefined && line.text.trim() === "") {
+        patch(key, {
+          edit: undefined,
+          failed: undefined,
+          negative: line.savedNegative,
+          refused: undefined,
+          text: line.savedText ?? "",
+        });
+        return;
+      }
       const nothing = line.text.trim() === "" || onlyAKind(line.text);
       if (nothing && line.stored === undefined && line.create === undefined) {
         remove(key);

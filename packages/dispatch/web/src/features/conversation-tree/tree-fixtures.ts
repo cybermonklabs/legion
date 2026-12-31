@@ -282,3 +282,26 @@ export function askReadOf(asks: readonly IssueAskRow[], id: string): AskRead | u
     route_status_reason: null,
   };
 }
+
+export async function onShortWait<Value>(
+  waitMs: number,
+  shortMs: number,
+  body: () => Promise<Value>
+): Promise<Value> {
+  const original = window.setTimeout;
+  const realTimeout = original.bind(window);
+  let armed = 0;
+  window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    if (delay !== waitMs) return realTimeout(handler, delay, ...rest);
+    armed += 1;
+    return realTimeout(handler, shortMs, ...rest);
+  }) as typeof window.setTimeout;
+  let value: Value;
+  try {
+    value = await body();
+  } finally {
+    window.setTimeout = original;
+  }
+  if (armed === 0) throw new Error(`nothing armed a wait of ${waitMs} ms`);
+  return value;
+}
