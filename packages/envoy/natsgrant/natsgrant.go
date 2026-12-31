@@ -727,6 +727,7 @@ func Session(sessionID string) (Permissions, error) {
 	// answer the viewers of every session.
 	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
 	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
+	grant.Publish = append(grant.Publish, "envoy.catchup.v1."+sessionID+".session.>")
 	return grant, nil
 }
 
