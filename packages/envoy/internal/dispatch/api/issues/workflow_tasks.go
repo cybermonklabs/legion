@@ -584,13 +584,13 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
 	if assigned == nil && place.PullRequest == 0 {
-		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a)
+		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a, place.Repository)
 		if err != nil {
 			return nil, err
 		}
 		if len(unjoined) != 0 {
 			return nil, core.Errorf(apicode.RunReportInput,
-				"no attested task holds the others: add a task that joins them (%s)", strings.Join(unjoined, ", "))
+				"task %s has no reported join of its attested inputs (%s). Run a join that took those inputs", a.Definition.ID, strings.Join(unjoined, ", "))
 		}
 		if joined != nil {
 			place.Revision = joined.Report.Commit

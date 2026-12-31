@@ -217,6 +217,10 @@ Without a mark, a top-level task with changes merges separately when no other pr
 An ordinary dependent of a separately merging task waits for its delivery.
 A check or a join can use the reported revision before it merges.
 Use an explicit `joiner` task to combine multiple unmerged inputs and resolve conflicts at their recorded revisions.
+When a tester or reviewer attests several producers in one repository, Dispatch requires a producer whose `needs` reach the other attested work.
+Put the join in `attests` so the check counts for the join as well as its inputs.
+When the join is only a prerequisite, put it in `needs`.
+The check uses its revision and counts for the tasks in `attests`.
 
 The document writer accepts `role`, `agent`, `model` and same-document `attests`.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
