@@ -2501,9 +2501,7 @@ test("the Retry of a kept reply under a decided suggestion keeps the focus by it
     await act(async () => answer.resolve(landed));
     await waitFor(() => expect(form.isConnected).toBe(false));
     await afterFrameAndTasks();
-    expect(
-      screen.getByRole("button", { name: `Copy reference dispatch://CORE-1/comment/${root.id}` })
-    ).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
   } finally {
     answer.resolve(landed);
     view.unmount();
