@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -283,24 +284,60 @@ func TestIndexBuildASmallBuildWithNoTransactionHeldIsBuiltInTheStep(t *testing.T
 	}
 }
 
-// c-index-builds part (6), at the default budget. On a database of its own, with H holding an older
-// snapshot from before the build and the budget's setting unset, one migrate run makes ib_dflt, a
-// small table of rows, and its marked build of ib_dflt_k, which waits for H: the run spends the
-// default budget on it and records it as owed, exiting 0 at least 30 s and at most 40 s after its
-// start, with the index not valid. The bounds are the check's numbers rather than
-// store.SmallIndexBuildBudget, so a default under 30 s or over 40 s fails, and a run with no budget
-// waits for H until the test gives up.
+// TestIndexBuildAStalledSmallBuildSpendsTheDefaultBudget observes the unset budget
+// in the PostgreSQL session building ib_dflt_k. The configured-budget case above
+// lets PostgreSQL itself cancel a build that waits on the same older snapshot.
 //
-//nolint:paralleltest // bounded by wall time, migrate's exit 30 s to 40 s after its start.
+//nolint:paralleltest // the index session must reach its stall before the real default times out.
 func TestIndexBuildAStalledSmallBuildSpendsTheDefaultBudget(t *testing.T) {
-	t.Logf("%s unset; B, the budget of part (6)'s other runs, is %s", smallIndexBuildBudgetSetting, stalledSmallBuildsBudget)
+	const budgetWitness uint32 = 34184257
 	rig := newIndexBuildRig(t)
+	migrateSQL(t, rig.database, fmt.Sprintf(`
+		create function test_witness_index_budget() returns event_trigger language plpgsql as $$
+		begin
+			perform pg_advisory_lock(%d, (
+				select setting::integer from pg_settings where name = 'statement_timeout'
+			));
+		end $$;
+		create event trigger test_witness_index_budget on ddl_command_start when tag in ('CREATE INDEX')
+			execute function test_witness_index_budget();
+	`, budgetWitness))
 	holdOlderSnapshot(t, rig.database)
 	env := rig.env(indexBuildMigrations(t,
 		"create table ib_dflt (k integer);\ninsert into ib_dflt select generate_series(1, 10);\n",
 		markedIndexBuild("ib_dflt_k", "ib_dflt (k)")), 0)
-	code, output, took := rig.migrate(t, env)
-	requireMigrateRan(t, code, output, took, 30*time.Second, 40*time.Second)
+	started := time.Now()
+	migration := startReleaseCommand(t, env, "migrate")
+	pid := waitForBuild(t, rig.database, "ib_dflt_k")
+	testwait.Until(t, "the index build to wait for the older snapshot", func() (string, bool) {
+		select {
+		case <-migration.Exited:
+			t.Fatalf("migrate exited before the index waited for the older snapshot:\n%s", migration.Output.String())
+		default:
+		}
+		phase := buildPhase(t, rig.database, pid)
+		return phase, phase == "waiting for old snapshots"
+	})
+	milliseconds := migrateRead[int64](t, rig.database, `select coalesce((
+		select objid::bigint from pg_locks
+		where pid = $1 and locktype = 'advisory' and classid = $2::oid and objsubid = 2 and granted
+	), -1)`, pid, budgetWitness)
+	const defaultBudget = 30 * time.Second
+	statementTimeout := time.Duration(milliseconds) * time.Millisecond
+	if statementTimeout <= 0 || statementTimeout > defaultBudget || defaultBudget-statementTimeout > time.Since(started)+time.Millisecond {
+		t.Errorf("the stalled build has statement_timeout=%v, want the remainder of its 30s budget", statementTimeout)
+	}
+	t.Logf("the stalled build applies statement_timeout=%v", statementTimeout)
+	if !migrateRead[bool](t, rig.database, `select pg_cancel_backend($1)`, pid) {
+		t.Fatalf("the stalled index build's backend %d did not accept cancellation", pid)
+	}
+	migration.WaitExit(t, "migrate to record the cancelled build as owed")
+	output := migration.Output.String()
+	requireMigrateRan(t, migration.Cmd.ProcessState.ExitCode(), output, time.Since(started), 0, 40*time.Second)
+	if !logLine("dispatch: the step's index build budget is spent; recorded the index build as owed",
+		"index", "public.ib_dflt_k", "budget", "30s").in(output) {
+		t.Errorf("migrate recorded no owed build of public.ib_dflt_k with the default 30s budget:\n%s", output)
+	}
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(1), indexBuildVersion(2))
 	requireNotValid(t, rig.database, "ib_dflt_k", "once migrate has exited")
 }
