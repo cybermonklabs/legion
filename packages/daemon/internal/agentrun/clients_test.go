@@ -132,6 +132,7 @@ func told(t *testing.T, params json.RawMessage) string {
 			Stop    string `json:"stopReason"`
 			Reason  string `json:"reason"`
 			State   string `json:"state"`
+			Status  string `json:"status"`
 			Since   string `json:"since"`
 			Content struct {
 				Text string `json:"text"`
@@ -161,6 +162,8 @@ func told(t *testing.T, params json.RawMessage) string {
 		return "over: " + update.Reason
 	case legionacp.UpdateProgramState:
 		return "the program: " + update.State + " since " + update.Since
+	case "compaction_update":
+		return "compaction " + update.Status
 	case "usage_update", legionacp.UpdateMessageState:
 		return ""
 	default:
@@ -389,6 +392,36 @@ func TestAClientStopsTheTurnThatItNames(t *testing.T) {
 		v.stop(turn)
 		v.wants(`begins `+turn+` for "m-1"`, "in: Do it.", "ends "+turn+" with cancelled")
 		wantReasons(t, r, launcherwire.EndReasonStopped)
+	})
+}
+
+func TestAClientSeesACompactionAndStopsTheNextOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if len(r.prompts()) == 1 {
+				return compacts("in_progress", "completed")(turn)
+			}
+			turn.Compaction("in_progress")
+			outcome := turn.Hold()
+			turn.Compaction("cancelled")
+			return outcome
+		}
+		r.launch()
+		v := r.view("write")
+		r.wantCompaction(r.compact(), true, "")
+		done := r.compact()
+		first, second := r.daemon.ends()[0].Turn, r.running()
+		v.stop(first)
+		if r.running() != second {
+			t.Fatal("a stop that names the compaction before ended the one that runs")
+		}
+		v.stop(second)
+		r.wantCompaction(done, false, "cancelled")
+		v.wants(
+			fmt.Sprintf("begins %s for %q", first, first), "in from legion: /compact "+keep, "compaction in_progress", "compaction completed", "ends "+first+" with end_turn",
+			fmt.Sprintf("begins %s for %q", second, second), "in from legion: /compact "+keep, "compaction in_progress", "compaction cancelled", "ends "+second+" with cancelled",
+		)
 	})
 }
 
