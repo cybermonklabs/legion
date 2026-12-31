@@ -25,7 +25,8 @@ Kubernetes renews it at `/var/run/secrets/lattice/token`.
 The `lattice-ca` volume mounts the trusted certificates at `/etc/lattice/ca.crt` from the provisioning Secret's `LEGION_LATTICE_CA` key.
 Set `runtime.kubernetes.sandbox.lattice.ca: system` to copy the daemon's certificate bundle from `/etc/ssl/certs/ca-certificates.crt`.
 With `ca` omitted, the daemon reads one PEM certificate authority from `ca.crt` in the runtime namespace's `lattice-client` ConfigMap.
-The daemon refreshes the Secret from the configured source each minute.
+The daemon refreshes the Secret from the configured source each minute when the pod's `LEGION_LATTICE_SERVER` is the configured server.
+A live pod that started with another server, or with the setting since removed, keeps the CA its Secret holds, and the refresh writes only its provisioning token.
 An unreadable source or invalid certificate data stops the launch and reports the file or ConfigMap.
 Both volumes are read-only in `workspace-init` and in the roles container.
 

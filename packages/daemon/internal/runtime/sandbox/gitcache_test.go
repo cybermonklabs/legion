@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -288,6 +289,85 @@ func TestTheRefreshCopiesTheChangedCAForALiveLatticePod(t *testing.T) {
 	boot = g.secret(secretName(name))
 	if boot == nil || string(boot.Data["LEGION_LATTICE_CA"]) != string(newCA) {
 		t.Fatal("an invalid ConfigMap changed the CA in the live pod's provisioning Secret")
+	}
+}
+
+func TestTheRefreshKeepsTheCAOfALiveLatticePodThatUsesAnotherServer(t *testing.T) {
+	t.Parallel()
+	const started, moved = "https://lattice.example:8443", "https://lattice-b.example:8443"
+	for _, tc := range []struct {
+		name   string
+		server string
+		system bool
+		kept   bool
+	}{
+		{name: "another server with system trust", server: moved, system: true, kept: true},
+		{name: "another server with a ConfigMap CA", server: moved, kept: true},
+		{name: "the same server with system trust", server: started, system: true},
+		{name: "the same server with a ConfigMap CA", server: started},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := rootSpec(t)
+			first, second := "first", "second"
+			tokens := &leaseTokens{}
+			tokens.lease.Store(&first)
+			older, newer := newCertificate(t, true), newCertificate(t, true)
+			g := newRig(t, []k8sruntime.Object{latticeClient(older)}, withOptions(func(opts *Options) {
+				opts.Tokens = tokens
+				opts.Sandbox.Lattice = latticeFor(spec.Repository)
+			}))
+			g.spawn(spec)
+			name := SandboxName(spec.Claim)
+			pod := g.pod(name)
+			boot := g.secret(secretName(name))
+			if pod == nil || envOf(pod.Spec.Containers[0])[latticeServerVariable] != started || boot == nil || !slices.Equal(boot.Data[latticeCASecretKey], older) {
+				t.Fatalf("the fixture did not start a Lattice pod on %s with the first CA", started)
+			}
+			bundle := filepath.Join(t.TempDir(), "ca-certificates.crt")
+			if err := os.WriteFile(bundle, newer, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.kube.CoreV1().ConfigMaps(testNamespace).Update(g.ctx, latticeClient(newer), metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			logs := &logBuffer{}
+			r := secondRuntime(t, g, func(opts *Options) {
+				opts.Tokens = tokens
+				opts.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+				opts.Sandbox.Lattice = latticeFor(spec.Repository)
+				opts.Sandbox.Lattice.Server = tc.server
+				opts.Sandbox.Lattice.UseSystemCA = tc.system
+				if tc.system {
+					opts.Sandbox.Lattice.systemCAFile = bundle
+				}
+			})()
+			g.eventually("the configured runtime to hold the pod", func() bool { return r.storedPod(name) != nil })
+			tokens.lease.Store(&second)
+
+			r.refreshGitHubCredentials(g.ctx)
+
+			boot = g.secret(secretName(name))
+			if boot == nil {
+				t.Fatal("the refresh left the pod with no provisioning Secret")
+			}
+			want, wantName := newer, "the configured source's new CA"
+			if tc.kept {
+				want, wantName = older, "the CA it started with"
+			}
+			if !slices.Equal(boot.Data[latticeCASecretKey], want) {
+				t.Errorf("the pod on %s, with the configuration on %s, holds another CA after the refresh, want %s", started, tc.server, wantName)
+			}
+			if got, wantToken := string(boot.Data[provisionTokenKey]), "ghs_second_"+spec.Repository.Owner(); got != wantToken {
+				t.Errorf("the pod's provisioning token is %q after the refresh, want the new lease %q", got, wantToken)
+			}
+			kept := slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+				return strings.Contains(line, name) && strings.Contains(line, started) && strings.Contains(line, moved)
+			})
+			if kept != tc.kept {
+				t.Errorf("a log line names the pod with both servers: %t, want %t: %s", kept, tc.kept, logs.String())
+			}
+		})
 	}
 }
 
