@@ -504,8 +504,10 @@ func TestOutboxKeepsAPersonsHandoverRowWhoseLandingTheDatabaseRefused(t *testing
 // writes nothing, and lands the record from the answer the key's replay reads. When Dispatch
 // committed the write and lost its answer, the retry lands the record at the daemon's own event of
 // the write past the reading, and keeps the row while Dispatch shows no event past that reading.
-// A record keyed with its reading as well, as this release keys a write after an edit, is found and
-// replayed under its own key.
+// Each retry replays the exact key its record names, whatever form the first attempt wrote: a
+// record stored under the row's key alone, as the releases before this one store it, or under the
+// row's key and its reading, as this release stores a write after an edit, is
+// replayed under that key and lands.
 func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
@@ -515,7 +517,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		took       bool
 		unsettled  bool
 		personTodo bool
-		readingKey bool
+		stored     string
 		movedTo    string
 		committed  bool
 		eventLate  bool
@@ -532,7 +534,8 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		{name: "Dispatch committed the write and lost its answer", took: true, committed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and shows no event past the reading yet", took: true, committed: true, eventLate: true, statuses: []string{"todo"}, landed: 4, sends: 3},
 		{name: "Dispatch committed the write, and an event Dispatch holds past the write's own cannot be decoded", took: true, committed: true, malformed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
-		{name: "Dispatch took the write, whose record is keyed with its reading", took: true, readingKey: true, statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "Dispatch took the write, whose record is stored under the row's key alone", took: true, stored: "legion:outbox:%d", statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "Dispatch took the write, whose record is stored under the row's key and its reading", took: true, stored: "legion:outbox:%d:3", statuses: []string{"todo"}, landed: 4, sends: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -557,19 +560,22 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 				Scan(&requester, &named, &operation); err != nil {
 				t.Fatalf("premise: the approved handover's first attempt recorded no own write at 3: %v", err)
 			}
-			if requester != string(record.RequesterPerson) || named != person || operation != fmt.Sprintf("legion:outbox:%d", row.ID) {
-				t.Fatalf("premise: the approved handover's own write names requester %q, person %q and operation %q, want the person %s and the row's key",
-					requester, named, operation, person)
+			rowKey := fmt.Sprintf("legion:outbox:%d", row.ID)
+			if requester != string(record.RequesterPerson) || named != person || (operation != rowKey && operation != rowKey+":3") {
+				t.Fatalf("premise: the approved handover's own write names requester %q, person %q and operation %q, want the person %s and the row's key, %s, alone or with the reading 3",
+					requester, named, operation, person, rowKey)
 			}
 			first := fmt.Sprintf("%s at %d", operation, 3)
-			if tc.readingKey {
-				keyed := operation + ":3"
-				if _, err := pool.Exec(ctx, `update own_write_askers set operation = $2 where issue = $1 and reading_seq = 3`, key, keyed); err != nil {
-					t.Fatalf("key the own write of %s with its reading, as this release keys a write after an edit: %v", key, err)
+			if tc.stored != "" {
+				stored := fmt.Sprintf(tc.stored, row.ID)
+				if _, err := pool.Exec(ctx, `update own_write_askers set operation = $2 where issue = $1 and reading_seq = 3`, key, stored); err != nil {
+					t.Fatalf("store the own write of %s under %s: %v", key, stored, err)
 				}
-				client.answers[keyed] = client.answers[operation]
-				delete(client.answers, operation)
-				operation = keyed
+				if stored != operation {
+					client.answers[stored] = client.answers[operation]
+					delete(client.answers, operation)
+				}
+				operation = stored
 			}
 			if tc.personTodo {
 				client.issue.Status, client.issue.LastSeq = "todo", 4

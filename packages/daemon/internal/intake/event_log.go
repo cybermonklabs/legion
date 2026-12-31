@@ -16,19 +16,36 @@ type issueEvent struct {
 	Labels    []string
 }
 
+type eventBounds struct {
+	after, upTo int64
+}
+
 func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 	return walkIssueEventsWhere(events, nil)
 }
 
-func walkIssueEventsWhere(events []json.RawMessage, keep func(seq int64) bool) iter.Seq2[issueEvent, error] {
+func walkIssueEventsWhere(events []json.RawMessage, bounds *eventBounds) iter.Seq2[issueEvent, error] {
 	return func(yield func(issueEvent, error) bool) {
 		for i, raw := range events {
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
+			var head struct {
+				Seq int64 `json:"seq"`
+			}
+			if err := json.Unmarshal(raw, &head); err != nil {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !IsIssueEvent(event.Type) || (keep != nil && !keep(event.Seq)) {
+			if bounds != nil && head.Seq <= bounds.after {
+				continue
+			}
+			if bounds != nil && head.Seq > bounds.upTo {
+				return
+			}
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Seq: head.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
+				return
+			}
+			if !IsIssueEvent(event.Type) {
 				continue
 			}
 			if !isJSONObject(event.Payload) {
