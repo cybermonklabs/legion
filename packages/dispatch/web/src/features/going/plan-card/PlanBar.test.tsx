@@ -1361,6 +1361,19 @@ test("under a finished answer that asks nothing the box asks for a follow-up, an
   }
 });
 
+test("a conversation in the bar makes the bar 80% of the window's height on a wider screen", async () => {
+  const bar = openBar();
+  try {
+    const dialog = () => screen.getByRole("dialog", { name: "Search" }).className.split(" ");
+    expect(dialog()).toContain("md:h-auto");
+    await startRun(bar, "close this");
+    expect(dialog()).toContain("md:h-[80dvh]");
+    expect(dialog()).not.toContain("md:h-auto");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("an answer that only quotes a question asks for a follow-up, not an answer", async () => {
   const bar = openBar();
   try {
