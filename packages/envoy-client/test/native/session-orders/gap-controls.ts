@@ -99,6 +99,24 @@ export const GAP_CONTROLS: readonly Control[] = [
     ["follows.ts", "followsOfKnownTopics(state).filter(({ topic }) => !kept.includes(topic))", "[]"]
   ),
   only(
+    "276 a remembered list takes each follow along that waits",
+    /^follows: a whole list on a known base takes a new follow along/,
+    [
+      "session-changes.ts",
+      "newest.some((word) => isOfKnownTopic(word) || isOwnFollow(word, topic))",
+      "newest.length > 0",
+    ]
+  ),
+  only(
+    "277 a remembered list asks only the last word on a topic whether the session had it",
+    /^follows: a whole list leaves out a follow that waits for its answer/,
+    [
+      "session-changes.ts",
+      "    return newest.some((word)",
+      "    return newest.slice(-1).some((word)",
+    ]
+  ),
+  only(
     "258 a list that only calls removals saved has no pause",
     /^calls: a list that only calls removals saved goes again before its pause/,
     ["session-answers.ts", "        pace: overtaken({}, tries + 2, turn.now, turn.random),\n", ""]
@@ -134,6 +152,11 @@ export const GAP_CONTROLS: readonly Control[] = [
   ),
   only(
     "268 a gap that the service noted before a move is dropped after it",
+    LOST_LIST,
+    ...hidesGaps("stay.cameBy !== undefined")
+  ),
+  only(
+    "275 a gap that the end of the old stay has noted is dropped after the move",
     LOST_LIST,
     ...hidesGaps("stay.cameBy !== undefined")
   ),
