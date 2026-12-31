@@ -24,27 +24,37 @@ import (
 
 func TestNativeProductionLaunchLeavesReviewerWorkspaceUnread(t *testing.T) {
 	t.Parallel()
-	testNativeProductionLaunch(t, "", false, false)
+	testNativeProductionLaunch(t, "", false, "")
 }
 
 func TestATaskStartThatWaitsForReportsIsTriedAgainWhileItsPodLives(t *testing.T) {
 	t.Parallel()
-	testNativeProductionLaunch(t, "", false, true)
+	testNativeProductionLaunch(t, "", false, heldForReports)
+}
+
+func TestATaskStartThatAFrozenPodHoldsIsTriedAgainWithoutACharge(t *testing.T) {
+	t.Parallel()
+	testNativeProductionLaunch(t, "", false, heldByFrozenPod)
 }
 
 func TestNativeProductionLaunchUsesTheConfirmedProtectedJoin(t *testing.T) {
 	t.Parallel()
-	testNativeProductionLaunch(t, "", true, false)
+	testNativeProductionLaunch(t, "", true, "")
 }
 
 func TestNativeProductionLaunchRecoversAcrossItsClaimWrite(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []string{"before_write", "after_write", "after_binding", "unmarked", "successor_bound_during_lookup"} {
-		t.Run(cut, func(t *testing.T) { testNativeProductionLaunch(t, cut, false, false) })
+		t.Run(cut, func(t *testing.T) { testNativeProductionLaunch(t, cut, false, "") })
 	}
 }
 
-func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports bool) {
+const (
+	heldForReports  = "for reports"
+	heldByFrozenPod = "by a frozen pod"
+)
+
+func testNativeProductionLaunch(t *testing.T, cut string, joined bool, holds string) {
 	t.Helper()
 	ctx := t.Context()
 	const repo, reviewerAgent, model = "acme/widgets", "review-worker", "first/first-model"
@@ -54,7 +64,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports boo
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
-	pods := &productionPodRuntime{Runtime: r.rt, forReports: forReports}
+	pods := &productionPodRuntime{Runtime: r.rt, forReports: holds == heldForReports, frozen: holds == heldByFrozenPod}
 	r.sup.deps.Runtime = pods
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	stateDir := t.TempDir()
@@ -247,16 +257,16 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports boo
 	defer unpin()
 	first := m.View().Claim
 	if first.State != supervise.StateQueued || first.Locator != nil || first.Budgets.LaunchFailures != 0 ||
-		(fault == nil && (first.AwaitsPod == nil || first.AwaitsPod.Sandbox == nil || first.AwaitsPod.Sandbox.PodUID != oldProductionPod)) {
+		(fault == nil && !pods.frozen && (first.AwaitsPod == nil || first.AwaitsPod.Sandbox == nil || first.AwaitsPod.Sandbox.PodUID != oldProductionPod)) {
 		t.Fatalf("the held production claim did not wait for its exact Pod without charging a start: %+v", first)
 	}
 	if fault == nil {
 		// The pod that refused the start is still the issue's pod, so the reoffered read of the task starts
 		// nothing and keeps its reoffer, for a pod that goes without a round; once the pod is replaced, the next
-		// read starts the tester there. A pod that only keeps reports has no round to wait for, so each read
-		// tries the start.
+		// read starts the tester there. A pod that only keeps reports, or a frozen one, has no round to wait for,
+		// so each read tries the start.
 		tried := 1
-		if forReports {
+		if holds != "" {
 			tried = 2
 		}
 		w.taskIssues.retry(ctx)
@@ -331,6 +341,7 @@ type productionPodRuntime struct {
 	*fake.Runtime
 	held         bool
 	forReports   bool
+	frozen       bool
 	replaced     bool
 	podStarts    int
 	findErr      error
@@ -372,6 +383,9 @@ func (r *productionPodRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec
 				Namespace: "test", Name: "issue-sandbox", Container: runtime.IssuePodContainer,
 				PodUID: newProductionPod, Generation: spec.Generation,
 			},
+		}
+		if r.held && r.frozen {
+			return runtime.Locator{}, &runtime.FrozenPodHolds{Namespace: "test", Sandbox: "issue-sandbox", PodUID: oldProductionPod}
 		}
 		if r.held {
 			pod.Sandbox.PodUID = oldProductionPod

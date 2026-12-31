@@ -1151,7 +1151,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 			return true, nil
 		}
 		now := r.clock.Now()
-		if !now.Before(deadline) {
+		if !now.Before(deadline) && !r.launcherStarting(view.pod) {
 			fetching := r.stillFetching(r.sinceGuestBoot(view.pod))
 			if fetching != "" && unserved != "" {
 				fetching += "; the wait gave the pod no more time once that cache " + unserved

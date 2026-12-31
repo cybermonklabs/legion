@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -202,10 +201,11 @@ func TestAFrozenPodThatGoesWithoutProofHoldsTheNewPodUntilItsMarkIsOff(t *testin
 	g.update(g.pod(name), func(p *corev1.Pod) { p.Spec.NodeName = "node-of-the-frozen-pod" })
 	g.freeze(name, recorded)
 	g.replaceFrozen(name, recorded)
-	started := g.startAfterFrozen(name)
 	g.endPod(name, nil)
+	g.eventually("the end of the frozen pod to be seen", func() bool { return g.r.lastSeen(recorded).gone() })
+	g.advance(frozenEndDue)
 
-	err := testwait.Receive(t, "the start", started)
+	err := testwait.Receive(t, "the start", g.startAfterFrozen(name))
 
 	want := runtime.FrozenPodHolds{Namespace: testNamespace, Sandbox: name, PodUID: recorded, Node: "node-of-the-frozen-pod", Mark: frozenPodAnnotation, Gone: true}
 	var holds *runtime.FrozenPodHolds
@@ -231,8 +231,14 @@ func TestAFrozenPodThatStaysHoldsTheStartAndLetsTheNextOneGoOnWhenItEnds(t *test
 	g.freeze(name, recorded)
 	g.replaceFrozen(name, recorded)
 
-	if err := testwait.Receive(t, "the start", g.startAfterFrozen(name)); !errors.Is(err, runtime.ErrFrozenPodHolds) {
-		t.Fatalf("a start over a pod that stays = %v, want it held", err)
+	for _, after := range []time.Duration{0, frozenEndDue - time.Second, time.Second} {
+		g.advance(after)
+		if err := testwait.Receive(t, "the start", g.startAfterFrozen(name)); !errors.Is(err, runtime.ErrFrozenPodHolds) {
+			t.Fatalf("a start over a pod that stays = %v, want it held", err)
+		}
+		if told, due := len(held), g.now.Load().Sub(rigNow) >= frozenEndDue; (told == 1) != due {
+			t.Fatalf("%s after the replacement began the daemon was told %d times, want it told: %t", g.now.Load().Sub(rigNow), told, due)
+		}
 	}
 	if told := testwait.Receive(t, "the word of the held start", held); told.holds.Gone || told.holds.Again {
 		t.Errorf("the daemon was told %+v, want a pod that is still there", told)
@@ -342,30 +348,48 @@ func TestTheAgentOfAFrozenPodGoesOnInItsNewPod(t *testing.T) {
 
 func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 	t.Parallel()
-	for _, answers := range []bool{false, true} {
-		t.Run(fmt.Sprintf("its launcher answers the probe: %t", answers), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		answers, startsAgain bool
+	}{
+		{name: "it never answers"},
+		{name: "it answers the probe and does not connect", answers: true},
+		{name: "its container started again during the start", startsAgain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot))
 			g.autoStart.Store(false)
 			g.suspendDelay.Store(int64(time.Hour))
 			spec := workerSpec(t)
-			name := SandboxName(spec.Claim)
+			name, started := SandboxName(spec.Claim), rigNow.Add(-frozenTestBoot)
+			if tc.startsAgain {
+				started = rigNow
+			}
 			failed := make(chan error, 1)
 			go func() { _, err := g.r.Spawn(g.ctx, spec); failed <- err }()
 			g.eventually("the pod of the start", func() bool { return g.pod(name) != nil })
 			g.update(g.pod(name), func(p *corev1.Pod) {
 				frozenNow(p)
 				p.Status.Phase = corev1.PodRunning
-				p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: runtime.IssuePodContainer, Ready: answers,
-					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(rigNow)}}}}
-				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(rigNow)}}
+				p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: runtime.IssuePodContainer, Ready: tc.answers,
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(started)}}}}
+				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(started)}}
 			})
+			if tc.startsAgain {
+				select {
+				case err := <-failed:
+					t.Fatalf("the start = %v while its container was younger than the start limit, want it to wait", err)
+				case <-time.After(frozenTestBoot + 2*recheckInterval):
+				}
+				g.advance(frozenTestBoot)
+			}
 			if err := testwait.Receive(t, "the start", failed); err == nil {
 				t.Fatal("the start of a pod whose launcher never connects succeeded")
 			}
 			s := g.sandbox(name)
-			if ended := s.mode() == modeSuspended && s.Annotations[frozenPodAnnotation] == string(g.pod(name).UID); ended == answers {
-				t.Errorf("the Sandbox is %s with %v; want the pod ended: %t", s.mode(), s.Annotations, !answers)
+			if ended := s.mode() == modeSuspended && s.Annotations[frozenPodAnnotation] == string(g.pod(name).UID); ended == tc.answers {
+				t.Errorf("the Sandbox is %s with %v; want the pod ended: %t", s.mode(), s.Annotations, !tc.answers)
 			}
 		})
 	}

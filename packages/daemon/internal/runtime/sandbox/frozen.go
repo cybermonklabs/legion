@@ -21,6 +21,7 @@ const (
 	frozenPodAgainAnnotation = "legion.dev/frozen-pod-again"
 
 	frozenAgainWithin = 6 * time.Hour
+	frozenEndDue      = 10 * time.Minute
 
 	deletionByPodGC        = "DeletionByPodGC"
 	deletionByTaintManager = "DeletionByTaintManager"
@@ -53,6 +54,10 @@ func unanswered(pod *corev1.Pod) bool {
 	}
 	status := containerStatus(pod, runtime.IssuePodContainer)
 	return status != nil && !status.Ready && status.State.Running != nil
+}
+
+func (r *Runtime) launcherStarting(pod *corev1.Pod) bool {
+	return unanswered(pod) && r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) < r.bootTimeout
 }
 
 func frozenPodMarked(s *sandbox, loc runtime.Locator) bool {
@@ -205,7 +210,7 @@ func (r *Runtime) endFrozenPod(ctx context.Context, issue string, s *sandbox, po
 
 func (r *Runtime) endPodThatNeverAnswered(ctx context.Context, issue string, s *sandbox, uid types.UID) {
 	pod := r.storedPod(s.Name)
-	if !ownedBy(pod, s.UID) || pod.UID != uid || !unanswered(pod) {
+	if !ownedBy(pod, s.UID) || pod.UID != uid || !unanswered(pod) || r.launcherStarting(pod) {
 		return
 	}
 	ending, cancel := call(context.WithoutCancel(ctx))
@@ -244,8 +249,9 @@ func (r *Runtime) awaitFrozenPodEnd(ctx context.Context, issue string, s *sandbo
 	if holds.PodUID == "" {
 		return s, nil
 	}
+	asked, _ := time.Parse(time.RFC3339, s.Annotations[frozenPodAtAnnotation])
 	refuse := func() (*sandbox, error) {
-		if r.frozenPodHolds != nil {
+		if r.frozenPodHolds != nil && (holds.Again || r.now().Sub(asked) >= frozenEndDue) {
 			r.frozenPodHolds(issue, holds)
 		}
 		return nil, &holds
@@ -257,7 +263,6 @@ func (r *Runtime) awaitFrozenPodEnd(ctx context.Context, issue string, s *sandbo
 		pod := r.storedPod(s.Name)
 		return pod != nil && string(pod.UID) == holds.PodUID
 	}
-	asked, _ := time.Parse(time.RFC3339, s.Annotations[frozenPodAtAnnotation])
 	left := max(asked.Add(r.bootTimeout).Sub(r.now()), 0)
 	_ = r.await(ctx, left, "the end of frozen pod "+holds.PodUID, func(context.Context) (bool, error) {
 		end := r.lastSeen(holds.PodUID)

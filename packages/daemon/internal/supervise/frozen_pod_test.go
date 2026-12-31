@@ -1,0 +1,86 @@
+package supervise
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+func (h *harness) observeFrozenPodEnd() {
+	h.t.Helper()
+	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+		Displaced: true, PodEnd: runtime.FrozenPodEnd}})
+}
+
+func TestAStartThatWaitsForTheEndOfAFrozenPodIsNotCharged(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	holds := &runtime.FrozenPodHolds{Namespace: "legion", Sandbox: "legion-legion-208", PodUID: "pod-1", Node: "node-1", Mark: "legion.dev/frozen-pod"}
+	h.rt.OnResume = func(context.Context) error { return fmt.Errorf("launch %s: %w", h.token, holds) }
+
+	h.observeFrozenPodEnd()
+	for tried := 1; tried <= testLimits().LaunchFailures+2; tried++ {
+		h.wantCalls("Resume", tried)
+		h.wantState(StateLaunching)
+		h.wantBudgets(Budgets{})
+		h.advance(testProbe)
+	}
+
+	h.rt.OnResume = nil
+	h.advance(testProbe)
+	h.wantBudgets(Budgets{})
+	if c := h.claim(); c.Locator == nil || c.Session != session || c.SessionFile != sessionFile {
+		t.Fatalf("claim %+v once the end of the old pod is proved, want it running its own session again", c)
+	}
+}
+
+func TestARelaunchRecordsThatItsPodWasFrozen(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	replaced, at := h.generation(), h.clock.Now()
+
+	h.observeFrozenPodEnd()
+
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Resume", 1)
+	h.wantEnded(EndedWork{At: at, Cause: endFrozen, Displaced: true, Generation: replaced, Turn: true, TaskTurn: true, Reported: true})
+	h.wantEndedLine(endFrozen)
+}
+
+func TestAStopOfTheDaemonHoldsAClaimOnlyWhenItSaysWhy(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []string{"", "its pod froze twice"} {
+		t.Run(fmt.Sprintf("hold=%q", hold), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateIdle)
+			ended := h.generation()
+
+			h.must(RequestStop{Claim: h.token, By: AskedByDaemon, Hold: hold})
+
+			h.wantState(StateQueued)
+			wantEndCause(t, h, EndCause{Kind: EndRequested, Request: "stop", By: "daemon", Reason: hold, Generation: ended, At: h.claim().EndCause.At})
+			if got := h.claim().StopHolds(); got != (hold != "") {
+				t.Fatalf("after a stop of the daemon with the reason %q the stop holds the claim: %t", hold, got)
+			}
+			if hold == "" {
+				return
+			}
+			if err := h.handle(RequestRetry{Claim: h.token, Row: max(h.claim().LastStartRow, 1)}); !errors.Is(err, ErrStopHolds) {
+				t.Fatalf("a start written before the stop answered %v, want ErrStopHolds", err)
+			}
+			h.wantState(StateQueued)
+			h.must(RequestRetry{Claim: h.token})
+			h.wantState(StateLaunching)
+			if h.claim().StopHolds() {
+				t.Fatal("a person's retry left the stop of the daemon in place")
+			}
+		})
+	}
+}
