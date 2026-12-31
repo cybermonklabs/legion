@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -85,6 +86,40 @@ func TestARegistrationWhoseKnownSessionReadAPlannedRenewalCutsIsAnsweredAndOneCu
 				t.Fatalf("the registration whose known-session read a reconnect no renewal planned cut answered %d %s; want 503 naming that read", recorder.Code, recorder.Body.String())
 			}
 		})
+	}
+}
+
+func TestARegistrationWhoseClearAPlannedRenewalCutCountsTheFullPathOnce(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_clear_answer_cut"
+	relay, client, url := relayedListenerClient(t)
+	rig := newKnownSessionRigOn(t, client, url)
+	met := metrics.New()
+	counters := newProductionCheckCounters(met)
+	rig.deps.checkCounters = counters
+	rig.deps.consumers.checkCounters = counters
+	registerAs(t, rig.known, "service:another-fleet", sessionID)
+
+	reached, release := relay.holdClientWrite(client.Conn.Opts.Name, `"stream":"KV_`+bus.KnownSessionBucket+`"`)
+	t.Cleanup(release)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
+		answers <- recorder
+	}()
+	testwait.Receive(t, "the clear of the other principal's record to land and its answer to reach the held relay", reached)
+	if !natscred.Renew(testwait.Context(t), client.Connection()) {
+		t.Fatal("the planned renewal never read its connection connected again")
+	}
+	release()
+	recorder := testwait.Receive(t, "the registration's answer", answers)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the registration whose clear's answer the planned renewal cut answered %d %s; want 200", recorder.Code, recorder.Body.String())
+	}
+	if full := termCounter(t, met, "envoy_listener_registrations_total", `{path="full"}`); full != 1 {
+		t.Fatalf("the registration whose clear's answer the planned renewal cut moved envoy_listener_registrations_total full by %d; want 1: the retried admission runs the full path of the same request", full)
 	}
 }
 

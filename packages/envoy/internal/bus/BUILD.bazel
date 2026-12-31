@@ -355,6 +355,7 @@ go_test(
         "registration_lost_test.go",
         "release_test.go",
         "remote_nats_test.go",
+        "renewal_hooks_test.go",
         "renewal_test.go",
         "reply_caps_test.go",
         "reply_path_dispatch_grant_test.go",
