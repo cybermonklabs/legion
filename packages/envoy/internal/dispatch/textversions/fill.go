@@ -610,10 +610,6 @@ func versionReadsOf(form versions.Form) *versionReads {
 // the statement. A re-read batch's (again) writes nothing for such a version and keeps the row.
 // The rows go in newest first: the insert's trigger then finds the version after each one already
 // written and gives the row its end, where in the other order each row would be written once more.
-func lockNotAvailable(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
-}
-
 func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, versions []version, again bool) error {
 	if len(versions) == 0 {
 		return nil
@@ -643,6 +639,10 @@ func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, version
 		return fmt.Errorf("write %d keyword versions: the insert wrote %d", n, tag.RowsAffected())
 	}
 	return nil
+}
+
+func lockNotAvailable(err error) bool {
+	return store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
 }
 
 // lockedCursor is what lockCursor reads of the fill's cursor row: the cursor (event), the
