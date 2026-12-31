@@ -66,6 +66,13 @@ func (m *sessionRelays) privateScope(sessionID string) mailAccess {
 	return mailScope(entry, now())
 }
 
+func (m *sessionRelays) unnamedPrivateRole(sessionID, role string) bool {
+	project, _ := contracts.ParseRoleClaimKey(role)
+	private, readable := m.private.current()
+	held := m.privateScope(sessionID)
+	return readable && held.known && slices.Contains(private, project) && !slices.Contains(held.receives, project)
+}
+
 func mailScope(entry session.SessionEntry, now time.Time) mailAccess {
 	if !entry.BrokerToken {
 		return mailAccess{known: entry.CredentialRecorded(), noToken: true}

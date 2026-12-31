@@ -961,9 +961,15 @@ func TestThePrivateRoleFrameGateRunsAfterTheClaimRead(t *testing.T) {
 	letGo()
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-		t.Errorf("withheld private frames = %d, want 1", got)
+	back := newRoleGiveBackOn(t, rig, privIntruder, privRole)
+	forward := back.forwardOf(t, item.EventID)
+	back.requireGivenBack(t, standIn, forward)
+	if got := rig.withheld(t, withheldPrivateProject); got > 0 {
+		t.Errorf("withheld private frames = %d, want none: the frame is given back, not dropped", got)
 	}
+	requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the next registration, which releases PRIV's role")
+	back.requireReleased(t, "the next registration")
+	back.requireKeptOnce(t, standIn, forward)
 }
 
 func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {

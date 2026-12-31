@@ -1318,6 +1318,7 @@ go_test(
         "role_epoch_routes_rig_test.go",
         "role_epoch_routes_test.go",
         "role_frame_test.go",
+        "role_give_back_private_test.go",
         "role_grant_deadline_test.go",
         "role_grant_guard_test.go",
         "role_guard_remote_work_test.go",
