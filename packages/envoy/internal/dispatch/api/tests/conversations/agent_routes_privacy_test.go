@@ -251,12 +251,16 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		{"/api/v2/agents/%s/artifacts?slug=" + openWord + "-txt", publicAgent, "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
 		{"/api/v2/artifacts/%s", f.files[publicAgent], "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
 		{"/api/v2/artifacts/%s/versions", f.files[publicAgent], "", []string{privateAgent}, []string{`"number":1`}, ""},
+		{"/api/v1/agents/%s" + publicSlug + "/versions/1", publicAgent, "", nil, []string{openWord + " text"}, ""},
+		{"/api/v2/artifacts/%s/versions/1", f.files[publicAgent], "", nil, []string{openWord + " text"}, ""},
 		{"/api/v1/agents/states?id=%s", privateAgent, unknownAgent, []string{plantedWord + " title", "/w/" + plantedWord, "private-pod"}, nil, ""},
 		{"/api/v2/agents/states?id=%s", privateAgent, unknownAgent, []string{plantedWord + " title", "/w/" + plantedWord, "private-pod"}, nil, ""},
 		{"/api/v1/agents/states?id=%s", publicAgent, "", []string{"legion-hidden-tester"}, []string{openWord + " title", "legion-seen-tester"}, ""},
 		{"/api/v2/agents/states?id=%s", publicAgent, "", []string{"legion-hidden-tester"}, []string{openWord + " title", "legion-seen-tester"}, ""},
 		{"/api/v1/agents/pods?id=%s", privateAgent, unknownAgent, []string{privateAgent, "private-pod"}, nil, ""},
 		{"/api/v2/agents/pods?id=%s", privateAgent, unknownAgent, []string{privateAgent, "private-pod"}, nil, ""},
+		{"/api/v1/agents/pods?id=%s", publicAgent, "", nil, []string{publicAgent, "public-pod"}, ""},
+		{"/api/v2/agents/pods?id=%s", publicAgent, "", nil, []string{publicAgent, "public-pod"}, ""},
 	}
 	requireHolds := func(t *testing.T, who string, answer *httptest.ResponseRecorder, words []string) {
 		t.Helper()
@@ -266,45 +270,45 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 			}
 		}
 	}
-	const writes = "dispatch.write"
 	caller := testserver.NewBrokerCaller(t)
-	readAs := func(t *testing.T, session, project, scope, path string) *httptest.ResponseRecorder {
+	const membersAgentsToken, privateAgentsToken = "the-token-of-a-members-agent", "the-private-agents-token"
+	narrowed, own := apitest.PersonScopedTokenAnswer(caller.Jkt), apitest.LiveNamedToken(caller.Jkt)
+	narrowed.Person, narrowed.Session, narrowed.Projects = apitest.SightControl, memberAgent, []string{apitest.SightSeen}
+	own.Person, own.Session, own.Projects = apitest.SightControl, privateAgent, []string{apitest.SightHidden}
+	f.Rig.Broker.Says(membersAgentsToken, narrowed)
+	f.Rig.Broker.Says(privateAgentsToken, own)
+	presenting := func(t *testing.T, token, path string) *httptest.ResponseRecorder {
 		t.Helper()
-		token := apitest.LiveNamedToken(caller.Jkt)
-		token.Person, token.Session, token.Projects = apitest.SightControl, session, []string{project}
-		token.Scope = scope
-		f.Rig.Broker.Says("the-token-of-"+session, token)
-		return f.Rig.Serve(caller.Presenting(t, http.MethodGet, path, "the-token-of-"+session, nil))
+		return f.Rig.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
+	}
+	outsiders := map[string]func(*testing.T, string) *httptest.ResponseRecorder{
+		"the outsider": func(t *testing.T, path string) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.get(t, path, apitest.SightOutsider)
+		},
+		"a member's agent whose token lists the public project alone": func(t *testing.T, path string) *httptest.ResponseRecorder {
+			t.Helper()
+			return presenting(t, membersAgentsToken, path)
+		},
 	}
 	for _, read := range reads {
 		path := fmt.Sprintf(read.path, read.of)
 		t.Run(path, func(t *testing.T) {
 			requireHolds(t, "a member of the project", f.get(t, path, apitest.SightControl), slices.Concat(read.hidden, read.open))
-			outsider := f.get(t, path, apitest.SightOutsider)
-			for _, word := range slices.Concat(read.hidden, []string{plantedWord}) {
-				if strings.Contains(outsider.Body.String(), word) {
-					t.Errorf("the outsider's answer holds %q: %s", word, outsider.Body)
+			for who, get := range outsiders {
+				answer := get(t, path)
+				for _, word := range slices.Concat(read.hidden, []string{plantedWord}) {
+					if strings.Contains(answer.Body.String(), word) {
+						t.Errorf("the answer to %s holds %q: %s", who, word, answer.Body)
+					}
 				}
-			}
-			requireHolds(t, "the outsider", outsider, read.open)
-			if read.outsiderHolds != "" {
-				requireHolds(t, "the outsider", outsider, []string{read.outsiderHolds})
-			}
-			if read.unknown != "" {
-				requireAnswersAsUnknown(t, "the outsider on "+path, outsider, f.get(t, fmt.Sprintf(read.path, read.unknown), apitest.SightOutsider))
-			}
-
-			agent := readAs(t, memberAgent, apitest.SightSeen, writes+" "+model.ScopePerson, path)
-			for _, word := range slices.Concat(read.hidden, []string{plantedWord}) {
-				if strings.Contains(agent.Body.String(), word) {
-					t.Errorf("the answer to a member's agent that works in the public project holds %q: %s", word, agent.Body)
+				requireHolds(t, who, answer, read.open)
+				if read.outsiderHolds != "" {
+					requireHolds(t, who, answer, []string{read.outsiderHolds})
 				}
-			}
-			if read.unknown != "" {
-				if agent.Code != outsider.Code {
-					t.Errorf("a member's agent that works in the public project got %d %s, want %d", agent.Code, agent.Body, outsider.Code)
+				if read.unknown != "" {
+					requireAnswersAsUnknown(t, who+" on "+path, answer, get(t, fmt.Sprintf(read.path, read.unknown)))
 				}
-				requireAnswersAsUnknown(t, "a member's agent on "+path, agent, readAs(t, memberAgent, apitest.SightSeen, writes+" "+model.ScopePerson, fmt.Sprintf(read.path, read.unknown)))
 			}
 		})
 	}
@@ -315,7 +319,7 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 			"/api/v2/agents/" + privateAgent + "/artifacts?slug=" + plantedWord + "-txt": {plantedWord + ".txt"},
 			"/api/v1/agents/" + privateAgent + privateSlug:                               {plantedWord + ".txt"},
 		} {
-			requireHolds(t, "the agent on "+path, readAs(t, privateAgent, apitest.SightHidden, writes, path), words)
+			requireHolds(t, "the agent on "+path, presenting(t, privateAgentsToken, path), words)
 		}
 	})
 
