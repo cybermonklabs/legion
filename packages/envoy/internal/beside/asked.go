@@ -250,17 +250,8 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 	if role == "" || l.Role != "" && l.early.Load() {
 		return nil
 	}
-	// The role's mail comes with the role. So that the agent does not read then that it has no role, that news
-	// waits here until the listener has answered.
-	back := own.Lost != "" && l.takeBack(own.Lost)
-	defer func() {
-		still := l.wants()
-		for _, one := range still.News {
-			if back && one.ID == still.Lost {
-				l.say(one)
-			}
-		}
-	}()
+	back, done := l.withhold(own.Lost)
+	defer done()
 	holder, err := l.holder(ctx, role)
 	if err != nil {
 		return err
@@ -299,6 +290,21 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 		return err
 	}
 	return l.lose(func(a *asked) { a.Lost = a.News[len(a.News)-1].ID }, news+" It comes back when nobody else has it.")
+}
+
+// withhold takes the news that the role is lost back while this asks for the role: the role's mail comes with the
+// role, and the agent must not read then that it has none. When the role is still lost after that, done says the
+// news again.
+func (l *link) withhold(lost string) (back bool, done func()) {
+	back = lost != "" && l.takeBack(lost)
+	return back, func() {
+		still := l.wants()
+		for _, one := range still.News {
+			if back && one.ID == still.Lost {
+				l.say(one)
+			}
+		}
+	}
 }
 
 // has saves that the session has its role. back: the news lost was taken back, and the agent never reads it. Else
