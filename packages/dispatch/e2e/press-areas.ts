@@ -79,7 +79,7 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
       (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40);
 
     return all.filter(drawn).map((control) => {
-      control.style.scrollMarginInline = "12px";
+      control.style.scrollMarginInline = "2px";
       control.scrollIntoView({ behavior: "instant", block: "center", inline: "end" });
       control.style.scrollMarginInline = "";
       const area = pressOf(control);

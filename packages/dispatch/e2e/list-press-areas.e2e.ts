@@ -26,9 +26,12 @@ const TOGGLE = "[data-list-group-toggle]";
 const PINNED_CELL = "[data-issue-row] > td.sticky";
 const WIDTHS = [390, 1280];
 
-function rolesWhoseLastPairIs(length: number): string[] {
+function rolesWithTheirMoreAt(length: number): string[] {
   const long = "a-role-whose-name-takes-half-a-line-of-the-row-of-its-agent".slice(0, 56);
-  return TWELVE.map((role) => `${role < 8 ? long : "r".repeat(length)}-${role}`);
+  return TWELVE.map((role) => {
+    const name = role < 8 ? long : "r".repeat(role === 8 ? 1 : length);
+    return `${name}-${role}`;
+  });
 }
 
 async function seed() {
@@ -74,7 +77,7 @@ async function seed() {
     TWELVE.map((index) =>
       boxSession(`e2e-press-${index}`, index === 0 ? "A" : `Agent ${index + 1}`, {
         last_seen: Date.now() - 5_000,
-        roles: index < 4 ? rolesWhoseLastPairIs(1 + index * 3) : [],
+        roles: index < 4 ? rolesWithTheirMoreAt(14 + index * 3) : [],
       })
     )
   );
@@ -84,6 +87,7 @@ async function seed() {
 interface Place {
   readonly name: string;
   readonly path: string;
+  readonly pinnedBesideIt?: boolean;
   readonly prepare?: (page: Page) => Promise<unknown>;
   readonly shows: readonly string[];
   readonly within?: string;
@@ -104,7 +108,12 @@ function placesOf(key: string): readonly Place[] {
       shows: ["links"],
       within: "main li",
     },
-    { name: "a list row", path: "/projects/CORE/issues?nofilter=1", shows: ["labels"] },
+    {
+      name: "a list row",
+      path: "/projects/CORE/issues?nofilter=1",
+      pinnedBesideIt: true,
+      shows: ["labels"],
+    },
     {
       name: "a Board card",
       path: "/projects/CORE/issues?nofilter=1",
@@ -225,7 +234,12 @@ test(`by touch, "+N", "Show fewer" and "Start next" take a 44 px press that cove
         await expect(more.and(page.locator("[aria-expanded=true]"))).toHaveCount(
           place.shows.length
         );
-        await expectClear(more, place.shows.length, `${where}, opened`);
+        await expectClear(
+          more,
+          place.shows.length,
+          `${where}, opened`,
+          width === 390 && place.pinnedBesideIt ? PINNED_CELL : undefined
+        );
       }
     });
   }
