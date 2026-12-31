@@ -2,10 +2,14 @@ package supervise
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // askingHarness is a queued exact task claim whose asks of the task roster (Deps.TaskStartDue) are counted.
@@ -83,45 +87,152 @@ func TestTheRostersAnswerToAMachineWithNoAskWaitsForNothing(t *testing.T) {
 // through the task gate again (launchGated) once the claim holds a task launch's delivery: the roster starts that
 // process itself, so the machine starts nothing. Here the read of the claim's bound reports fails first, so the start
 // is tried again at the probe interval, and the roster's pass gives the claim a task launch meanwhile. The test fails
-// while the handed-back retry goes past the gate and launches the process.
+// while the handed-back retry goes past the gate and launches the process. The control is the same retry with no task
+// launch meanwhile: it starts the claim's process once, so the test also fails while a handed-back retry starts nothing.
 func TestAHandedBackStartTriedAgainGoesThroughTheTaskGate(t *testing.T) {
 	t.Parallel()
-	var exact atomic.Bool
-	var failReports atomic.Bool
-	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
-		h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
-			return exact.Load() && token == testToken, nil
-		}
-		h.deps.TaskStartDue = func(Claim) {}
-		h.deps.RetireBoundReports = func(context.Context, Claim) (ReportRetirement, error) {
-			if failReports.CompareAndSwap(true, false) {
-				return ReportRetirement{}, errBoom
+	for _, tc := range []struct {
+		name       string
+		taskLaunch bool
+		starts     int
+	}{
+		{name: "the roster's pass gives the claim a task launch meanwhile", taskLaunch: true},
+		{name: "control: the claim takes no task launch meanwhile", starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var exact atomic.Bool
+			var failReports atomic.Bool
+			h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+					return exact.Load() && token == testToken, nil
+				}
+				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.RetireBoundReports = func(context.Context, Claim) (ReportRetirement, error) {
+					if failReports.CompareAndSwap(true, false) {
+						return ReportRetirement{}, errBoom
+					}
+					return ReportRetirement{}, nil
+				}
+			})
+			h.ended()
+			exact.Store(true)
+			failReports.Store(true)
+			h.m.mu.Lock()
+			h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a start row's retry"}
+			h.m.mu.Unlock()
+			resumes := launchesOf(h)
+
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			if failReports.Load() || launchesOf(h) != resumes {
+				t.Fatalf("the premise: the handed-back start = (%t, %v), the read of the bound reports was not asked (%t), and %d processes started; "+
+					"want the read failed and no start", still, err, failReports.Load(), launchesOf(h)-resumes)
 			}
-			return ReportRetirement{}, nil
-		}
-	})
-	h.ended()
-	exact.Store(true)
-	failReports.Store(true)
-	h.m.mu.Lock()
-	h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a start row's retry"}
-	h.m.mu.Unlock()
-	resumes := len(h.calls("Resume")) + len(h.calls("Spawn"))
+			if tc.taskLaunch {
+				h.must(RequestDeliver{Claim: h.token, Task: "Test it.", ID: "task-launch-2",
+					TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-209", Task: "test-1", Attempt: "attempt-1", Launch: 2}})
+				if p := h.claim().Pending; p == nil || p.TaskLaunch == nil {
+					t.Fatalf("the premise: the claim holds %+v, want the task launch's delivery", p)
+				}
+			}
 
-	still, err := h.m.AnswerTaskStart(h.ctx, false)
-	if failReports.Load() || len(h.calls("Resume"))+len(h.calls("Spawn")) != resumes {
-		t.Fatalf("the premise: the handed-back start = (%t, %v), the read of the bound reports was not asked (%t), and %d processes started; "+
-			"want the read failed and no start", still, err, failReports.Load(), len(h.calls("Resume"))+len(h.calls("Spawn"))-resumes)
-	}
-	h.must(RequestDeliver{Claim: h.token, Task: "Test it.", ID: "task-launch-2",
-		TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-209", Task: "test-1", Attempt: "attempt-1", Launch: 2}})
-	if p := h.claim().Pending; p == nil || p.TaskLaunch == nil {
-		t.Fatalf("the premise: the claim holds %+v, want the task launch's delivery", p)
-	}
+			h.advance(testProbe)
 
-	h.advance(testProbe)
-
-	if started := len(h.calls("Resume")) + len(h.calls("Spawn")) - resumes; started != 0 {
-		t.Fatalf("the handed-back start tried again started %d processes for a claim that holds a task launch's delivery; want none: the roster starts it", started)
+			if started := launchesOf(h) - resumes; started != tc.starts {
+				t.Fatalf("the handed-back start tried again started %d processes (the claim took a task launch's delivery meanwhile: %t); want %d: "+
+					"the roster starts a claim that holds a task launch's delivery, and the machine starts one that holds no task", started, tc.taskLaunch, tc.starts)
+			}
+		})
 	}
+}
+
+// A start that the roster's pass handed back to the machine (AnswerTaskStart) is made exactly once after its launch
+// waits, for an exact task claim that holds no task of its own (the worker of a by-command start row, which gives it no
+// task, say) (INFRA-10393). The launch waits for its pod's update round, or for the end of the hour that its failed
+// launches fill, and the machine tries it again after the wait. That retry is not a start anybody asked for, yet the
+// roster's pass has already said that it starts nothing for the claim, so the retry must start the claim, and the start
+// row that asked must stay open until a process starts (TaskStartWait). The test fails while the retry goes back
+// through the task gate, which asks the roster for nothing because nobody asked for the retry: the claim then stays
+// launching with no process, and nothing starts it.
+func TestAHandedBackStartThatWaitsStartsOnceAfterTheWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		claim  func() Claim
+		spawns []fake.SpawnResult
+		waited int
+		wait   func(h *harness) (time.Duration, bool)
+	}{
+		{name: "the launch waits for its pod's update round", claim: queuedClaim, waited: 1, wait: podRoundRetryWait,
+			spawns: []fake.SpawnResult{{Err: fmt.Errorf("launch %s: %w", testToken, runtime.ErrAwaitingPodRound)}}},
+		{name: "the launch waits out the hour that its failed launches fill", claim: queuedWithinTheHour, wait: launchFailureHoldWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := refusingHarness(t, tc.claim(), func(h *harness) {
+				windowLimits(&h.deps)
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
+				h.deps.TaskStartDue = func(Claim) {}
+			})
+			h.rt.ScriptSpawn(tc.spawns...)
+			h.m.mu.Lock()
+			h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a by-command start row's retry"}
+			h.m.mu.Unlock()
+
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			waiting := h.claim()
+			wait, waits := tc.wait(h)
+			if launchesOf(h) != tc.waited || waiting.Locator != nil || !waits {
+				t.Fatalf("the premise: the handed-back start = (%t, %v) made %d launch attempts, and the claim is %s over %+v and waits %t; "+
+					"want %d attempts, no process and the launch's wait", still, err, launchesOf(h), waiting.State, waiting.Locator, waits, tc.waited)
+			}
+			if err := h.m.TaskStartWait(); err == nil {
+				t.Errorf("while the handed-back start waits (the claim is %s with no process), TaskStartWait = nil; want the start row kept open until a process starts",
+					waiting.State)
+			}
+
+			h.advance(wait)
+
+			c := h.claim()
+			if launchesOf(h) != tc.waited+1 || c.Locator == nil {
+				t.Fatalf("after the wait (%s) the handed-back start made %d launch attempts in all, and the claim is %s over %+v; want exactly one more attempt "+
+					"and a process: the start the roster's pass handed back was lost on its launch wait", wait, launchesOf(h), c.State, c.Locator)
+			}
+			if err := h.m.TaskStartWait(); err != nil {
+				t.Fatalf("after the start TaskStartWait = %v; want nil: the start row finishes once a process started", err)
+			}
+			// Duplicates: a later answer of the roster's pass finds no ask, and starts nothing more.
+			if still, err := h.m.AnswerTaskStart(h.ctx, false); still || err != nil || launchesOf(h) != tc.waited+1 {
+				t.Fatalf("a later answer of the roster's pass = (%t, %v) with %d launch attempts in all; want (false, nil) and %d attempts",
+					still, err, launchesOf(h), tc.waited+1)
+			}
+		})
+	}
+}
+
+// podRoundRetryWait is the wait of a launch for its pod's update round: the machine tries the launch again after
+// podRoundRetry (startWaitsForPodRound).
+func podRoundRetryWait(*harness) (time.Duration, bool) { return podRoundRetry, true }
+
+// launchFailureHoldWait is the wait of a launch that its failed launches hold until the end of their hour
+// (waitOutLaunchFailures): the claim's view names the end of that hold.
+func launchFailureHoldWait(h *harness) (time.Duration, bool) {
+	w := h.m.View().WakeWaiting
+	if w == nil || w.Kind != WakeLaunchHeld {
+		return 0, false
+	}
+	return w.At.Sub(h.clock.Now()), true
+}
+
+// launchesOf counts the launch attempts of the harness's runtime: each spawn and each resume, made or refused.
+func launchesOf(h *harness) int { return len(h.calls("Spawn")) + len(h.calls("Resume")) }
+
+// queuedWithinTheHour is a queued claim whose failed launches fill the hour (failedWithinTheHour), as a start row's
+// retry leaves an exhausted worker: the retry clears the claim's end and its budgets, and keeps the times of its failed
+// launches, which only an operator's retry clears.
+func queuedWithinTheHour() Claim {
+	c := failedWithinTheHour(failureLimit)
+	c.State, c.Budgets = StateQueued, Budgets{}
+	c.Failure, c.FailureCause, c.FailedAt = "", "", time.Time{}
+	return c
 }
