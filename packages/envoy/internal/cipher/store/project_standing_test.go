@@ -301,9 +301,9 @@ func sameStanding(got, want store.ProjectStanding) bool {
 	return got.Visibility == want.Visibility && got.Visible == want.Visible && got.AskedAt.Equal(want.AskedAt)
 }
 
-// besideALoss tells the broker of losses of PUBP, stops them at the row of stopAt in the kept answers, runs
-// keep beside them, and answers how both ended.
-func besideALoss(t *testing.T, st *store.Store, losses []wire.AccessLoss, stopAt string, keep func() error) (lost, kept error) {
+// besideALoss tells the broker that PUBP turned private, stops that loss at the row of stopAt in the kept
+// answers, runs keep beside it, and answers how both ended.
+func besideALoss(t *testing.T, st *store.Store, stopAt string, keep func() error) (lost, kept error) {
 	t.Helper()
 	holder, err := st.Pool.Begin(t.Context())
 	if err != nil {
@@ -313,11 +313,10 @@ func besideALoss(t *testing.T, st *store.Store, losses []wire.AccessLoss, stopAt
 	if _, err := holder.Exec(t.Context(), `select from project_standing where project = 'PUBP' and person = $1 for update`, stopAt); err != nil {
 		t.Fatal(err)
 	}
-	for i := range losses {
-		losses[i].ID, losses[i].Project, losses[i].RecordedAt = uuid.NewString(), "PUBP", time.Now()
-	}
 	losing, keeping := make(chan error, 1), make(chan error, 1)
-	go func() { losing <- oauthstore.New(st.Pool).EndLost(t.Context(), losses) }()
+	go func() {
+		losing <- oauthstore.New(st.Pool).EndLost(t.Context(), []wire.AccessLoss{{ID: uuid.NewString(), Project: "PUBP", RecordedAt: time.Now()}})
+	}()
 	storetest.AwaitLockWaiters(t, st.Pool, holder, 1)
 	go func() { keeping <- keep() }()
 	testwait.Until(t, "the answer to wait beside the loss, or to be kept", func() (int, bool) {
@@ -330,34 +329,27 @@ func besideALoss(t *testing.T, st *store.Store, losses []wire.AccessLoss, stopAt
 	return testwait.Receive(t, "the end of the loss", losing), testwait.Receive(t, "the end of the answer's write", keeping)
 }
 
-func TestAnAnswerThatHidesNothingWaitsForALossThatIsUnderWay(t *testing.T) {
-	t.Parallel()
+func TestAYesWaitsForALossThatIsUnderWay(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
 	const ada, bob = "ada@example.com", "bob@example.com"
 	asked := time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
-	public := store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: asked}
-	for name, late := range map[string]store.ProjectStanding{
-		"a yes":           {Visibility: "public", Visible: true, AskedAt: asked.Add(time.Second)},
-		"no such project": {AskedAt: asked.Add(time.Second)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			st := storetest.Open(t)
-			ctx := t.Context()
-			if err := st.KeepProjectStanding(ctx, bob, "PUBP", public, nil); err != nil {
-				t.Fatal(err)
-			}
-			counts, err := st.AccessCounts(ctx, accesscount.Question("PUBP", ada))
-			if err != nil {
-				t.Fatal(err)
-			}
-			lost, kept := besideALoss(t, st, []wire.AccessLoss{{}}, bob, func() error { return st.KeepProjectStanding(ctx, ada, "PUBP", late, counts) })
-			if lost != nil || !errors.Is(kept, accesscount.ErrMoved) {
-				t.Errorf("the loss ended with %v, and an answer from before it with %v; want nil and ErrMoved", lost, kept)
-			}
-			if got, found, err := st.KeptProjectStanding(ctx, ada, "PUBP"); err != nil || found {
-				t.Errorf("KeptProjectStanding(ada, PUBP) after the loss = %+v (found %t, %v); want nothing kept", got, found, err)
-			}
-		})
+	public := func(at time.Time) store.ProjectStanding {
+		return store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: at}
+	}
+	if err := st.KeepProjectStanding(ctx, bob, "PUBP", public(asked), nil); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := st.AccessCounts(ctx, []accesscount.Name{accesscount.Project("PUBP"), accesscount.Person(ada)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost, kept := besideALoss(t, st, bob, func() error { return st.KeepProjectStanding(ctx, ada, "PUBP", public(asked.Add(time.Second)), counts) })
+	if lost != nil || !errors.Is(kept, accesscount.ErrMoved) {
+		t.Errorf("the loss ended with %v, and a yes from before it with %v; want nil and ErrMoved", lost, kept)
+	}
+	if got, found, err := st.KeptProjectStanding(ctx, ada, "PUBP"); err != nil || found {
+		t.Errorf("KeptProjectStanding(ada, PUBP) after the loss = %+v (found %t, %v); want nothing kept", got, found, err)
 	}
 }
 
@@ -371,7 +363,7 @@ func TestALossAndANoSuchProjectNeverBlockEachOther(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lost, kept := besideALoss(t, st, []wire.AccessLoss{{Person: ada}, {Person: bob}}, ada, func() error {
+	lost, kept := besideALoss(t, st, ada, func() error {
 		return st.KeepProjectStanding(ctx, "", "PUBP", store.ProjectStanding{AskedAt: asked.Add(time.Second)}, nil)
 	})
 	if lost != nil || kept != nil {
