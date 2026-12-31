@@ -1395,15 +1395,20 @@ func (s *Server) PrepareIssueWrite(
 		appended = append(appended, aboveEvents...)
 		if reopening {
 			// A reopen starts a new interval for each active check-in of the issue and of each
-			// ancestor it opens, so the time they were closed brings no reminder due at once.
+			// ancestor it opens, so the time they were closed brings no reminder due at once. An
+			// ancestor's change is the parent status rule's, as its other events of this write are.
 			now := s.CheckInClock().Now()
 			for _, opened := range append([]string{key}, above.keys()...) {
 				restarted, err := checkins.RestartOnReopen(ctx, tx, opened, now)
 				if err != nil {
 					return IssueWriteResult{}, err
 				}
+				by := actor
+				if opened != key {
+					by = ParentStatusRuleActor
+				}
 				for _, change := range restarted {
-					event, err := s.QueueEvent(ledger, IssueOwner(opened).Event(model.CheckInChanged, actor, change))
+					event, err := s.QueueEvent(ledger, IssueOwner(opened).Event(model.CheckInChanged, by, change))
 					if err != nil {
 						return IssueWriteResult{}, err
 					}

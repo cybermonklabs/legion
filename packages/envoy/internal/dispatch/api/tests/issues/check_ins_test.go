@@ -891,6 +891,18 @@ func TestAReopenThatOpensTheParentStartsTheParentsInterval(t *testing.T) {
 	if last := f.lastChange(t, "the parent's reopen"); last.Change != model.CheckInChangeReopened || last.CheckInID != view.ID {
 		t.Fatalf("the parent's reopen wrote %+v, want change reopened of %s", last, view.ID)
 	}
+	// The parent's change is the parent status rule's, as the parent's status change of the same
+	// write is, not the child's writer's.
+	var changedBy, updatedBy string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select
+		(select actor::text from events where issue_key = $1 and type = $2 order by id desc limit 1),
+		(select actor::text from events where issue_key = $1 and type = 'issue.updated' order by id desc limit 1)`,
+		f.Issue, model.CheckInChanged).Scan(&changedBy, &updatedBy); err != nil {
+		t.Fatalf("read the actors of the parent's reopen: %v", err)
+	}
+	if changedBy != updatedBy || !strings.Contains(changedBy, `"system"`) {
+		t.Fatalf("the parent's reopen wrote its check-in change as %s and its status change as %s, want both the parent status rule's", changedBy, updatedBy)
+	}
 	refused := f.record(t, view.ID, apitest.AnswersSession)
 	requireStatus(t, "a record at the reopen", refused, http.StatusConflict, "CHECK_IN_NOT_DUE")
 	if got := apitest.DecodeBody[notDueRefusal](t, refused); !got.DueAt.Equal(reopened.Add(2 * time.Hour)) {
