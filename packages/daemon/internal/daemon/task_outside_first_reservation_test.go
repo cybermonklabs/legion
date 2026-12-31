@@ -284,7 +284,7 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, admission: admission, engine: engine,
 		dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
@@ -397,7 +397,7 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
 	var applied atomic.Int32
-	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error {
 		applied.Add(1)
 		return nil
 	})
@@ -624,7 +624,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {

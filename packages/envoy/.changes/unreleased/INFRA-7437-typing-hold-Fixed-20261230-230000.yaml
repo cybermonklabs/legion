@@ -4,10 +4,9 @@ body: |-
   stopped taking text while the cursor was in it, because its connection closed during an update,
   an edit was refused, it turned read-only, somebody closed the issue or answered the question that
   the person was answering, or the page built the editor again, the next keys set the issue's
-  priority or status, opened its title or pressed Approve. Now they do nothing until the person
-  clicks into the text once it is back, clicks elsewhere, opens another page or presses Tab. In a
-  list or a table, where Tab moves the item or the cursor, it is Control+M and then Tab. The
-  browser's own shortcuts keep working.
+  priority or status, opened its title or pressed Approve. Now they do nothing until the
+  cursor is back in the text, or the person clicks into it, clicks elsewhere, opens another page or
+  presses Control+M and then Tab. The browser's own shortcuts keep working.
 time: 2026-12-30T23:00:00Z
 custom:
   Issue: INFRA-7437
