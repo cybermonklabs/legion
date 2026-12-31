@@ -333,8 +333,8 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			} else if w.strictQueueUnread[i] || w.readiness[i].Fact == UnreadQueue {
 				base := v.bases[p.BaseRef]
 				r := GitHubAdmission(*p, base, v.s.Producer, v.s.Admission)
-				if r.Fact == UnreadReviews {
-					r = admissionChecks(*p, p.gitHubReadinessAt(base), v.s.Producer, v.s.Admission)
+				if awaitsAnswer(r) {
+					r = GitHubAdmission(p.withBestAnswers(r), base, v.s.Producer, v.s.Admission)
 				}
 				v.readiness[i] = r
 			}
