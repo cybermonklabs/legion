@@ -164,7 +164,7 @@ func readDispatchCredentialFile(setting, path string) (string, error) {
 			break
 		}
 	}
-	return "", fmt.Errorf("%s names %s, which could not be read (%s)", setting, path, code)
+	return "", fmt.Errorf("%s names a file which could not be read (%s)", setting, code)
 }
 
 func dispatchSpace(r rune) bool {
@@ -177,10 +177,10 @@ func dispatchFileToken(path string) (string, error) {
 		return "", err
 	}
 	if token == "" {
-		return "", fmt.Errorf("%s names %s, which holds no token: it is empty or blank", DispatchTokenFileVar, path)
+		return "", fmt.Errorf("%s names a file which holds no token: it is empty or blank", DispatchTokenFileVar)
 	}
 	if strings.ContainsFunc(token, func(r rune) bool { return dispatchSpace(r) || unicode.IsControl(r) }) {
-		return "", fmt.Errorf("%s names %s, which holds whitespace or a control character inside its token", DispatchTokenFileVar, path)
+		return "", fmt.Errorf("%s names a file which holds whitespace or a control character inside its token", DispatchTokenFileVar)
 	}
 	return token, nil
 }
@@ -196,7 +196,7 @@ func dispatchFileKey(path string) (*ecdsa.PrivateKey, error) {
 		return nil, err
 	}
 	if !dispatchPKCS8PEM.MatchString(text) {
-		return nil, fmt.Errorf("%s names %s, which does not hold one P-256 private key in PKCS#8 PEM", DispatchDPoPKeyFileVar, path)
+		return nil, fmt.Errorf("%s names a file which does not hold one P-256 private key in PKCS#8 PEM", DispatchDPoPKeyFileVar)
 	}
 	block, _ := pem.Decode([]byte(text))
 	if block != nil {
@@ -205,11 +205,11 @@ func dispatchFileKey(path string) (*ecdsa.PrivateKey, error) {
 			if key, ok := parsed.(*ecdsa.PrivateKey); ok && key.Curve == elliptic.P256() {
 				return key, nil
 			}
-			return nil, fmt.Errorf("%s's key %s is not a P-256 key (%s), and a DPoP proof is signed ES256",
-				DispatchDPoPKeyFileVar, path, dispatchKeyKind(parsed))
+			return nil, fmt.Errorf("the key %s names is not a P-256 key (%s), and a DPoP proof is signed ES256",
+				DispatchDPoPKeyFileVar, dispatchKeyKind(parsed))
 		}
 	}
-	return nil, fmt.Errorf("read %s's key %s: it does not parse as a PKCS#8 PEM private key", DispatchDPoPKeyFileVar, path)
+	return nil, fmt.Errorf("read the key %s names: it does not parse as a PKCS#8 PEM private key", DispatchDPoPKeyFileVar)
 }
 
 func dispatchKeyKind(key any) string {

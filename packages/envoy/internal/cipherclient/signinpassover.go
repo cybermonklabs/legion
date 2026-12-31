@@ -19,7 +19,10 @@ import (
 const enrollmentSelfPath = "/v1/enrollments/self"
 const enrollmentCheckTimeout = 15 * time.Second
 
-var enrollmentBrokerCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+var enrollmentSelfCodes = map[string]bool{
+	"PROOF_INVALID": true, "MEMBERSHIP_HELD": true, "INTERNAL": true,
+	"DATABASE_UNAVAILABLE": true, "HOLD_UNCHECKABLE": true, "ROSTER_UNAVAILABLE": true,
+}
 var signInPersonAddress = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63}){1,3}$`)
 
 func signInPersonName(person string) string {
@@ -113,7 +116,7 @@ func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord) (bool
 	if notLive(&SessionRefusal{Code: reply.Code, said: reply.Text}) {
 		return true, nil
 	}
-	if enrollmentBrokerCode.MatchString(reply.Code) {
+	if enrollmentSelfCodes[reply.Code] {
 		return false, fmt.Errorf("%s: HTTP %d %s", check, response.StatusCode, reply.Code)
 	}
 	return false, fmt.Errorf("%s: HTTP %d", check, response.StatusCode)
