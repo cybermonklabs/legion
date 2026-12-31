@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  A pass of the CI repair ends each kind of read at a number of bytes of answers for one App
-  installation: 6 MB for lost objects and 4 MB for the objects that the record proves owed. So a
-  long repair cannot fill the notification stream, and while no publish goes through, the answers that
-  wait in `ci_repair_outbox` grow by at most that in a pass.
-time: 2026-12-31T01:00:00Z
-custom:
-  Issue: INFRA-7179

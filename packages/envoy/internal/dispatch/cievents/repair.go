@@ -63,7 +63,7 @@ const CIRepairCountRetryFor = time.Minute
 // the claims older than this whose reads did not end, so their receipts are owed again. A read ends
 // when the repair releases its claim or stores GitHub's answer; an answer GitHub gave with a server
 // error is not stored. The claim of a stored answer stays, so an object GitHub answers with 404 is
-// not read again every lease. The claims of a query for several statuses are written one lease back, so
+// not read again every lease. The claims of a query or a list are written one lease back, so
 // the next pass releases those of a process that stopped before the answer.
 const CIRepairClaimLease = 30 * time.Minute
 
@@ -253,7 +253,7 @@ func (s *RepairStep) log() *slog.Logger {
 // which the pass releases it under the object's lock before its reads, as it does a claim of a process
 // that stopped mid-read. After the reads the pass records and logs, for each
 // installation, the objects it still owes and how long they take to read at what its REST window
-// leaves a pass, within 10 seconds of the reads; where it leaves nothing, how long
+// leaves a pass, within 30 seconds of the reads; where it leaves nothing, how long
 // from the window's reset at CIRepairReadsPerPass a pass.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
