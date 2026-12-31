@@ -18,7 +18,7 @@ func catchupTargets() map[string]string {
 	for _, stream := range []string{
 		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket,
 		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
-		kvStream + native.FanoutBucket, kvStream + native.MarksBucket,
+		kvStream + native.FanoutBucket,
 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
 		topology.ControlStream,
 	} {
@@ -37,7 +37,7 @@ func readsTransfers(call string) bool {
 }
 
 func declaredCaptures(in Inputs) map[string][]string {
-	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
+	captures := map[string][]string{bus.Stream: bus.StreamCapturableSubjects()}
 	for _, st := range stores() {
 		if bucket, ok := strings.CutPrefix(st.stream, kvStream); ok {
 			captures[st.stream] = []string{kvKeys + bucket + ".>"}

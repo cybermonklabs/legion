@@ -66,7 +66,7 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 		return nil
 	}
 	counter := registry.NewCounter("envoy_unreadable_subject_total",
-		"Reads of a value that the stream's leader lists and does not return, or that the reader cannot decode, by stream and writer")
+		"Reads of a value that the stream's leader lists and does not return, by stream and writer")
 	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
 		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
 		counter.Samples)
@@ -99,11 +99,6 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 
 func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
-}
-
-// CountUnreadable counts one value of stream that writer read and could not use.
-func (api JetStreamAPI) CountUnreadable(stream, writer string) {
-	api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 }
 
 func unreadableLabels(stream, writer string) [][2]string {
@@ -159,11 +154,12 @@ type SubjectRead struct {
 	// FromServer says that the server can have written the value: its header block is none that a client
 	// writes (WrittenByClient). A value without a header says nothing of it.
 	FromServer bool
+	Value      string
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	stored, err := listedValue(ctx, api, stream, subject, writer)
-	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer}, err
+	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer, Value: string(stored.Data)}, err
 }
 
 func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
@@ -179,7 +175,7 @@ func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	}
 	stored, err = reads.once(ctx)
 	if LeaderReturnedNoMessage(err) {
-		api.CountUnreadable(stream, writer)
+		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return stored, err
@@ -227,7 +223,7 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 	for r.left > 0 {
 		r.left--
 		info, err := subjectsInfo(ctx, r.api, r.stream, r.subject, 0)
-		if errors.Is(err, errNotLeader) {
+		if errors.Is(err, ErrNotFromLeader) || errors.Is(err, ErrOtherAnswer) {
 			continue
 		}
 		if err != nil {
