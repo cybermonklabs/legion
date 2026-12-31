@@ -636,6 +636,7 @@ go_test(
         "resident_render_drain_test.go",
         "resident_render_overtaken_test.go",
         "resident_render_test.go",
+        "resident_splice_extensions_test.go",
         "retire_preventions_test.go",
         "retire_settlement_test.go",
         "retire_socket_test.go",

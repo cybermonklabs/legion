@@ -22,6 +22,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 		}
 	}
 	t.Run("warm repair", func(t *testing.T) {
+		t.Parallel()
 		logs, logger := testLogger(slog.LevelWarn)
 		service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, logger)
 		mark := logs.Len()
@@ -38,6 +39,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 		}
 	})
 	t.Run("pushed outside after the fork read", func(t *testing.T) {
+		t.Parallel()
 		logs, logger := testLogger(slog.LevelWarn)
 		service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, logger)
 		mark := logs.Len()
@@ -62,6 +64,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 		}
 	})
 	t.Run("cold repair", func(t *testing.T) {
+		t.Parallel()
 		logs, logger := testLogger(slog.LevelWarn)
 		service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, logger)
 		writeSchemaInvalidElement(t, service, artifactID)

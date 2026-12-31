@@ -59,11 +59,11 @@ func edgeFrames(projects ...string) frameJudge {
 
 func outboxFrame(t *testing.T, event model.Event, payload, subject string) []byte {
 	t.Helper()
-	fields := map[string]any{}
-	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
-		t.Fatal(err)
+	stored, err := model.DecodeEventPayload(event.Type, []byte(payload))
+	if err != nil {
+		stored = model.UndecodedEventPayload(payload)
 	}
-	event.Payload = fields
+	event.Payload = stored
 	item, _, err := outbox.Envelope(event, "")
 	if err != nil {
 		t.Fatal(err)
