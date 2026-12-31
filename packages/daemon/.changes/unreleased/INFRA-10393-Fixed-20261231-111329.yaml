@@ -9,6 +9,16 @@ body: |-
   pass that ended at that head. A check with a recorded attestation keeps it, and a check that names
   its start commit keeps the strict match. A continuation of the import reads the release before's
   records with the same rules.
+  A step that the release before ended with no recorded result, and that its task has gone past,
+  takes the pass where the phase row of its role at its place is the one that run wrote. A step
+  record still waiting in the outbox takes the place of that pass only where it names the commit the
+  run ended at, which no release before migration 20261208143936 wrote.
+  When the import gives a check that the release before left open no input from a task it attests,
+  the issue's architect gets one notice that names the check and the task whose input it lacks. A
+  check that ended before the release, or that has its input, gets none.
+  A worker that the release before left failed at its launch limit while its issue was held now
+  retries in one new session on the same task attempt, in the issue's workspace, not in its failed
+  session.
 time: 2026-12-31T11:13:29Z
 custom:
   Issue: INFRA-10393

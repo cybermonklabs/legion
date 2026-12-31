@@ -956,7 +956,10 @@ func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (Le
 // result went only to Dispatch, in the run's step record. The walk moved a task past a step only
 // when the step passed (workflow's endOf and MoveTask), and only a tester's phase row names a
 // verdict, so the position and the row the run wrote are what the store keeps of the pass.
-// WithEndedReports still takes a step record that the outbox kept for the run as the run's own.
+// WithEndedReports takes a step record still waiting in the outbox for the run in place of this
+// pass only where the record names the commit the run ended at, and step_starts kept that commit
+// (from migration 20261208143936 on). A step record of a release before that migration names no end
+// commit, so the pass from the position stands for its run.
 func (s LegacyTaskSource) WithPassedSteps(generation int64) LegacyTaskSource {
 	var runs []LegacyTaskRun
 	for i, run := range s.Runs {
@@ -1038,9 +1041,11 @@ func (s LegacyTaskSource) handoffRow(run LegacyTaskRun) (LegacyTaskPhaseReport, 
 // or not, that names no commit it started at, the head the earlier release gave the latest earlier
 // step of its task, of any role, that did not fail and that had started and ended when the run started
 // (EndedBy). The earlier release kept no start commit on a run (step_starts took start_commit later),
-// and the runs WithUncountedRuns opens name none. A review then names the commit it reviews. That
-// commit is the input a check attests only when the pass of the attested task ended at it: the
-// import's attestation match is strict for a known start.
+// and the runs WithUncountedRuns opens name none. A review then names the commit it reviews. Where
+// the earlier release kept an attestation of the check, that row decides which pass the check
+// attests (the daemon's hasAttestationInput), and the start does not. Where it kept none, the start
+// is the input a check attests only when the pass of the attested task ended at it: the import's
+// attestation match is strict for a known start.
 func (s LegacyTaskSource) WithLeftRunStarts() LegacyTaskSource {
 	var runs []LegacyTaskRun
 	for i, run := range s.Runs {
