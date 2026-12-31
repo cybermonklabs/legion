@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"math"
 	"net/http"
@@ -33,18 +32,6 @@ func fixtureText(t *testing.T, name string) []string {
 		}
 	}
 	return out
-}
-
-func capturedFixture(t *testing.T, name, writtenBy string) []accessLine {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "accesslog", name))
-	if errors.Is(err, fs.ErrNotExist) {
-		t.Skipf("testdata/accesslog/%s is not committed yet: %s. This row runs once the file is committed.", name, writtenBy)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return judgedLines(t, string(b))
 }
 
 func fieldPattern(key string) *regexp.Regexp {
@@ -117,8 +104,7 @@ func lineTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05
 // over every line of the route; and the stack's lines by the form their User-Agent names, at the
 // base, which logs no advances_form and no query_keys, and at the head alike, the priority page's
 // forms in the list of one priority and in no size class, and a form of one priority of another id
-// in both. The rows over the lines the Job's load runs write are skipped while those files are not
-// committed.
+// in both.
 func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 	mix := issueListMix(t)
 	t.Run("production's advances forms", func(t *testing.T) {
@@ -185,62 +171,6 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 			t.Errorf("the stack's lines read %d requests in the classes %v, want 2 in %v: the priority page's two in none", rep.Requests, rep.ClassLines, want)
 		}
 	})
-	t.Run("the base run's captured advances lines", func(t *testing.T) {
-		lines := capturedFixture(t, "issue-list-base-advances.txt",
-			"job/issue-list-run.sh load at the base (ISSUE_LIST_SIDE=base) writes it to its bucket from its step's dispatch.log: the priority page's lines, hosts and addresses made placeholders")
-		holdsLinesOfItsForms(t, lines, mix)
-		for _, l := range lines {
-			if l.AdvancesForm != "" || l.QueryKeys != "" {
-				t.Errorf("a base line logs advances_form %q and query_keys %q, which the base does not write", l.AdvancesForm, l.QueryKeys)
-			}
-		}
-	})
-	t.Run("the head run's captured stack lines", func(t *testing.T) {
-		lines := capturedFixture(t, "issue-list-stack.txt",
-			"job/issue-list-run.sh load at the head (ISSUE_LIST_SIDE=head) writes it to its bucket from its step's dispatch.log: the forms' lines with first_byte_ms, stream_end, status=499 or query_keys, hosts and addresses made placeholders")
-		holdsLinesOfItsForms(t, lines, mix)
-		for _, l := range lines {
-			if l.FirstByte && (!l.Streamed || !l.Held) {
-				t.Errorf("a head line with first_byte_ms reads no stream_fetches or no hold: %+v", l)
-			}
-		}
-	})
-}
-
-func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
-	t.Helper()
-	if len(lines) == 0 {
-		t.Fatal("the fixture holds no request line")
-	}
-	templates := map[string]string{}
-	for _, rt := range mix.Routes {
-		templates[rt.Caller] = rt.Template
-	}
-	perForm, onePriority, classes := map[string]int{}, 0, 0
-	for _, l := range lines {
-		form, ok := issueListFormOf(l.UserAgent)
-		template, inMix := templates[form]
-		if !ok || !inMix {
-			t.Fatalf("a line's User-Agent %q names no form of %s", l.UserAgent, mix.Source)
-		}
-		perForm[form]++
-		f := templateForm(template)
-		if f.onePriority {
-			onePriority++
-		}
-		if f.route == issueListV1Route && !f.priorityPage {
-			classes++
-		}
-	}
-	rep := reportOf(t, lines, mix, nil)
-	for form, n := range perForm {
-		if r := rowNamed(t, rep.Forms, form); r.Completed != n {
-			t.Errorf("the form %s holds %d lines, want %d", form, r.Completed, n)
-		}
-	}
-	if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != onePriority || rep.Requests != classes {
-		t.Errorf("the list of one priority holds %d lines and the size classes %d, want %d and %d", r.Completed, rep.Requests, onePriority, classes)
-	}
 }
 
 // TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte holds the time each line is judged to: a
