@@ -51,12 +51,6 @@ const maintainTimeout = 30 * time.Minute
 
 const maintenanceTrash = "maintenance-trash"
 
-var repackPause func()
-
-var baseMovePause func(base string)
-
-var remergePause func(merge string)
-
 const defaultStall = 30 * time.Second
 const fetchedRefs = "refs/fetched/"
 
@@ -97,6 +91,7 @@ type repository struct {
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
 	format           atomic.Pointer[string]
+	hooks            repositoryHooks
 }
 
 func (r *repository) store() string {
@@ -705,9 +700,7 @@ func (r *repository) enterBase(ctx context.Context, base string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if pause := baseMovePause; pause != nil {
-			pause(base)
-		}
+		r.hooks.runBeforeBaseMove(base)
 		started := time.Now()
 		held, moved, err := r.moveBase(recorded, base)
 		if !moved {
@@ -1079,9 +1072,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 			continue
 		}
 		conflict, err := r.conflictMerges.get(ctx, commit[0], func() (bool, error) {
-			if pause := remergePause; pause != nil {
-				pause(commit[0])
-			}
+			r.hooks.runBeforeRemerge(commit[0])
 			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
 			if ExitedOne(err) {
 				return true, nil
@@ -1149,9 +1140,7 @@ func (r *repository) maintain(ctx context.Context) (held time.Duration, droppedS
 	var rolled []listedPack
 	packs, err := r.pruneFetchedRefs(ctx, g, trash)
 	if err == nil {
-		if pause := repackPause; pause != nil {
-			pause()
-		}
+		r.hooks.runBeforeRepack()
 		rolled, err = r.writeRollUp(ctx, g, trashes, packs)
 	}
 	if err != nil && !droppedStore {
