@@ -19,7 +19,9 @@ import type {
   ConfirmedHostRecords,
   DurableEffect,
   HostRecord,
+  HostWrite,
   RecordView,
+  Unavailable,
 } from "./records";
 import { BINDING, deterministicStore, found, T0 } from "./records-test-fixtures";
 import {
@@ -487,28 +489,35 @@ export class Process {
   #records(): ConfirmedHostRecords {
     const world = this.#world;
     const records = world.store.open();
+    const receipted = (binding: Binding, saved: HostWrite): HostWrite =>
+      saved.kind === "committed" ? { ...saved, receipt: { ...saved.receipt, binding } } : saved;
+    const write = async <Answer>(
+      batch: readonly HostRecord[],
+      save: () => Promise<Answer>
+    ): Promise<Answer | Unavailable> => {
+      const held = world.holdWrite(batch);
+      if (held !== undefined) await held;
+      if (!this.#isAlive) return new Promise(() => undefined);
+      world.writes += 1;
+      if (world.losesAnswerAt === world.writes) {
+        world.losesAnswerAt = undefined;
+        await save();
+        return { kind: "unavailable", reason: "the answer was lost" };
+      }
+      if (world.kill?.at !== world.writes) return await save();
+      if (world.kill.when === "after") await save();
+      this.end();
+      return new Promise(() => undefined);
+    };
     return {
       ...records,
-      append: async (binding, batch) => {
-        const held = world.holdWrite(batch);
-        if (held !== undefined) await held;
-        if (!this.#isAlive) return new Promise(() => undefined);
-        world.writes += 1;
-        if (world.losesAnswerAt === world.writes) {
-          world.losesAnswerAt = undefined;
-          await records.append(binding, batch);
-          return { kind: "unavailable", reason: "the answer was lost" };
-        }
-        if (world.kill?.at !== world.writes) {
-          const result = await records.append(binding, batch);
-          return result.kind === "committed"
-            ? { ...result, receipt: { ...result.receipt, binding } }
-            : result;
-        }
-        if (world.kill.when === "after") await records.append(binding, batch);
-        this.end();
-        return new Promise(() => undefined);
-      },
+      append: (binding, batch) =>
+        write(batch, async () => receipted(binding, await records.append(binding, batch))),
+      appendIf: (binding, batch, may) =>
+        write(batch, async () => {
+          const saved = await records.appendIf(binding, batch, may);
+          return saved.kind === "refused" ? saved : receipted(binding, saved);
+        }),
     };
   }
 
