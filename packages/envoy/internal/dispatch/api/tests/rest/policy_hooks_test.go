@@ -47,7 +47,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Successor":              "where the route moves, which the mount decides",
 		"ApproveOnly":            "stated by the row or stamped by applyApprovePolicy, which holds both to the row's states",
 		"ApproveStates":          "stated by the row or stamped by applyApprovePolicy, which holds both to the row's states",
-		"ApproveApprovalAsks":    "stated by the row or stamped by applyApprovePolicy, which holds both to the row's states",
+		"ApproveApprovalAsks":    "stamped by applyApprovePolicy",
 		"Delegation":             "stamped by applyDelegationPolicy",
 		"DelegationState":        "stamped by applyDelegationPolicy",
 		"StoresNothing":          "computed by routes() across rows",

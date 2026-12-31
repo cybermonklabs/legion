@@ -38,7 +38,7 @@ func ApplyApprovePolicy(table []ApiRoute, list []approveRoute) []string {
 	for at, route := range table {
 		name := route.Method + " " + route.Pattern
 		if !route.ApproveOnly {
-			if route.ApproveStates != nil || route.ApproveApprovalAsks {
+			if route.ApproveStates != nil {
 				faults = append(faults, name+" narrows an approve-only grant that it does not state")
 			}
 			continue
@@ -47,7 +47,7 @@ func ApplyApprovePolicy(table []ApiRoute, list []approveRoute) []string {
 			faults = append(faults, name+" states an approve-only grant, and it "+fault)
 			continue
 		}
-		admitted[at] = &admission{states: slices.Clone(route.ApproveStates), asks: route.ApproveApprovalAsks}
+		admitted[at] = &admission{states: slices.Clone(route.ApproveStates)}
 	}
 	for _, entry := range list {
 		at, mounted := position[entry.v1]
@@ -105,7 +105,7 @@ func approveStatesFault(row ApiRoute, states []string) string {
 	case len(states) > 0 && !union:
 		return fmt.Sprintf("takes no state, so the grant's states %q hold nothing", states)
 	case len(states) > 0 && !row.Decoded():
-		return fmt.Sprintf("the decoder does not read, so no state check would hold the token to the states %q", states)
+		return fmt.Sprintf("is not read by the decoder, so no state check would hold the token to the states %q", states)
 	}
 	for _, state := range states {
 		if row.Body.Arms[state] == nil {

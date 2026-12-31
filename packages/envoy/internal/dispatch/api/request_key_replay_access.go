@@ -26,6 +26,7 @@ type keptReader int
 const (
 	offerReader keptReader = iota
 	nearCopyReader
+	everyProjectReader
 )
 
 type keptName struct {
@@ -54,6 +55,7 @@ var keptMembers = map[string]bool{
 	"outcome": true, "code": true, "error": true,
 	"related": true, "other_projects": true, "title_matches": true, "likely_duplicate": true, "candidates": true,
 	"near_copy_check": true,
+	"spec_form":       true,
 }
 
 func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) error {
@@ -93,6 +95,12 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 			end := int(decoder.InputOffset())
 			start := end - len(member)
 			switch name {
+			case "spec_form":
+				named := keptName{reader: everyProjectReader, start: before, end: end}
+				if first {
+					named.end = afterComma(stored, end)
+				}
+				*places = append(*places, keptPlace{names: []keptName{named}})
 			case "outcome":
 				result = len(member) > 0 && member[0] == '"'
 			case "code":
@@ -250,8 +258,10 @@ func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte 
 
 var keptNamesReadableQuery = `
 select named.place
-  from unnest($1::text[], $2::text[], $3::boolean[]) with ordinality as named (kind, id, near, place)
- where case when named.near
+  from unnest($1::text[], $2::text[], $3::boolean[], $7::boolean[]) with ordinality as named (kind, id, near, every, place)
+ where case when named.every
+       then ` + access.EveryProjectClause("$6") + `
+       when named.near
        then named.kind = 'issue'
             and ` + refs.VisibleKind("issue", "named.id", "$5") + `
             and ` + access.IssueProjectClause("named.id", "$6") + `
@@ -272,9 +282,11 @@ select named.place
        end`
 
 // heldAnswerNow is the answer that a key holds less each item it names that its caller may not read
-// now, and whether the delete of an item it still holds ended it. One snapshot reads the caller's
-// access, the items and the deletes, so an item that the caller loses while they run is left out or
-// is not yet deleted: the answer never tells the caller of its delete.
+// now, and less its spec_form for a caller who does not see every project, since the count of terms
+// there names no project to judge it by. It also answers whether the delete of an item that the
+// answer still holds ended it. One snapshot reads the caller's access, the items and the deletes, so
+// an item that the caller loses while they run is left out or is not yet deleted: the answer never
+// tells the caller of its delete.
 func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now core.HeldRequestKey, ended bool, err error) {
 	ctx := asof.WithoutCut(r.Context())
 	var places []keptPlace
@@ -306,10 +318,11 @@ func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, places []keptPlace) ([]bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	var kinds, ids []string
-	var near []bool
+	var near, every []bool
 	for _, place := range places {
 		for _, name := range place.names {
 			kinds, ids, near = append(kinds, name.kind), append(ids, name.id), append(near, name.reader == nearCopyReader)
+			every = append(every, name.reader == everyProjectReader)
 		}
 	}
 	viewer, err := access.Resolve(ctx, tx, caller)
@@ -317,7 +330,7 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, keptNamesReadableQuery, kinds, ids, near,
-		refs.VisibilityArg(model.Actor{}), refs.VisibilityArg(caller), access.VisibilityArgument(viewer))
+		refs.VisibilityArg(model.Actor{}), refs.VisibilityArg(caller), access.VisibilityArgument(viewer), every)
 	if err != nil {
 		return nil, fmt.Errorf("read which items a kept answer names its caller may read now: %w", err)
 	}

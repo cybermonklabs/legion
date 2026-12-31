@@ -159,3 +159,52 @@ func TestTheV2DocumentListsTellAStandingFileNameFromARetiredSlug(t *testing.T) {
 		requireListed("replaced", byName, []string{replacement.ID}, "")
 	}
 }
+
+func TestTheV2ReadsAtACutHoldNoLaterRetirementAndNoLaterDelete(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "RDC")
+	issue := apitest.CreateSpecIssue(t, handler, "RDC", "The spec.\n")
+	document := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "The issue's saved notes.\n")
+	testserver.SettlePendingDocuments(t, database, served)
+	testserver.SettleServed(t, served)
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	apitest.MarkDeleted(t, database, document.ID, 1)
+	apitest.UnmarkDeleted(t, database, document.ID)
+	apitest.RetireTestDocument(t, database, document.ID)
+	testserver.SettleServed(t, served)
+
+	byID, inList := "/api/v2/artifacts/"+document.ID, "/api/v2/issues/"+issue.Key+"/artifacts?slug="+document.Slug
+	for _, read := range []struct {
+		target     string
+		list, text bool
+	}{{byID, false, false}, {byID + "?include=text", false, true}, {inList, true, false}} {
+		for _, when := range []struct {
+			name, target string
+			retired      bool
+			deletes      string
+		}{{"at the cut", testserver.WithAsOf(t, read.target, cut), false, "0"}, {"now", read.target, true, "1"}} {
+			what := when.name + ": GET " + when.target
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, when.target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", what, response.Code, response.Body.String())
+			}
+			requireRetiredHeader(t, what, response, when.retired && !read.list)
+			var row map[string]json.RawMessage
+			if read.list {
+				rows := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, response).Items
+				if len(rows) != 1 {
+					t.Fatalf("%s lists %d documents, want the one at the slug: %s", what, len(rows), response.Body.String())
+				}
+				row = rows[0]
+			} else {
+				row = apitest.DecodeBody[map[string]json.RawMessage](t, response)
+			}
+			requireRetiredRow(t, what, row, when.retired)
+			if got := string(row["delete_count"]); read.text && got != when.deletes {
+				t.Errorf("%s answers the delete_count %q, want %s", what, got, when.deletes)
+			}
+		}
+	}
+}

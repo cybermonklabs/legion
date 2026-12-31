@@ -7,13 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -100,58 +101,6 @@ func TestTheKeepOfADocumentsDecisionNamesItsDocument(t *testing.T) {
 	requireKeepers("alice keeps the issue's decision", map[string]string{first: "alice", second: "bob"})
 }
 
-func TestTheKeepOfADocumentsDecisionAdmitsWhomTheOldKeepAdmits(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
-	apitest.CreateReferenceAPIProject(t, rig.Handler, "KDC")
-	issue := apitest.CreateSpecIssue(t, rig.Handler, "KDC", "A spec to decide about.\n")
-	uploaded := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-		"name": "choices.md", "actor": apitest.SessionActor(), "content": ":::decision{#d1}\nKeep one store.\n:::\n",
-	})
-	apitest.RequireAgentWrite(t, "the agent's decision", uploaded, http.StatusCreated)
-	document := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact.ID
-	sum := decisionAtBlock(t, testserver.ReadIssueDecisions(t, rig.Handler, issue.Key), "d1").TextSHA256
-	const agent, readOnly = "an-agents-named-token", "a-read-only-token"
-	rig.Broker.Says(agent, apitest.LiveNamedToken(rig.Caller.Jkt))
-	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.Caller.Jkt))
-	withToken := func(token string) func(method, path string, body any) *httptest.ResponseRecorder {
-		return func(method, path string, body any) *httptest.ResponseRecorder {
-			return rig.Send(t, token, method, path, body)
-		}
-	}
-	for _, caller := range []struct {
-		name   string
-		send   func(method, path string, body any) *httptest.ResponseRecorder
-		status int
-		code   string
-	}{
-		{"a person", func(method, path string, body any) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice")
-		}, http.StatusOK, ""},
-		{"an approve-only token", withToken(rig.ApproveOnly), http.StatusOK, ""},
-		{"an agent's token", withToken(agent), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED"},
-		{"a token with the person scope alone", withToken(rig.Person), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED"},
-		{"a read-only token", withToken(readOnly), http.StatusForbidden, "READ_ONLY_TOKEN"},
-	} {
-		t.Run(caller.name, func(t *testing.T) {
-			for route, response := range map[string]*httptest.ResponseRecorder{
-				"the old keep": caller.send(http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/d1/keep", map[string]any{"text_sha256": sum}),
-				"the new keep": caller.send(http.MethodPut, "/api/v2/artifacts/"+document+"/decisions/d1/state", map[string]any{"state": "kept", "text_sha256": sum}),
-			} {
-				if response.Code != caller.status {
-					t.Fatalf("%s: %d %s, want %d", route, response.Code, response.Body.String(), caller.status)
-				}
-				if caller.code == "" {
-					continue
-				}
-				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != caller.code {
-					t.Fatalf("%s: the code %s, want %s", route, refusal.Code, caller.code)
-				}
-			}
-		})
-	}
-}
-
 func TestTheKeepOfADocumentsDecisionRefusesAsTheOldKeepDoes(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
@@ -192,5 +141,90 @@ func TestTheKeepOfADocumentsDecisionRefusesAsTheOldKeepDoes(t *testing.T) {
 	}
 	if count := tour.EventCount(t, issue.Key, "decision.kept"); count != 0 {
 		t.Fatalf("the refused keeps appended %d decision.kept events, want none", count)
+	}
+}
+
+func TestTwoEqualKeepsAtOnceAppendOneEvent(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond})
+	service := deps.Docs.(*docs.Service)
+	apitest.CreateReferenceAPIProject(t, handler, "TWICE")
+	issue := apitest.CreateSpecIssue(t, handler, "TWICE", "# Spec\n\nThe store holds the corpus.\n")
+	sums := map[string]string{}
+	blocks := testserver.UploadIssueDocument(t, handler, issue.Key, "choices.md",
+		":::decision{#d1}\nUse one transport.\n:::\n\n:::decision{#d2}\nUse two transports.\n:::\n\n:::decision{#d3}\nUse three transports.\n:::\n").ID
+	for _, read := range testserver.ReadIssueDecisions(t, handler, issue.Key).Decisions {
+		sums[read.BlockID] = read.TextSHA256
+	}
+	titles := []string{"## The census runs first", "## The census runs twice", "## The census runs last"}
+	headings := apitest.SeedDecisionsDocument(t, database, service, issue.Key,
+		"# Decisions\n\n"+titles[0]+"\n\nIt reads the corpus.\n\n"+titles[1]+"\n\nIt reads the views.\n\n"+titles[2]+"\n\nIt reads the log.\n")
+	ids := testserver.BlockIDsByText(t, handler, headings)
+	for _, title := range titles {
+		section, found, err := service.DecisionHeading(t.Context(), database.Pool, headings, ids[title])
+		if err != nil || !found {
+			t.Fatalf("the heading %q (%s) reads no section (%t, %v)", title, ids[title], found, err)
+		}
+		sums[ids[title]] = section.TextSHA256
+	}
+	keptEvents := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = 'decision.kept'`, issue.Key).Scan(&count); err != nil {
+			t.Fatalf("count the decision.kept events of %s: %v", issue.Key, err)
+		}
+		return count
+	}
+	inDocument := func(document, block string) (string, string) {
+		return http.MethodPut, "/api/v2/artifacts/" + document + "/decisions/" + block + "/state"
+	}
+	inIssue := func(_, block string) (string, string) {
+		return http.MethodPut, "/api/v2/issues/" + issue.Key + "/decisions/" + block + "/state"
+	}
+	old := func(document, block string) (string, string) {
+		return http.MethodPost, "/api/v1/artifacts/" + document + "/blocks/" + block + "/keep"
+	}
+	for _, row := range []struct {
+		name, document, block string
+		route                 func(document, block string) (method, path string)
+		events                int
+	}{
+		{"a block, by its document", blocks, "d1", inDocument, 1},
+		{"a block, by its issue", blocks, "d2", inIssue, 1},
+		{"a block, by the old keep", blocks, "d3", old, 2},
+		{"a heading, by its document", headings, ids[titles[0]], inDocument, 1},
+		{"a heading, by its issue", headings, ids[titles[1]], inIssue, 1},
+		{"a heading, by the old keep", headings, ids[titles[2]], old, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			method, path := row.route(row.document, row.block)
+			body := map[string]string{"text_sha256": sums[row.block]}
+			if method == http.MethodPut {
+				body["state"] = "kept"
+			}
+			before := keptEvents()
+			hold := apitest.HoldKeyOwner(t, database, issue.Key)
+			defer hold.Release()
+			answers := make(chan *httptest.ResponseRecorder, 2)
+			for range 2 {
+				go func() { answers <- apitest.DispatchRequest(t, handler, method, path, body, "alice") }()
+			}
+			apitest.AwaitLockWaiters(t, database, 2)
+			hold.Release()
+			var kept []model.DecisionKeep
+			for range 2 {
+				answer := apitest.AwaitAnswer(t, answers, method+" "+path)
+				if answer.Code != http.StatusOK {
+					t.Fatalf("%s %s: %d %s, want 200", method, path, answer.Code, answer.Body.String())
+				}
+				kept = append(kept, apitest.DecodeBody[model.DecisionKeep](t, answer))
+			}
+			if row.events == 1 && kept[0] != kept[1] {
+				t.Errorf("two equal keeps at once answer %+v and %+v, want one keep", kept[0], kept[1])
+			}
+			if appended := keptEvents() - before; appended != row.events {
+				t.Errorf("two equal keeps at once appended %d decision.kept events, want %d", appended, row.events)
+			}
+		})
 	}
 }

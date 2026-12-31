@@ -261,9 +261,9 @@ func unreadDocument(artifactID string, err error) error {
 }
 
 type ArtifactList struct {
-	conditions  []string
-	arguments   []any
-	newestFirst bool
+	conditions []string
+	arguments  []any
+	sort       QuerySort
 }
 
 func (list *ArtifactList) Argument(value any) string {
@@ -276,7 +276,7 @@ func (list *ArtifactList) Where(condition string) {
 }
 
 func (list *ArtifactList) Sort(sort QuerySort) {
-	list.newestFirst = sort.Descending
+	list.sort = sort
 }
 
 const standingArtifact = "not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)"
@@ -306,15 +306,12 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.WriteHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
 		return
 	}
-	order := "created_at, id"
-	if list.newestFirst {
-		order = "created_at desc, id desc"
-	}
+	direction := SqlDirection(list.sort)
 	limit, offset := list.Argument(query.Limit), list.Argument(query.Offset)
 	rows, err := pool.Query(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
-		order by `+order+` limit `+limit+` offset `+offset, list.arguments...)
+		order by created_at `+direction+`, id `+direction+` limit `+limit+` offset `+offset, list.arguments...)
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))
 		return
