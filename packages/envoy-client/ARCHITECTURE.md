@@ -600,6 +600,8 @@ A list that waits for the host's topics keeps its rights, and whether they were 
 A list that is owed only since one came from other rights holds back no mail, so live mail and reads go on while a token or the list has no answer (`isMailHeld` in `follows.ts`).
 New rights and the first start of a program hold both back until their own list is stored, and a later start holds back the reads alone.
 While one of them waits for the token, the host hears it as `mail-silent`.
+It hears the same where they wait for the host itself: for its whole list, or for the save before that question (`isListWithHost`).
+Its answer alone ends no such silence, since the mail comes only after the list.
 
 Calls whose answers settle nothing are bounded as a whole, whatever the answers are (`call-bound.ts`): 64 go in a row and then 24 a minute, `list`, `mail`, `receipt` and `refuse` counted together.
 The pauses above each hold for one kind of answer, and a wrong service can always find two that send the calls round between them.
