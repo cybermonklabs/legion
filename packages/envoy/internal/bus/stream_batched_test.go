@@ -413,6 +413,51 @@ func TestASwitchOfRetentionMadeSinceItsReadIsNotLoggedAsItsOwn(t *testing.T) {
 	}
 }
 
+type heldSwitchUpdateRead struct {
+	servedJetStream
+	wait func()
+}
+
+func (j heldSwitchUpdateRead) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	j.wait()
+	return j.servedJetStream.streamInfoServed(stream, opts...)
+}
+
+func TestARetentionSwitchRechecksTheStreamBeforeItsUpdate(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*jetstream.StreamConfig)
+	}{
+		{"a newer generation", func(config *jetstream.StreamConfig) {
+			config.Metadata[streamGenerationKey] = strconv.Itoa(streamConfigGeneration + 1)
+		}},
+		{"an uncovered subject", func(config *jetstream.StreamConfig) {
+			config.Subjects = append(config.Subjects, "notifications.handmade.>")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, keepClock := heldKeeper()
+			client, conn := startBeforeItsSwitch(t, keepClock)
+			gate, release := holdAfterFirstRead(t, client.servedJS())
+			js := heldSwitchUpdateRead{servedJetStream: client.servedJS(), wait: gate.hold}
+			ctx := countedReads(answeredStart(t))
+			ended := runHeld(func() error { return client.switchRetention(ctx, js, false) })
+			gate.await(t, "the switch", ended)
+			changeServedStream(t, conn, row.change)
+			want := servedConfig(t, conn)
+			release()
+			if err := testwait.Receive(t, "the switch to end", ended); err != nil {
+				t.Fatalf("the switch answered %v", err)
+			}
+			if got := servedConfig(t, conn); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the switch changed a stream with %s to retention %s, want it left at %s", row.name, got.Retention, want.Retention)
+			}
+		})
+	}
+}
+
 func TestAKeeperOfALowerGenerationLeavesTheStreamAlone(t *testing.T) {
 	t.Parallel()
 	url, conn, js := ownServer(t)
