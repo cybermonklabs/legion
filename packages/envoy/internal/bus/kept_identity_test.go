@@ -674,13 +674,14 @@ func TestClearKeptCoordinatesRemainReadableWithReservedCallerPrefixes(t *testing
 	t.Parallel()
 	const role = "reserved-caller-key"
 	for _, key := range []string{storageIDPrefix + "mine", storageIDPrefix + strings.Repeat("a", 64)} {
-		for _, frame := range []uint64{0, 41} {
+		for _, source := range []struct {
+			frame   uint64
+			attempt int
+		}{{0, 1}, {0, 2}, {41, 1}} {
 			for _, after := range []uint64{0, 49} {
+				frame := source.frame
 				item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "retained mail"}, contracts.RoleTopicPrefix+role, key)
-				identity := KeptCopyIdentity{Key: key, Role: role, Frame: frame, Attempt: 1, After: after}
-				if frame != 0 && after != 0 {
-					continue
-				}
+				identity := KeptCopyIdentity{Key: key, Role: role, Frame: frame, Attempt: source.attempt, After: after}
 				if frame != 0 {
 					item.DedupeKey = TakenFrameDedupeKey(key, item.Source, frame)
 				}
@@ -688,11 +689,11 @@ func TestClearKeptCoordinatesRemainReadableWithReservedCallerPrefixes(t *testing
 				if InvalidKeptIdentity(stored, item, role) {
 					t.Fatalf("a clear caller key was treated as a malformed storage id: %q", stored.MsgID)
 				}
-				if attempt, gotAfter, valid := ValidatedKeptAttempt(stored, item, role); !valid || attempt != 1 || gotAfter != after {
+				if attempt, gotAfter, valid := ValidatedKeptAttempt(stored, item, role); !valid || attempt != source.attempt || gotAfter != after {
 					t.Fatalf("clear coordinates were lost for %q: attempt %d, after %d, valid %t", stored.MsgID, attempt, gotAfter, valid)
 				}
 				if former := KeptCopyFormer(stored, item, role); former != (frame != 0 || after != 0) {
-					t.Fatalf("former-holder uncertainty for %q = %t", stored.MsgID, former)
+					t.Errorf("former-holder uncertainty for %q = %t", stored.MsgID, former)
 				}
 				if frame != 0 {
 					if original, sequence, valid := KeptFrameOriginal(stored, item, role); !valid || original != key || sequence != frame {

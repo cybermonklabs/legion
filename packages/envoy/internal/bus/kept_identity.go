@@ -285,13 +285,16 @@ func InvalidKeptIdentity(stored StoredMessage, item contracts.Envelope, role str
 
 // KeptCopyFormer reports whether a former holder may have received this copy.
 func KeptCopyFormer(stored StoredMessage, item contracts.Envelope, role string) bool {
-	if !keyedKeptID(stored.MsgID) {
-		_, _, frame := legacyMarkedKeptID(stored.MsgID, role, keptFrameSeparator)
-		_, _, after := legacyMarkedKeptID(stored.MsgID, role, KeptAfterSeparator)
-		return frame || after
-	}
 	identity, valid := validatedKeptIdentity(stored, item, role)
-	return valid && (identity.Frame != 0 || identity.After != 0)
+	if valid && (identity.Frame != 0 || identity.After != 0) {
+		return true
+	}
+	if keyedKeptID(stored.MsgID) {
+		return false
+	}
+	_, _, frame := legacyMarkedKeptID(stored.MsgID, role, keptFrameSeparator)
+	_, _, after := legacyMarkedKeptID(stored.MsgID, role, KeptAfterSeparator)
+	return frame || after
 }
 
 // KeptFrameOriginal returns the original forward coordinates from a validated kept copy.

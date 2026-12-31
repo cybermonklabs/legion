@@ -3094,7 +3094,8 @@ holder, and a copy that reached a session is not handed out again. A mark means 
 withdrawn, so the route forwards the frame again, under its own event id and the id
 `<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the retries that
 meet the frame store one forward past it on that holder's subject, and answers `200` for that
-forward. That is one publish and at most one read of the lane. The forward past it has an
+forward. That is one publish and at most one read of the lane, and one more of each for every
+message under the copy's id that reaches nobody, since the copy is stored past it. The forward past it has an
 `issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
 time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
 time is answered at once. This route withdraws its own forward past a withdrawn frame in its turn
