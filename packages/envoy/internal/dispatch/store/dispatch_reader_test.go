@@ -483,15 +483,21 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		open func(*testing.T) *Store
 	}{
 		{name: "deployed cutover before the search upkeep tables", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheSearchUpkeepTables, open: func(t *testing.T) *Store {
+			phaseStarted := time.Now()
 			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
+			t.Logf("read role search-upkeep historical template and clone: %s", time.Since(phaseStarted))
+			phaseStarted = time.Now()
 			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version > searchUpkeepLastVersion && version <= readerGrantVersion
 			}); err != nil {
 				t.Fatal(err)
 			}
+			t.Logf("read role search-upkeep selective migrations: %s", time.Since(phaseStarted))
+			phaseStarted = time.Now()
 			if err := st.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			t.Logf("read role search-upkeep final migrations: %s", time.Since(phaseStarted))
 			return st
 		}},
 		{name: "fresh version order", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaInVersionOrder, open: func(t *testing.T) *Store {
@@ -540,7 +546,14 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			return st
 		}},
 		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
+			phaseStarted := time.Now()
+			logPhase := func(phase string) {
+				t.Helper()
+				t.Logf("read role late cutover %s: %s", phase, time.Since(phaseStarted))
+				phaseStarted = time.Now()
+			}
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			logPhase("historical template and clone")
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
@@ -551,6 +564,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			logPhase("fixture columns and selective migrations")
 			if err := st.MigrateThrough(t.Context(), readerGrantVersion); err != nil {
 				t.Fatal(err)
 			}
@@ -566,6 +580,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			logPhase("cutover migration and assertions")
 			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerReplacedTextsGrantVersion)); err != nil {
 				t.Fatal(err)
 			}
@@ -583,6 +598,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			logPhase("migration and assertions before the replaced-text grant")
 			if err := st.MigrateThrough(t.Context(), readerReplacedTextsGrantVersion); err != nil {
 				t.Fatal(err)
 			}
@@ -599,9 +615,11 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			logPhase("replaced-text grant migration and assertions")
 			if err := st.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			logPhase("final migrations")
 			return st
 		}},
 		{name: "deployed cutover before the issue-list tables", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheIssueListTables, open: func(t *testing.T) *Store {
@@ -660,7 +678,11 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			continue
 		}
 		t.Run(history.name, func(t *testing.T) {
+			historyStarted := time.Now()
 			tx := readerTx(t, history.open(t))
+			t.Logf("read role history through full upgrade: %s", time.Since(historyStarted))
+			assertionsStarted := time.Now()
+			defer func() { t.Logf("read role final catalog and assertions: %s", time.Since(assertionsStarted)) }()
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); len(unread) > 0 {
 				t.Errorf("reader cannot read %v on the newest schema", unread)
