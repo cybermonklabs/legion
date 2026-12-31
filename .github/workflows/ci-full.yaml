@@ -47,5 +47,5 @@ jobs:
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger
-    # BUILD_SERVICE is the one secret ci.yaml reads.
+    # ci.yaml reads two secrets: BUILD_SERVICE and BUILD_SERVICE_TAILNET.
     secrets: inherit
