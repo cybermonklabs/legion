@@ -74,7 +74,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
 			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
 			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
-			"which stays the whole time less bm25_read, words_read and embed_wait. Add neither the parts nor the maxima to statement. " +
+			"which stays the whole time less bm25_read, words_read, second_connection and embed_wait. Add neither the parts nor the maxima to statement. " +
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
 			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
 			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
