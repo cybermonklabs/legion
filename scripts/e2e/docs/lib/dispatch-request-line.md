@@ -7,7 +7,7 @@ A log that holds both forms reads each line in its own form.
 The message is matched whole, since the previous-shared-token warning's message starts with the same words.
 `requestNumber(value)` reads a member as a whole number in either form: the JSON line's number or the text line's digits.
 
-The live-conversation checks read Dispatch's log with it (`dispatchLogRefusals`, `oldPluginRefusals` and `paneDelivery`), as do [`results-many-heads.ts`](../results-many-heads.md), [`answers-cursor.ts`](../answers-cursor.md), the timing run of [`dispatch-delivery-intents.ts`](../dispatch-delivery-intents.md) and the [`workflow-production` readers](../workflow-production.md).
+The live-conversation checks read Dispatch's log with it (`dispatchLogRefusals`, `oldPluginRefusals` and `paneDelivery`), as do [`results-many-heads.ts`](../results-many-heads.md), [`answers-cursor.ts`](../answers-cursor.md) and the timing run of [`dispatch-delivery-intents.ts`](../dispatch-delivery-intents.md).
 
 `lib/dispatch-request-line.test.ts` reads a text line and its JSON twin to the same members, and refuses the previous-shared-token warning in either form, another message's line, a JSON line cut short and an empty line.
 

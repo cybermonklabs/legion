@@ -127,7 +127,6 @@ cleanup() {
   release_nats_host
   collect_transcripts
   remove_run_branches
-  if declare -F cleanup_scenario >/dev/null; then cleanup_scenario >&2 || true; fi
   rm -rf "$work/model-gateway-cache" || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work" || true
@@ -377,8 +376,6 @@ airlock_guard() {
 
 
 
-
-record() { daemon_state | jq -c --arg key "$1" '.issues[$key]'; }
 
 dispatch_steps() { dispatch_get "issues/$1/steps"; }
 
