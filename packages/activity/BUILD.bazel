@@ -51,9 +51,12 @@ _OUTPUTS = [
 ]
 
 # The files `bun test` runs: Bun 1.4.4 runs a name, in any case, that ends in one of these forms and
-# a JavaScript-like extension, outside hidden folders and node_modules. Each target's `bun run test`
-# runs every such file in its runfiles, so each is in the srcs of one target and in no data.
-# shared/test-names.test.ts checks these lists against the names web/test/dom-load.test.ts reads.
+# a JavaScript-like extension, outside hidden folders and node_modules. A target's `bun run test`
+# runs every such file in its runfiles unless the target names its files, each from ./ (Bun reads
+# a name without ./ as part of a path). So each file is in the srcs of one target, and in the data
+# of only the targets that name their files: bun_test_markers and bun_test_source_names.
+# shared/test-names.test.ts checks these lists against the names web/test/dom-load.test.ts reads,
+# and checks this rule's case and folder clauses and each target's file names and data.
 _BUN_TEST_FORMS = [
     ".test",
     "_test",
@@ -311,7 +314,7 @@ bun_test(
     name = "bun_test_markers",
     size = "small",
     srcs = _MARKER_TESTS,
-    bun_args = _MARKER_TESTS,
+    bun_args = ["./" + path for path in _MARKER_TESTS],
     data = glob(
         ["**/*"],
         exclude = _OUTPUTS,
