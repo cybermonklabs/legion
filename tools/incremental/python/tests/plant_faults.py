@@ -602,12 +602,12 @@ FAULTS = {
     "a part of a library that the loader has open is closed": (
         "long put = closed > 0 ? -EFAULT : put_if_open(slot, ours);",
         "long put = -EFAULT;",
-        "while_a_thread_loads",
+        "half_loaded",
     ),
     "that is so where the kernel writes for nobody": (
         "if (put != -EFAULT && !is_closed(closes, closes_end, &closed)) {",
         "if (0) {",
-        "while_a_thread_loads",
+        "half_loaded",
     ),
     "a library where the kernel writes for nobody is left alone": (
         "if (put != -EFAULT && !is_closed(closes, closes_end, &closed)) {",

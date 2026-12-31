@@ -266,7 +266,7 @@ def stage(watcher: Watcher, library: str, tmp_path: pathlib.Path):
 
 HOST = """
 import ctypes, json, os, sys
-lib = ctypes.CDLL(None)
+lib = ctypes.CDLL(sys.argv[4] or None)
 lib.watch_begin.argtypes = [ctypes.c_char_p]
 lib.watch_note.argtypes = [ctypes.c_char, ctypes.c_char_p]
 lib.watch_keep.argtypes = [ctypes.c_char_p]
@@ -282,15 +282,22 @@ lib.watch_end()
 
 
 def host(
-    library: str, place: pathlib.Path, stage: str, python: str = sys.executable, **variables: str
+    library: str,
+    place: pathlib.Path,
+    stage: str,
+    python: str = sys.executable,
+    *,
+    itself: bool = False,
+    **variables: str,
 ):
-    """A Python process started with the library, as a worker of stages is, that runs `stage` between watch_begin and
-    watch_end. Its notes and its output."""
+    """A Python process that runs `stage` between watch_begin and watch_end: started with the library, or one that loads it
+    `itself`, as a worker of stages does. Only there the loader gives other libraries the functions of the C library, and
+    the watch changes that. Its notes and its output."""
     notes = place / "host.notes"
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
     found = subprocess.run(
-        [python, "-c", HOST, str(notes), textwrap.dedent(stage), str(CRATE)],
-        env=given | {"LD_PRELOAD": library, "INCREMENTAL_WATCH": ""} | variables,
+        [python, "-c", HOST, str(notes), textwrap.dedent(stage), str(CRATE), library if itself else ""],
+        env=given | ({} if itself else {"LD_PRELOAD": library, "INCREMENTAL_WATCH": ""}) | variables,
         cwd=place,
         capture_output=True,
         text=True,
@@ -1979,6 +1986,7 @@ int both(const char *first, const char *second) {
     usleep(200000);
     pthread_create(&two, 0, load, (void *)second);
     pthread_join(one, &slow), pthread_join(two, &other);
+    loaded = other;
     return slow && other;
 }
 static void *load_many(void *first) {
@@ -2051,7 +2059,7 @@ def test_a_library_that_asks_or_loads_in_its_start_waits_for_nobody_who_loads_an
 ):
     """Each would wait for the other. And who loads one can load one more in its start."""
     stage = f"""{loads}; print(loads.both(b'{first}', b"./other.so"))"""
-    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    _, said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
     assert said == "1\n"
 
 
@@ -2073,7 +2081,7 @@ def test_who_asks_for_a_function_in_a_walk_over_the_libraries_waits_for_no_stage
         ends()
         thread.join()
         """
-    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    _, said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
     assert said == "True\n"
 
 
@@ -2086,10 +2094,9 @@ def test_a_library_that_waits_for_one_that_is_loaded_by_its_path_is_no_stranger(
     stage = f"""
         {loads}
         print(loads.both(b"./slow.so", b"inner.so"))
-        loads.begins(b"inner.so", os.RTLD_NOW)
         print(loads.uses(b"of-inner"))
         """
-    (notes, lost), said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    (notes, lost), said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
     assert (said, lost) == ("1\n-1\n", 0)
     assert {("r", str(tmp_path / "inner.so")), ("r", str(tmp_path / "of-inner"))} <= {*notes}
     assert [n for n in notes if n[0] == "U"] == []
@@ -2100,13 +2107,14 @@ def test_threads_that_load_libraries_at_once(library: str, loads: str, tmp_path:
     """Each of them is connected, whoever found it."""
     for number in range(160):
         shutil.copy(tmp_path / "inner.so", tmp_path / f"many{number}.so")
-    (notes, lost), said = host(library, tmp_path, f"{loads}; print(loads.many())")
+    (notes, lost), said = host(library, tmp_path, f"{loads}; print(loads.many())", itself=True)
     assert (said, lost) == ("160\n", 0)
     assert len([n for n in notes if n[0] == "r" and "/of-many" in n[1]]) == 160
     assert [n for n in notes if n[0] == "U"] == []
 
 
-# From here on the kernel writes no memory for this process.
+# From here on the kernel writes no memory for this process: process_vm_writev is refused.
+WRITES = {"x86_64": 311, "aarch64": 271}[platform.machine()]
 NO_WRITES = """
 import ctypes, struct
 steps = [(0x20, 0, 0, 0), (0x15, 0, 1, {number}), (6, 0, 0, 0x50000 | 1), (6, 0, 0, 0x7FFF0000)]
@@ -2122,8 +2130,7 @@ def test_a_stage_begins_and_ends_while_a_thread_loads_a_library(
     name: str, writes: str, library: str, loads: str, tmp_path: pathlib.Path
 ):
     """The loader fills the tables of functions meanwhile: whoever closes them before it ends the process."""
-    number = {"x86_64": 311, "aarch64": 271}[platform.machine()]
-    refuses = NO_WRITES.format(number=number) if writes == "it refuses" else ""
+    refuses = NO_WRITES.format(number=WRITES) if writes == "it refuses" else ""
     stage = f"""
 import threading, _ctypes
 {refuses}
@@ -2138,7 +2145,7 @@ while thread.is_alive():
 loads.begins(b"./inner.so", os.RTLD_NOW)
 print(loads.uses(b"of-inner"))
 """
-    (notes, lost), said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    (notes, lost), said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
     assert (said, lost) == ("-1\n", 0)
     assert ("r", str(tmp_path / "of-inner")) in notes
 
@@ -2147,15 +2154,17 @@ def test_a_function_at_a_small_address_leaves_its_library_no_stranger(
     library: str, loads: str, tmp_path: pathlib.Path
 ):
     """The table of a library that the loader still fills looks the same there."""
-    (tmp_path / "small.c").write_text("void f(void) {}")
-    compile_c(tmp_path / "small.so", "-shared", "-fPIC", tmp_path / "small.c", "-Wl,--defsym=stat=0x10")
+    (tmp_path / "small.c").write_text("#ifdef LINKED\nint stat(void) { return 0; }\n#endif\n")
+    compile_c(tmp_path / "small.so", "-shared", "-fPIC", "-fno-builtin", "-DLINKED", tmp_path / "small.c")
     source = tmp_path / "asks.c"
     source.write_text(INNER + "int stat(); void *asks(void) { return (void *)stat; }")
-    words = ["-Wl,-z,relro,-z,now", tmp_path / "small.so", "-Wl,-rpath,$ORIGIN"]
+    words = ["-Wl,-z,relro,-z,now", "-L", tmp_path, "-l:small.so", "-Wl,-rpath,$ORIGIN"]
     compile_c(tmp_path / "asks.so", "-shared", "-fPIC", "-fno-builtin", source, *words)
+    # The linker would copy such a function into the library that asks for it.
+    compile_c(tmp_path / "small.so", "-shared", "-fPIC", tmp_path / "small.c", "-Wl,--defsym=stat=0x10")
     how = "os.RTLD_NOW | os.RTLD_DEEPBIND"
     stage = f"{loads}; loads.begins(b'./asks.so', {how}); print(loads.uses(b'of-asks'))"
-    (notes, lost), said = host(library, tmp_path, stage)
+    (notes, lost), said = host(library, tmp_path, stage, itself=True)
     assert (said, lost) == ("-1\n", 0)
     read_by_loader = [text.replace("/./", "/") for kind, text in notes if kind == "r"]
     assert f"{tmp_path}/asks.so" in read_by_loader and f"{tmp_path}/of-asks" in read_by_loader
@@ -2212,7 +2221,7 @@ def test_the_end_of_a_stage_waits_for_a_library_that_a_thread_loads(
         ends()
         print(time.monotonic() - at < 8)
         """
-    (notes, lost), said = host(library, tmp_path, stage)
+    (notes, lost), said = host(library, tmp_path, stage, itself=True)
     assert (said, lost) == ("True\nTrue\n", 0)
     assert f"{tmp_path}/libhalf.so" in [text.replace("/./", "/") for kind, text in notes if kind == "r"]
     assert [n for n in notes if n[0] == "U"] == []
@@ -2241,20 +2250,30 @@ def test_the_end_of_a_stage_waits_for_no_library_that_does_not_end(
         goes_on()
         thread.join()
         """
-    (notes, _), said = host(library, tmp_path, stage)
+    (notes, _), said = host(library, tmp_path, stage, itself=True)
     assert said == "True True True\n"
     assert "libhalf.so" in " ".join(text for kind, text in notes if kind == "U")
 
 
-@pytest.mark.parametrize("when, begins", [*((when, "begins") for when in WAITS), ("before", "begins_unheard")])
+@pytest.mark.parametrize(
+    "when, begins, writes",
+    [
+        *((when, "begins", True) for when in WAITS),
+        ("before", "begins_unheard", True),
+        *((when, "begins", False) for when in ("before", "after")),
+    ],
+)
 def test_a_library_that_is_half_loaded_is_looked_at_once_it_is_whole(
-    when: str, begins: str, library: str, loads: str, tmp_path: pathlib.Path
+    when: str, begins: str, writes: bool, library: str, loads: str, tmp_path: pathlib.Path
 ):
     """A stage ends while the loader fills its table, and one begins that uses it. `ctypes` asks the loader where a function
     is at its first use, and the loader is busy then."""
     library_of_a_thread(tmp_path, *WAITS[when])
+    if not writes:
+        (tmp_path / "refuses.py").write_text(NO_WRITES.format(number=WRITES))
     stage = f"""
         import threading
+        {"" if writes else "sys.path.append(os.getcwd()); import refuses"}
         {loads}
         loads.may_wait()
         begins, ends, waits, goes_on = lib.watch_begin, lib.watch_end, loads.waits, loads.goes_on
@@ -2268,7 +2287,7 @@ def test_a_library_that_is_half_loaded_is_looked_at_once_it_is_whole(
         thread.join()
         print(loads.uses(b"of-half"))
         """
-    (first, _), said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    (first, _), said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
     assert said == "True\n-1\n"
     assert f"{tmp_path}/libhalf.so" in " ".join(text for kind, text in first if kind == "U")
     notes, lost = read(tmp_path / "second.notes")
@@ -2299,7 +2318,7 @@ def test_a_library_that_comes_after_the_first_look_for_it_is_no_stranger(
         print(loads.uses(b"of-half"))
         """
     path = f"{tmp_path}/first:{tmp_path}"
-    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=path)
+    _, said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=path)
     assert said == "-1\n"
     notes, lost = read(tmp_path / "second.notes")
     assert ("r", str(tmp_path / "libhalf.so")) in notes and lost == 0
