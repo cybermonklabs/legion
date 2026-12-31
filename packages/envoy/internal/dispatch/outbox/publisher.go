@@ -1357,6 +1357,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	ownSources := make(map[string]struct{})
 	var taskChanges, finalized []int64
 	want := newWanted()
+	var notices placedNotices
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
 			continue
@@ -1372,6 +1373,10 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			continue
 		}
 		event.item = item
+		if err := notices.add(event); err != nil {
+			event.resolveErr = err
+			continue
+		}
 		resolvable = append(resolvable, event)
 		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
 			dependencySources[source] = struct{}{}
@@ -1410,6 +1415,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if dependencyErr == nil && len(finalized) != 0 {
 			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, deps.Store.Pool, finalized)
 		}
+		notices.hideOrigins(ctx, deps)
 		return nil
 	}); err != nil {
 		return err
