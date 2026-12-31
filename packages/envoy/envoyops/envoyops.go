@@ -166,17 +166,18 @@ func (o *Ops) loadSettings() (envoysettings.Settings, error) {
 
 func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Caller, error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if client := o.clients[owner]; client != nil {
+		o.mu.Unlock()
 		return client, nil
 	}
 	settings, err := o.loadSettings()
+	o.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	bearer, err := settings.Bearer(ctx)
+	bearer, err := bearerOf(ctx, settings)
 	if err != nil {
-		return nil, &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+		return nil, err
 	}
 	lookup := o.config.Lookup
 	client, err := listenerclient.NewCaller(ctx, listenerclient.Options{
@@ -191,8 +192,25 @@ func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Calle
 	if err != nil {
 		return nil, err
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if stored := o.clients[owner]; stored != nil {
+		return stored, nil
+	}
 	o.clients[owner] = client
 	return client, nil
+}
+
+func bearerOf(ctx context.Context, settings envoysettings.Settings) (string, error) {
+	bearer, err := settings.Bearer(ctx)
+	switch {
+	case err == nil:
+		return bearer, nil
+	case ctx.Err() != nil:
+		return "", ctx.Err()
+	default:
+		return "", &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+	}
 }
 
 func messageBody(m Message, key, source string) listenerwire.MessageBody {
@@ -846,9 +864,9 @@ func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	bearer, err := settings.Bearer(ctx)
+	bearer, err := bearerOf(ctx, settings)
 	if err != nil {
-		return nil, &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+		return nil, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(settings.URL, "/")+"/v1/sessions?limit=20", nil)
 	if err != nil {

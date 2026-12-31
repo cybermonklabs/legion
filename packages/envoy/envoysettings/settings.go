@@ -237,7 +237,7 @@ type secrets struct {
 	namedOrigin string
 	fileOrigin  string
 
-	once   sync.Once
-	bearer string
-	err    error
+	mu      sync.Mutex
+	kept    *bearerRun
+	running *bearerRun
 }
