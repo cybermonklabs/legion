@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// stagingCheckPages bounds the pages of 100 check runs, and of statuses, that ChecksAt reads at a
-// commit. A commit with more answers an error, and the landing asks again at its next step.
-const stagingCheckPages = 10
+// stagingStatusPages bounds the pages of 100 statuses that ChecksAt reads at a commit. A commit
+// with more answers an error, and the landing asks again at its next step.
+const stagingStatusPages = 10
 
 func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	s := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}}
@@ -70,18 +70,15 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 }
 
 // ChecksAt reads, at the commit sha of repo, the newest run of each of names from each App: the
-// largest id of GitHub's listing of every attempt (filter=all). The statuses are those of names in
-// the commit's combined status, which holds the newest status of each context.
+// largest id of GitHub's listing of every attempt of that name (CheckRunsAt, filter=all). Each name
+// is its own listing, so the runs of other names, however many, cost no page. The statuses are
+// those of names in the commit's combined status, which holds the newest status of each context.
 func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergewindow.CheckRun, []mergewindow.CommitStatus, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, nil, err
 	}
 	token, err := r.client.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		return nil, nil, err
-	}
-	listed, err := r.client.CommitCheckRuns(ctx, token, owner, name, sha, stagingCheckPages, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -94,17 +91,20 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 		run mergewindow.CheckRun
 	}
 	newest := map[key]held{}
-	for _, run := range listed {
-		k := key{run.GetName(), run.GetApp().GetID()}
-		if !slices.Contains(names, k.name) {
-			continue
+	for _, check := range names {
+		listed, err := r.client.CheckRunsAt(ctx, token, owner, name, sha, check)
+		if err != nil {
+			return nil, nil, err
 		}
-		if earlier, found := newest[k]; found && earlier.id > run.GetID() {
-			continue
+		for _, run := range listed {
+			k := key{run.Name, run.AppID}
+			if earlier, found := newest[k]; found && earlier.id > run.ID {
+				continue
+			}
+			class := cievidence.Conclusion(run.Conclusion).Class()
+			newest[k] = held{run.ID, mergewindow.CheckRun{Name: k.name, Conclusion: run.Conclusion, App: k.app,
+				Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled, Running: run.Status != "completed"}}
 		}
-		class := cievidence.Conclusion(run.GetConclusion()).Class()
-		newest[k] = held{run.GetID(), mergewindow.CheckRun{Name: k.name, Conclusion: run.GetConclusion(), App: k.app,
-			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled, Running: run.GetStatus() != "completed"}}
 	}
 	runs := make([]mergewindow.CheckRun, 0, len(newest))
 	for _, h := range newest {
@@ -113,7 +113,7 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 	slices.SortFunc(runs, func(a, b mergewindow.CheckRun) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.App, b.App))
 	})
-	combined, err := r.client.CommitStatuses(ctx, token, owner, name, sha, stagingCheckPages, nil)
+	combined, err := r.client.CommitStatuses(ctx, token, owner, name, sha, stagingStatusPages, nil)
 	if err != nil {
 		return nil, nil, err
 	}

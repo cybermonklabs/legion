@@ -116,7 +116,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftUnknown:
 		reason = "this unit failed when tested alone on main. The cause is unknown"
 	case mergebot.LeftStalled:
-		reason = "this staging did not finish within its time limit"
+		reason = "this staging ended without a result that lets it merge"
 	case mergebot.LeftStaleStack:
 		reason = "this stacked pull request does not include its current lower layer"
 	case mergebot.LeftNotReady:
