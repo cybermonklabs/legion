@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "seam",
-    testonly = True,
     srcs = ["seam.go"],
     importpath = "github.com/sjawhar/envoy/envoyops/envoyopstest/seam",
     visibility = ["//visibility:public"],

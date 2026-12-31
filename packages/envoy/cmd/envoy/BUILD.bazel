@@ -9,6 +9,9 @@ go_library(
         "config_check_run.go",
         "config_view.go",
         "config_view_run.go",
+        "envoyops_prod.go",
+        "envoyops_run.go",
+        "envoyops_testhooks.go",
         "flags.go",
         "inbox_view.go",
         "inbox_view_run.go",
@@ -45,9 +48,14 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/agentsession",
+        "//packages/envoy/agentsocket",
         "//packages/envoy/clikit",
         "//packages/envoy/envoyops",
+        "//packages/envoy/envoyops/envoyopstest/seam",
         "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
     ],
@@ -56,6 +64,8 @@ go_library(
 go_binary(
     name = "envoy",
     embed = [":envoy_lib"],
+    pure = "on",
+    race = "off",
     visibility = ["//visibility:public"],
 )
 
@@ -65,6 +75,8 @@ go_binary(
     testonly = True,
     embed = [":envoy_lib"],
     gotags = ["testhooks"],
+    pure = "on",
+    race = "off",
 )
 
 # keep
@@ -72,6 +84,8 @@ go_binary(
     name = "envoy_test_natsprobe",
     testonly = True,
     srcs = ["testdata/natsprobe/main.go"],
+    pure = "on",
+    race = "off",
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )
 
@@ -159,8 +173,10 @@ go_test(
         "exits_test.go",
         "frame_test.go",
         "helpreads_test.go",
+        "messaging_test.go",
         "migration_test.go",
         "source_test.go",
+        "startup_test.go",
         "topics_test.go",
     ],
     args = [
@@ -172,13 +188,19 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     deps = [
         "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
+        "//packages/envoy/envoyops/envoyopstest",
         "//packages/envoy/envoysettings",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/listenerclient/listenerclienttest",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/testcheckout",
+        "@com_github_google_uuid//:uuid",
         "@com_github_rogpeppe_go_internal//testscript",
     ],
 )

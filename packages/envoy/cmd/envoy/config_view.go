@@ -16,7 +16,7 @@ func addConfigView(program *clikit.Program, parent *cobra.Command) {
 		Input:       "None. The command does not read stdin.",
 		Output:      "Selected path, listener settings, credential kinds and session detection. Use --fields path, bearer or seed for one value.",
 		Fields:      []string{"path", "enabled", "url", "bearer", "seed", "session", "reason"},
-		Errors:      "The selected settings could not be read or interpreted.",
+		Errors:      "The selected settings could not be read or interpreted. When --fields selects only bearer, seed or both, the command looks up each selected credential and fails with BEARER_UNUSABLE or SEED_UNUSABLE if one cannot be used; the error names the field, never the value. Any other selection looks up nothing.",
 		Authority:   "Reads local settings available to the caller.",
 		Examples:    []clikit.Example{{Command: "envoy config view --fields path", Class: "fake"}},
 	})
