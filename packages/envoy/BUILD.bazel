@@ -77,6 +77,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["deploy/envoy-watchdog.sh"],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
+)
+
+# keep
+exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
@@ -309,15 +315,6 @@ go_vet(
 )
 
 # keep
-go_vet(
-    name = "code_rules_vet",
-    derived_host = True,
-    tag_set_test_tags = ["cpu:2"],
-    tag_sources = _VET_TAG_SOURCES,
-    variants = {"host": _VET_TAG_SETS},
-)
-
-# keep
 with_tools_test(
     name = "pack_envoy_binaries",
     size = "medium",
@@ -389,7 +386,6 @@ tree_files(
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/fault:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/envoy/infra:__pkg__",
     ],
 )

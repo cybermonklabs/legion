@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -117,16 +117,23 @@ func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func field(line, key string) string { value, _ := horizontest.Field(line, key); return value }
+func field(line, key string) string {
+	parsed := dispatchlog.ServerLinesEitherForm(line + "\n")
+	if len(parsed) != 1 {
+		return ""
+	}
+	value, _ := parsed[0].Field(key)
+	return value
+}
+
 func lines(raw, message, table string) []string {
 	result := []string{}
-	for line := range strings.Lines(raw) {
-		if !strings.HasSuffix(line, "\n") {
+	for _, line := range dispatchlog.ServerLinesEitherForm(raw) {
+		if line.Message != message {
 			continue
 		}
-		line = strings.TrimSuffix(line, "\n")
-		if field(line, "msg") == message && (table == "" || field(line, "table") == table) {
-			result = append(result, line)
+		if value, _ := line.Field("table"); table == "" || value == table {
+			result = append(result, line.Raw)
 		}
 	}
 	return result
@@ -315,7 +322,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if err = letSitIdle(ctx, holder); err != nil {
 			return err
 		}
-		// Each statement spells its table, so the code rules read which table it writes.
 		for _, row := range []struct{ table, statement string }{
 			{"freeze_proof.first", `delete from freeze_proof.first where id = 1`},
 			{"freeze_proof.second", `delete from freeze_proof.second where id = 1`},

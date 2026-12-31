@@ -57,8 +57,6 @@ const (
 	IdentityRoleMarkerCollector = "role-marker-collector"
 	IdentityRoleMove            = "role-move"
 	IdentitySessionMove         = "session-move"
-	IdentityMarkOwner           = "owner"
-	IdentityEndTool             = "end-tool"
 	IdentityTopology            = "topology"
 )
 
@@ -326,7 +324,7 @@ var identities = []string{
 	IdentityCatchupStore, IdentityHeldOperator, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,
-	IdentityRoleMove, IdentitySessionMove, IdentityMarkOwner, IdentityEndTool, IdentityTopology,
+	IdentityRoleMove, IdentitySessionMove, IdentityTopology,
 }
 
 func decodeFamilies(raw []byte, into *reviewedData) error {

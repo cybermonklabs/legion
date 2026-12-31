@@ -40,14 +40,16 @@ packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs i
 packages/envoy/internal/dispatch/legionfacts/*_farm_test.go no job runs it today: measurements behind //go:build farm, which a developer runs from packages/envoy with go test -tags farm,testhooks -run <test> ./internal/dispatch/legionfacts; the touched_scope files fill a database of their own on the server that DISPATCH_TEST_DATABASE_URL names, and the others read the seeded one that DISPATCH_BENCH_DATABASE_URL names
 packages/envoy/cmd/cipher/secret_moto_test.go no job runs it today: packages/envoy/scripts/aws-moto-check.sh runs it by hand against a moto server
 packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
+packages/claude-envoy/tests/codex-shared-real.test.ts no job runs it today: packages/claude-envoy/scripts/check-codex-shared.sh runs it by hand against pinned Codex binaries and the Envoy and Dispatch stacks that it builds
 packages/envoy/cmd/dispatch/attribute_removal_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnApprovalCarriesAcross and the server of that release at $TMPDIR/base-dispatch
 packages/envoy/cmd/dispatch/ci_reads_at_boot_e2e_test.go no job runs it today: it waits more than ten minutes on the real clock, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -timeout 30m -tags e2e,testhooks ./cmd/dispatch -run ^TestTheServerAtBootReadsNoCI
 packages/envoy/cmd/dispatch/one_answer_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnAnswerIsHeldOnce and the server of that release at $TMPDIR/base-dispatch
-packages/envoy/cmd/dispatch/person_drop_test.go no job runs it today: packages/dispatch/e2e/acceptance/answered-decisions.sh runs it by hand beside a build of an earlier release
-packages/envoy/cmd/dispatch/restore_approvals_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with the commands of cmd/dispatch/compatibility-testing.md, Restoring legacy approvals
-packages/envoy/cmd/dispatch/standalone_version_readers_test.go no job runs it today: it builds the commit of a clean checkout with Bun and Go, so a developer runs it from packages/envoy with the command of cmd/dispatch/compatibility-testing.md, Standalone version readers
+packages/envoy/cmd/dispatch/restore_approvals_test.go no job runs it today: it starts a build of an earlier release
+packages/envoy/cmd/dispatch/standalone_version_readers_test.go no job runs it today: it builds the commit of a clean checkout with Bun and Go
 packages/envoy/cmd/dispatch/store_census_test.go no job runs it today: it builds and starts the release that BASELINE_SHA names, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> BASELINE_SHA=<commit> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestTheStoreCensus
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
+packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job
+packages/envoy/cmd/dispatch/versions_repack_check_test.go the real repack-command before-merge check runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external editor-engine proof job runs the resource limit controls from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external editor-engine proof job runs the isolate lifetime checks from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
@@ -114,6 +116,7 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from casecap.bun_timeouts import files_run  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
 import slow_tests  # noqa: E402
@@ -164,13 +167,41 @@ service_shell_binaries = {name for name in service_runners if name in graph.rule
                           and graph.rules[name].kind == "sh_binary"}
 test_file_targets = test_names | service_shell_binaries
 
+tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+
+# One loader owns every package.json this run reads: it opens, reads and shapes each path once,
+# and every consumer (the reader of the test files a Bun command runs, the Bun lock inputs, the Bun
+# timeout ratchet and its workspace exports and manifest commands) takes what it read. No consumer
+# opens a manifest itself.
+manifests = name_list_manifests()
+workspace_manifest_paths = manifests.workspace_manifests("package.json")
+for path in tracked:
+    if path.rsplit("/", 1)[-1] == "package.json":
+        manifests.load(path)
+root_manifest = (manifests.value("package.json"), manifests.reason("package.json"), manifests.warnings)
+
+
+def manifest_text(path):
+    return manifests.text(path) if path in tracked else None
+
+
+# A Bun runner holds the test files its command runs, read as the Bun timeout ratchet reads a
+# command (casecap.bun_timeouts.files_run); where that reader gives None, the test files of its
+# data count as run.
+wrappers_of = {}
+for wrapper in service_wrappers:
+    for runner in graph.values(wrapper, "test"):
+        wrappers_of.setdefault(runner, []).append(wrapper)
 holders = set()
 for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind in ("sh_test", "sh_binary") else ()):
+    runs = files_run(graph, name, manifest_text, tracked, wrappers_of.get(name, ()))
+    data = graph.values(name, "data") if kind in ("sh_test", "sh_binary") and runs is None else ()
+    for label in graph.values(name, "srcs") + data:
         path = path_of(label)
         if path is not None:
             holders.add((path, name))
+    holders.update((path, name) for path in runs or ())
 go_held = {path for path, name in holders if graph.rules[name].kind in ("go_test", "go_test_binary")}
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
@@ -186,17 +217,6 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
             wrappers.write(graph.rules[name].line + "\n")
 
 problems = []
-tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
-
-# One loader owns every package.json this run reads: it opens, reads and shapes each path once,
-# and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and
-# manifest commands) takes what it read. No consumer opens a manifest itself.
-manifests = name_list_manifests()
-workspace_manifest_paths = manifests.workspace_manifests("package.json")
-for path in tracked:
-    if path.rsplit("/", 1)[-1] == "package.json":
-        manifests.load(path)
-root_manifest = (manifests.value("package.json"), manifests.reason("package.json"), manifests.warnings)
 
 
 def label_of(path):
@@ -372,6 +392,12 @@ done < "$scratch/go-missing"
 while IFS= read -r path; do
   inventory_error "$path is in no Bazel test target: add it to a test target, or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/other-missing"
+
+# Bazel builds each test of the envoy module with testhooks (packages/envoy/test_tags.bzl).
+python3 bazel/go/testhooks_off.py < "$scratch/go" > "$scratch/needs-testhooks-off"
+while IFS= read -r path; do
+  inventory_error "$path holds a test that its build line leaves out under testhooks, with which Bazel builds every test of the module, so no target runs it without that tag: test the production binary in dispatch_production_build_test, or take !testhooks off the file" "$path"
+done < "$scratch/needs-testhooks-off"
 
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load(":test-inputs.bzl", "envoy_bun_test", "envoy_bun_test_parts")
@@ -79,6 +79,7 @@ _TEST_DATA = _SETTINGS + _WORKSPACE_DATA + [
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
+    "//packages/envoy/natscred:testdata/refusals.json",
     "//scripts/e2e/lib:dispatch-log-line.ts",
 ]
 
@@ -171,11 +172,13 @@ _NATIVE_ROLE_FAULTS = ["src/__tests__/native-role-mail-runs.test.ts"]
 
 _NATIVE_ROLE_ORDERS = ["src/__tests__/native-role-orders.test.ts"]
 
+_NATIVE_ROLE_ORDERS_LATER_STARTS = ["src/__tests__/native-role-orders-later-starts.test.ts"]
+
 _NATIVE_ROLE_CASES = glob(["src/__tests__/native-role-cases*.test.ts"])
 
 _NATIVE_ROLES = glob(
     ["src/__tests__/native-*.test.ts"],
-    exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_CASES,
+    exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES,
 )
 
 _DISPATCH_SUBCOMMANDS = [
@@ -212,9 +215,9 @@ _DISPATCH_SUBCOMMANDS = [
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA + ([":dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
+        data = _TEST_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
         env = {
-            "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
+            "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
         } if files in _DISPATCH_BUNDLE_TESTS else {},
         reads = _RUNTIME_READS,
         script = None,
@@ -225,13 +228,14 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
         ("bun_test_delivery", _DELIVERY_TESTS),
         ("bun_test_device_login", _DEVICE_LOGIN),
         ("bun_test_native_role_orders", _NATIVE_ROLE_ORDERS),
+        ("bun_test_native_role_orders_later_starts", _NATIVE_ROLE_ORDERS_LATER_STARTS),
         ("bun_test_native_role_cases", _NATIVE_ROLE_CASES),
         ("bun_test_native_roles", _NATIVE_ROLES),
         ("bun_test_native_role_hub", _NATIVE_HUB),
@@ -577,7 +581,10 @@ envoy_bun_test(
         name = "bun_test_" + lane,
         size = "small",
         srcs = [test],
-        bun_args = [test],
+        bun_args = ([
+            "--timeout",
+            "60000",
+        ] if lane == "conversation_nodes" else []) + [test],
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
@@ -599,6 +606,7 @@ envoy_bun_test(
         ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts"),
         ("result_role", "src/__tests__/result-role.live.test.ts"),
         ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts"),
+        ("conversation_nodes", "src/__tests__/conversation-nodes.live.test.ts"),
         ("dispatch_stack_ready", "test/dispatch-stack-ready.test.ts"),
     ]
 ]
@@ -658,32 +666,7 @@ filegroup(
         "bin/dispatch.ts",
         "scripts/build-dispatch-cli.sh",
     ],
-    visibility = ["//visibility:public"],
-)
-
-alias(
-    name = "dispatch_js",
-    actual = ":dispatch_cli_bundle",
-    visibility = ["//packages/daemon:__subpackages__"],
-)
-
-bun_build(
-    name = "dispatch_cli_bundle",
-    srcs = [
-        ":dispatch_cli",
-        ":srcs",
-    ],
-    command = [
-        "bash",
-        "scripts/build-dispatch-cli.sh",
-        "bundle",
-    ],
-    out_dir = "bundle",
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//scripts:__pkg__",
-    ],
+    visibility = ["//packages/dispatch-client:__pkg__"],
 )
 
 exports_files(

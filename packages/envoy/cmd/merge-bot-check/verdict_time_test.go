@@ -109,6 +109,43 @@ func TestVerdictTimeSourceControls(t *testing.T) {
 	}
 }
 
+func TestVerdictTimeTakesABranchsCreationAndDeletionInEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for format, digits := range map[string]int{"sha1": 40, "sha256": 64} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			record := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", "pass"))
+			zero := strings.Repeat("0", digits)
+			creation := slices.IndexFunc(record.Activity, func(entry repoActivity) bool { return entry.ActivityType == "branch_creation" })
+			row := slices.IndexFunc(record.Decisions, func(row journalRow) bool { return row.Number == 13 && row.Kind == "push" })
+			if creation < 0 || row < 0 {
+				t.Fatal("control: the recording holds no branch creation, or no push row of #13, whose branch it is")
+			}
+			created := verdictDayAt("09:05")
+			branch := &record.Activity[creation]
+			branch.Before, branch.Timestamp = zero, created
+			pushed, decided := record.Decisions[row], created.Add(2*time.Second)
+			pushed.EventAt, pushed.DecidedAt = created, &decided
+			record.Decisions = append(record.Decisions, pushed)
+			record.Activity = append(record.Activity,
+				repoActivity{ID: 4007, Before: branch.After, After: zero, Ref: branch.Ref, Timestamp: verdictDayAt("20:00"), ActivityType: "branch_deletion"},
+				repoActivity{ID: 4008, Before: branch.After, After: zero, Ref: branch.Ref, Timestamp: verdictDayAt("20:01"), ActivityType: "push"})
+
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "record.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			got := run(t.Context(), []string{"verdict-time", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{format, 0, "events on 2026-12-07: 12 from GitHub, 7 from Dispatch"}, got, stdout.String()+stderr.String())
+		})
+	}
+}
+
 // TestVerdictTimeRejectsAMissingManifestEvent supplies an independent capture
 // whose extra event has no corresponding timing input.
 func TestVerdictTimeRejectsAMissingManifestEvent(t *testing.T) {

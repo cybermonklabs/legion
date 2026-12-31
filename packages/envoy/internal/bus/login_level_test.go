@@ -21,9 +21,9 @@ func TestLoginLevelRecordListenerCapture(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
-		"notifications.envoy.kept.session.>", "notifications.envoy.kept.daemon.>", "notifications.envoy.kept.fence.>",
+		"notifications.envoy.kept.session.>", "notifications.envoy.kept.daemon.>", "notifications.envoy.kept.cutoff.>", "notifications.envoy.kept.fence.>",
 		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>",
-		"notifications.envoy.kept.for.*.role.>", "notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
+		"notifications.envoy.kept.for.*.role.>", "notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.unseen", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
 		"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
 		"notifications.legion.wake", "notifications.legion.*.wake",
 		"notifications.legion.*.input.v1.>", "notifications.envoy.github_rate.>",

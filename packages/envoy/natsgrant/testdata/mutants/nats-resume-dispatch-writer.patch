@@ -3,10 +3,10 @@
 # must fail: TestEarlyFamilyExports
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -95,7 +95,7 @@
- 		listenerWritten(bus.KeptRoleForSubjects(">")),
+@@ -99,7 +99,7 @@
  		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
  		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
+ 		family(bus.UnseenSessionSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),
 -		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
 +		listenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
  		listenerWritten(bus.TakeoverSubjectPrefix + ">"),

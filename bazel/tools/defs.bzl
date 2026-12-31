@@ -50,6 +50,7 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
+    "bubblewrap": struct(path = ["@bubblewrap//:bwrap"], files = {"LEGION_TEST_BWRAP": "@bubblewrap//:bwrap"}),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
     "bun_checkout": struct(
         path = ["@tar//:tar"],
@@ -91,6 +92,13 @@ TOOLS = {
         "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
         "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
     }),
+    "codegraph": struct(
+        path = ["//bazel/tools:codegraph"],
+        data = [
+            "@codegraph_cli_checkout//:members.txt",
+            "@codegraph_cli_checkout//:store",
+        ],
+    ),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
@@ -118,11 +126,6 @@ TOOLS = {
         data = ["//:go_work"],
         env = {"LEGION_GO_RELEASE_CACHE": "1"},
     ),
-    "go_module_graph": struct(
-        path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
-        data = ["//:go_work"],
-    ),
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
         files = {
@@ -139,6 +142,13 @@ TOOLS = {
         },
         requires = ["cc", "go"],
     ),
+    "go_stdlib_trimpath": struct(
+        path = ["//bazel/tools:go"],
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache_trimpath",
+        },
+    ),
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
@@ -151,6 +161,14 @@ TOOLS = {
         path = ["//bazel/tools:lean", "//bazel/tools:lake"],
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
+    ),
+    "lean_machcsl_r24": struct(
+        files = {"LEAN_READER_R24": "//bazel/tools:lean_machcsl_r24"},
+        data = ["//bazel/tools:lean_machcsl_r24_toolchain"],
+    ),
+    "lean_machcsl_r26": struct(
+        files = {"LEAN_READER_R26": "//bazel/tools:lean_machcsl_r26"},
+        data = ["//bazel/tools:lean_machcsl_r26_toolchain"],
     ),
     "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {

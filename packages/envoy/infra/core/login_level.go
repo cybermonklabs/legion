@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -112,13 +113,13 @@ func splitQueue(entry string) (subject, queue string) {
 
 // LoginLevelOf reads the login level that a server started on authConf, a hub's auth.conf,
 // enforces. set is false for a file with none of a level's three marks: a numbered level's queue in
-// a subscribe entry on the callout's request subject, the level in server_metadata and its name in
-// auth_users. The queue of level 0 is no mark by itself, since a deployment that has no level may
-// declare it. A file with any mark must hold the level's queue, number and name, equal and in the
-// form that Render writes, and let no user but the auth service's subscribe to that subject. Its callout
-// must be as Render writes it too, and the auth service's user no fallback user: a client with no
-// credential would else answer sign-ins. It is an error for a file that fails this and for one that
-// ConfUsers does not take.
+// a subscribe entry on the callout's request subject, a server_metadata that holds more than
+// natslayout.FileEntryKey, and the level's name in auth_users. The queue of level 0 is no mark by
+// itself, since a deployment that has no level may declare it. A file with any mark must hold the
+// level's queue, number and name, equal and in the form that Render writes, and let no user but the
+// auth service's subscribe to that subject. Its callout must be as Render writes it too, and the
+// auth service's user no fallback user: a client with no credential would else answer sign-ins. It
+// is an error for a file that fails this and for one that ConfUsers does not take.
 func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 	read, err := readConf(authConf)
 	if err != nil {
@@ -140,7 +141,9 @@ func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 			return ok
 		})
 	}
-	if !queued && read.metadata == nil && len(keys) == len(names) {
+	_, namesFile := read.metadata[natslayout.FileEntryKey]
+	marked := read.metadata != nil && (!namesFile || len(read.metadata) > 1)
+	if !queued && !marked && len(keys) == len(names) {
 		return 0, false, nil
 	}
 

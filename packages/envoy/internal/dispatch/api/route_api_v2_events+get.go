@@ -3,14 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/events", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/events/log"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/events", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/events/log"),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Position: id, each " +
 			"event's id. after=<id> keeps the events above it and before=<id> those below it; sort=id (the default, oldest " +
@@ -23,11 +24,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential of the write it records proved it (a browser's person, a broker-issued token's session), and no " +
 			"proven when the request only named it or the event was written before Dispatch recorded the mark. " +
 			directConversationEventsText,
-		Handler:  s.listEventLogV2,
-		Resource: "events", Kind: kindLog, Position: eventIDPosition,
-		Query:    eventLogV2Query{},
-		List:     listBounds{Default: maxEventReplay, Max: maxEventReplay},
-		Shape:    routeShape{Status: http.StatusOK, Response: logPage[model.Event]{}},
-		Refusals: listRefusals(positionRefusal),
+		Handler:  (&server{Server: s}).listEventLogV2,
+		Resource: "events", Kind: core.KindLogForAPI, Position: eventIDPosition,
+		Query:       eventLogV2Query{},
+		List:        core.ListBoundsForAPI{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
+		Refusals:    core.ListRefusals(core.PositionRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

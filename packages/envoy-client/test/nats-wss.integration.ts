@@ -3,12 +3,12 @@ import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { nkeys } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
 import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../src/nats-connection";
-import { awaitReady, stopProcess } from "./envoy-stack";
+import { awaitReady, natsdAddresses, stopProcess } from "./envoy-stack";
 import { type NatsWssRoute, startNatsWssRoute } from "./nats-wss-route";
 import { startStallProxy } from "./stall-proxy";
 
@@ -39,6 +39,7 @@ interface ProbeSettings {
   readonly secondUrl?: string;
   readonly insecureEnvironment?: boolean;
   readonly caFile?: string;
+  readonly limitMs?: number;
 }
 
 async function probe(
@@ -63,7 +64,7 @@ async function probe(
   if (settings.trusted !== false) env.NODE_EXTRA_CA_CERTS = settings.caFile ?? cert;
   else delete env.NODE_EXTRA_CA_CERTS;
   const child = Bun.spawn([process.execPath, client], { env, stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 12_000);
+  const timer = setTimeout(() => child.kill("SIGKILL"), settings.limitMs ?? 12_000);
   try {
     const [code, stdout, stderr] = await Promise.all([
       child.exited,
@@ -149,21 +150,24 @@ function clusterConfig(
   `;
 }
 
-async function startClusterMember(
-  configPath: string,
-  logPath: string,
-  children: Subprocess[]
-): Promise<{ process: Subprocess; websocket: string; route: string }> {
+function spawnServer(configPath: string, logPath: string): Subprocess {
   const fd = openSync(logPath, "w");
-  let child: Subprocess;
   try {
-    child = Bun.spawn([natsBin, "-c", configPath, "-a", "127.0.0.1", "-p", "-1"], {
+    return Bun.spawn([natsBin, "-c", configPath, "-a", "127.0.0.1", "-p", "-1"], {
       stdout: fd,
       stderr: fd,
     });
   } finally {
     closeSync(fd);
   }
+}
+
+async function startClusterMember(
+  configPath: string,
+  logPath: string,
+  children: Subprocess[]
+): Promise<{ process: Subprocess; websocket: string; route: string }> {
+  const child = spawnServer(configPath, logPath);
   children.push(child);
   let websocket = "";
   let route = "";
@@ -239,6 +243,24 @@ async function finishDiscoverySession(
   const output = readFileSync(logPath, "utf8");
   if (killed) throw new Error(`WSS session did not stop: ${output}`);
   return { code, output };
+}
+
+interface ClosedConnection {
+  readonly tls_version?: string;
+}
+
+async function closedConnections(monitor: string, count: number): Promise<ClosedConnection[]> {
+  let listed: ClosedConnection[] = [];
+  try {
+    await until(`the server to list ${count} closed connections`, async () => {
+      const answer = await fetch(`${monitor}/connz?state=closed`);
+      listed = ((await answer.json()) as { connections: ClosedConnection[] }).connections;
+      return listed.length >= count;
+    });
+  } catch (error) {
+    throw new Error(`the server listed ${Bun.inspect(listed)}`, { cause: error });
+  }
+  return listed;
 }
 
 const HANDSHAKE_GUARD_MS = 15_000;
@@ -343,23 +365,7 @@ describe("session NATS transports against nats-server", () => {
       }
     `
     );
-    const fd = openSync(log, "w");
-    try {
-      server = Bun.spawn(
-        [
-          process.env.NATS_SERVER_BIN ?? process.env.TESTNATS_SERVER_2_15_4 ?? "nats-server",
-          "-c",
-          config,
-          "-a",
-          "127.0.0.1",
-          "-p",
-          "-1",
-        ],
-        { stdout: fd, stderr: fd }
-      );
-    } finally {
-      closeSync(fd);
-    }
+    server = spawnServer(config, log);
     await awaitReady("nats-server", server, log, { timeoutMs: 15_000, tailLines: 20 }, async () => {
       const text = readFileSync(log, "utf8");
       const tcp = text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1];
@@ -384,28 +390,17 @@ describe("session NATS transports against nats-server", () => {
       }
     `
     );
-    const tlsFd = openSync(tlsLog, "w");
-    try {
-      tlsServer = Bun.spawn([natsBin, "-c", tlsConfig, "-a", "127.0.0.1", "-p", "-1"], {
-        stdout: tlsFd,
-        stderr: tlsFd,
-      });
-    } finally {
-      closeSync(tlsFd);
-    }
+    tlsServer = spawnServer(tlsConfig, tlsLog);
     await awaitReady(
       "nats-server that offers TLS",
       tlsServer,
       tlsLog,
       { timeoutMs: 10_000, tailLines: 20 },
       async () => {
-        const text = readFileSync(tlsLog, "utf8");
-        const client = text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1];
-        const monitor = text.match(/Starting http monitor on (127\.0\.0\.1:\d+)/)?.[1];
-        if (client === undefined || monitor === undefined || !text.includes("Server is ready"))
-          return false;
-        tlsUrl = `tls://${client}`;
-        tlsMonitor = `http://${monitor}`;
+        const addresses = natsdAddresses(tlsLog);
+        if (addresses === undefined) return false;
+        tlsUrl = `tls://${addresses.client}`;
+        tlsMonitor = `http://${addresses.monitor}`;
         return true;
       }
     );
@@ -427,12 +422,9 @@ describe("session NATS transports against nats-server", () => {
   }, 15_000);
 
   test("a tls:// server that offers TLS without requiring it admits the client over TLS, again after a reconnect", async () => {
-    const result = await probe(tlsUrl, { reconnect: true });
+    const result = await probe(tlsUrl, { reconnect: true, limitMs: 4_000 });
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
-    const listed = await fetch(`${tlsMonitor}/connz?state=closed`);
-    const { connections } = (await listed.json()) as {
-      connections: { readonly tls_version?: string }[];
-    };
+    const connections = await closedConnections(tlsMonitor, 2);
     expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
   });
 

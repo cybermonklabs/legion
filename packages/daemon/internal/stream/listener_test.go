@@ -500,7 +500,7 @@ func TestALauncherHelloReachesTheLauncherAcceptorAlone(t *testing.T) {
 	case <-time.After(wait):
 		t.Fatal("the accepted launcher's frames never reached its handler")
 	}
-	if got != hello {
+	if !reflect.DeepEqual(got, hello) {
 		t.Fatalf("the acceptor saw %+v, want %+v", got, hello)
 	}
 	if _, ok := h.listener.Conn(testClaim); ok {

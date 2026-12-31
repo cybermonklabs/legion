@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -81,18 +83,17 @@ type cspViolationBody struct {
 func (r *router) takeCSPReports(w http.ResponseWriter, req *http.Request) {
 	format := cspReportFormatOf(req.Header.Get("Content-Type"))
 	if format == "" {
-		r.refuseCSPReports(w, http.StatusUnsupportedMediaType, "a CSP report is application/csp-report, application/json or application/reports+json",
-			codeCSPReportTypeUnsupported, "content_type")
+		r.refuseCSPReports(w, req, apicode.CSPReportTypeUnsupported, "a CSP report is application/csp-report, application/json or application/reports+json", "content_type")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxCSPReportBytes))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		r.refuseCSPReports(w, http.StatusRequestEntityTooLarge, "a CSP report body is at most 64 KiB", codeCSPReportTooLarge, "too_large")
+		r.refuseCSPReports(w, req, apicode.CSPReportTooLarge, "a CSP report body is at most 64 KiB", "too_large")
 		return
 	}
 	if err != nil {
-		r.refuseCSPReports(w, http.StatusBadRequest, "the CSP report body could not be read", codeCSPReportInvalid, "not_a_report")
+		r.refuseCSPReports(w, req, apicode.CSPReportInvalid, "the CSP report body could not be read", "not_a_report")
 		return
 	}
 	var reports []cspReport
@@ -102,12 +103,11 @@ func (r *router) takeCSPReports(w http.ResponseWriter, req *http.Request) {
 		reports, err = readCSPReport(body)
 	}
 	if err != nil || len(reports) == 0 {
-		r.refuseCSPReports(w, http.StatusBadRequest, "the body holds no CSP report", codeCSPReportInvalid, "not_a_report")
+		r.refuseCSPReports(w, req, apicode.CSPReportInvalid, "the body holds no CSP report", "not_a_report")
 		return
 	}
 	if len(reports) > cspReportBurst {
-		r.refuseCSPReports(w, http.StatusRequestEntityTooLarge, "a CSP report body holds at most "+strconv.Itoa(cspReportBurst)+" reports",
-			codeCSPReportTooLarge, "too_large")
+		r.refuseCSPReports(w, req, apicode.CSPReportTooLarge, "a CSP report body holds at most "+strconv.Itoa(cspReportBurst)+" reports", "too_large")
 		return
 	}
 	now := r.now()
@@ -115,7 +115,7 @@ func (r *router) takeCSPReports(w http.ResponseWriter, req *http.Request) {
 	if wait := reservation.DelayFrom(now); wait > 0 {
 		reservation.CancelAt(now)
 		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
-		r.refuseCSPReports(w, http.StatusTooManyRequests, "too many CSP reports; retry later", codeCSPReportsRateLimited, "rate")
+		r.refuseCSPReports(w, req, apicode.CSPReportsRateLimited, "too many CSP reports; retry later", "rate")
 		return
 	}
 	for _, report := range reports {
@@ -138,9 +138,9 @@ func cspReportFormatOf(contentType string) string {
 	return ""
 }
 
-func (r *router) refuseCSPReports(w http.ResponseWriter, status int, message, code, reason string) {
+func (r *router) refuseCSPReports(w http.ResponseWriter, req *http.Request, code apicode.Code, message, reason string) {
 	r.ctx.cspReportsRefused.Inc([2]string{"reason", reason})
-	writeCodeError(w, status, message, code)
+	apirefusal.Write(w, req, apirefusal.V1, code, message)
 }
 
 func readCSPReport(body []byte) ([]cspReport, error) {

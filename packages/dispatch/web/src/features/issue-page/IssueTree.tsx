@@ -30,9 +30,11 @@ import {
   FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
+  inRoom,
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
+import { LineAct } from "./LineAct";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
@@ -128,6 +130,7 @@ export function IssueTree({
   const [cycle, setCycle] = useState(0);
   const [foldedInEverything, setFoldedInEverything] = useState<ReadonlySet<string>>(NO_FOLDS);
   const [wanted, setWanted] = useState<{
+    byKey?: boolean;
     following?: AbortSignal;
     id: string;
     mayFocus?: () => boolean;
@@ -375,6 +378,13 @@ export function IssueTree({
     },
     [rootId, unfoldTo, zoomed]
   );
+  const goByKey = useCallback(
+    (id: string) => {
+      goToNode(id);
+      setWanted({ byKey: true, id });
+    },
+    [goToNode]
+  );
   const reach = useCallback(
     (id: string, mayFocus?: () => boolean) => {
       if (mayFocus?.() === false) return;
@@ -390,7 +400,9 @@ export function IssueTree({
     setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
     const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
-    if (row !== null && row !== undefined) focusForFollowing(wanted.following, row);
+    if (row === null || row === undefined) return;
+    focusForFollowing(wanted.following, row);
+    if (wanted.byKey === true && !zoomLanding.current) holdInPlaceOf(row, onScreenHold, true);
   }, [wanted]);
 
   const zoomHold = useRef<AbortController | undefined>(undefined);
@@ -458,10 +470,11 @@ export function IssueTree({
     onEdit: edit,
     onEditEnd: stopEditing,
     onFold: unfold,
+    onMove: (row) => holdInPlaceOf(row, onScreenHold, true),
     onOpenDeeper: openDeeper,
     onPin: pin,
     onReport: reportHere,
-    onReveal: goToNode,
+    onReveal: goByKey,
     onZoom: zoomTo,
     oneNodeAtATime: zoomed,
     readsHeld,
@@ -480,6 +493,17 @@ export function IssueTree({
         ? undefined
         : rowKeyOf(first);
 
+  const opening = useRef<{
+    done: boolean;
+    failed?: boolean;
+    from?: HTMLElement;
+    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
+    lost?: boolean;
+    next?: { readonly frame: number; readonly row: HTMLElement };
+    placed?: string;
+    question?: string;
+    row?: HTMLElement;
+  }>({ done: false });
   const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
     undefined
   );
@@ -489,7 +513,13 @@ export function IssueTree({
   >(undefined);
   const targetId = target?.id;
   const following = useFollowing();
+  const takenFor = useRef(following);
   useEffect(() => {
+    if (takenFor.current !== following) {
+      takenFor.current = following;
+      taken.current?.acts.abort();
+      taken.current = undefined;
+    }
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
     const loose = focusIsLoose(body.current);
@@ -522,8 +552,8 @@ export function IssueTree({
     };
   }, [
     addressActs,
-    arrival,
     focusReveal,
+    following,
     landingKey,
     landingReport,
     reportHere,
@@ -533,17 +563,6 @@ export function IssueTree({
     targetId,
   ]);
 
-  const opening = useRef<{
-    done: boolean;
-    failed?: boolean;
-    from?: HTMLElement;
-    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
-    lost?: boolean;
-    next?: { readonly frame: number; readonly row: HTMLElement };
-    placed?: string;
-    question?: string;
-    row?: HTMLElement;
-  }>({ done: false });
   const arrivedFor = useRef(following);
   const pageShown = useRef(false);
   const drawnAgain = useRef<AbortController | undefined>(undefined);
@@ -551,6 +570,7 @@ export function IssueTree({
   const arrive = useCallback((from: HTMLElement | undefined) => {
     const held = opening.current;
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+    if (held.landing?.signal.aborted === false) onScreenHold.current?.abort();
     opening.current = from === undefined ? { done: false } : { done: false, from };
     taken.current?.acts.abort();
     taken.current = undefined;
@@ -580,22 +600,29 @@ export function IssueTree({
       drawnAgain.current = undefined;
       if (again === undefined || again.signal.aborted) return;
       again.abort();
+      if (!focusIsLoose(body.current)) {
+        addressActs?.current?.abort();
+        return;
+      }
       arrive(main);
     }, listening.signal);
     document.addEventListener(
       "focusout",
       (event) => {
         const held = opening.current;
-        if (held.done || held.from === undefined || event.target !== held.from) return;
+        if (held.from === undefined || event.target !== held.from) return;
         if (event.relatedTarget !== null || document.activeElement === held.from) return;
+        held.from = undefined;
         held.done = true;
         if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
         held.next = undefined;
+        addressActs?.current?.abort();
       },
       { capture: true, signal: listening.signal }
     );
     return () => listening.abort();
-  }, [arrive]);
+  }, [addressActs, arrive]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -604,6 +631,7 @@ export function IssueTree({
     });
     return () => settle.abort();
   }, [arrival]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts the opening again from the state it put in `opening`, which the effect reads from its ref
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -896,23 +924,23 @@ export function IssueTree({
           ref={crumbLine}
         >
           {breadcrumb.map((above) => (
-            <button
-              className="dispatch-inline-link min-h-0! min-w-0! max-w-full py-1 text-left underline [overflow-wrap:anywhere]"
+            <LineAct
               data-crumb={above.id}
               key={above.id}
+              line="max-w-full xl:any-pointer-coarse:min-w-11"
               onClick={() => {
                 const key = focusedRowIn(body.current)?.dataset.rowKey;
                 const trail = rows.find((row) => rowKeyOf(row) === key)?.trail;
                 if (trail !== undefined) unfoldPath(trail);
                 zoomTo(above.id);
               }}
-              onMouseDown={(event) => event.preventDefault()}
               tabIndex={-1}
-              type="button"
               {...authorText}
             >
-              {above.id === root.id ? above.id : <CrumbName node={above} />}
-            </button>
+              <span className="block py-1 underline">
+                {above.id === root.id ? above.id : <CrumbName node={above} />}
+              </span>
+            </LineAct>
           ))}
           <span {...pageChrome}>/</span>
         </p>
@@ -920,6 +948,7 @@ export function IssueTree({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
+        data-address-reveal={focusReveal && targetId !== rootId ? targetId : undefined}
         onBlur={releaseFocus}
         onMouseDown={press.onMouseDown}
         ref={body}
@@ -986,15 +1015,24 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
   );
 }
 
-export function holdOnScreen(row: HTMLElement): AbortController {
+export function holdOnScreen(row: HTMLElement, untilScrolledAway = false): AbortController {
   const hold = abortOnReaderAct();
   if (typeof ResizeObserver === "undefined") return hold;
+  const bodyHeight = () => document.body.getBoundingClientRect().height;
+  let placedAtHeight = bodyHeight();
   const grown = new ResizeObserver(() => {
+    placedAtHeight = bodyHeight();
     if (row.contains(document.activeElement)) bringOnScreen(row);
     else hold.abort();
   });
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => grown.disconnect());
+  if (untilScrolledAway) {
+    const scrolled = () => {
+      if (bodyHeight() === placedAtHeight && !inRoom(row)) hold.abort();
+    };
+    window.addEventListener("scroll", scrolled, { passive: true, signal: hold.signal });
+  }
   return hold;
 }
 
@@ -1028,9 +1066,13 @@ export function landOnRow(
   return landing;
 }
 
-function holdInPlaceOf(row: HTMLElement, held: RefObject<AbortController | undefined>): void {
+function holdInPlaceOf(
+  row: HTMLElement,
+  held: RefObject<AbortController | undefined>,
+  untilScrolledAway = false
+): void {
   held.current?.abort();
-  held.current = holdOnScreen(row);
+  held.current = holdOnScreen(row, untilScrolledAway);
 }
 
 function firstLineOnScreen(row: HTMLElement): boolean {

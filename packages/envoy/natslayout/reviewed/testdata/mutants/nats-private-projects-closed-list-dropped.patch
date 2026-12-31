@@ -3,11 +3,12 @@
 # must fail: TestTheDeclaredStepsPass/first-hold
 --- a/packages/envoy/natslayout/reviewed/crossings.json
 +++ b/packages/envoy/natslayout/reviewed/crossings.json
-@@ -10,6 +10,5 @@
-     "notifications.envoy.resume.>",
-     "notifications.envoy.takeover.>",
--    "notifications.envoy.github_rate.>",
--    "$KV.envoy_private_projects.>"
-+    "notifications.envoy.github_rate.>"
+@@ -14,7 +14,7 @@
+     "notifications.envoy.github_rate.>",
+     "$KV.envoy_presence.>",
+     "$KV.envoy_waiting_items.>",
+-    "$KV.envoy_private_projects.>",
++
+     "$KV.envoy_privacy_answer.>"
    ],
    "legion_lanes": [

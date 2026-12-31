@@ -35,15 +35,17 @@ func isLegionHandoffSubject(subject string) bool {
 }
 
 type legionHandoffTarget struct {
-	envelope    contracts.Envelope
-	session     string
-	roleToken   string
-	stampSender bool
-	optedOut    bool
-	confirmMiss func() bool
-	read        *legionEntryRead
-	hold        *privateHold
-	unseen      error
+	envelope          contracts.Envelope
+	session           string
+	roleToken         string
+	stampSender       bool
+	reduceSender      func(*contracts.EnvelopeSender, string) *contracts.EnvelopeSender
+	checkFinishedBody func(contracts.Envelope) error
+	optedOut          bool
+	confirmMiss       func() bool
+	read              *legionEntryRead
+	hold              *privateHold
+	unseen            error
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
@@ -119,14 +121,21 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Project:       agent.LegionProject,
 		Envelope:      target.envelope,
 	}}
+	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
 	if target.stampSender {
-		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
+		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession, contracts.SubjectProjects(subject)...)
+		if target.checkFinishedBody != nil {
+			if err := target.checkFinishedBody(handoff.Envelope); err != nil {
+				return nil, err
+			}
+		}
+	} else if target.reduceSender != nil {
+		handoff.Envelope.Sender = target.reduceSender(handoff.Envelope.Sender, subject)
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
 	if err != nil {
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
-	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
 	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
 	retain := h.retain
 	if retain == nil {
@@ -195,8 +204,9 @@ func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage
 }
 
 func answerHandedOff(ctx context.Context, reader copyReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {
+	answered := sender.authorization.envelope(handed.Envelope)
 	if !handed.ack.Duplicate {
-		*item = handed.Envelope
+		*item = answered
 		return false, nil
 	}
 	held, _, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
@@ -206,14 +216,14 @@ func answerHandedOff(ctx context.Context, reader copyReader, record *requestReco
 		}
 		return false, err
 	}
-	*item = handed.Envelope
+	*item = answered
 	return record.answerStored(item, held, sender), nil
 }
 
 type handoffCopies struct{ copyReader }
 
-func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-	stored, err := r.copyReader.NextStoredMessage(ctx, subject, seq)
+func (r handoffCopies) StoredMessageAt(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	stored, err := r.copyReader.StoredMessageAt(ctx, subject, seq)
 	if err != nil {
 		return stored, err
 	}
@@ -333,7 +343,16 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	var read legionEntryRead
-	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID, read: &read})
+	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{
+		envelope: item, session: sessionID, read: &read,
+		reduceSender: func(original *contracts.EnvelopeSender, subject string) *contracts.EnvelopeSender {
+			var entry session.SessionEntry
+			if original != nil && cfg.private != nil {
+				entry, _ = cfg.sessions.Get(original.SessionID)
+			}
+			return reduceSenderStamp(original, cfg.private.storageHold(contracts.SubjectProjects(subject)), cfg.sessions, cfg.known, entry)
+		},
+	})
 	switch {
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -344,8 +363,7 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 			},
 			clearAttempt: true,
 		})
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		cfg.retryFailed(message, item)
 	case handed != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

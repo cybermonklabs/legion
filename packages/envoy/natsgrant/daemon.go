@@ -27,13 +27,19 @@ var daemonGeneration = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9]{%d}$`, consu
 
 // DaemonConsumer is a named consumer and its one authorized filter. NATS validates
 // the subject against the consumer request's filter; a bare create cannot do that.
+// A daemon opens a consumer with FixedName under Name in both naming modes, and starts it at the
+// beginning of its subject when it is new or lost. The auth service still grants its changing names,
+// so that the two can be updated in any order, unless NoGenerations says that no daemon release opens
+// one.
 type DaemonConsumer struct {
-	Name, Filter string
-	Intake       bool
-	Dispatch     bool
-	Probe        bool
-	StartsAfter  string
-	MoveFailures bool
+	Name, Filter  string
+	Intake        bool
+	Dispatch      bool
+	Probe         bool
+	StartsAfter   string
+	MoveFailures  bool
+	FixedName     bool
+	NoGenerations bool
 }
 
 func DaemonConsumers(project string) ([]DaemonConsumer, error) {
@@ -59,25 +65,31 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	privatePrefix := "private." + project + "."
 	issues := contracts.DispatchIssueTopicPrefix + ">"
 	updated := func(key string) string { return bus.DispatchTopicPrefix + "project." + key + ".project.updated" }
-	wake := name(consumernames.DaemonWake)
 	return []DaemonConsumer{
 		{Name: dispatch, Filter: issues, Intake: true, Dispatch: true, Probe: true},
 		{Name: name(consumernames.DaemonProject), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonProjectAccess), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonGitHub), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
-		{Name: wake, Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
+		{Name: name(consumernames.DaemonWake), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonKept), Filter: bus.KeptDaemonPrefix + project + ".>", Intake: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
-		{Name: name(consumernames.DaemonPrivateWake), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true, StartsAfter: wake},
-		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true},
-		{Name: name(consumernames.DaemonProjectWake), Filter: private, Probe: true},
+		{Name: name(consumernames.DaemonPrivateWake), Filter: private, Intake: true, Probe: true, FixedName: true},
+		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Intake: true, Probe: true, FixedName: true, NoGenerations: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
 	}, nil
 }
 
 func DaemonEarlierConsumers(project string) []string {
 	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
+}
+
+// DeletesDaemonEarlierConsumer reports whether the publish entry is the deletion of one project's
+// earlier consumer (DaemonEarlierConsumers) by its full name.
+func DeletesDaemonEarlierConsumer(entry string) bool {
+	name, deletes := strings.CutPrefix(entry, daemonConsumerCall("DELETE", ""))
+	project, _, _ := strings.Cut(strings.TrimPrefix(name, daemonConsumerPrefix), "-")
+	return deletes && daemonProjectKey.MatchString(project) && slices.Contains(DaemonEarlierConsumers(project), name)
 }
 
 // DaemonGenerationGrant holds a fresh consumer's connection to the exact physical name
@@ -97,19 +109,18 @@ func DaemonGenerationGrant(projects []string, account, connection string) (Permi
 			if row.Name != logical {
 				continue
 			}
+			if row.NoGenerations {
+				return Permissions{}, fmt.Errorf("natsgrant: daemon consumer %q has a fixed name and no generations", logical)
+			}
 			physical := logical + "~" + generation
 			grant := Permissions{
 				Publish: []string{
+					daemonConsumerCall("CREATE", physical) + "." + row.Filter,
 					daemonConsumerCall("INFO", physical),
 					daemonConsumerCall("MSG.NEXT", physical),
 					jsAck + bus.Stream + "." + physical + ".>",
 				},
 				Subscribe: []string{InboxPrefix(account) + ".>"},
-			}
-			for _, variant := range rows {
-				if variant.Name == logical {
-					grant.Publish = append(grant.Publish, daemonConsumerCall("CREATE", physical)+"."+variant.Filter)
-				}
 			}
 			return built(grant), nil
 		}
@@ -167,7 +178,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		}
 	}
 	calls := daemonConsumerCall
-	const roleExceptions = bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"
 	out := Permissions{}
 	pubSeen := make(map[string]struct{})
 	pub := func(subject string) {
@@ -213,7 +223,7 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		switch entry {
 		case inboxes:
 			out.Subscribe = append(out.Subscribe, InboxPrefix(account)+".>")
-		case roleExceptions:
+		case listenerwire.GitHubRepositoryCacheSubject:
 			out.Subscribe = append(out.Subscribe, entry)
 		default:
 			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)

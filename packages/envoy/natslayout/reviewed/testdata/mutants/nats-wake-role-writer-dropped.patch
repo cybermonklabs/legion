@@ -1,6 +1,6 @@
 # nats-wake-role-writer-dropped: the reviewed project wake row loses the role service named by the protected-family contract.
 # package: ./natslayout/reviewed/
-# must fail: TestTheWakeRowsNameTheirWriters
+# must fail: TestTheWakeRowsNameEachWriter
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
 @@ -266,6 +266,6 @@

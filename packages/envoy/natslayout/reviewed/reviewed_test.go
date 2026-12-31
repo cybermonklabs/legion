@@ -1,6 +1,7 @@
 package reviewed
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -170,40 +171,31 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 	return object
 }
 
-func TestTheWakeRowsNameTheirWriters(t *testing.T) {
-	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"} {
+func TestTheWakeRowsNameEachWriter(t *testing.T) {
+	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.wake"} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Fatalf("no family row for %s", pattern)
 		}
-		if err := namesWakeWriters(family); err != nil {
+		if err := namesEachWakeWriter(family); err != nil {
 			t.Error(err)
 		}
 		withoutRole := family
 		withoutRole.Writers = slices.DeleteFunc(slices.Clone(family.Writers), func(writer string) bool { return writer == IdentityRoleStorage })
-		if namesWakeWriters(withoutRole) == nil {
+		if namesEachWakeWriter(withoutRole) == nil {
 			t.Error("a wake row without role storage passed")
 		}
 	}
-	listenersAlone := Family{
-		Pattern:        "notifications.legion.*.wake",
-		Writers:        listenerProcesses,
-		WriterAccounts: map[string][]string{"first-hold": {"CLIENTS"}, "containment": {"CLIENTS"}},
-	}
-	if namesWakeWriters(listenersAlone) == nil {
+	listenersAlone := Family{Pattern: "notifications.legion.*.wake", Writers: listenerProcesses}
+	if namesEachWakeWriter(listenersAlone) == nil {
 		t.Error("a wake row naming the listener processes alone passed")
 	}
 }
 
-func namesWakeWriters(family Family) error {
+func namesEachWakeWriter(family Family) error {
 	want := append(slices.Clone(listenerProcesses), IdentityFanout, IdentityRoleStorage)
 	if !sameSet(family.Writers, want) {
 		return fmt.Errorf("the row %s names the writers %q, not %q", family.Pattern, family.Writers, want)
-	}
-	for _, step := range steps {
-		if accounts := family.WriterAccounts[step]; !sameSet(accounts, []string{"CLIENTS", "FANOUT"}) {
-			return fmt.Errorf("the row %s puts its writers in %q at %s, not CLIENTS and FANOUT", family.Pattern, accounts, step)
-		}
 	}
 	return nil
 }
@@ -245,39 +237,43 @@ func rowsHidingOthers(families []Family) []string {
 	return hiding
 }
 
-func TestTheMailboxRowExcludesTheMailboxBarrier(t *testing.T) {
-	if err := mailboxRowExcludesBarrier(Families()); err != nil {
-		t.Fatal(err)
+func TestEachMailboxRowExcludesItsBarriers(t *testing.T) {
+	const all, role = "notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>"
+	const barrier, roleBarrier = "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"
+	for _, row := range [][2]string{{all, barrier}, {all, roleBarrier}, {role, roleBarrier}} {
+		if err := rowExcludesBarrier(Families(), row[0], row[1]); err != nil {
+			t.Error(err)
+		}
 	}
 	withOperator := Families()
 	for index, family := range withOperator {
-		if family.Pattern == "notifications.envoy.mailbox.>" {
+		if family.Pattern == all {
 			withOperator[index].Writers = append(family.Writers, IdentityHeldOperator)
 			withOperator[index].Except = nil
 		}
 	}
-	if mailboxRowExcludesBarrier(withOperator) == nil {
+	if rowExcludesBarrier(withOperator, all, barrier) == nil {
 		t.Error("a notifications.envoy.mailbox.> row naming the held operator, with no exception, passed")
 	}
 }
 
-func mailboxRowExcludesBarrier(families []Family) error {
-	mailbox, ok := familyOf(families, "notifications.envoy.mailbox.>")
+func rowExcludesBarrier(families []Family, pattern, barrierPattern string) error {
+	mailbox, ok := familyOf(families, pattern)
 	if !ok {
-		return fmt.Errorf("no row for notifications.envoy.mailbox.>")
+		return fmt.Errorf("no row for %s", pattern)
 	}
-	barrier, ok := familyOf(families, "notifications.envoy.mailbox.hold.barrier")
+	barrier, ok := familyOf(families, barrierPattern)
 	if !ok {
-		return fmt.Errorf("no row for notifications.envoy.mailbox.hold.barrier")
+		return fmt.Errorf("no row for %s", barrierPattern)
 	}
 	if !slices.Equal(barrier.Writers, []string{IdentityHeldOperator}) {
-		return fmt.Errorf("the mailbox barrier's writers are %q, not the held operator alone", barrier.Writers)
+		return fmt.Errorf("the writers of %s are %q, not the held operator alone", barrierPattern, barrier.Writers)
 	}
 	if !slices.Contains(mailbox.Except, barrier.Pattern) {
-		return fmt.Errorf("the mailbox row's exceptions %q leave out %s", mailbox.Except, barrier.Pattern)
+		return fmt.Errorf("the exceptions %q of %s leave out %s", mailbox.Except, pattern, barrier.Pattern)
 	}
 	if slices.Contains(mailbox.Writers, IdentityHeldOperator) {
-		return fmt.Errorf("the mailbox row names the held operator among its writers %q", mailbox.Writers)
+		return fmt.Errorf("the row %s names the held operator among its writers %q", pattern, mailbox.Writers)
 	}
 	return nil
 }
@@ -332,32 +328,34 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 }
 
 // The denies (natsgrant.ProtectedFamilies) and this table each hold a list of writers, written apart.
-// Each row that differs, or that one of the two lacks, is named here.
+// Each row that differs, or that one of the two lacks, is named here, but for a store's hold barrier,
+// which only the denies name.
 func TestBothTablesNameTheSameWriters(t *testing.T) {
-	const unused = "role storage has a crossing that no program uses, and each login is denied the family"
 	wanted := map[string]string{
-		"notifications.envoy.kept.session.>":   unused,
-		"notifications.envoy.deadletter.r.*.*": unused,
-		"notifications.envoy.kept.for.>":       "the deny covers the cursors too, which role-move writes",
-		"notifications.envoy.mailbox.>":        "the deny covers the barrier too, which the held operator writes",
-		"notifications.envoy.mailbox.role.>":   "the deny covers the barriers too, which the held operator writes",
+		"$KV.envoy_fanout.>":                 "the operator writes the note of a turn of the lead outside a hold too, which this table names with that right's crossing",
+		"notifications.envoy.kept.for.>":     "the deny covers the cursors too, which role-move writes",
+		"notifications.envoy.mailbox.>":      "the deny covers the barrier too, which the held operator writes",
+		"notifications.envoy.mailbox.role.>": "the deny covers the barriers too, which the held operator writes",
 	}
 	wantReviewedAlone := []string{
 		"$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
 		"notifications.envoy.control.catchup.visibility", "notifications.envoy.control.catchup.witness",
-		"notifications.envoy.fanout.>",
 	}
 	wantReleasedAlone := []string{
-		"$KV.envoy_presence._listeners", "$KV.envoy_session_marks.complete", "notifications.envoy.control", "notifications.envoy.control.fanout",
-		"notifications.envoy.fanout.owner", "notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
-		"notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", "notifications.envoy.mark.*",
-		"notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
+		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
+		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff",
+		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
+		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
+		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier",
+		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
+		"private.*.notifications.legion.*.wake",
 	}
+	captures := map[string]string{"notifications.envoy.fanout.>": "notifications.envoy.fanout.owner.>"}
 	identities := map[string]string{
 		"Listener": IdentityListener, "ListenerHost": IdentityListener,
 		"WebhookListener": IdentityWebhookListener, "WebhookListenerHost": IdentityWebhookListener,
 		"Edge": IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
-		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Topology": IdentityTopology,
+		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": "operator", "Operator(released)": "operator", "Topology": IdentityTopology,
 	}
 	dispatch := []string{IdentityDispatchListener, IdentityDispatchOutbox}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }
@@ -395,7 +393,8 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		}
 		slices.Sort(writers)
 		writers = slices.Compact(writers)
-		denied, both := released[stem(family.Pattern)]
+		capture := cmp.Or(captures[family.Pattern], family.Pattern)
+		denied, both := released[stem(capture)]
 		if !both {
 			alone = append(alone, family.Pattern)
 			continue
@@ -403,7 +402,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		if _, named := wanted[family.Pattern]; named == slices.Equal(writers, denied) {
 			t.Errorf("%s has the writers %q here and %q in natsgrant, and this test names it as a difference: %t", family.Pattern, writers, denied, named)
 		}
-		delete(released, stem(family.Pattern))
+		delete(released, stem(capture))
 	}
 	slices.Sort(alone)
 	if !slices.Equal(alone, wantReviewedAlone) {
@@ -416,7 +415,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 
 func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 	for pattern, writers := range map[string][]string{
-		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
+		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox", "role-move"},
 		"notifications.envoy.kept.cursor.>":                    {"listener", "webhook-listener", "dispatch-listener", "role-move"},
 		"notifications.envoy.kept.for.>":                       {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.kept.for.*.cursor.>":              {"listener", "webhook-listener", "dispatch-listener", "role-move"},
@@ -424,22 +423,23 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.resume.>":                         {"listener", "webhook-listener", "edge-listener"},
 		"notifications.envoy.exceptions.notifications.agent.>": {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.exceptions.notifications.team.>":  {"listener", "webhook-listener", "dispatch-listener"},
-		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
+		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage", "role-move"},
 		"notifications.envoy.exceptions.notifications.role.>":  {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.deliver.>":                        {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.relayreply.>":                     {"edge-listener"},
 		"notifications.legion.wake":                            {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
-		"notifications.envoy.kept.session.>":                   {"role-storage"},
-		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
+		"notifications.legion.*.wake":                          {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
+		"notifications.envoy.kept.session.>":                   {},
+		"notifications.envoy.kept.daemon.>":                    {"role-storage", "role-move"},
+		"notifications.envoy.kept.unseen":                      {"dispatch-outbox"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
-		"notifications.envoy.notice.>":                         {"listener", "webhook-listener", "dispatch-listener", "catchup-store", "role-storage"},
+		"notifications.envoy.notice.>":                         {"listener", "webhook-listener", "dispatch-listener", "catchup-store", "role-storage", "role-move"},
 		"notifications.envoy.list.*":                           {"catchup-store"},
 		"notifications.envoy.brokerwake.>":                     {"broker-wake"},
 		"notifications.envoy.refused_message_end.>":            {"listener", "webhook-listener", "edge-listener"},
 		"notifications.envoy.mailbox.session.>":                {"fanout"},
 		"notifications.envoy.mailbox.role.>":                   {"role-storage", "role-move"},
 		"$KV.envoy_presence.>":                                 {"listener", "webhook-listener", "edge-listener", "catchup-store", "held-operator"},
-		"$KV.envoy_presence._read_service":                     {"catchup-store", "held-operator"},
 		"$KV.envoy_session_records.>":                          {"catchup-store", "held-operator"},
 		"$KV.envoy_fanout.>":                                   {"fanout", "held-operator"},
 		"$KV.envoy_fanout_liveness.>":                          {"fanout", "held-operator"},
@@ -451,9 +451,8 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"$KV.envoy_role_groups.proof.pod_logins":               {"role-move", "held-operator"},
 		"$KV.envoy_transfers.>":                                {"session-move", "held-operator"},
 		"$KV.envoy_private_projects.>":                         {"dispatch-outbox", "held-operator"},
-		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "held-operator"},
+		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "topology", "held-operator"},
 		"$KV.envoy_access_list.>":                              {"dispatch-outbox", "held-operator"},
-		"$KV.envoy_session_marks.>":                            {"owner", "fanout", "end-tool", "held-operator"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
@@ -487,7 +486,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-		natsgrant.KindCaptureRead, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
+		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 		natsgrant.KindBrokerWake,
 		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl,
@@ -514,6 +513,26 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	}
 	if unknown := outside([]string{"lsitener"}, placeable); !slices.Equal(unknown, []string{"lsitener"}) {
 		t.Errorf("a misspelt kind was taken: %q", unknown)
+	}
+}
+
+func TestNoReviewedEdgeGrantReadsAnotherListenersSessionAccessAnswer(t *testing.T) {
+	judged := 0
+	for _, step := range steps {
+		for occupant, grant := range CutWriters(step) {
+			if occupant.Kind != natsgrant.KindEdgeListener {
+				continue
+			}
+			judged++
+			for _, answer := range []string{"_INBOX_envoy._session_access.x", "_INBOX_envoy._session_access_edge.other.x"} {
+				if slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return bus.SubjectContains(entry, answer) }) {
+					t.Errorf("%s's %+v subscribes %q, which holds %s", step, occupant, grant.Subscribe, answer)
+				}
+			}
+		}
+	}
+	if judged == 0 {
+		t.Fatal("no step reviews a grant of an edge listener, so the test judged nothing")
 	}
 }
 

@@ -19,14 +19,6 @@ type slowSuiteWriter struct {
 	writes int
 }
 
-func (w *slowSuiteWriter) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	w.writes++
-	if err := w.wait(ctx, w.writes); err != nil {
-		return false, err
-	}
-	return w.Writer.RecordSuite(ctx, observation)
-}
-
 func (w *slowSuiteWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
 	w.writes++
 	if err := w.wait(ctx, w.writes); err != nil {
@@ -76,9 +68,9 @@ func TestAHeadsRecordsAreAllWrittenUnderItsLock(t *testing.T) {
 	h.listHead()
 	var pushed <-chan error
 	early := false
-	h.reconciler.hooks = &passHooks{headLocked: func(string, int, string) {
+	setAfterHeadLocked(t, h.reconciler, func(string, int, string) {
 		early, pushed = h.pushWhileLocked(gitHubRepository, 7, headSHA, "00000000000000000000000000000000000000fe")
-	}}
+	})
 	h.slowSuites(func(context.Context, int) error {
 		testwait.Quiet(t, "the push that waits on the head's lock", pushed, time.Second, "the wait is the record that the lock's transaction sits idle for")
 		return nil

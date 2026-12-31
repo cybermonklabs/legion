@@ -8,12 +8,15 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type requestOutcome string
@@ -45,6 +48,8 @@ const (
 	outcomeNotInProject            requestOutcome = "not_in_project"
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
+	outcomeRolePassBusy            requestOutcome = "role_pass_busy"
+	outcomeListenerStopping        requestOutcome = "listener_stopping"
 )
 
 const (
@@ -56,6 +61,7 @@ type requestRecord struct {
 	logger *logging.Logger
 
 	line, route, requestID      string
+	publicationID               string
 	peer, credential, principal string
 	laneKey, lane, role         string
 	source, sourceSession       string
@@ -66,6 +72,43 @@ type requestRecord struct {
 	charge                      *senderCharge
 	refused                     *senderRefusal
 	legionKey                   legionKeyDecision
+	finishedBodyRefused         *metrics.Counter
+	roleSend                    eventline.RoleSend
+	roleSendOwed                bool
+}
+
+func (rec *requestRecord) enterRoleSend(r *http.Request, dispatchPrincipal string, path eventline.RoleSendPath, role, sourceSession string) {
+	class, caller := roleSendCaller(r, dispatchPrincipal, sourceSession)
+	rec.roleSend, rec.roleSendOwed = eventline.NewRoleSend(path, role, class, caller), true
+}
+
+func (rec *requestRecord) writeRoleSend() {
+	if rec.roleSendOwed {
+		rec.roleSendOwed = false
+		rec.roleSend.Write()
+	}
+}
+
+func roleSendCaller(r *http.Request, dispatchPrincipal, sourceSession string) (eventline.CallerClass, string) {
+	if caller, ok := brokerCaller(r); ok {
+		if daemonCaller(r) {
+			return eventline.CallerDaemon, caller.Session
+		}
+		return eventline.CallerSession, caller.Session
+	}
+	if r.Context().Value(passedKindKey{}) == native.RoleCallerDispatch {
+		return eventline.CallerDispatch, string(eventline.CallerDispatch)
+	}
+	if principal := verifiedPrincipal(r); principal != "" {
+		if principal == dispatchPrincipal {
+			return eventline.CallerDispatch, principal
+		}
+		return eventline.CallerService, principal
+	}
+	if record := requestRecordOf(r); record != nil && record.credential == credentialSharedToken {
+		return eventline.CallerSharedToken, sourceSession
+	}
+	return eventline.CallerOther, sourceSession
 }
 
 type requestRecordKey struct{}
@@ -173,6 +216,10 @@ func (rec *requestRecord) refuseWith(w http.ResponseWriter, status int, outcome 
 }
 
 func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error) {
+	var finished *finishedBodyLimitError
+	if !rec.logged && errors.As(err, &finished) {
+		rec.finishedBodyRefused.Inc()
+	}
 	status := writeBusUnavailable(w, err)
 	outcome := outcomeBusUnavailable
 	switch {
@@ -190,6 +237,8 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 		outcome = outcomePublishDenied
 	case earlierAttemptInProcess(err):
 		outcome = outcomeEarlierAttemptInProcess
+	case errors.Is(err, errListenerStopping):
+		outcome = outcomeListenerStopping
 	case notSent(err):
 		outcome = outcomeSubjectNotDeployed
 	}
@@ -211,7 +260,11 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 }
 
 func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, "")
+	code := ""
+	if rec.handedOver() {
+		code = listenerwire.CodeRoleNotKept
+	}
+	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, code)
 }
 
 func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
@@ -233,7 +286,10 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 	rec.refuseWith(w, http.StatusTooManyRequests, outcomeSenderRateLimited, refusal.answer())
 }
 
+func (rec *requestRecord) handedOver() bool { return rec.credential == credentialRolePass }
+
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
+	rec.writeRoleSend()
 	rec.logged = true
 	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession
 	if rec.item != nil {
@@ -257,6 +313,9 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	}
 	if rec.legionKey.verdict != "" {
 		attrs = append(attrs, slog.String("legion_key_policy", string(rec.legionKey.policy)), slog.String("legion_key_verdict", rec.legionKey.verdict))
+	}
+	if rec.publicationID != "" {
+		attrs = append(attrs, slog.String("publication_id", rec.publicationID))
 	}
 	if rec.holder != "" {
 		attrs = append(attrs, slog.String("holder", rec.holder))

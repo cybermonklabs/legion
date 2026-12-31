@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/followers", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightPath,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/comments/{id}/followers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "List the sessions a person's later reply in a comment's thread reaches: " +
 			"each session that follows it (how explicit), wrote a comment in it (how writer), or wrote its document " +
 			"(how document), and, while the comment's issue has no route and no session claimant, each session " +
@@ -28,14 +29,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller cannot read; 409 ASK_THREAD for a comment in an ask's thread, whose followers GET " +
 			"/api/v1/asks/{id}/followers lists; 409 THREAD_ROOTLESS (INVALID_COMMENT under /api/v1) for a thread " +
 			"that reaches no first comment.",
-		Handler:  s.listCommentThreadFollowers,
-		Resource: "followers", Kind: kindReport,
-		Shape: routeShape{Status: http.StatusOK, Response: commentThreadFollowers{}},
+		Handler:  (&server{Server: s}).listCommentThreadFollowers,
+		Resource: "followers", Kind: core.KindReportForAPI,
+		Shape: core.RouteShape{Status: http.StatusOK, Response: commentThreadFollowers{}},
 		IDs:   v2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, commentMissingRefusal,
+			core.UndeclaredKeyRefusal, commentMissingRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

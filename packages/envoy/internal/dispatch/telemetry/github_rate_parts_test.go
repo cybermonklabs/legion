@@ -158,3 +158,50 @@ func TestGithubUseViewsReadAMinuteInParts(t *testing.T) {
 		t.Errorf("the minute whose last part the stop lost reads %s, want ['incomplete']: its calls are a part of the minute's", got)
 	}
 }
+
+func TestGitHubOutboxCallsByMethod(t *testing.T) {
+	store := migratedStore(t)
+	at := time.Now().UTC().Truncate(time.Hour).Add(-78 * time.Minute)
+	identity := githubrateevents.Identity{
+		Program: githubrateevents.ProgramDaemon, Deployment: "fixture", Process: "method-0/1", StartedAt: at.Add(-time.Hour),
+	}
+	scope := githubrateevents.InstallationScope(5341305, 271974197, "fixture")
+	callers := []githubrate.CallerCalls{
+		{Caller: "outbox", Calls: []githubrate.CallCount{
+			{Resource: "core", Method: "GET", StatusClass: "2xx", Count: 3},
+			{Resource: "core", Method: "PATCH", StatusClass: "2xx", Count: 2},
+			{Resource: "core", StatusClass: "2xx", Count: 1},
+			{Resource: "core", Method: "GET", StatusClass: "304", Count: 7},
+			{Resource: "core", StatusClass: "refused", Count: 11},
+		}},
+		{Caller: "api", Calls: []githubrate.CallCount{{Resource: "core", Method: "GET", StatusClass: "2xx", Count: 5}}},
+	}
+	envelope, err := githubrateevents.Envelope(identity, scope, 1, at, nil, true, nil, callers, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.JS.Publish(envelope.Topic, data, nats.MsgId(envelope.SourceEventID)); err != nil {
+		t.Fatal(err)
+	}
+	store.Settle(t)
+	const query = `SELECT if(method = '', 'UNKNOWN', method) AS method_name, sum(JSONExtractUInt(call_json, 'count'))
+		FROM (
+			SELECT arrayJoin(JSONExtractArrayRaw(caller_json, 'calls')) AS call_json,
+				JSONExtractString(call_json, 'method') AS method
+			FROM (
+				SELECT arrayJoin(JSONExtractArrayRaw(payload, 'callers')) AS caller_json
+				FROM events.github_rate FINAL
+				WHERE scope_kind = 'installation' AND scope_id = '%s' AND program = 'legion-daemon' AND empty(malformed)
+			)
+			WHERE JSONExtractString(caller_json, 'caller') = 'outbox'
+		)
+		WHERE JSONExtractString(call_json, 'status_class') NOT IN ('304', 'refused', 'error')
+		GROUP BY method_name ORDER BY method_name`
+	if got, want := store.Query(t, telemetrytest.DispatchReader, fmt.Sprintf(query, scope.ID)), "GET\t3\nPATCH\t2\nUNKNOWN\t1"; got != want {
+		t.Errorf("outbox method counts:\n%s\nwant\n%s", got, want)
+	}
+}

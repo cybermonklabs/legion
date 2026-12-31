@@ -1,0 +1,3 @@
+v1 v2 EDIT_QUEUE_FULL 429, v1 EDIT_QUEUE_FULL 429	429	application/json	{}	{"code":"EDIT_QUEUE_FULL","error":"m"}
+v2 problem v2 EDIT_QUEUE_FULL 429, v1 EDIT_QUEUE_FULL 429	429	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#edit_queue_full","title":"Too Many Requests","status":429,"detail":"m","code":"EDIT_QUEUE_FULL","error":"m"}
+v2 v2 EDIT_QUEUE_FULL 429, v1 EDIT_QUEUE_FULL 429	429	application/json	{}	{"code":"EDIT_QUEUE_FULL","error":"m"}

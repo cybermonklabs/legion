@@ -44,12 +44,31 @@ func following(hub *natsHub) nats.Option {
 func hubOver(t *testing.T, pending int, deliver func(*nats.Msg), url string, options ...nats.Option) (*natsHub, *nats.Conn) {
 	t.Helper()
 	hub := newNATSHub(pending, clock.Real())
-	conn, err := nats.Connect(url, append(options, following(hub))...)
+	conn, err := nats.Connect(url, append([]nats.Option{following(hub)}, options...)...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	hub.start(func() (*nats.Conn, error) { return conn, nil }, deliver)
 	testwait.Receive(t, "the hub to take its connection", hub.dialled)
 	return hub, conn
+}
+
+func awaitConnected(t *testing.T, hub *natsHub) uint64 {
+	t.Helper()
+	return testwait.Until(t, "the hub to see its connection", func() (uint64, bool) {
+		epoch, connected, _ := hub.Connection()
+		return epoch, connected
+	})
+}
+
+func reconnect(t *testing.T, conn *nats.Conn) {
+	t.Helper()
+	again, hears := make(chan struct{}, 1), conn.ReconnectHandler()
+	conn.SetReconnectHandler(func(conn *nats.Conn) {
+		hears(conn)
+		signal(again)
+	})
+	require.NoError(t, conn.ForceReconnect())
+	testwait.Receive(t, "the service to hear that it is connected again", again)
 }
 
 func TestLoginLevelLoopNamesTheLevelsUnderItsSettings(t *testing.T) {
@@ -92,12 +111,7 @@ func TestLoginLevelLoopReadsTheHubsRefusals(t *testing.T) {
 	require.Equal(t, []int{1}, accepted())
 
 	require.NoError(t, server.Reload(t, accepting(2)))
-	require.NoError(t, conn.ForceReconnect())
-	testwait.Until(t, "the service to connect again", func() (uint64, bool) {
-		testwait.Receive(t, "a change of the connection", hub.Changed())
-		epoch, connected, _ := hub.Connection()
-		return epoch, connected && epoch > 0
-	})
+	reconnect(t, conn)
 	require.Equal(t, []int{2}, accepted(), "after a reconnect to a hub that accepts another level")
 }
 
@@ -166,7 +180,8 @@ func TestLoginLevelLoopAnswersWhatALeftQueueHolds(t *testing.T) {
 }
 
 // TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost holds the subscription out of what nats.go
-// sends again on its next connection.
+// sends again on its next connection. The hub reads as connected only once nats.go's callback has
+// run, so a loss counts only after that.
 func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
@@ -174,6 +189,7 @@ func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 	sub, err := hub.Subscribe(natslevel.Queue(1))
 	require.NoError(t, err)
 	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
+	awaitConnected(t, hub)
 
 	server.Stop(t)
 	testwait.Until(t, "the hub to see its connection lost", func() (bool, bool) {
@@ -357,15 +373,24 @@ func TestLoginLevelLoopKeepsTheDropsOfALeftQueue(t *testing.T) {
 	require.Equal(t, dropped, hub.countDropped())
 }
 
-// TestLoginLevelLoopTakesALateConnectForSilence delays the key past the sign-in timeout of a real
-// server, which then never judges it.
+// TestLoginLevelLoopTakesALateConnectForSilence keeps the key from a real server until its sign-in
+// timeout ends the connection, so the server never judges it. The proxy keeps the client's side open after
+// that: a key that is sent only then would otherwise fail in the write, and hide what the server said.
 func TestLoginLevelLoopTakesALateConnectForSilence(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "authorization { timeout: 0.2, users: [{ user: service, password: service }] }\n", nil, false)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
-	tried := make(chan struct{}, 100)
+	heard := make(chan error, 100)
+	hears := func(o *nats.Options) error {
+		hear := o.ReconnectErrCB
+		o.ReconnectErrCB = func(conn *nats.Conn, err error) {
+			hear(conn, err)
+			heard <- err
+		}
+		return nil
+	}
 	go func() {
 		for {
 			client, err := listener.Accept()
@@ -379,28 +404,26 @@ func TestLoginLevelLoopTakesALateConnectForSilence(t *testing.T) {
 					return
 				}
 				defer func() { _ = server.Close() }()
-				go func() {
-					time.Sleep(500 * time.Millisecond)
-					_, _ = io.Copy(server, client)
-				}()
 				_, _ = io.Copy(client, server)
-				tried <- struct{}{}
+				_ = client.(*net.TCPConn).CloseWrite()
+				<-t.Context().Done()
 			}()
 		}
 	}()
-	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, "nats://"+listener.Addr().String(), nats.UserInfo("service", "service"), nats.RetryOnFailedConnect(true),
-		nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond), nats.IgnoreAuthErrorAbort())
+	hub, _ := hubOver(t, 1, func(*nats.Msg) {}, "nats://"+listener.Addr().String(), nats.UserInfo("service", "service"), nats.RetryOnFailedConnect(true),
+		nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond), nats.IgnoreAuthErrorAbort(), nats.Timeout(time.Hour), hears)
 	for range 5 {
-		testwait.Receive(t, "a try to end", tried)
+		err := testwait.Receive(t, "the hub to hear how a try ended", heard)
+		require.ErrorContains(t, err, "Authentication Timeout")
 		_, connected, keyRefused := hub.Connection()
 		require.False(t, connected)
-		require.Zero(t, keyRefused, "the hub's silence reads as a refusal of the key: %v", conn.LastError())
+		require.Zero(t, keyRefused, "the hub's silence reads as a refusal of the key: %v", err)
 	}
-	require.ErrorContains(t, conn.LastError(), "Authentication Timeout")
 }
 
 // TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry holds the try after a refusal open. nats.go keeps
-// its connection's lock for the whole of a try, so a read of the connection would wait for its end.
+// its connection's lock for the whole of a try, so a read of the connection would wait for its end, and
+// so would the hub that takes the connection: that try begins once the hub has it.
 func TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry(t *testing.T) {
 	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -423,11 +446,17 @@ func TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry(t *testing.T) {
 			_, _ = io.WriteString(conn, "-ERR 'Authorization Violation'\r\n")
 		}
 	}()
+	taken := make(chan struct{})
 	hub, _ := hubOver(t, 1, func(*nats.Msg) {}, "nats://"+listener.Addr().String(), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1),
-		nats.ReconnectWait(10*time.Millisecond), nats.IgnoreAuthErrorAbort(), nats.Timeout(time.Hour))
+		nats.CustomReconnectDelay(func(int) time.Duration { <-taken; return 0 }), nats.IgnoreAuthErrorAbort(), nats.Timeout(time.Hour))
+	close(taken)
 	t.Cleanup(func() { _ = listener.Close() })
 	t.Cleanup(func() { close(end) })
 	testwait.Receive(t, "the try after the refusal", next)
+	testwait.Until(t, "the hub to hear of the refusal", func() (time.Time, bool) {
+		_, _, refused := hub.Connection()
+		return refused, !refused.IsZero()
+	})
 	answers := make(chan loginAnswer, 1)
 	go (&loginLoop{hub: hub, offered: []int{0}, now: time.Now, report: func(answer loginAnswer) {
 		select {
@@ -505,6 +534,7 @@ func TestLoginLevelLoopReadsARefusalBeforeTheRoundTripEnds(t *testing.T) {
 
 // TestLoginLevelLoopEndsItsRoundTripWithTheConnection holds the dial after a lost connection open. nats.go
 // keeps the connection's lock for the whole of a dial, and its flush takes that lock before and after its wait.
+// A round trip ends with the loss only of a connection that the hub has seen, so the loss comes after that.
 func TestLoginLevelLoopEndsItsRoundTripWithTheConnection(t *testing.T) {
 	t.Parallel()
 	hangUp := make(chan struct{})
@@ -513,6 +543,7 @@ func TestLoginLevelLoopEndsItsRoundTripWithTheConnection(t *testing.T) {
 	t.Cleanup(end)
 	_, err := hub.Subscribe(natslevel.Queue(0))
 	require.NoError(t, err)
+	awaitConnected(t, hub)
 	close(hangUp)
 	testwait.Receive(t, "the dial after the loss", next)
 	ended := make(chan error, 1)
@@ -564,19 +595,13 @@ func TestLoginLevelLoopStartsBesideASilentHub(t *testing.T) {
 }
 
 // TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn replaces the connection while Answering waits
-// for the queues that were left on it. Each send on ended is taken by that wait and by nothing else.
+// for the queues that were left on it. Each send on ended is taken by that wait and by nothing else. No login
+// loop runs here to wake Answering again, so the hub hears of the whole change before Answering reads it.
 func TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url)
 	service := &Service{clock: clock.Real(), answer: &answerer{}, login: newLoginStatus(time.Now()), hub: hub}
-	stands := func(epoch uint64) {
-		t.Helper()
-		testwait.Until(t, "the connection to stand", func() (uint64, bool) {
-			got, connected, _ := hub.Connection()
-			return got, connected && got == epoch
-		})
-	}
 	leaves := func(count int) []chan struct{} {
 		hub.mu.Lock()
 		defer hub.mu.Unlock()
@@ -605,18 +630,18 @@ func TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn(t *testing.T) {
 		return nil
 	}
 
-	stands(0)
+	epoch := awaitConnected(t, hub)
 	first := leaves(2)
-	service.login.take(loginAnswer{epoch: 0, level: 1})
+	service.login.take(loginAnswer{epoch: epoch, level: 1})
 	go func() {
 		level, _ := service.Answering(testwait.Context(t))
 		answered <- level
 	}()
 	other := taken("the first connection's queues had ended", first...)
-	require.NoError(t, conn.ForceReconnect())
-	stands(1)
+	reconnect(t, conn)
+	epoch = awaitConnected(t, hub)
 	second := leaves(1)
-	service.login.take(loginAnswer{epoch: 1, level: 0})
+	service.login.take(loginAnswer{epoch: epoch, level: 0})
 	close(other)
 	taken("the second connection's queue had ended", second...)
 	require.Equal(t, 0, testwait.Receive(t, "the level", answered))

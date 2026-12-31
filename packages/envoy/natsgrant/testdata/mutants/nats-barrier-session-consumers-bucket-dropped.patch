@@ -4,12 +4,12 @@
 # must fail: TestEarlyFamilyServer
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -155,7 +155,7 @@
+@@ -186,7 +186,7 @@
  
  // holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
  func holdMarkedBuckets() []string {
--	return append(copiedBuckets(), consumernames.SessionBucket, topology.MergeStateBucket, bus.DPoPProofBucket, bus.LegionAgentBucket,
-+	return append(copiedBuckets(), topology.MergeStateBucket, bus.DPoPProofBucket, bus.LegionAgentBucket,
- 		bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
+-	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
++	return append(bus.ListenerBuckets(), bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
  }
  
+ type FamilyGrant uint8

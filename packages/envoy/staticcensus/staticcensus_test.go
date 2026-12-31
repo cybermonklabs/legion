@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/staticcensus"
 )
 
@@ -381,9 +382,9 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 		notice  = "notifications.envoy.notice.>"
 		barrier = mailbox + "hold.barrier"
 	)
-	undenied := natsgrant.Listener("example-host")
+	undenied := natsgrant.Listener("example-host", natslayout.StoreAccountWords())
 	denied := natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener)
-	mailboxes := []string{mailbox + ">", mailbox + "fence.>", barrier, mailbox + "session.>", mailbox + "role.>", mailbox + "role.*.*.*.>", mailbox + "role.hold.barrier", mailbox + "role.*.hold.barrier"}
+	mailboxes := []string{mailbox + ">", mailbox + "fence.>", barrier, mailbox + "session.>", mailbox + "role.>", mailbox + "role.*.*.*.>", mailbox + "role.*.cutoff.>", mailbox + "role.hold.barrier", mailbox + "role.*.hold.barrier"}
 	rows := func(publisher string, captures ...string) []staticcensus.CapturePublishers {
 		var census []staticcensus.CapturePublishers
 		for _, capture := range captures {
@@ -405,7 +406,8 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 			census: rows("static:gke", mailboxes...),
 			refused: slices.Concat(refusedOf(mailbox+">", "the static user gke"), refusedOf(mailbox+"fence.>", "the static user gke"),
 				refusedOf(mailbox+"session.>", "the static user gke"), refusedOf(mailbox+"role.>", "the static user gke"),
-				refusedOf(mailbox+"role.*.*.*.>", "the static user gke"), refusedOf(mailbox+"role.hold.barrier", "the static user gke"),
+				refusedOf(mailbox+"role.*.*.*.>", "the static user gke"), refusedOf(mailbox+"role.*.cutoff.>", "the static user gke"),
+				refusedOf(mailbox+"role.hold.barrier", "the static user gke"),
 				refusedOf(mailbox+"role.*.hold.barrier", "the static user gke"))},
 		{name: "that listener with them", user: "gke", captured: mailbox + ">", grant: denied, census: rows("", mailboxes...)},
 		{name: "a listener on a row that names it", user: "gke", captured: notice, grant: denied, census: rows("static:gke", notice)},
@@ -443,7 +445,8 @@ func TestTheReleasedFamiliesAdmitTheEdgeListenersOfAHubsFile(t *testing.T) {
 		}
 	}
 	_, err = staticcensus.StaticUserCensus(conf("edge-c"), staticcensus.ReleasedFamilies(), captured)
-	want := slices.Concat(refusedOf("notifications.envoy.resume.>", "the static user edge-c"), refusedOf("notifications.envoy.exceptions.notifications.agent.>", "the static user edge-c"))
+	want := slices.Concat(refusedOf("notifications.envoy.resume.>", "the static user edge-c"), refusedOf("notifications.envoy.exceptions.notifications.agent.>", "the static user edge-c"),
+		refusedOf("$KV.envoy_presence.>", "the static user edge-c"))
 	if err == nil || !slices.Equal(strings.Split(err.Error(), "\n"), want) {
 		t.Errorf("the census of a user that no row names is %v, not %q", err, want)
 	}

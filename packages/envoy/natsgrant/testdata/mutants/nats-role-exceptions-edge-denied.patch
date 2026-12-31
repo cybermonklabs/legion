@@ -4,7 +4,7 @@
 # must fail: TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -99,7 +99,7 @@
+@@ -103,7 +103,7 @@
  		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
  		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),
  		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
@@ -12,4 +12,4 @@
 +		listenerWritten(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">"),
  		listenerWritten(bus.DeliverSubjectPrefix+">", edge...),
  		family(bus.RelayReplyPrefix+">", edge...),
- 		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage),
+ 		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage, writerRoleMove),

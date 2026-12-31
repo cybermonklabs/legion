@@ -677,7 +677,8 @@ func TestCheckedOutCloneRootDirectoriesAreRefused(t *testing.T) {
 	beside := req
 	beside.Repo = ghrepo.MustParse("acme/gadgets")
 	beside.Issue = "GADGETS-7"
-	other, err := Provision(context.Background(), run, beside)
+	otherRun := fetchesAtLocalRemote{recordingRunner: run, urls: []string{GitHubURL(beside.Repo)}}
+	other, err := Provision(context.Background(), otherRun, beside)
 	if err != nil {
 		t.Fatalf("Provision of the second repository: %v", err)
 	}

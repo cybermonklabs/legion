@@ -28,7 +28,7 @@ The client runs the query in Bazel's batch mode with its output base under `TMPD
 For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
 It refuses the request if that referenced rule is missing.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-For a step with several packages, the client runs `go test -list` with the Job's race setting to find which test binaries contain each requested name.
+For a step with several packages, the client runs `go test -list` with the Job's race setting and nats-server stamp to find which test binaries contain each requested name.
 It refuses a name absent from all the packages.
 Only the packages that contain a test receive that name.
 If the test binary cannot build or list its tests, the client prints Go's diagnostics and names the failed package before removing its temporary checkout.
@@ -107,7 +107,7 @@ TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref HEAD \
 Repeat `--step` to run steps in order in one pod.
 Each Go step is `<working directory>:<comma-separated packages>:<comma-separated top-level test names>`; a script step is `script:scripts/e2e/<name>.sh` ([Script steps](#script-steps)).
 A named step is one argument, which Linux caps at 128 KiB, so a longer explicit list must be split across steps.
-To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api:*'`.
+To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api/tests/issues:*'`.
 This form names one package, not a package pattern.
 The Job reads the inventory of tests, fuzz seeds and examples that `go test -list` reports on the tested checkout.
 It does not run benchmarks.
@@ -117,7 +117,7 @@ The directory is relative to the repository root; optional `.` and empty path co
 Package queries and test-name discovery use the nearest `go.work` inside that checkout, or `GOWORK=off` when it has none; a workspace above the checkout does not govern the run.
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
-It also builds the change-base migration fixtures of the Dispatch store (`DISPATCH_MIGRATION_BASE_STATE`) and the daemon store (`DAEMON_MIGRATION_BASE_STATE`), and the Legion executable declared by the stream tests.
+It also builds the change-base migration fixture of the daemon store (`DAEMON_MIGRATION_BASE_STATE`) and the Legion executable declared by the stream tests.
 The runner sets three declared Bazel runfile variables itself: `LEGION_PREPUSH_STRACE` (above), `LEGION_TEST_NATS_IMAGE_HELPER` (below), and `TESTNATS_SERVER_<release>` for the staged nats-server release (below).
 The fixture builder leaves unsupported runfile variables unset unless the caller supplies them with `--env`.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
@@ -190,7 +190,7 @@ The bundled helper gives each request a separate loopback server, configuration 
 It appends to a supplied log path, uses a private log when that path is empty, and refuses a release other than the staged one without invoking Docker.
 Steps of Envoy's packages can use the tested tree's Go helper if it supports running a staged binary as a process (`packages/envoy/internal/testnats/cmd/natsimage/process.go`).
 The runner sets `LEGION_TEST_NATS_IMAGE_HELPER` to that helper and `TESTNATS_SERVER_<release>` to the absolute path of the staged binary.
-The NATS server is the client's build of the nats-server the selected tree's nearest owning `go.mod` for `packages/envoy` names (below), which it keeps under `out/builds/<project>/nats-server/<key>/`, one per build: the key hashes all that shapes the build, which is the text of the client's `daemon_go_nats_copy` and the runner's `daemon_go_nats_build`, the Go release the build selects in that tree (`go env GOVERSION` there with `GOWORK=off`, so the `toolchain` line of `go.mod` and the client's own Go both count), and that `go.mod` and `go.sum`.
+The NATS server is the client's build of the nats-server the selected tree's nearest owning `go.mod` for `packages/envoy` names (below), which it keeps under `out/builds/<project>/nats-server/<key>/`, one per build: the key hashes all that shapes the build, which is the text of the client's `daemon_go_nats_copy` and the runner's `daemon_go_nats_build`, the Go release the build selects in that tree (`go env GOVERSION` there with `GOWORK=off`, so the `toolchain` line of `go.mod` and the client's own Go both count), that `go.mod` and `go.sum`, and, where the tree holds them, `packages/envoy/scripts/nats-server-stamp.sh` and the `bazel/go/nats_server_stamp.bzl` it reads.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the jj row; the build uses `CGO_ENABLED=0`, so the binary runs on the worker image whatever its C library.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
 The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
@@ -211,11 +211,13 @@ The run's own inputs (its pack, tools, configuration and patch) and its outputs 
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
+It gives them the flags that the commit's `packages/envoy/scripts/nats-server-stamp.sh` prints; a commit without that script gets none.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
 The NATS server is the nats-server that the commit's nearest owning `go.mod` for `packages/envoy` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
 Where that `go.mod` has the `replace`, it names the nats-server fork whose release the nats-hub image (`//bazel/images/nats-hub`) runs.
 A commit without it gets the release its `require` names, or v2.15.4, the daemon's NATS test release, where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), or where its `go.mod` requires no nats-server: an older `require` can be below the oldest server the daemon's NATS test pool accepts, and with no `require` the build would take whatever release the module proxy calls newest.
 `lib/daemon-go-job-run.sh`'s `daemon_go_nats_build` builds the server with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `CGO_ENABLED=0`, `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises or adds the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
+The build takes the same stamp flags, except where it raised or added the `require`: the stamp then names another nats-server than the one it builds.
 The client runs it before it uploads the run's inputs, where the bucket holds no copy of that build, and a node that is not x86_64 runs it before the first step.
 It prints the server's version, the module it was built from, and the `require` it raised or added where it did; the runner prints the copy's object where it fetched one.
 A server that does not build stops the client with exit 2 before it uploads the run's inputs, or the Job before the first step.

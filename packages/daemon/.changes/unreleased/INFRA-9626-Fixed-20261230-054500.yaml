@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An issue that the daemon holds until it has read Dispatch's events no longer stays held when an event changes it at the moment of its release.
+  It was released only once the daemon's place in those events moved again.
+  Now the next look at the hold, two seconds later, judges it again.
+time: 2026-12-30T05:45:00Z
+custom:
+  Issue: INFRA-9626

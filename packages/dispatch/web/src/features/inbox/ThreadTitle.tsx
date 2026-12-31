@@ -45,6 +45,16 @@ export function ThreadLine({
   );
 }
 
+export function UnreadDot(): ReactNode {
+  return (
+    <span
+      aria-label="Unread"
+      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+      role="img"
+    />
+  );
+}
+
 export function ThreadTitle({
   className,
   href,
@@ -112,13 +122,7 @@ export function ThreadTitle({
         className={`shrink-0 text-xs ${textMutedOnCanvas}`}
         deleted={deleted}
       />
-      {thread.unread ? (
-        <span
-          aria-label="Unread"
-          className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-          role="img"
-        />
-      ) : null}
+      {thread.unread ? <UnreadDot /> : null}
     </>
   );
 }

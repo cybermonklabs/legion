@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // DefaultStatementTimeout is a setting of the session's own, a placeholder no server parameter
@@ -15,16 +18,16 @@ import (
 const DefaultStatementTimeout = "dispatch.default_statement_timeout"
 
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
-// its lock: where the statement_timeout in force is the session's default - on every session of the
-// server's role, the role's (store.RoleStatementTimeout) - it lifts it, for a lock whose holder can
-// rightly hold it longer than that default, where a cut wait fails what waited; where the
-// transaction set a bound of its own, it sets that bound again, so the wait runs under it. It reads
-// which in the same statement: the bound in force is the session's default where it equals the
-// default the connection recorded as it opened (DefaultStatementTimeout), both as current_setting
-// shows them, so a transaction that set its bound to the session's default reads as one that set
-// none. Where the connection holds no recorded default - a `discard all` or `reset all` cleared it,
-// and it reads empty, or nothing recorded it, and it reads NULL - it reads pg_settings for that
-// statement alone, and compares the setting with its reset_val, both in the catalog's milliseconds.
+// its lock: where the statement_timeout in force is the session's default - the role's
+// (store.RoleStatementTimeout), or the one that the connection sent at startup - it lifts it, for a
+// lock whose holder can rightly hold it longer than that default, where a cut wait fails what
+// waited; where the transaction set a bound of its own, it sets that bound again, so the wait runs
+// under it. It reads which in the same statement: the bound in force is the session's default where
+// it equals the default the connection recorded as it opened (DefaultStatementTimeout), both as
+// current_setting shows them, so a transaction that set its bound to the session's default reads
+// as one that set none. Where the connection holds no recorded default - a `discard all` or `reset
+// all` cleared it, and it reads empty, or nothing recorded it, and it reads NULL - it reads
+// pg_settings for that statement alone, and compares the setting with its reset_val, both in the catalog's milliseconds.
 // Postgres plans that read as an InitPlan, which runs only when the fallback reads it, so a lock
 // wait on a connection that recorded its default reads no pg_settings. A wait past the default
 // spends no CPU or I/O while it waits, though its backend still holds a connection slot.
@@ -205,7 +208,7 @@ func RefreshLiftedPrepares(config *pgx.ConnConfig) {
 	next := config.OnPgError
 	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
 		keep := next == nil || next(conn, pgErr)
-		return keep && (pgErr.Code != "0A000" || !runsLiftedPrepare(conn))
+		return keep && (!sqlstate.Of(pgErr.Code).Is(pgerrcode.FeatureNotSupported) || !runsLiftedPrepare(conn))
 	}
 }
 

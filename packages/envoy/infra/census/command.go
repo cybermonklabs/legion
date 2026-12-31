@@ -6,13 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 )
 
 // Usage writes the census command's help, which the top-level help shows without a census envelope.
 func Usage(w io.Writer) {
-	_, _ = fmt.Fprint(w, censusUsage)
+	_, _ = fmt.Fprint(w, censusUsage, readersUsage)
 }
 
 const censusUsage = `usage: envoy-infra census read --kubeconfig <file> --hub-namespace <namespace> --census-namespace <namespace> --statefulset <name> --broker-url <url> --credentials-file <file> --reader-service-account <email> --broker-audience <audience> --run-id <id> --attempt <attempt> --commit <sha>
@@ -22,6 +21,9 @@ const censusUsage = `usage: envoy-infra census read --kubeconfig <file> --hub-na
 `
 
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "readers" {
+		return readers(ctx, args[1:], stdout, stderr)
+	}
 	var provenance Provenance
 	writeResult := func(result Result) int {
 		output, err := EncodeEnvelope(provenance, result)
@@ -55,20 +57,15 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if help {
 			return invalid("help requested; no census was read", true)
 		}
-		return invalid("the subcommand is read", false)
+		return invalid("the subcommand is read or readers", false)
 	}
 	flags := flag.NewFlagSet("envoy-infra census read", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var request Request
-	var kubeconfigFile, credentialsFile, readerServiceAccount, brokerAudience string
-	flags.StringVar(&kubeconfigFile, "kubeconfig", "", "the explicit kubeconfig file")
-	flags.StringVar(&request.HubNamespace, "hub-namespace", "", "the hub's namespace")
-	flags.StringVar(&request.CensusNamespace, "census-namespace", "", "the census CronJob's namespace")
-	flags.StringVar(&request.StatefulSetName, "statefulset", "", "the hub's StatefulSet name")
-	flags.StringVar(&request.BrokerURL, "broker-url", "", "the broker API URL")
-	flags.StringVar(&credentialsFile, "credentials-file", "", "the external-account credentials file")
-	flags.StringVar(&readerServiceAccount, "reader-service-account", "", "the Google census reader service account")
-	flags.StringVar(&brokerAudience, "broker-audience", "", "the broker ID token audience")
+	var inputs RequestFlags
+	var hub Hub
+	required := inputs.Define(flags)
+	flags.StringVar(&hub.Namespace, "hub-namespace", "", "the hub's namespace")
+	flags.StringVar(&hub.StatefulSet, "statefulset", "", "the hub's StatefulSet name")
 	flags.StringVar(&provenance.RunID, "run-id", "", "the workflow run id, as decimal text")
 	flags.StringVar(&provenance.Attempt, "attempt", "", "the positive workflow attempt, as decimal text")
 	flags.StringVar(&provenance.Commit, "commit", "", "the full lowercase workflow commit")
@@ -81,27 +78,22 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if flags.NArg() != 0 {
 		return invalid("read takes no words after its flags", false)
 	}
-	for _, input := range []struct{ flag, value string }{
-		{"kubeconfig", kubeconfigFile}, {"hub-namespace", request.HubNamespace}, {"census-namespace", request.CensusNamespace},
-		{"statefulset", request.StatefulSetName}, {"broker-url", request.BrokerURL}, {"credentials-file", credentialsFile},
-		{"reader-service-account", readerServiceAccount}, {"broker-audience", brokerAudience},
-	} {
-		if strings.TrimSpace(input.value) == "" {
-			return invalid("--"+input.flag+" is required and has no default", false)
+	for _, name := range append(required, "hub-namespace", "statefulset") {
+		if strings.TrimSpace(flags.Lookup(name).Value.String()) == "" {
+			return invalid("--"+name+" is required and has no default", false)
 		}
 	}
 	if refusal := ProvenanceRefusal(provenance, true); refusal != nil {
 		return invalid(refusal.Message, false)
 	}
-	kubeconfig, err := os.ReadFile(kubeconfigFile)
-	if err != nil {
-		return writeResult(Refused(ReasonReadFailed, "the explicit kubeconfig file could not be read"))
+	request, reason, _ := inputs.Request()
+	if reason != nil {
+		if reason.Code == ReasonInvalidInput {
+			return invalid(reason.Message, false)
+		}
+		return writeResult(Result{NoReading: reason})
 	}
-	request.Kubeconfig = string(kubeconfig)
-	request.Credential, err = GoogleReader(credentialsFile, readerServiceAccount, brokerAudience)
-	if err != nil {
-		return invalid("the explicit Google census reader configuration is invalid", false)
-	}
+	request.HubNamespace, request.StatefulSetName = hub.Namespace, hub.StatefulSet
 	result, err := Start(ctx, request)
 	if err != nil {
 		result = Refused(ReasonReadFailed, err.Error())
