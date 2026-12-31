@@ -282,7 +282,7 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 			return fmt.Sprintf("it carries the header %s %q, which the manifest's answer does not", name, otherHeader[name]), nil
 		}
 	}
-	if !strings.HasPrefix(base.header.Get("Content-Type"), "application/json") {
+	if !holdsJSON(base.header.Get("Content-Type")) {
 		if !bytes.Equal(base.body, other.body) {
 			return fmt.Sprintf("its %d bytes %s are not the manifest's %d bytes %s",
 				len(other.body), abbreviatedBody(other.body), len(base.body), abbreviatedBody(base.body)), nil
@@ -315,6 +315,10 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 	}
 	difference, members := versionJSONDifference(baseDoc, otherDoc, builds)
 	return difference, append(additions, members...)
+}
+
+func holdsJSON(contentType string) bool {
+	return strings.HasPrefix(contentType, "application/json") || contentType == "application/problem+json"
 }
 
 const answerCompressedFrom = 1024
@@ -419,8 +423,10 @@ func declaredKeysAdded(base, other any) (string, []string) {
 		return fmt.Sprintf("/declared holds %s of the keys the manifest's answer declares, %s",
 			abbreviatedValue(kept), abbreviatedValue(baseKeys)), nil
 	}
-	if message, isText := otherRefusal["error"].(string); isText {
-		otherRefusal["error"] = strings.Replace(message, strings.Join(otherKeys, ", "), strings.Join(baseKeys, ", "), 1)
+	for _, member := range []string{"error", "detail"} {
+		if message, isText := otherRefusal[member].(string); isText {
+			otherRefusal[member] = strings.Replace(message, strings.Join(otherKeys, ", "), strings.Join(baseKeys, ", "), 1)
+		}
 	}
 	otherRefusal["declared"] = baseRefusal["declared"]
 	return "", additions
@@ -1133,6 +1139,12 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		{subject: "chain.md version 3", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/a1/versions/3", trees: true},
 		{subject: "the spec's questions", route: "GET /api/v1/references/questions", target: "/api/v1/references/questions?id=a1&kind=artifact"},
 		{subject: "chain.md version 3 at the cut", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/a1/versions/3?as_of=2026-12-04T05%3A00%3A00Z"},
+		{subject: "the issue's decisions at the cut", route: "GET /api/v2/issues/{key}/decisions", target: "/api/v2/issues/RBK-1/decisions?as_of=2026-12-04T05%3A00%3A00Z"},
+	}
+	problemNaming := func(keys ...string) string {
+		words := `this route does not declare the query key \"as_of\"; it declares ` + strings.Join(keys, ", ")
+		return `{"title":"Bad Request","status":400,"detail":"` + words + `","code":"QUERY_KEY_UNKNOWN","error":"` + words +
+			`","key":"as_of","declared":["` + strings.Join(keys, `","`) + `"]}`
 	}
 	names := func(line string, read versionRead) bool {
 		return strings.HasPrefix(line, read.subject+", "+read.String()+": ")
@@ -1177,6 +1189,12 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			refusal.header["Vary"] = slices.Clone(callerVaryFields)
 			return refusal
 		}(),
+		reads[7].key(): func() versionAnswer {
+			problem := answer("application/problem+json", problemNaming("limit", "offset"))
+			problem.status = http.StatusBadRequest
+			problem.header["Vary"] = slices.Clone(callerVaryFields)
+			return problem
+		}(),
 	}
 	manifest := readEvery(reads, func(r versionRead) versionAnswer { return recorded[r.key()] })
 	later := readEvery(reads, func(r versionRead) versionAnswer {
@@ -1199,6 +1217,8 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			answer.header.Set("ETag", `"qm3.sealed-under-another-nonce"`)
 		case reads[6]:
 			answer.body = []byte(`{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session, task-identities","key":"as_of","declared":["download","include","session","task-identities"]}`)
+		case reads[7]:
+			answer.body = []byte(problemNaming("include", "limit", "offset"))
 		}
 		answer.header.Set("Content-Length", strconv.Itoa(len(answer.body)))
 		return answer
@@ -1207,9 +1227,10 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		reads[1].subject + ", " + reads[1].String() + ", member /text_form",
 		reads[3].subject + ", " + reads[3].String() + ", member /members/0/versions/0/approved",
 		reads[6].subject + ", " + reads[6].String() + ", member /declared/3",
+		reads[7].subject + ", " + reads[7].String() + ", member /declared/0",
 	}
 	if lines, additions := manifest.differences(later, acrossBuilds); len(lines) != 0 || !slices.Equal(additions, wantAdditions) {
-		t.Fatalf("a reading that differs from the manifest only in the Date and Content-Length headers, the search's took_ms and search_id, the ETag values of the download, the issue references, the /api/v2 version and the question map, two members it adds and a query key its refusal declares beside the manifest's fails the comparison with the lines\n%s\nand names the additions %q; want no line, and the additions %q",
+		t.Fatalf("a reading that differs from the manifest only in the Date and Content-Length headers, the search's took_ms and search_id, the ETag values of the download, the issue references, the /api/v2 version and the question map, two members it adds and a query key that each of its two refusals declares beside the manifest's fails the comparison with the lines\n%s\nand names the additions %q; want no line, and the additions %q",
 			strings.Join(lines, "\n"), additions, wantAdditions)
 	}
 
@@ -1277,6 +1298,12 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			})},
 		{"the key the refusal names, changed", reads[6],
 			changedJSON(func(object map[string]any) { object["key"] = "as_at" })},
+		{"a query key the previous release's problem declares, which this build's problem does not", reads[7],
+			func(answer *versionAnswer) { answer.body = []byte(problemNaming("include", "limit")) }},
+		{"the problem's detail, changed beside the keys it names", reads[7],
+			changedJSON(func(object map[string]any) {
+				object["detail"] = strings.Replace(object["detail"].(string), "does not declare", "never declares", 1)
+			})},
 	} {
 		lines, _ := manifest.differences(later.withAnswer(change.read, change.change), acrossBuilds)
 		if len(lines) != 1 || !names(lines[0], change.read) {
@@ -1318,12 +1345,13 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		})
 	}
 
-	if lines, additions := manifest.differences(later, oneBuild); len(lines) != 3 ||
+	if lines, additions := manifest.differences(later, oneBuild); len(lines) != 4 ||
 		!names(lines[0], reads[1]) || !strings.Contains(lines[0], ": /text_form ") ||
 		!names(lines[1], reads[3]) || !strings.Contains(lines[1], ": /members/0/versions/0/approved ") ||
-		!names(lines[2], reads[6]) || !strings.Contains(lines[2], ": /declared holds 4 elements, and 3 in the manifest") || len(additions) != 0 {
-		t.Errorf("two readings of one build, the later of which holds /text_form of %s, %s, /members/0/versions/0/approved of %s, %s, and a fourth declared key of %s, %s, which the earlier lacks, compare with the lines %q and the additions %q; want one line naming each of those members, and no addition",
-			reads[1].subject, reads[1], reads[3].subject, reads[3], reads[6].subject, reads[6], lines, additions)
+		!names(lines[2], reads[6]) || !strings.Contains(lines[2], ": /declared holds 4 elements, and 3 in the manifest") ||
+		!names(lines[3], reads[7]) || len(additions) != 0 {
+		t.Errorf("two readings of one build, the later of which holds /text_form of %s, %s, /members/0/versions/0/approved of %s, %s, a fourth declared key of %s, %s, and a third of %s, %s, which the earlier lacks, compare with the lines %q and the additions %q; want one line naming each of those members, and no addition",
+			reads[1].subject, reads[1], reads[3].subject, reads[3], reads[6].subject, reads[6], reads[7].subject, reads[7], lines, additions)
 	}
 }
 
