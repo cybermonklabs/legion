@@ -1749,6 +1749,11 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		if got := elsewhere("LEGION-208"); got != "" {
 			t.Errorf("%s, asked by the claim's own tree: IssueRunsElsewhere = %q, want none", tc.name, got)
 		}
+		for _, tree := range []string{"LEGION-209", "LEGION-208"} {
+			if read, err := store.ReadIssueHome(ctx, "legion", "LEGION-209", "", tree); err != nil || read.RunsElsewhere != elsewhere(tree) {
+				t.Errorf("%s: ReadIssueHome outside tree %s names %q, %v; want %q, what IssueRunsElsewhere names", tc.name, tree, read.RunsElsewhere, err, elsewhere(tree))
+			}
+		}
 	}
 	implementer.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: implementer.Generation, Incarnation: locator.Incarnation}
 	put(supervise.StateQueued, true)

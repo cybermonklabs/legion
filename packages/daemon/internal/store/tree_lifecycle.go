@@ -382,14 +382,15 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// ReadIssueHome answers what IssueSandboxHome, TreeLive of that home and of the issue's own key, whether that home's
-// root waits for its slot, and IssueRunsElsewhere outside that home answer, read in one snapshot: a move of the issue
-// and the end of a tree that commit between two of those reads cannot both show in one answer.
-func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error) {
+// ReadIssueHome answers what IssueSandboxHome, TreeLive of that home, of tree label and of the issue's own key, whether
+// that home's root waits for its slot, and IssueRunsElsewhere outside tree outside answer, read in one snapshot: a move
+// of the issue and the end of a tree that commit between two of those reads cannot both show in one answer. A label of
+// "" reads no tree's lifecycle (LabelLive is false), and an outside of "" reads the claims outside the home.
+func (s *Store) ReadIssueHome(ctx context.Context, project, issue, label, outside string) (runtime.IssueHome, error) {
 	var home runtime.IssueHome
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		home, err = s.readIssueHome(ctx, tx, project, issue)
+		home, err = s.readIssueHome(ctx, tx, project, issue, label, outside)
 		return err
 	})
 	if err != nil {
@@ -398,8 +399,8 @@ func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runti
 	return home, nil
 }
 
-// ActOnIssueHome reads what ReadIssueHome reads, under the keys of tree (the tree on the Sandbox's label) and of the
-// tree the issue is in, and runs act with that read before it lets the keys go. A move of the issue, a change of its
+// ActOnIssueHome reads what ReadIssueHome reads for label tree (the tree on the Sandbox's label), under the keys of that
+// tree and of the tree the issue is in, and runs act with that read before it lets the keys go. A move of the issue, a change of its
 // root's status, and the opening and the end of a tree all take the exclusive barrier, which those keys hold back, so
 // each of them commits before the read, which then shows it, or after act returns. A delete or a relabel of the
 // issue's Sandbox that act makes is decided on the state that holds while it is made.
@@ -413,7 +414,7 @@ func (s *Store) ActOnIssueHome(ctx context.Context, project, issue, tree string,
 	scope := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{issue}, Trees: []string{tree}}
 	what := fmt.Sprintf("act on the Sandbox of %s labelled for tree %s", issue, tree)
 	return ReadScoped(held, s.pool, what, scope, func(ctx context.Context, tx pgx.Tx) error {
-		home, err := s.readIssueHome(ctx, tx, project, issue)
+		home, err := s.readIssueHome(ctx, tx, project, issue, tree, "")
 		if err != nil {
 			return fmt.Errorf("read the tree issue %s's Sandbox belongs to, and who runs outside it: %w", issue, err)
 		}
@@ -424,7 +425,7 @@ func (s *Store) ActOnIssueHome(ctx context.Context, project, issue, tree string,
 // issueHomeHold bounds how long ActOnIssueHome holds the keys of an issue's trees: one read and one call to the cluster.
 const issueHomeHold = 20 * time.Second
 
-func (s *Store) readIssueHome(ctx context.Context, tx pgx.Tx, project, issue string) (runtime.IssueHome, error) {
+func (s *Store) readIssueHome(ctx context.Context, tx pgx.Tx, project, issue, label, outside string) (runtime.IssueHome, error) {
 	var home runtime.IssueHome
 	if err := tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home.Tree); err != nil {
 		return runtime.IssueHome{}, err
@@ -441,7 +442,16 @@ func (s *Store) readIssueHome(ctx context.Context, tx pgx.Tx, project, issue str
 	if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.OwnTreeLive); err != nil {
 		return runtime.IssueHome{}, err
 	}
-	err := tx.QueryRow(ctx, issueRunsElsewhere, project, issue, home.Tree).Scan(&home.RunsElsewhere)
+	if label != "" {
+		if err := tx.QueryRow(ctx, treeLive, project, label).Scan(&home.LabelLive); err != nil {
+			return runtime.IssueHome{}, err
+		}
+	}
+	runsOutside := outside
+	if runsOutside == "" {
+		runsOutside = home.Tree
+	}
+	err := tx.QueryRow(ctx, issueRunsElsewhere, project, issue, runsOutside).Scan(&home.RunsElsewhere)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return runtime.IssueHome{}, err
 	}
