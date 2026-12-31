@@ -28,8 +28,10 @@ const testerWaitNoticeAfter = 10 * time.Minute
 const (
 	testerWaitNoticeInterval    = time.Minute
 	testerWaitNoticePassTimeout = time.Minute
-	// testerWaitNoticeIssueBound ends one issue's part of a pass, its wait for the issue's owner
-	// lock included, so an issue whose lock another writer holds delays the others by no more.
+	// testerWaitNoticeIssueBound is how long one issue's part of a pass waits for its turn at the
+	// issue's owner lock, so an issue whose lock another writer holds delays the others by no more.
+	// Its notices are written under the pass's own deadline, so a slow write is no reason to wait
+	// for the lock again.
 	testerWaitNoticeIssueBound = 5 * time.Second
 )
 
@@ -93,8 +95,9 @@ func RunTesterWaitNotices(ctx context.Context, deps core.Deps, interval time.Dur
 // noticeTesterWaits tells each issue's current architect once about each tester report of a
 // current launch that still waits for a decision testerWaitNoticeAfter after its receipt, at now.
 // The notice names what the decision waits for and decides nothing: the task stays in testing
-// until the check states settle the report. Each issue has issueBound for its part; the issues go
-// in a new order each pass, so no issue stands behind the same busy one each time.
+// until the check states settle the report. Each issue waits at most issueBound for its turn at its
+// owner lock; the issues go in a new order each pass, so no issue stands behind the same busy one
+// each time.
 func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBound time.Duration) (int, error) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return 0, errors.New("tell architects of waiting tester reports: database unavailable")
@@ -113,9 +116,7 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBoun
 			failures = append(failures, ctx.Err())
 			break
 		}
-		issueCtx, cancel := s.Clock().WithTimeout(ctx, issueBound)
-		told, err := s.noticeTesterWaitsOf(issueCtx, issue, cutoff)
-		cancel()
+		told, err := s.noticeTesterWaitsOf(ctx, issue, cutoff, issueBound)
 		sent += told
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", issue, err))
@@ -124,9 +125,10 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBoun
 	return sent, errors.Join(failures...)
 }
 
-func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff time.Time) (int, error) {
+func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff time.Time, turnWait time.Duration) (int, error) {
 	var receipts []string
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	// The wait limit holds until the transaction opens; the writes after it run under ctx alone.
+	tx, err := s.BeginInTurn(store.WithTurnRequest(store.WithTurnWait(ctx, turnWait)), func(ctx context.Context, tx pgx.Tx) error {
 		receipts = nil
 		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), testerWaitsOwedOf, []any{cutoff, issue}, &receipts); err != nil {
 			return fmt.Errorf("read the tester reports owed a wait notice: %w", err)

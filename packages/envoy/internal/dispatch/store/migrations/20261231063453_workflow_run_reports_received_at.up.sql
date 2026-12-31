@@ -2,8 +2,8 @@
 -- (api.RunTesterWaitNotices) read a report's age from its own row. The default is the time of the
 -- writing transaction, so an earlier build that writes a report during a roll, and an import,
 -- store that time too. A stable default changes only the catalog: each report stored before this
--- migration takes the time the migration ran, so its notice, if it is owed one, comes ten minutes
--- after the release.
+-- migration takes the time the migration ran, and 20261231063455 gives each of those whose
+-- decision still waits the time Dispatch received it.
 set local lock_timeout = '500ms';
 lock table "public"."workflow_run_reports" in access exclusive mode nowait;
 alter table "public"."workflow_run_reports" add column "received_at" timestamptz not null default now();

@@ -192,14 +192,14 @@ func TestATesterReportWithNoCheckSetToldTheArchitectNoneNamesItsChecks(t *testin
 	}
 }
 
-// v-testing-completion-serial: an issue whose owner lock another process holds takes no more than
-// its own bound of a pass, which returns without its notice; the next pass sends it.
+// v-testing-completion-serial: an issue whose owner lock another process holds waits no more than
+// its own bound of a pass for its turn, and the pass returns without its notice; the next pass
+// sends it.
 func TestATesterWaitPassLeavesABusyIssueAfterItsBound(t *testing.T) {
 	t.Parallel()
 	w := newTesterWait(t, true)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.f.Database), w.f.Issue.Key)
 	deps := w.process(t)
-	deps.Clock = nil
 	type outcome struct {
 		sent int
 		err  error
@@ -222,6 +222,35 @@ func TestATesterWaitPassLeavesABusyIssueAfterItsBound(t *testing.T) {
 	hold.Release()
 	if sent := w.pass(t, w.received.Add(testerWaitTenMinutes)); sent != 1 {
 		t.Fatalf("the pass after the release sent %d notices, want one", sent)
+	}
+}
+
+// v-testing-completion-serial: a stop of the issue after the tester's launch was bound, and its
+// resume, fence that launch from its worker, but the stored report still waits for the checks and
+// the checks still decide it. So the report is still owed its notice, and the notice is true.
+func TestATesterReportWaitingAcrossAStopAndResumeIsToldAndThenDecided(t *testing.T) {
+	t.Parallel()
+	w := newTesterWait(t, true)
+	apitest.SetIssueStatus(t, w.f.Handler, w.f.Issue.Key, "backlog")
+	apitest.SetIssueStatus(t, w.f.Handler, w.f.Issue.Key, "todo")
+	var stoppedAfter, resumed, open bool
+	if err := w.f.Database.Pool.QueryRow(t.Context(), `select
+			exists (select 1 from workflow_task_issue_lifecycle e
+				where e.issue_key = $1 and e.stops_work and e.id > l.team_lifecycle_event_id),
+			coalesce((select not e.stops_work from workflow_task_issue_lifecycle e
+				where e.issue_key = $1 order by e.seq desc limit 1), false),
+			not l.retired
+		from workflow_run_launches l where l.issue_key = $1 and l.run_id = $2::uuid and l.launch = 1`,
+		w.f.Issue.Key, w.attempt).Scan(&stoppedAfter, &resumed, &open); err != nil || !stoppedAfter || !resumed || !open {
+		t.Fatalf("premise: a stop after the launch's binding %t, the issue resumed %t, the launch open %t (%v); want all three",
+			stoppedAfter, resumed, open, err)
+	}
+	if sent := w.pass(t, w.received.Add(testerWaitTenMinutes)); sent != 1 {
+		t.Fatalf("the pass at ten minutes after a stop and resume sent %d notices, want one", sent)
+	}
+	w.resolve(t)
+	if notices := w.notices(t); len(notices) != 1 || !strings.Contains(notices[0], w.receipt.ID) {
+		t.Fatalf("the architect holds %q, want the one notice for receipt %s", notices, w.receipt.ID)
 	}
 }
 
