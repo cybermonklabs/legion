@@ -162,7 +162,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_BOOT_REPAIR_RETRY", Default: "`1m`", Required: "no",
 		Description: "How long a test process waits between attempts at unfinished leased boot repairs, in place of one minute; a positive Go duration. Between rounds of the one-shot repairs this is the first wait, and the wait doubles after each round up to 64 times it."},
 	{Name: "DISPATCH_TEST_HTTP_DRAIN", Default: "`11s`", Required: "no",
-		Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of the eleven seconds a deployment waits; a positive Go duration of at most `11s`, so the document service's budget after it still ends at least five seconds inside the thirty-second stop grace, for an end-to-end test whose request holds the drain."},
+		Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of what the stop grace leaves after the document service's fourteen-second budget and a five-second reserve: the default `11s` is that drain at a deployment's thirty-second stop grace, and `DISPATCH_TEST_STOP_GRACE` makes it shorter. A positive Go duration of at most that drain, for an end-to-end test whose request holds the drain."},
 	{Name: "DISPATCH_TEST_DELIVERY_COMMIT", Default: "every delivery write commits", Required: "no",
 		Description: "What a test process does inside the transaction of every write that makes a delivery - a comment with a mention, the edit that adds one, a message to a target, a broadcast, either Retry - after its write batch and before its commit: `hold` logs one line `test hold: delivery write held before commit` naming the post and blocks until the request ends, so an end-to-end run can kill the process between its delivery intents and its commit; `rollback` fails there, so the write rolls back. Unset, every such write commits. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_POOL_BUDGET", Required: "no",
@@ -174,6 +174,8 @@ var testSettingRows = []setting{
 		Description: "How long each health probe a test process's shutdown runs to learn whether its database has stopped answering may take, in place of the two seconds a deployment's probe takes at most, with an eighth of it between two probes (a deployment's 250 ms at `2s`); a positive Go duration of at most `2s`, the store's own bound on a health probe, which bounds every probe whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits three failed probes out before the process exits."},
 	{Name: "DISPATCH_TEST_BOOT_PROBE_TIMEOUT", Default: "`30s`", Required: "no",
 		Description: "How long the first probe of the database at a test process's start may take before the process says that it retries, in place of the thirty seconds a deployment allows; a positive Go duration of at most `30s`, so a longer one is refused at boot; for an end-to-end test whose database does not answer that probe."},
+	{Name: "DISPATCH_TEST_STOP_GRACE", Default: "`30s`", Required: "no",
+		Description: "The stop grace a test process's shutdown fits in, in place of the thirty seconds a deployment's runtime allows between SIGTERM and SIGKILL. It sets two things: the exit deadline, five seconds before the grace ends, that the shutdown work which takes one is given (the NATS exit, the lease exit, the events outbox wait and the access log drain), and, unless `DISPATCH_TEST_HTTP_DRAIN` is set, how long the process waits for the requests in flight: what the grace leaves after the document service's fourteen-second budget and that reserve. Nothing in the process stops it when the grace ends; that is the runtime's SIGKILL, which a test process does not get. A positive Go duration longer than `19s` and at most `30s`, so a longer one, or one that leaves the drain no time, is refused at boot; for an end-to-end test that holds a write through the shutdown, which waits the grace out."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", Default: "`5s` for the keyword fill, `2s` for search upkeep and the embedding queue", Required: "no",
 		Description: "How long a test process's search holds may each take to be released as the process stops: the keyword fill's, in place of the five seconds (the hold's renewal interval) a deployment allows, and search upkeep's and the embedding queue's, in place of the two seconds a deployment allows each, a longer value being cut to two seconds for them; a positive Go duration of at most `5s`, the keyword fill's renewal interval, which bounds every release of its hold whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits the releases out."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_AT_START", Required: "no",
@@ -289,6 +291,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
 		{"DISPATCH_TEST_BOOT_PROBE_TIMEOUT", &boot.BootProbe},
+		{"DISPATCH_TEST_STOP_GRACE", &boot.StopGrace},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD", &boot.GitHubRatePublishPeriod},
@@ -375,9 +378,15 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.RetiredIndexes = entries
 		}
 	}
-	if boot.HTTPDrain > httpDrainBeforeDocuments {
-		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
+	grace := shutdownGrace(boot)
+	if grace > stopGrace || grace <= shutdownAfterDrain {
+		problems.invalid("DISPATCH_TEST_STOP_GRACE", fmt.Errorf("DISPATCH_TEST_STOP_GRACE=%q (expected more than %s, the document service's %s budget and the %s exit reserve, and at most %s, a deployment's stop grace)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_STOP_GRACE")), shutdownAfterDrain, documentShutdownTimeout, shutdownExitReserve, stopGrace))
+		grace = stopGrace
+	}
+	if drain := httpDrainWithin(grace); boot.HTTPDrain > drain {
+		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, the drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), drain, grace, documentShutdownTimeout))
 	}
 	if boot.DefineBound > core.DefineBound {
 		problems.invalid("DISPATCH_TEST_DEFINE_BOUND", fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)",

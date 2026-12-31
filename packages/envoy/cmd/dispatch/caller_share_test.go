@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -159,8 +160,8 @@ func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits(t *te
 			service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 			stopped := make(chan error, 1)
 			go func() {
-				_, err := serveUntilStopped(ctx, signal, server, startServing(t.Context(), signal, server, listener), service, database.Pool,
-					func(time.Time) {}, func() {}, waitIntakes, deregister, nil, nil, quickHTTPDrain, shutdownProbes(0), nil)
+				_, err := serveUntilStopped(ctx, signal, clock.Real(), bootConfig{HTTPDrain: quickHTTPDrain}, server, startServing(t.Context(), signal, server, listener), service, database.Pool,
+					func(time.Time) {}, func() {}, waitIntakes, deregister, nil, nil, nil)
 				stopped <- err
 			}()
 			spend()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,7 +52,17 @@ const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReser
 
 const documentShutdownReserve = 5 * time.Second
 
-const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
+const shutdownAfterDrain = documentShutdownTimeout + shutdownExitReserve
+
+const httpDrainBeforeDocuments = stopGrace - shutdownAfterDrain
+
+func shutdownGrace(boot bootConfig) time.Duration {
+	return cmp.Or(boot.StopGrace, stopGrace)
+}
+
+func httpDrainWithin(grace time.Duration) time.Duration {
+	return grace - shutdownAfterDrain
+}
 
 const silentProbes = 3
 
@@ -195,8 +206,8 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 	return serveErr
 }
 
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, c clock.Clock, boot bootConfig, server *http.Server, serveErr <-chan error,
+	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{},
 	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
@@ -205,12 +216,13 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	grace := shutdownGrace(boot)
+	exitDeadline := c.Now().Add(grace - shutdownExitReserve)
 	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
-	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
+	shutdown(c, server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, cmp.Or(boot.HTTPDrain, httpDrainWithin(grace)), exitDeadline, shutdownProbes(boot.ShutdownProbe))
+	closeAccessLines(lines, max(0, min(accessDrainBound, exitDeadline.Sub(c.Now()))))
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -56,9 +57,14 @@ func (state *startupState) listenWhileStarting() {
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
 	state.observer = accesslog.NewObserver(state.met, nil)
-	state.server = newHTTPServer(state.gate, time.Now, state.observer)
-	state.server.Handler = recordRequestStarts(state.server.Handler)
+	state.server = processServer(state.gate, state.observer)
 	state.serveErr = startServing(state.ctx, state.cancel, state.server, listener)
+}
+
+func processServer(handler http.Handler, observer *accesslog.Observer) *http.Server {
+	server := newHTTPServer(handler, time.Now, observer)
+	server.Handler = recordRequestStarts(server.Handler)
+	return server
 }
 
 func (state *startupState) stopEarlyHTTP() {
@@ -294,8 +300,7 @@ func (state *startupState) serve() {
 		decisionStep,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
-		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
-		state.server.Handler = recordRequestStarts(state.server.Handler)
+		state.server = processServer(handler, accesslog.NewObserver(met, mountedMethods()))
 		var err error
 		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
@@ -386,12 +391,11 @@ func (state *startupState) serve() {
 		waitForJob(embeddingStopped)
 		state.waitPush()
 	}
-	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
+	exitDeadline, err := serveUntilStopped(ctx, cancel, clock.Real(), boot, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

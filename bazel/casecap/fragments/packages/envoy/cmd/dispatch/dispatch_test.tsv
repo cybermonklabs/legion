@@ -74,7 +74,6 @@
 ["TestAStepOnProcessStartsTheDisplayTreeFillOnceReady"]	120
 ["TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady"]	120
 ["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]	120
-["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]	120
 ["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]	120
 ["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
 ["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120
