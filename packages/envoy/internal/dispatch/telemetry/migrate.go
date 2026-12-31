@@ -131,6 +131,9 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 			}
 			return client.Exec(ctx, statement)
 		}
+		if os.Getenv("TELEMETRY_MIGRATION_PHASE_PROBE") == "1" {
+			fmt.Println("TELEMETRY_MIGRATION_BEGIN create version table")
+		}
 		if err := exec(ctx, versionTableDDL); err != nil {
 			return fmt.Errorf("make %s: %w", versionTable, err)
 		}
@@ -203,6 +206,9 @@ type recordedRow struct {
 }
 
 func readRecorded(ctx context.Context, client *Client) ([]pgmigrate.Recorded, error) {
+	if os.Getenv("TELEMETRY_MIGRATION_PHASE_PROBE") == "1" {
+		fmt.Println("TELEMETRY_MIGRATION_BEGIN read recorded versions")
+	}
 	answer, err := client.Query(ctx, readRecordedStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", versionTable, err)
@@ -235,6 +241,9 @@ func apply(ctx context.Context, exec func(ctx context.Context, statement string)
 	var slowest time.Duration
 	var slowestStatement int
 	for index, statement := range statements {
+		if probe {
+			fmt.Printf("TELEMETRY_MIGRATION_BEGIN version=%d statement=%d\n", migration.Version, index+1)
+		}
 		startedStatement := time.Now()
 		if err := exec(ctx, statement); err != nil {
 			return fmt.Errorf("clickhouse migration %s, statement %d of %d: %w", migration.Name, index+1, len(statements), err)
@@ -248,6 +257,9 @@ func apply(ctx context.Context, exec func(ctx context.Context, statement string)
 	row, err := json.Marshal(recordedRow{Version: migration.Version, Name: identity.Name, Checksum: identity.Checksum, AppliedChecksum: migration.Checksum})
 	if err != nil {
 		return err
+	}
+	if probe {
+		fmt.Printf("TELEMETRY_MIGRATION_BEGIN version=%d record\n", migration.Version)
 	}
 	startedRecord := time.Now()
 	if err := exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {

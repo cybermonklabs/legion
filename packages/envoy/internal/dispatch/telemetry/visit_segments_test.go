@@ -70,19 +70,23 @@ const visitSegmentsQuery = "SELECT stage, visit, segment, seconds, visit_seconds
 // 600 s more than the visit; the public view keeps the issue out before any snapshot, while the
 // project is private, and when its pull request's repository is private.
 func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
+	t.Setenv("TELEMETRY_MIGRATION_PHASE_PROBE", "1")
 	started := time.Now()
 	phase := func(name string) {
 		fmt.Printf("TELEMETRY_PHASE %s %s\n", name, time.Since(started))
 		started = time.Now()
 	}
+	fmt.Println("TELEMETRY_STAGE_BEGIN open migrated store")
 	store := migratedStore(t)
 	phase("restore store and start reader")
 	holdTimelineRefreshes(t, store)
 	phase("hold scheduled refreshes")
 	f, inserts := visitSegmentsFixture(t)
+	fmt.Println("TELEMETRY_STAGE_BEGIN publish fixture")
 	f.send(store)
 	admin := store.Client(telemetrytest.Admin)
-	for _, insert := range inserts {
+	for i, insert := range inserts {
+		fmt.Printf("TELEMETRY_STAGE_BEGIN insert CI fixture statement %d\n", i+1)
 		if err := admin.Exec(t.Context(), insert); err != nil {
 			t.Fatal(err)
 		}
@@ -105,17 +109,20 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		"reviewer\t1\tspec_lock\t0\t1800\t[]",
 		"reviewer\t1\tother\t600\t1800\t['12:30-12:40']",
 	}, "\n")
+	fmt.Println("TELEMETRY_STAGE_BEGIN read segment rows")
 	if got := timelineRows(t, store, visitSegmentsQuery); got != want {
 		t.Errorf("TL-81's visit segments:\ngot  %q\nwant %q", got, want)
 	}
 
 	const sums = "SELECT stage, sum(seconds) = any(visit_seconds) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-81') GROUP BY stage ORDER BY stage"
+	fmt.Println("TELEMETRY_STAGE_BEGIN read segment sums")
 	if got, want := timelineRows(t, store, sums), "implementer\t1\nreviewer\t1"; got != want {
 		t.Errorf("each visit's segments sum to the visit: got %q, want %q", got, want)
 	}
 
 	const ciBoth = "SELECT (SELECT sumIf(seconds, segment = 'ci') FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-81')), " +
 		"(SELECT observed_queue_seconds + observed_run_seconds + observed_unsplit_seconds FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-81'))"
+	fmt.Println("TELEMETRY_STAGE_BEGIN compare independent CI totals")
 	if got, want := timelineRows(t, store, ciBoth), "2400\t2400"; got != want {
 		t.Errorf("the visits' CI seconds and the issue's CI time: got %q, want %q", got, want)
 	}
@@ -126,17 +133,20 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		"FROM events.issue_pull_requests ARRAY JOIN queue_stays AS s WHERE project = 'TL' AND issue_key = 'TL-81' " +
 		"AND s.1 < toDateTime64('2026-12-14 12:00:00', 3, 'UTC') AND ifNull(s.2, toDateTime64('2200-01-01 00:00:00', 3, 'UTC')) > toDateTime64('2026-12-14 10:00:00', 3, 'UTC')), " +
 		"any(visit_seconds) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-81') WHERE stage = 'implementer'"
+	fmt.Println("TELEMETRY_STAGE_BEGIN read overlapping queue control")
 	if got, want := timelineRows(t, store, twice), "7800\t7200"; got != want {
 		t.Errorf("control: the queue counted beside CI reads %q, want 7800 against the visit's 7200", got)
 	}
 	phase("read segments and independent totals")
 
 	const public = "SELECT count() FROM events.stage_visit_segments_public WHERE project = 'TL' AND issue_key = 'TL-81'"
+	fmt.Println("TELEMETRY_STAGE_BEGIN read without snapshot")
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
 		t.Errorf("without a visibility snapshot the reader sees %s rows, want none", got)
 	}
 	snapshot := func(event uint64, projects ...telemetry.Visibility) {
 		t.Helper()
+		fmt.Printf("TELEMETRY_STAGE_BEGIN store snapshot %d\n", event)
 		for i := range projects {
 			projects[i].EventID = event
 		}
@@ -145,15 +155,18 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		}
 	}
 	snapshot(90001, telemetry.Visibility{Project: "TL", Visibility: "private"})
+	fmt.Println("TELEMETRY_STAGE_BEGIN read private project")
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
 		t.Errorf("a private project's issue: the reader sees %s rows, want none", got)
 	}
 	snapshot(90002, telemetry.Visibility{Project: "TL", Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}})
+	fmt.Println("TELEMETRY_STAGE_BEGIN read public project")
 	if got := store.Query(t, telemetrytest.Reader, public); got != "8" {
 		t.Errorf("a public project's issue: the reader sees %s rows, want 8", got)
 	}
 	snapshot(90003, telemetry.Visibility{Project: "TL", Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}},
 		telemetry.Visibility{Project: "PV", Visibility: "private", Repositories: []string{"acme/widgets"}})
+	fmt.Println("TELEMETRY_STAGE_BEGIN read private repository")
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
 		t.Errorf("an issue whose pull request is in a private repository: the reader sees %s rows, want none", got)
 	}

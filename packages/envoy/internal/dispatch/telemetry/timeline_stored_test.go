@@ -39,13 +39,16 @@ func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 func holdRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
 	t.Helper()
 	for _, view := range views {
+		probeStageRefresh(t, "hold: find events."+view)
 		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
 			continue
 		}
 		admin := store.Client(telemetrytest.Admin)
+		probeStageRefresh(t, "hold: alter schedule for events."+view)
 		if err := admin.Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
+		probeStageRefresh(t, "hold: wait on events."+view)
 		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); telemetry.IsCode(err, refreshFailed) {
 			runRefreshable(t, store, view)
 		} else if err != nil {
@@ -68,6 +71,7 @@ func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	admin := store.Client(telemetrytest.Admin)
 	stateQuery := "SELECT status, exception FROM system.view_refreshes WHERE database = 'events' AND view = '" + view + "'"
 	requireEnabled := func() string {
+		probeStageRefresh(t, "read status of events."+view)
 		state := store.Query(t, telemetrytest.Admin, stateQuery)
 		status, failure, found := strings.Cut(state, "\t")
 		if !found || status == "" || status == "Disabled" || strings.Contains(state, "\n") {
@@ -78,10 +82,8 @@ func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	requireEnabled()
 	probe := t.Name() == "TestStageVisitSegmentsAddUpToTheVisit"
 	for _, statement := range []string{"SYSTEM REFRESH VIEW events." + view, "SYSTEM WAIT VIEW events." + view} {
+		probeStageRefresh(t, statement)
 		started := time.Now()
-		if probe {
-			fmt.Printf("TELEMETRY_REFRESH begin %s\n", statement)
-		}
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -91,6 +93,12 @@ func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	}
 	if failed := requireEnabled(); failed != "" {
 		t.Fatalf("events.%s's refresh failed: %s", view, failed)
+	}
+}
+
+func probeStageRefresh(t *testing.T, operation string) {
+	if t.Name() == "TestStageVisitSegmentsAddUpToTheVisit" {
+		fmt.Printf("TELEMETRY_REFRESH begin %s\n", operation)
 	}
 }
 
