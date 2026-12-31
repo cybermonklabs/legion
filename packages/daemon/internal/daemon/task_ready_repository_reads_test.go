@@ -29,7 +29,7 @@ func TestAnOriginalTaskDispatchShowsNotReadyIsRefusedBeforeAnyGitHubRead(t *test
 		w.WriteHeader(http.StatusConflict)
 		return true
 	})
-	github := newAnswerRecorder(t, nil)
+	github := newExchangeRecorder(t, nil)
 	github.forward(t, blockersGitHub(t))
 	queue.work.defaultBranches = newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)
 	cfg := r.cfg
@@ -67,7 +67,7 @@ func TestAnOwnTaskDispatchShowsNotReadyStartsNothingAndReadsNoGitHub(t *testing.
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
-	github := newAnswerRecorder(t, nil)
+	github := newExchangeRecorder(t, nil)
 	github.forward(t, blockersGitHub(t))
 	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)
 	roles := newRepositoryRoles(roleTokens{}, nil, github.url, branches, "LEGION", nil, time.Now, quietLogger())

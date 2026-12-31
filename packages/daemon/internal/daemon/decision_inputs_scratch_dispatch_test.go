@@ -46,11 +46,11 @@ var decisionTables = []string{
 func TestTheStartDecisionTakesNoDocumentCommentOrPullBodyFromScratchDispatch(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
-	dispatchSeen := newAnswerRecorder(t, nil)
+	dispatchSeen := newExchangeRecorder(t, nil)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: []string{"DISPATCH_PROOF_ORIGINS=" + dispatchSeen.url}})
 	baseURL, token := board.base, board.token
 	dispatchSeen.forward(t, baseURL)
-	githubSeen := newAnswerRecorder(t, func(w http.ResponseWriter, r *http.Request) bool {
+	githubSeen := newExchangeRecorder(t, func(w http.ResponseWriter, r *http.Request) bool {
 		if !strings.Contains(r.URL.Path, "/pulls") {
 			return false
 		}
@@ -181,16 +181,16 @@ func decisionRowsHolding(t *testing.T, pool *store.Pool, text string) int {
 
 type recordedExchange struct{ method, path, body string }
 
-type answerRecorder struct {
+type exchangeRecorder struct {
 	url   string
 	proxy atomic.Pointer[httputil.ReverseProxy]
 	mu    sync.Mutex
 	seen  []recordedExchange
 }
 
-func newAnswerRecorder(t *testing.T, answer func(http.ResponseWriter, *http.Request) bool) *answerRecorder {
+func newExchangeRecorder(t *testing.T, answer func(http.ResponseWriter, *http.Request) bool) *exchangeRecorder {
 	t.Helper()
-	p := &answerRecorder{}
+	p := &exchangeRecorder{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answered := &bodyCopy{ResponseWriter: w}
 		if answer != nil && answer(answered, r) {
@@ -204,7 +204,7 @@ func newAnswerRecorder(t *testing.T, answer func(http.ResponseWriter, *http.Requ
 	return p
 }
 
-func (p *answerRecorder) forward(t *testing.T, target string) {
+func (p *exchangeRecorder) forward(t *testing.T, target string) {
 	t.Helper()
 	upstream, err := url.Parse(target)
 	if err != nil {
@@ -226,13 +226,13 @@ func (p *answerRecorder) forward(t *testing.T, target string) {
 	p.proxy.Store(proxy)
 }
 
-func (p *answerRecorder) record(method, path, body string) {
+func (p *exchangeRecorder) record(method, path, body string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.seen = append(p.seen, recordedExchange{method: method, path: path, body: body})
 }
 
-func (p *answerRecorder) exchanges() []recordedExchange {
+func (p *exchangeRecorder) exchanges() []recordedExchange {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.seen)
