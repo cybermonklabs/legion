@@ -1080,6 +1080,8 @@ Deploy the retiring release in this order:
 3. Roll out the retiring release.
    [`20261231003000`](migrations/20261231003000_graph_tuples_repeat_key.up.sql) declares the new index, and on a table over 64 MiB the background job builds it while the release serves ([Background index builds](background-index-builds.md)).
    Until it is valid, the retirement drops neither older index: it goes on with the other retired indexes, logs at INFO which ones wait, and tries again each minute.
+   A migration that waits for a lock on `graph_tuples` cancels that build, which then begins again from the table's first row, or a drop, which the next pass finishes.
+   So ship no such migration until step 4 holds.
    Do not run `envoy-dispatch graph-copies --delete` until the build is done and both older indexes are gone.
    The new index is partial and on an expression, so the builds of the search and meaning-vector indexes wait while its build runs.
 
