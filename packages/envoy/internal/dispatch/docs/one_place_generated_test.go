@@ -3,6 +3,7 @@ package docs
 import (
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,12 @@ func TestOnePersonsEditsLeaveTheCommentOnItsOwnWords(t *testing.T) {
 	}{
 		{"seed", func(t *testing.T) *onePlaceDocument {
 			return newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceOpenComment)
+		}, onePersonFault},
+		{"words of the quote beside it, seed", func(t *testing.T) *onePlaceDocument {
+			return newOnePlaceDocument(t, service, "Intro.\n\ntrueblue blue sky skyline.\n\nTail.\n", "blue sky", onePlaceOpenComment)
+		}, onePersonFault},
+		{"words of the quote in the paragraphs beside it, seed", func(t *testing.T) *onePlaceDocument {
+			return newOnePlaceDocument(t, service, "Intro.\n\nrisky blue\n\nblue sky\n\nskyline report.\n\nTail.\n", "blue sky", onePlaceOpenComment)
 		}, onePersonFault},
 		{"a column, seed", func(t *testing.T) *onePlaceDocument {
 			d := newOnePlaceText(t, service, "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | blue sky |\n| a2 | red sea |\n\nOther.\n\nTail.\n")
@@ -92,7 +99,7 @@ func onePersonStep(chosen *rand.Rand, tree *pmdoc.Node, comment onePlaceAnchor) 
 		block.Children = slices.Concat(left, runs, right)
 		return at
 	}
-	switch chosen.IntN(6) {
+	switch chosen.IntN(7) {
 	case 0:
 		at := own[chosen.IntN(len(own))]
 		run := at.block.Children[at.run]
@@ -126,6 +133,16 @@ func onePersonStep(chosen *rand.Rand, tree *pmdoc.Node, comment onePlaceAnchor) 
 		index := chosen.IntN(len(tree.Children) + 1)
 		tree.Children = slices.Insert(tree.Children, index, added)
 		return fmt.Sprintf("cut %q and pasted it as block %d", taken[0].Text, index)
+	case 5:
+		if len(own) == 1 && len(own[0].block.Children[own[0].run].Text) == 1 {
+			return "left the one letter of the own words"
+		}
+		taken := take()
+		if len(own) == 1 && !slices.ContainsFunc(own[0].block.Children, func(run *pmdoc.Node) bool { return carriesOnePlaceMark(run, comment.mark, comment.id) }) {
+			paste(own[0].block, taken)
+			return fmt.Sprintf("cut %q and pasted it in the same block", taken[0].Text)
+		}
+		return fmt.Sprintf("deleted %q", taken[0].Text)
 	default:
 		index := chosen.IntN(len(blocks))
 		at := paste(blocks[index], []*pmdoc.Node{{Type: "text", Text: " and "}})
@@ -212,6 +229,9 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 	if block, want := namedBlock(after, row.block), fmt.Sprintf("block %d", blocks[0]); block != want {
 		return fmt.Sprintf("the row names %s, and the comment stands in %s", block, want)
 	}
+	if row.quote == comment.quote && quoteAsWords(comment.quote).MatchString(pmdoc.TextContent(onePlaceTextblocks(after)[blocks[0]])) {
+		return ""
+	}
 	drawn := strings.Split(drawPlaces(after, comment.mark, comment.id), " | ")[blocks[0]]
 	quote := drawn[strings.Index(drawn, "[")+1 : strings.LastIndex(drawn, "]")]
 	quote = strings.NewReplacer("[", "", "]", "").Replace(quote)
@@ -219,6 +239,10 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 		return fmt.Sprintf("the quote is %q, want %q", row.quote, quote)
 	}
 	return ""
+}
+
+func quoteAsWords(quote string) *regexp.Regexp {
+	return regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(quote) + `($|[^\pL\pN])`)
 }
 
 func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePlaceStoredRow) string {
