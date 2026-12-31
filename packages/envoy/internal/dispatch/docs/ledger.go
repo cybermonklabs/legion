@@ -661,8 +661,9 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 }
 
 // AfterPublish adds a step that Commit takes once the documents and the events of the ledger are
-// published, while the write still has its turn. A caller that publishes an event of its own does so in
-// a step, so that the event goes out before those of the owner's next write.
+// published, while the write still has its turn. A write whose text is checked publishes its own events
+// in a step: Commit gives the owner back before that check, so an event published after Commit could go
+// out after those of the owner's next write.
 func (l *Ledger) AfterPublish(step func()) {
 	l.afterPublish = append(l.afterPublish, step)
 }

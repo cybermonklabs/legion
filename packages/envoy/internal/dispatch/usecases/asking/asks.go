@@ -60,9 +60,6 @@ type Server interface {
 	// a quote that Quote refuses to Quote.
 	ClaimQuoted(ctx context.Context, tx store.Tx, owner Owner, quote *model.AnchorInput) error
 
-	// Publish publishes the events of a write that committed.
-	Publish(ctx context.Context, committed ...model.Event)
-
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
 
@@ -99,11 +96,15 @@ type AskWrite int
 const (
 	// ToChange is a write that a closed issue and a deleted document refuse.
 	ToChange AskWrite = iota
+	// ToHandOn is ToChange for the person whom an ask asks, which leaves the ask's document alone.
+	ToHandOn
 	// ToReword is ToChange for the words of an ask.
 	ToReword
 	// ToRewordInRun is ToReword for a run of a model, which a deleted document refuses. The run
 	// judges by the ask whether its issue closed.
 	ToRewordInRun
+	// ToStartRun is ToRewordInRun for the start of the run, which leaves the ask's document alone.
+	ToStartRun
 	// ToFollow is a change of a follower, which neither refuses.
 	ToFollow
 )
