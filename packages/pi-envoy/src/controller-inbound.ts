@@ -15,6 +15,44 @@ export function controllerInbound(rendered: RenderInboundResult): ControllerInbo
 
 const outboxNoticeKey = /^legion-outbox:[1-9][0-9]*(?::[1-9][0-9]*)?(?::r[1-9][0-9]*)?$/;
 
+// The kinds an older daemon sent its controller, and the class it marked each
+// with. The Envoy listener's `legacyControllerClass` (cmd/listener/role_takeover.go)
+// retires exactly these; any other kind, tree-stalled included, reaches the model.
+const RETIRED_CONTROLLER_CLASS: ReadonlyMap<string, string> = new Map([
+  ["held", "escalation"],
+  ["architect-escalation", "escalation"],
+  ...[
+    "triage",
+    "slot-free",
+    "todo",
+    "tick",
+    "parked-decision",
+    "project-paused",
+    "project-resumed",
+    "pod-wait-held",
+    "architect-stalled",
+    "intake-gave-up",
+    "core-obligation-controller",
+    "worker-died",
+    "update-stalled",
+    "agent-question",
+    "agent-decision",
+    "memory-guard-kill",
+    "production-check-held",
+    "merge-unread",
+  ].map((kind) => [kind, "wake"] as const),
+]);
+
+function retiredKind(payload: Record<string, unknown>, key: string): boolean {
+  if (typeof payload.kind !== "string") return false;
+  const retiredClass = RETIRED_CONTROLLER_CLASS.get(payload.kind);
+  if (retiredClass === undefined) return false;
+  if (payload.origin === undefined && payload.class === undefined && payload.key === undefined) {
+    return true;
+  }
+  return payload.origin === "daemon" && payload.key === key && payload.class === retiredClass;
+}
+
 export async function matchesRetiredControllerNotice(
   envelope: RenderInboundResult["envelope"],
   reader: ControllerNoticeReader
@@ -38,11 +76,10 @@ export async function matchesRetiredControllerNotice(
   } catch {
     return false;
   }
-  if (typeof payload.kind !== "string") return false;
   const storedKey = envelope.source_dedupe_key ?? envelope.dedupe_key;
   if (typeof storedKey !== "string") return false;
   const key = storedKey.replace(/^envoy\.role\.forward\./, "").replace(/^publish\./, "");
-  if (!outboxNoticeKey.test(key) || (payload.key !== undefined && payload.key !== key)) {
+  if (!outboxNoticeKey.test(key) || !retiredKind(payload, key)) {
     return false;
   }
   try {
