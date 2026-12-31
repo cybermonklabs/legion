@@ -123,7 +123,7 @@ func TestSlackPostFailuresChangeAndAlternative(t *testing.T) {
 			if !strings.Contains(changed, tc.today) || !strings.Contains(changed, "\nApplied: "+tc.applied) {
 				t.Errorf("change: %q; want the poster's message and Applied: %s", changed, tc.applied)
 			}
-			options.Choices = envoytools.Choices{TodaysErrorTexts: true}
+			options.Choices = envoytools.Choices{DeclineP6a: true}
 			if got := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"}); got != tc.today {
 				t.Errorf("alternative: %q; want today's %q", got, tc.today)
 			}

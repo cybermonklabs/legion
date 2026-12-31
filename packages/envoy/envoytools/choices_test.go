@@ -111,7 +111,7 @@ func TestSubscribeRefusalsChangeAndAlternative(t *testing.T) {
 		want    string
 	}{
 		{envoytools.Choices{}, `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.example"],"refused":[` + refusedTopic + `]}`},
-		{envoytools.Choices{SubscribeWithoutRefusals: true}, `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.example"]}`},
+		{envoytools.Choices{DeclineP1: true}, `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.example"]}`},
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
 		r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{"added":["notifications.team.example"],"already":[],"refused":[` + refusedTopic + `],"warnings":[]}`})
@@ -129,7 +129,7 @@ func TestListRefusalsChangeAndAlternative(t *testing.T) {
 		want    string
 	}{
 		{envoytools.Choices{}, `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.example"],` + interests + `,"refused":[` + refusedTopic + `],"registrationError":"envoy said no"}`},
-		{envoytools.Choices{ListWithoutRefusals: true}, `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.example"],` + interests + `}`},
+		{envoytools.Choices{DeclineP2: true}, `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.example"],` + interests + `}`},
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.example","source":"registry"}],"refused":[`+refusedTopic+`],"registration_error":"envoy said no"`))
 		sameJSON(t, "envoy_list", succeed(t, openWith(t, r, tc.choices), "envoy_list", nil), tc.want)
@@ -143,7 +143,7 @@ func TestInboxSenderChangeAndAlternative(t *testing.T) {
 	}{
 		{envoytools.Choices{}, `[{"event_id":"m-1","at":"2026-12-30T05:01:12Z","from":"agent:` + sessionB + `","summary":"Use main.","topic":"notifications.agent.` + sessionA + `","state":"waiting"},` +
 			`{"event_id":"m-2","at":"2026-12-30T05:02:00Z","from":"dispatch","summary":"INFRA-1 moved.","topic":"notifications.dispatch.issue.INFRA.INFRA-1","state":"saved"}]`},
-		{envoytools.Choices{InboxBareSender: true}, `[{"event_id":"m-1","at":"2026-12-30T05:01:12Z","from":"` + sessionB + `","summary":"Use main."},` +
+		{envoytools.Choices{DeclineP3: true}, `[{"event_id":"m-1","at":"2026-12-30T05:01:12Z","from":"` + sessionB + `","summary":"Use main."},` +
 			`{"event_id":"m-2","at":"2026-12-30T05:02:00Z","from":"dispatch","summary":"INFRA-1 moved."}]`},
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
@@ -163,7 +163,7 @@ func TestRoleSetMembersChangeAndAlternative(t *testing.T) {
 		want    string
 	}{
 		{envoytools.Choices{}, row + `,"role":"infra-lead","released":"infra-helper","warnings":["w1"]}`},
-		{envoytools.Choices{RoleSetWithoutRole: true}, row + `,"warnings":["w1"]}`},
+		{envoytools.Choices{DeclineP4: true}, row + `,"warnings":["w1"]}`},
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
 		r.Socket.Script(http.MethodPost, "/role", agentsockettest.Answer{Body: `{"role":"infra-lead","released":"infra-helper","warnings":["w1"]}`})
@@ -180,7 +180,7 @@ func TestWhoamiAddressChangeAndAlternative(t *testing.T) {
 		want    string
 	}{
 		{envoytools.Choices{}, alias},
-		{envoytools.Choices{WhoamiSession: true}, sessionA},
+		{envoytools.Choices{DeclineP5: true}, sessionA},
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"reply_address":"`+alias+`"`))
 		sameJSON(t, "envoy_whoami", succeed(t, openWith(t, r, tc.choices), "envoy_whoami", nil), `{"session_id":"`+tc.want+`","machine_id":"pod-3f","dir":"/work/src/legion"}`)
@@ -358,7 +358,7 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 	t.Run("refused arguments", func(t *testing.T) {
 		for _, tc := range todaysRefusals {
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-			if got := fail(t, openWith(t, r, envoytools.Choices{TodaysErrorTexts: true}), tc.tool, tc.args); got != tc.want {
+			if got := fail(t, openWith(t, r, envoytools.Choices{DeclineP6a: true}), tc.tool, tc.args); got != tc.want {
 				t.Errorf("%s %v:\n%s\nwant today's\n%s", tc.tool, tc.args, got, tc.want)
 			}
 			changed := fail(t, open(t, r), tc.tool, tc.args)
@@ -373,7 +373,7 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 
 	t.Run("an unknown tool", func(t *testing.T) {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-		today := protocolError(t, openWith(t, r, envoytools.Choices{TodaysErrorTexts: true}), "no_such_tool")
+		today := protocolError(t, openWith(t, r, envoytools.Choices{DeclineP6a: true}), "no_such_tool")
 		if today.Message != "Unsupported Envoy tool: no_such_tool" || today.Code != jsonrpc.CodeInternalError {
 			t.Errorf("alternative: %d %q, want today's -32603 \"Unsupported Envoy tool: no_such_tool\"", today.Code, today.Message)
 		}
@@ -386,7 +386,7 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 	t.Run("absent or null arguments", func(t *testing.T) {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 		r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t))
-		alternative := envoytools.Options{Config: r.Config(), Choices: envoytools.Choices{TodaysErrorTexts: true}}
+		alternative := envoytools.Options{Config: r.Config(), Choices: envoytools.Choices{DeclineP6a: true}}
 		if text, failed := callWithoutArguments(t, alternative, "envoy_sessions"); !failed || text != todaysAbsentArguments {
 			t.Errorf("alternative, absent arguments: %q (error %t); want today's error result\n%s", text, failed, todaysAbsentArguments)
 		}
@@ -410,15 +410,15 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 
 		socket := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
 		socket.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
-		for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
+		for _, choices := range []envoytools.Choices{{}, {DeclineP6a: true}} {
 			options := envoytools.Options{Config: socket.Config(), Choices: choices}
 			text, failed := callWithoutArguments(t, options, "envoy_unsubscribe")
 			switch {
 			case !failed:
 				t.Errorf("%+v: envoy_unsubscribe without arguments gave %q, want a refusal", choices, text)
-			case choices.TodaysErrorTexts && text != todaysAbsentArguments:
+			case choices.DeclineP6a && text != todaysAbsentArguments:
 				t.Errorf("alternative: envoy_unsubscribe without arguments gave %q, want today's\n%s", text, todaysAbsentArguments)
-			case !choices.TodaysErrorTexts:
+			case !choices.DeclineP6a:
 				problemLines(t, text, "envoy_unsubscribe", [][]string{{"arguments", "{}"}})
 			}
 			_, _ = connect(t, options).CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_unsubscribe", Arguments: json.RawMessage("null")})
@@ -436,7 +436,7 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.example","source":"both"}]`))
 		r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":[],"kept":[]}`})
 		scriptListenerWrites(r)
-		session := openWith(t, r, envoytools.Choices{TodaysErrorTexts: true})
+		session := openWith(t, r, envoytools.Choices{DeclineP6a: true})
 		succeed(t, session, "envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": "ABC"})
 		if sends := r.Requests("/v1/messages/send"); len(sends) != 1 || decoded(t, sends[0].Body)["idempotency_key"] != "ABC" {
 			t.Errorf("today's server sends a key that is not a UUID; sends %v", sends)
@@ -463,7 +463,7 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 	t.Run("a failed operation", func(t *testing.T) {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true})
-		session := openWith(t, r, envoytools.Choices{TodaysErrorTexts: true})
+		session := openWith(t, r, envoytools.Choices{DeclineP6a: true})
 		got := fail(t, session, "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
 		sends := r.Requests("/v1/messages/send")
 		if len(sends) == 0 {
@@ -503,7 +503,7 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 			if tc.key != "" {
 				args["idempotency_key"] = tc.key
 			}
-			got := fail(t, openWith(t, lost, envoytools.Choices{TodaysErrorTexts: true}), "envoy_send", args)
+			got := fail(t, openWith(t, lost, envoytools.Choices{DeclineP6a: true}), "envoy_send", args)
 			sends := lost.Requests("/v1/messages/send")
 			if len(sends) == 0 {
 				t.Errorf("%s: no send reached the listener (%q): UNKNOWN", tc.name, got)
@@ -555,11 +555,11 @@ func TestSendKeptChangeAndAlternative(t *testing.T) {
 		t.Errorf("change: %s; want state kept until 2026-12-31T06:00:00.000Z, not sent", text)
 	}
 
-	sameJSON(t, "alternative", send(envoytools.Choices{SendKeptAsSent: true}),
+	sameJSON(t, "alternative", send(envoytools.Choices{DeclineP7: true}),
 		`{"message":"sent e-9 to `+sessionB+` (live)","event_id":"e-9","recipient":"`+sessionB+`","recipient_state":"live","confirmed":true,"state":"connected"}`)
 
 	for _, body := range []string{`{}`, `null`, `{"event_id":"e-9","kept":"yes"}`} {
-		for _, choices := range []envoytools.Choices{{}, {SendKeptAsSent: true}} {
+		for _, choices := range []envoytools.Choices{{}, {DeclineP7: true}} {
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusAccepted, Body: body})
 			text, failed := call(t, openWith(t, r, choices), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
@@ -572,7 +572,7 @@ func TestSendKeptChangeAndAlternative(t *testing.T) {
 
 func TestAnUncertainPublishChangeAndAlternative(t *testing.T) {
 	const check = "Check whether the message arrived before publishing again: a new publish uses a new key."
-	for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
+	for _, choices := range []envoytools.Choices{{}, {DeclineP6a: true}} {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 		failedAnswer := listenerclienttest.Answer{Status: http.StatusInternalServerError, Body: `{"code":"internal","error":"the listener failed"}`}
 		r.Listener.Script(http.MethodPost, "/v1/messages/publish", failedAnswer, failedAnswer)
@@ -585,7 +585,7 @@ func TestAnUncertainPublishChangeAndAlternative(t *testing.T) {
 		if !failed || strings.Contains(lower, "same idempotency key") || strings.Contains(lower, "send it again") {
 			t.Errorf("%+v, a publish the listener answered 500: %q (error %t); want a failure that does not resend under a key the tool cannot take", choices, text, failed)
 		}
-		if choices.TodaysErrorTexts {
+		if choices.DeclineP6a {
 			if !strings.Contains(lower, "the listener failed") || strings.Contains(text, "\n") {
 				t.Errorf("alternative: %q; want today's one line with the listener's error", text)
 			}
@@ -682,7 +682,7 @@ func TestUnsubscribeKeptChangeAndAlternative(t *testing.T) {
 		want    string
 	}{
 		{envoytools.Choices{}, `{"removed":["notifications.team.example"],"kept":["notifications.agent.` + sessionA + `","notifications.role.infra-lead"]}`},
-		{envoytools.Choices{UnsubscribeKeptEmpty: true}, `{"removed":["notifications.team.example"],"kept":[]}`},
+		{envoytools.Choices{DeclineP10: true}, `{"removed":["notifications.team.example"],"kept":[]}`},
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
 		r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":["notifications.agent.` + sessionA + `","notifications.role.infra-lead"]}`})
@@ -712,13 +712,13 @@ func TestEachAlternativeDescribesOnlyWhatItGives(t *testing.T) {
 		choices      envoytools.Choices
 		tool, member string
 	}{
-		{envoytools.Choices{SubscribeWithoutRefusals: true}, "envoy_subscribe", "`refused`"},
-		{envoytools.Choices{UnsubscribeKeptEmpty: true}, "envoy_unsubscribe", "own inbox"},
-		{envoytools.Choices{InboxBareSender: true}, "envoy_inbox", "agent:<session>"},
-		{envoytools.Choices{InboxBareSender: true}, "envoy_inbox", "`state`"},
-		{envoytools.Choices{SendKeptAsSent: true}, "envoy_send", "`kept_until`"},
-		{envoytools.Choices{RoleSetWithoutRole: true}, "envoy_role_set", "`released`"},
-		{envoytools.Choices{WhoamiSession: true}, "envoy_whoami", "reply address"},
+		{envoytools.Choices{DeclineP1: true}, "envoy_subscribe", "`refused`"},
+		{envoytools.Choices{DeclineP10: true}, "envoy_unsubscribe", "own inbox"},
+		{envoytools.Choices{DeclineP3: true}, "envoy_inbox", "agent:<session>"},
+		{envoytools.Choices{DeclineP3: true}, "envoy_inbox", "`state`"},
+		{envoytools.Choices{DeclineP7: true}, "envoy_send", "`kept_until`"},
+		{envoytools.Choices{DeclineP4: true}, "envoy_role_set", "`released`"},
+		{envoytools.Choices{DeclineP5: true}, "envoy_whoami", "reply address"},
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
 		if change := description(t, open(t, r), tc.tool); !strings.Contains(change, tc.member) {

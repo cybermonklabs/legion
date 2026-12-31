@@ -77,35 +77,62 @@ type Options struct {
 	Choices Choices
 }
 
-// Choices switches the server's results, one row of changes from today's tool results at a time.
-// The zero value gives every change; a field set to true gives that row's alternative, which is
-// today's form where today has one, and the tool's description in today's words for that row:
-//   - SubscribeWithoutRefusals: envoy_subscribe gives no refused member for topics Envoy refused.
-//   - ListWithoutRefusals: envoy_list gives no refused or registrationError member.
-//   - InboxBareSender: envoy_inbox gives event_id, at, from and summary only, with the session ID
-//     alone in from for a message from a session.
-//   - RoleSetWithoutRole: envoy_role_set gives no role or released member.
-//   - WhoamiSession: envoy_whoami gives the session ID, not the reply address the socket names.
-//   - TodaysErrorTexts: refused arguments give the argument issues in JSON, absent arguments are
-//     such an issue, null arguments and an unknown tool are JSON-RPC errors (the issue in JSON, and
-//     "Unsupported Envoy tool: <name>"), and a failed operation gives one message line with no
-//     code, applied or key lines; for slack_post, the poster's message alone.
-//   - SendKeptAsSent: envoy_send reports a message the listener kept as sent to a live session.
+// Choices picks one outcome of each proposal of the spec that changes the tools: rows P1 to P10
+// of R17, with P6 and P8 in three parts each, and R15, R18, R41 and R42. The zero value is every
+// yes. A field set to true is that proposal's no, which keeps today's form where today has one,
+// with the tool's description in today's words:
+//   - DeclineP1: envoy_subscribe gives the listener's interest record of the session with
+//     warnings, one "refused TOPIC: REASON" line for each topic Envoy refused, and no refused.
+//   - DeclineP2: envoy_list gives the listener's interest record, with its topics merged with the
+//     topics the socket follows, and no refused or registrationError.
+//   - DeclineP3: envoy_inbox gives event_id, at, from and summary only, with the session ID alone
+//     in from for a message from a session.
+//   - DeclineP4: envoy_role_set gives the listener's interest record with warnings and no role or
+//     released, and a refusal of the socket gives the socket's error text alone.
+//   - DeclineP5: envoy_whoami gives the owner session, not the reply address the socket names.
+//   - DeclineP6a: refused arguments give zod's JSON issues, absent arguments are such an issue,
+//     null arguments are a JSON-RPC error that holds the issue, an empty topics list changes
+//     nothing, and a failed operation gives one message line with no code, applied or key lines;
+//     for slack_post, the poster's message alone.
+//   - DeclineP6b: envoy_send sends an idempotency_key that is not a lower-case UUID to the
+//     listener, whose answer decides.
+//   - DeclineP6c: a call to an unknown tool is the JSON-RPC error "Unsupported Envoy tool: <name>".
+//   - DeclineP7: envoy_send reports a message the listener kept as sent to a live session.
+//   - DeclineP8a, DeclineP8b, DeclineP8c: the server has no envoy_session_get, envoy_config_get
+//     or envoy_config_check, and a call to it is a call to an unknown tool.
+//   - DeclineP9: envoy_whoami without a socket gives the session that the session predicate finds.
+//   - DeclineP10: envoy_unsubscribe gives an empty kept, whatever the socket kept.
+//   - DeclineR15: the envoy_broadcast preview (dry_run) gives only its filters and reads nothing.
+//   - DeclineR18: the server has no envoy_broadcast, and a call to it is a call to an unknown tool.
+//   - DeclineR41: without a socket, envoy_subscribe, envoy_unsubscribe, envoy_list and
+//     envoy_role_set use the listener's interest and role routes under the session's login;
+//     envoy_inbox still refuses.
+//   - DeclineR42: each result of envoy_subscribe, envoy_list and envoy_role_set that comes from
+//     the socket adds updated_at from the listener's interest record.
 //   - BroadcastOnly: envoy_broadcast is the only tool beyond today's eleven.
 //   - LocalToolsNeedASocket: without an agent socket, the server does not list the local tools,
 //     and a call of one is an unknown tool.
-//   - UnsubscribeKeptEmpty: envoy_unsubscribe gives an empty kept, whatever the socket kept.
 type Choices struct {
-	SubscribeWithoutRefusals bool
-	ListWithoutRefusals      bool
-	InboxBareSender          bool
-	RoleSetWithoutRole       bool
-	WhoamiSession            bool
-	TodaysErrorTexts         bool
-	SendKeptAsSent           bool
-	BroadcastOnly            bool
-	LocalToolsNeedASocket    bool
-	UnsubscribeKeptEmpty     bool
+	DeclineP1             bool
+	DeclineP2             bool
+	DeclineP3             bool
+	DeclineP4             bool
+	DeclineP5             bool
+	DeclineP6a            bool
+	DeclineP6b            bool
+	DeclineP6c            bool
+	DeclineP7             bool
+	DeclineP8a            bool
+	DeclineP8b            bool
+	DeclineP8c            bool
+	DeclineP9             bool
+	DeclineP10            bool
+	DeclineR15            bool
+	DeclineR18            bool
+	DeclineR41            bool
+	DeclineR42            bool
+	BroadcastOnly         bool
+	LocalToolsNeedASocket bool
 }
 
 // NewServer makes the server for the caller that options.Config describes. Its error is
@@ -142,7 +169,7 @@ func NewServer(options Options) (*mcp.Server, error) {
 		served[tool.Name] = true
 		server.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Input}, c.handler(s))
 	}
-	if c.choices.TodaysErrorTexts {
+	if c.choices.DeclineP6a {
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 				call, ok := req.(*mcp.CallToolRequest)
@@ -218,15 +245,15 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 		if req != nil && req.Params != nil {
 			raw = req.Params.Arguments
 		}
-		if c.choices.TodaysErrorTexts && len(bytes.TrimSpace(raw)) == 0 {
+		if c.choices.DeclineP6a && len(bytes.TrimSpace(raw)) == 0 {
 			return failure(zodText([]issue{{path: []any{}, code: invalidType, expected: "object"}})), nil
 		}
 		args, issues := decode(s, raw)
-		if len(issues) == 0 && s.check != nil && !(c.choices.TodaysErrorTexts && s.today) {
+		if len(issues) == 0 && s.check != nil && !(c.choices.DeclineP6a && s.today) {
 			issues = checked(s.check(args))
 		}
 		if len(issues) > 0 {
-			if c.choices.TodaysErrorTexts {
+			if c.choices.DeclineP6a {
 				return failure(zodText(issues)), nil
 			}
 			return failure(inputText(s.name, issues)), nil
@@ -268,11 +295,11 @@ func (c *caller) problemResult(s spec, a arguments, p problem.Problem) *mcp.Call
 	}
 	if s.name == "envoy_publish" && p.Applied == problem.AppliedUnknown {
 		p.Hint = uncertainPublish
-		if c.choices.TodaysErrorTexts {
+		if c.choices.DeclineP6a {
 			p.Hint = ""
 		}
 	}
-	if c.choices.TodaysErrorTexts {
+	if c.choices.DeclineP6a {
 		return failure(messageText(s.name, a, p))
 	}
 	return problemResult(p)
@@ -376,7 +403,7 @@ func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 	row := rowOf(result.Session, answer.Added...)
 	row.Topics = slices.DeleteFunc(row.Topics, refused)
 	out := subscribed{interestRow: row, Warnings: answer.Warnings, Refused: answer.Refused}
-	if c.choices.SubscribeWithoutRefusals {
+	if c.choices.DeclineP1 {
 		out.Refused = nil
 	}
 	return out, nil
@@ -391,7 +418,7 @@ func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 		return nil, err
 	}
 	out := unsubscribed{Removed: list(result.Answer.Removed), Kept: list(result.Answer.Kept), RegistrationError: result.Answer.RegistrationError}
-	if c.choices.UnsubscribeKeptEmpty {
+	if c.choices.DeclineP10 {
 		out.Kept = []string{}
 	}
 	return out, nil
@@ -405,7 +432,7 @@ func callList(ctx context.Context, c *caller, _ arguments) (any, error) {
 	out := listed{interestRow: rowOf(self.Socket), Interests: []agentsocket.Topic{}}
 	if self.Socket != nil {
 		out.Interests = list(self.Socket.Topics)
-		if !c.choices.ListWithoutRefusals {
+		if !c.choices.DeclineP2 {
 			out.Refused = self.Socket.Refused
 			out.RegistrationError = self.Socket.RegistrationError
 		}
@@ -418,7 +445,7 @@ func callInbox(ctx context.Context, c *caller, _ arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.choices.InboxBareSender {
+	if c.choices.DeclineP3 {
 		out := make([]todaysDelivery, 0, len(answer.Messages))
 		for _, m := range answer.Messages {
 			out = append(out, todaysDelivery{EventID: m.ID, At: m.At, From: strings.TrimPrefix(m.From, "agent:"), Summary: m.Text})
@@ -444,7 +471,7 @@ func callSend(ctx context.Context, c *caller, a arguments) (any, error) {
 			if refusal.Kept == nil || refusal.Kept.EventID == "" {
 				return nil, &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener kept the message, and its receipt could not be read", Status: refusal.Status, Applied: listenerclient.AppliedAnswerLost, IdempotencyKey: refusal.IdempotencyKey}
 			}
-			if c.choices.SendKeptAsSent {
+			if c.choices.DeclineP7 {
 				return sentOf(result.Value, target), nil
 			}
 			return keptOf(*refusal.Kept, target), nil
@@ -491,7 +518,7 @@ func callRoleSet(ctx context.Context, c *caller, a arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.choices.RoleSetWithoutRole {
+	if c.choices.DeclineP4 {
 		return subscribed{interestRow: rowOf(result.Session), Warnings: result.Answer.Warnings}, nil
 	}
 	return claimed{interestRow: rowOf(result.Session), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}, nil
@@ -521,7 +548,7 @@ func callWhoami(ctx context.Context, c *caller, _ arguments) (any, error) {
 		return nil, err
 	}
 	out := whoami{SessionID: self.ReplyAddress}
-	if c.choices.WhoamiSession {
+	if c.choices.DeclineP5 {
 		out.SessionID = self.Session
 	}
 	if self.Socket != nil {

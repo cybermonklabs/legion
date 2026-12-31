@@ -115,7 +115,7 @@ var catalogue = []spec{
 		fields: []field{{name: "topics", kind: texts, required: true, description: "Topic patterns. See the topic guide."}},
 		check:  checkTopics,
 		call:   callSubscribe,
-		wordings: []wording{{func(c Choices) bool { return c.SubscribeWithoutRefusals },
+		wordings: []wording{{func(c Choices) bool { return c.DeclineP1 },
 			"Envoy can refuse single topics; `refused` names each with Envoy's reason, and the other topics stay. ", ""}},
 	},
 	{
@@ -126,7 +126,7 @@ var catalogue = []spec{
 		absentRefusal: "arguments must be an object; {} removes every topic you can remove",
 		check:         checkUnsubscribe,
 		call:          callUnsubscribe,
-		wordings: []wording{{func(c Choices) bool { return c.UnsubscribeKeptEmpty },
+		wordings: []wording{{func(c Choices) bool { return c.DeclineP10 },
 			"`kept` lists what must stay: this session's own inbox and what belongs to its role.", "The result lists subscriptions held by another plugin as `kept`."}},
 	},
 	{
@@ -139,7 +139,7 @@ var catalogue = []spec{
 		description: "Read up to 50 recent Envoy deliveries for this session, newest first, of what came since its local program started. " +
 			"`from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`." + localOnly,
 		call: callInbox,
-		wordings: []wording{{func(c Choices) bool { return c.InboxBareSender },
+		wordings: []wording{{func(c Choices) bool { return c.DeclineP3 },
 			" `from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`.", ""}},
 	},
 	{
@@ -162,7 +162,7 @@ var catalogue = []spec{
 				fmt.Sprintf("within %d hours. If Envoy cannot recognize a repeat, check with the recipient first. Omit for a new message.", duplicateWindowHours)}),
 		check: checkSend,
 		call:  callSend,
-		wordings: []wording{{func(c Choices) bool { return c.SendKeptAsSent },
+		wordings: []wording{{func(c Choices) bool { return c.DeclineP7 },
 			"`kept` means no live session took it and the listener keeps it until `kept_until`. ", ""}},
 	},
 	{
@@ -190,7 +190,7 @@ var catalogue = []spec{
 			"A role that Legion gave this session at its start stays (`role_fixed`). `topics` are this session's subscriptions as read just before the claim." + localOnly,
 		fields: []field{{name: "role", kind: text, required: true}},
 		call:   callRoleSet,
-		wordings: []wording{{func(c Choices) bool { return c.RoleSetWithoutRole },
+		wordings: []wording{{func(c Choices) bool { return c.DeclineP4 },
 			", which the result names in `released`;", ";"}},
 	},
 	{
@@ -205,7 +205,7 @@ var catalogue = []spec{
 		name: "envoy_whoami", today: true, command: []string{"session", "view"}, local: true,
 		description: "Get this session's reply address, machine and directory. Share a nonempty `session_id` for replies." + localOnly,
 		call:        callWhoami,
-		wordings: []wording{{func(c Choices) bool { return c.WhoamiSession },
+		wordings: []wording{{func(c Choices) bool { return c.DeclineP5 },
 			"Get this session's reply address, machine and directory.", "Get this session's address, machine and directory."}},
 	},
 	{

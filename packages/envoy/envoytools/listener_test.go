@@ -626,7 +626,7 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 	} {
 		for _, status := range []int{http.StatusOK, http.StatusAccepted} {
 			for _, body := range []string{`{}`, `null`} {
-				for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
+				for _, choices := range []envoytools.Choices{{}, {DeclineP6a: true}} {
 					r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 					r.Listener.Script(http.MethodPost, tc.path, listenerclienttest.Answer{Status: status, Body: body})
 					text, failed := call(t, openWith(t, r, choices), tc.tool, tc.args)
@@ -637,9 +637,9 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 					switch {
 					case !failed:
 						t.Errorf("%s answered %d %s, %+v: %q; want an invalid answer, as today's server gives", tc.tool, status, body, choices, text)
-					case choices.TodaysErrorTexts && strings.Contains(text, "\n"):
+					case choices.DeclineP6a && strings.Contains(text, "\n"):
 						t.Errorf("%s answered %d %s, today's form: %q; want one line", tc.tool, status, body, text)
-					case !choices.TodaysErrorTexts && (!strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text+"\n", "\nApplied: answer_lost\n")):
+					case !choices.DeclineP6a && (!strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text+"\n", "\nApplied: answer_lost\n")):
 						t.Errorf("%s answered %d %s: %q; want INVALID_ANSWER with its answer lost", tc.tool, status, body, text)
 					}
 				}
@@ -656,7 +656,7 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 func TestAnIncompleteBroadcastNamesItsInvocationIDForTheResend(t *testing.T) {
 	const want = "Send it again with the same invocation_id and inputs: each recipient's key comes from it, and the listener does not deliver one key twice."
 	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
-	for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
+	for _, choices := range []envoytools.Choices{{}, {DeclineP6a: true}} {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionC)
 		r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
 		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionA + `","state":"connected"}`},
