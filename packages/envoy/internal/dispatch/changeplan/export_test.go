@@ -2,9 +2,33 @@ package changeplan
 
 import (
 	"context"
+	"errors"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
+
+func FilledForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, yes map[string]bool, written string) []string {
+	t.Helper()
+	issues := map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}
+	for _, key := range issueKeys(request.Words) {
+		issues[key] = Issue{Key: key, Project: request.Project}
+	}
+	source := scripted{reads: reads, choices: choices, yes: yes, titles: written, issues: issues}
+	changes, _, err := fillOperations(t.Context(), source, catalogue, operation, request)
+	var asked askError
+	switch {
+	case errors.As(err, &asked):
+		return []string{asked.question}
+	case err != nil:
+		return []string{"error: " + err.Error()}
+	}
+	var rows []string
+	for _, change := range changes {
+		rows = append(rows, shownCall(t, change))
+	}
+	return rows
+}
 
 type AskedForTest struct {
 	Argument, Question string

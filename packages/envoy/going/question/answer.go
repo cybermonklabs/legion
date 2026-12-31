@@ -517,10 +517,19 @@ func (a *answer) readClaimants(ctx context.Context) error {
 	for _, row := range a.roster {
 		listed[row.SessionID] = true
 	}
-	held := map[string][]string{}
+	held, holders := map[string][]string{}, map[string][]string{}
 	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
-		if claim := a.issues[key].Claim; claim != nil && claim.Actor.Kind == "session" && !listed[claim.Actor.ID] {
+		switch claim := a.issues[key].Claim; {
+		case claim == nil || claim.Actor.Kind != "session":
+		case listed[claim.Actor.ID]:
+			holders[claim.Actor.ID] = append(holders[claim.Actor.ID], key)
+		default:
 			held[claim.Actor.ID] = append(held[claim.Actor.ID], key)
+		}
+	}
+	for _, row := range a.roster {
+		if keys := holders[row.SessionID]; len(keys) > 0 {
+			a.facts = append(a.facts, fmt.Sprintf("The agent session %q (%s) holds %s.", row.Title, row.SessionID, claimsOf(keys)))
 		}
 	}
 	for batch := range slices.Chunk(slices.Sorted(maps.Keys(held)), contracts.KnownSessionsMax) {
@@ -896,7 +905,14 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
 		if child.ClosedAt != nil {
 			done++
 		}
-		a.citeIssue(child, "sub-issue of "+issue.Key+": "+child.line())
+		line := child.line()
+		if child.Claim != nil {
+			line += " · claim held by " + child.Claim.Actor.named()
+			if _, held := a.issues[child.Key]; !held && child.Claim.Actor.Kind == "session" {
+				a.issues[child.Key] = child
+			}
+		}
+		a.citeIssue(child, "sub-issue of "+issue.Key+": "+line)
 	}
 	if len(children.Items) < children.Total {
 		a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues. Dispatch read the first %d of them, of which %d are closed and %d open.",

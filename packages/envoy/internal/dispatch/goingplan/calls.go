@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -132,6 +133,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		Undoable: operation.Undo.Made(),
 	}
 	showValues(&shown, lookups, operation, call, values)
+	nameMembers(ctx, &shown, lookups, operation)
 	if shown.After, err = json.Marshal(call.Body); err != nil {
 		return Observation{}, err
 	}
@@ -172,6 +174,33 @@ func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operatio
 		}
 	}
 	shown.Says = goingapi.Said(operation, shown.Values)
+}
+
+func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, operation goingapi.Operation) {
+	named := false
+	for at, value := range shown.Values {
+		list, held := lookups.Catalogue.Named(operation.Records[value.Name])
+		var id string
+		if value.In != "body" || value.Shown != "" || !held || list.Of == "" || lookups.Get == nil || json.Unmarshal(value.Value, &id) != nil {
+			continue
+		}
+		placeholder := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+		path, err := goingapi.Path(list.Of, map[string]string{placeholder: url.PathEscape(strings.TrimPrefix(id, operation.Prefix[value.Name]))})
+		if err != nil {
+			continue
+		}
+		var item map[string]any
+		status, record, _, err := lookups.Get(ctx, path)
+		if err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
+			continue
+		}
+		if called := lookups.Catalogue.CalledAt(list.Of, item); called != "" {
+			shown.Values[at].Shown, named = called, true
+		}
+	}
+	if named {
+		shown.Says = goingapi.Said(operation, shown.Values)
+	}
 }
 
 func issueOf(operation goingapi.Operation, values map[string]string) string {
@@ -228,8 +257,12 @@ func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMess
 	case status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusGone:
 		return nil, "", refusal("the target does not exist or is not available to this person")
 	}
-	return nil, "", fmt.Errorf("the read of a change's target answered %d", status)
+	return nil, "", fmt.Errorf("%w: the read of a change's target answered %d", ErrUnread, status)
 }
+
+// ErrUnread is a read of a change's record that answered neither the record nor a refusal of it,
+// so the record could not be checked.
+var ErrUnread = errors.New("the record could not be read")
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
 	_, _, err := callTarget(ctx, lookups, operation, values)

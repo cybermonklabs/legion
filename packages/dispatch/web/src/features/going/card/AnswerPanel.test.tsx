@@ -351,12 +351,12 @@ test("an answer that ended citing nothing and drawing no block says it rests on 
 test("an answer that says it answers from general knowledge keeps that one line and adds no no-source note", () => {
   for (const [sent, said] of [
     [
-      "The full answer answers this from general knowledge\\.",
-      "The full answer answers this from general knowledge.",
+      "Dispatch holds nothing about this\\. Press Enter for an answer from general knowledge\\.",
+      "Dispatch holds nothing about this. Press Enter for an answer from general knowledge.",
     ],
     [
-      "Two are open\\: DEMO\\-12 and DEMO\\-13\\. The full answer answers the rest from general knowledge\\.",
-      "Two are open: DEMO-12 and DEMO-13. The full answer answers the rest from general knowledge.",
+      "Two are open\\: DEMO\\-12 and DEMO\\-13\\. Press Enter for the rest, from general knowledge\\.",
+      "Two are open: DEMO-12 and DEMO-13. Press Enter for the rest, from general knowledge.",
     ],
   ]) {
     draw(answerOf([text(sent), end(0)]));
