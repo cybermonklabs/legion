@@ -49,7 +49,7 @@ var errGrantsRefused = errors.New("the store refused the grants' read")
 func (q refusingGrants) QueryRow(context.Context, string, ...any) pgx.Row { return refusedGrants{q.t} }
 
 func (r refusedGrants) Scan(...any) error {
-	apitest.PassTime(r.t, 2*time.Second)
+	passTime(r.t, 2*time.Second)
 	return errGrantsRefused
 }
 
@@ -532,7 +532,8 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 
 // TestTheQuestionBeforeACommitIsInItsRequestsObservedAuthTime catches a write that waited for a lock
 // and then asked the broker about its token again without counting that ask as authentication, and
-// one that counts the wait for the lock.
+// one that counts the wait for the lock. The lock is held three times as long as the broker, so a
+// time that holds the wait for the lock and not the ask is over the bound too.
 //
 // Control: Server.CredentialStandsOn without its span is observed under the hold.
 func TestTheQuestionBeforeACommitIsInItsRequestsObservedAuthTime(t *testing.T) {
@@ -554,7 +555,7 @@ func TestTheQuestionBeforeACommitIsInItsRequestsObservedAuthTime(t *testing.T) {
 	answered := apitest.StartResultRequest(rig.Handler, caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token, map[string]any{"body": "Behind a lock."}))
 	apitest.AwaitLockWaiters(t, rig.Database, 1)
 	waiting := time.Now()
-	testwait.Span(t, apitest.AccessHeld, "authTime reads the real clock, which no fake clock moves, so the write waits for its issue that long on it for the observation to show whether it holds the wait")
+	testwait.Span(t, 3*apitest.AccessHeld, "authTime reads the real clock, which no fake clock moves, so the write waits for its issue that long on it for the observation to show whether it holds the wait")
 	fake.Advance(apitest.RevokedWithin)
 	asked, answer := transport.Hold(t)
 	waited := time.Since(waiting)

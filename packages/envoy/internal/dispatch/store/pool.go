@@ -2537,11 +2537,6 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
-func withoutRequestWriteCommit(ctx context.Context) context.Context {
-	ctx = WithoutBeforeWrite(ctx)
-	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
-}
-
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
 // or a context derived from it, takes before it commits (BeforeCommit), but a ReadSnapshot, which
 // is read-only and takes none. A keyed write marks its Idempotency-Key committed this way, in the
@@ -2571,7 +2566,9 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
 // The writing-check log uses a detached context without the request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(withoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
+	ctx = WithoutBeforeWrite(WithoutTurnRequest(ctx))
+	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
 type commitCheckKey struct{}

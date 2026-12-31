@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -130,7 +131,7 @@ func (g *GateReads) Taken() (timed map[string]bool, untimed map[string]string, w
 var answersByARow = regexp.MustCompile(`(?is)^\s*(?:/\*.*?\*/\s*)*select\s+(?:1|from)\b`)
 
 // UntimedQuestions takes what g saw and answers, by its sender, each access read that was on no open
-// timer and whose statement answers only yes or no: by whether it finds a row, or with one boolean, as
+// timer and whose statement answers only yes or no: by whether it finds a row, or with booleans alone, as
 // database describes it. A handler can use such an answer only to go on, to refuse or to hide, so the
 // read needs a timer whatever its route does with it.
 func (g *GateReads) UntimedQuestions(t *testing.T, database *store.Store) map[string]string {
@@ -153,7 +154,9 @@ func (g *GateReads) UntimedQuestions(t *testing.T, database *store.Store) map[st
 			t.Errorf("describe the access read of %s: %v\n\t%.300s", sender, err, sql)
 			return true
 		}
-		return len(described.Fields) != 1 || described.Fields[0].DataTypeOID != pgtype.BoolOID
+		return len(described.Fields) == 0 || slices.ContainsFunc(described.Fields, func(field pgconn.FieldDescription) bool {
+			return field.DataTypeOID != pgtype.BoolOID
+		})
 	})
 	return untimed
 }

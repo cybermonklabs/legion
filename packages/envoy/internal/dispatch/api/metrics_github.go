@@ -3,28 +3,17 @@ package api
 import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrate/quotametrics"
-	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
-	gitHubRequestsMetric           = "envoy_dispatch_github_requests_total"
-	gitHubRequestSecondsMetric     = "envoy_dispatch_github_request_seconds"
-	gitHubGraphQLPointsMetric      = "envoy_dispatch_github_graphql_points_total"
-	gitHubSnippetWaitSecondsMetric = "envoy_dispatch_github_snippet_wait_seconds"
+	gitHubRequestsMetric       = "envoy_dispatch_github_requests_total"
+	gitHubRequestSecondsMetric = "envoy_dispatch_github_request_seconds"
+	gitHubGraphQLPointsMetric  = "envoy_dispatch_github_graphql_points_total"
 )
 
 var gitHubRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, githubapp.RequestTimeout.Seconds()}
-
-func registerGitHubSnippetWaitSeconds(registry *metrics.Registry) *metrics.FixedHistogram {
-	if registry == nil {
-		return nil
-	}
-	return registry.NewFixedHistogram(gitHubSnippetWaitSecondsMetric,
-		"Seconds each snippet request waited for its linked account's token refresh (operation refresh_token) or repository authority recheck (operation recheck_authority), including the call's statements and waiting for shared work, once per invocation on success or error; excluded from envoy_dispatch_auth_duration_seconds; other counts an unknown operation",
-		metrics.LimitBuckets, metrics.Label{Name: "operation", Values: []string{github.SnippetWaitRefresh, github.SnippetWaitRecheck}})
-}
 
 // RegisterGitHubCalls must run before the first call to GitHub, so that the series miss no call
 // that the counter counts.

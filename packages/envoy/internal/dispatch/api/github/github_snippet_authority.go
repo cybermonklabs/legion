@@ -25,7 +25,7 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 		return reader, githubapp.Credential{}, err
 	}
 	if c.State == store.GitHubConnected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
-		endWait := s.TimeGitHubSnippetWait(SnippetWaitRefresh)
+		endWait := s.TimeGitHubSnippetWait(snippetWaitRefresh)
 		c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth)
 		endWait()
 		if err != nil {

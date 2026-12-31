@@ -213,7 +213,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 		}
 		_ = tx.Rollback(ctx)
 	}
-	for _, independent := range []context.Context{t.Context(), withoutRequestWriteCommit(ctx), WithoutBeforeCommit(ctx)} {
+	for _, independent := range []context.Context{t.Context(), WithoutBeforeCommit(ctx)} {
 		tx, err := database.Pool.Begin(independent)
 		if err != nil {
 			t.Fatalf("open independent work: %v", err)

@@ -923,7 +923,7 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 }
 
 // begin composes request-write steps, in installation order, before ordinary steps.
-// withoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+// WithoutBeforeCommit removes both.
 func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -938,10 +938,6 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
 	if err := beforeCommitOf(ctx, false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
 		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
-	}
-	ran = nil
-	if err := beforeCommitOf(withoutRequestWriteCommit(ctx), false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
-		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
 	}
 	if beforeCommitOf(WithoutBeforeCommit(ctx), false) != nil {
 		t.Fatal("WithoutBeforeCommit left a composed step")

@@ -86,7 +86,7 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 		{name: "a write check's step", ctx: four(tracked, nil), ran: []string{"fence", "request write", "write check", "mark"}},
 		{name: "the write check's step refuses", ctx: four(tracked, checkRefusal), ran: []string{"fence", "request write", "write check"}, refusal: checkRefusal},
 		{name: "the write check cleared", ctx: WithoutBeforeWrite(four(tracked, checkRefusal)), ran: []string{"fence", "request write", "mark"}},
-		{name: "the write check and the request-write step taken off", ctx: withoutRequestWriteCommit(four(tracked, checkRefusal)), ran: []string{"fence", "mark"}},
+		{name: "every step but the fence's taken off", ctx: WithoutBeforeCommit(four(tracked, checkRefusal)), ran: []string{"fence"}},
 		{name: "a transaction already failed", ctx: both(tracked, nil, nil), failed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
