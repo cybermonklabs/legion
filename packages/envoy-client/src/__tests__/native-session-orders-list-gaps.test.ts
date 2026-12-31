@@ -31,6 +31,17 @@ const orders = [
     order: "at the start",
   },
   {
+    name: "a page of a full record that answers another try says nothing of what the reads owe",
+    start: "a refused read whose mail has all come",
+    order: "an older mail is answered → mail is answered from a full record → all is healed",
+  },
+  {
+    name: "the gaps of a full record wait for the first page of another mailbox",
+    start: "a read for a gap",
+    order:
+      "mail is answered from a full record → the log are restored → heartbeat is answered by another copy of the service → all is healed",
+  },
+  {
     name: "a project that a list lacks is saved, and its return is told",
     start: "a list that lacks a project beside new rights",
     order: "at the start",

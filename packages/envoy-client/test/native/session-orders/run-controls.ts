@@ -105,7 +105,8 @@ function isFound(source: string, tree: string, control: Control, isOneOrder: boo
 }
 
 /** @internal `run-controls.ts <numbers|all> [order]`: with `order` only the order that is on record is played, and not the
- * whole search. Ends with 1 where a build is not found by its own statement. */
+ * whole search. Ends with 1 where a build is not found by its own statement. No order of the search shows a build of
+ * `withoutOrder`: the test that stands beside it does. */
 const [which = "all", how] = process.argv.slice(2);
 const only = which === "all" ? undefined : which.split(",").map((id) => id.padStart(2, "0"));
 const chosen = CONTROLS.filter(({ name }) => only === undefined || only.includes(idOf({ name })));
@@ -114,8 +115,14 @@ const scratch = mkdtempSync(join(tmpdir(), "envoy-session-controls-"));
 let failures = 0;
 try {
   for (const control of chosen) {
+    const other = results.withoutOrder.find(({ id }) => id === idOf(control));
     try {
       const source = resolve(import.meta.dir, "../../..");
+      if (other !== undefined) {
+        plants(copyTree(source, join(scratch, "tree")), control);
+        console.log(`${control.name}\n  WITHOUT AN ORDER, found by the test "${other.test}"`);
+        continue;
+      }
       if (!isFound(source, join(scratch, "tree"), control, how === "order")) failures += 1;
     } catch (error) {
       failures += 1;

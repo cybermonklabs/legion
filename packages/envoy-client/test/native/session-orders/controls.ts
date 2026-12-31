@@ -213,7 +213,7 @@ export const CONTROLS: readonly Control[] = [
       ["session-answers.ts", "  update(turn, { mailbox: outdateReads(mailbox) });\n", ""],
       ["session-answers.ts", "  outdateReads,\n", ""],
     ],
-    expects: /^follows: a gap says that they slept, and no page of the recovery/,
+    expects: /^follows: no read follows the sign-in after a lost list/,
   },
   {
     name: "22 after `no_list` the number falls back below a live copy that the host got",
