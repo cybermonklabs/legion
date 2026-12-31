@@ -266,7 +266,8 @@ func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 	release.Result.Claims = append(release.Result.Claims, ReleasedClaim{Token: "legion-legion-legion-213-checker",
 		Issue: "LEGION-213", Role: "checker", Session: "ses_checker",
 		Ended: ReleasedClaimStopped, BootStarts: true})
-	want, err := json.Marshal(release)
+	older, _ := withoutBootStartUnknown(State{ProjectRelease: &release})
+	want, err := json.Marshal(older.ProjectRelease)
 	if err != nil {
 		t.Fatal(err)
 	}
