@@ -122,6 +122,9 @@ const KINDS: Readonly<Record<Verb, Answers>> = {
   refuse: ENDS,
 };
 
+const BRINGS_NO_HOLD = ["refused in its own name", "held with an old epoch"];
+const FINDS_NOBODY = ["no lease", "nobody, old", "nobody, newest", "this process, handed back"];
+
 type Step = "want" | "take" | "take blind" | "release" | "rights" | "connection";
 
 const WISHES: readonly Step[] = ["want", "take", "take blind"];
@@ -261,6 +264,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
   const pausedUntil = new Map<Verb, number>();
   const named = new Set<bigint>();
   const foundAt: number[] = [];
+  const heard: string[] = [];
   const outs: Out[] = [];
   const timers = new Set<Timer>();
   const draw = scatteredFrom(7);
@@ -357,6 +361,7 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
         setTimer(0, () => given.answer(word));
       },
       tell: (_, { kind }) => {
+        heard.push(kind);
         if (kind !== "silent" && kind !== "answers") isPending = kind === "pending";
       },
       tellSession: () => {},
@@ -472,6 +477,18 @@ export function playSteady(library: OrderLibrary, steady: Steady): Played {
   atMost("catchup", count("claim"));
   atMost("release", count("claim", "read"));
   atMost("receipt", count("claim", "catchup"));
+  const { claim: won = [], read: found = FINDS_NOBODY } = steady.answers;
+  const isInVain =
+    first === undefined &&
+    words.slice(-1).some((step) => WISHES.includes(step)) &&
+    won.length > 0 &&
+    won.every((kind) => BRINGS_NO_HOLD.includes(kind)) &&
+    found.every((kind) => FINDS_NOBODY.includes(kind));
+  const isOver = heard.includes("lost") || heard.includes("not-allowed");
+  const stills = heard.filter((kind) => kind === "silent" || kind === "answers");
+  if (isInVain && !isOver && stills.join() !== "silent") {
+    faults.add("the host does not hear once, and only once, that the role stands still");
+  }
   return {
     faults: [...faults],
     asked: [...went.keys()],
