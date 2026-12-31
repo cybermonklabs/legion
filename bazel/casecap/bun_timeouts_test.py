@@ -384,6 +384,78 @@ class BunTimeoutTest(TestCase):
             self.assertIn("timeout must be a positive integer literal, got bound", errors)
             self.assertIn("timeout rose from 50000 to 55000 ms", errors)
 
+    def test_a_new_target_keeps_the_limit_that_the_base_gave_a_row(self):
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        ).resolve()
+        row = 'import {test} from "bun:test";\ntest("a row", () => {});\n'
+
+        def graph(**limits):
+            return RuleGraph([json.dumps({"type": "RULE", "rule": {
+                "name": f"//test:{name}", "ruleClass": "sh_test", "ruleInput": [f"//test:{file}.test.ts"],
+                "attribute": [{"name": "args", "stringListValue": [
+                    "$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test",
+                    f"--timeout={limit}", f"{file}.test.ts",
+                ]}],
+            }}) for name, (file, limit) in limits.items()])
+
+        def found(base, head):
+            problems = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                check(head, "HEAD", base, problems)
+            return problems
+
+        def refused(file, before):
+            return [f'test/{file}.test.ts:2: Bun row ["a row",1]: timeout rose from {before} to 55000 ms or is not listed']
+
+        with (
+            TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
+            contextlib.chdir(directory),
+            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+        ):
+            local_compiler = Path("node_modules/typescript/lib/typescript.js")
+            local_compiler.parent.mkdir(parents=True)
+            local_compiler.symlink_to(compiler)
+            files = {
+                "bazel/casecap/bun_timeouts.py": "", "bazel/test-case-exceptions.tsv": "",
+                "test/BUILD.bazel": "", "test/old.test.ts": row,
+            }
+            for name, contents in files.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(contents)
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            subprocess.run(["git", "add", "--", *files], check=True)
+            subprocess.run([
+                "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign",
+            ], check=True)
+            Path("test/BUILD.bazel").write_text("# a changed target\n")
+            Path("test/new.test.ts").write_text(row)
+            subprocess.run(["git", "add", "-A", "--", "test"], check=True)
+            for case, base, head, expected in (
+                ("a target of the base gave the row this limit",
+                 graph(first=("old", 55_000)), graph(first=("old", 55_000), second=("old", 55_000)), []),
+                ("the highest limit of the base counts",
+                 graph(first=("old", 20_000), other=("old", 55_000)),
+                 graph(first=("old", 20_000), other=("old", 55_000), second=("old", 55_000)), []),
+                ("the target of the base has a new name",
+                 graph(first=("old", 55_000)), graph(second=("old", 55_000)), []),
+                ("each target of the base gave the row less",
+                 graph(first=("old", 20_000)), graph(first=("old", 20_000), second=("old", 55_000)), refused("old", 20_000)),
+                ("no target of the base ran the file",
+                 graph(), graph(second=("old", 55_000)), refused("old", 5_000)),
+            ):
+                with self.subTest(case=case):
+                    self.assertEqual(found(base, head), expected)
+            Path("test/new.test.ts").write_text(row.replace("{});", "{}, 55000);"))
+            with self.subTest(case="a limit in a new file starts at Bun's default"):
+                self.assertEqual(
+                    found(graph(first=("old", 55_000)), graph(first=("old", 55_000), second=("new", 5_000))),
+                    refused("new", 5_000),
+                )
+
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"
         imports = 'import {describe, test} from "bun:test";'
