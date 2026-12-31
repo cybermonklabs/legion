@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -147,6 +149,39 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSignal(2, "after the same-login idle transaction ends")
+
+	for _, session := range []struct {
+		what, application string
+		lock              func(pgx.Tx) (bool, error)
+	}{
+		{"a meaning graph build", store.MaintenanceIndexBuildApplication, func(tx pgx.Tx) (bool, error) {
+			_, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
+			return err == nil, err
+		}},
+		{"a step of the search index compaction", store.SearchIndexStepApplicationName, func(tx pgx.Tx) (bool, error) {
+			return duty.TryTransactionLease(ctx, tx, "search-index-compaction")
+		}},
+	} {
+		tx := holdSignalTransaction(t, idle)
+		name := func(application string) {
+			t.Helper()
+			if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, application); err != nil {
+				t.Fatal(err)
+			}
+		}
+		name(session.application)
+		assertSignal(3, "with a transaction that has the name of "+session.what+" and not its lock")
+		if took, err := session.lock(tx); err != nil || !took {
+			t.Fatalf("take the lock of %s: %t, %v", session.what, took, err)
+		}
+		assertSignal(2, "with "+session.what)
+		name("another client")
+		assertSignal(3, "with a transaction that has the lock of "+session.what+" and not its name")
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertSignal(2, "after the transaction with the lock of "+session.what+" ends")
+	}
 }
 
 func startSignalStatement(t *testing.T, conn *pgxpool.Conn, stmt string) func() {
