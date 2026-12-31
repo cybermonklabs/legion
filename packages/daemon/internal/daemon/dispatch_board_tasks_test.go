@@ -223,7 +223,7 @@ func (b *liveDispatch) needsMetLocked(work *liveTaskWork, slot *liveTaskSlot) bo
 // Dispatch's TaskReadinessChanged does for the dependents of a changed input. TaskReadinessChanged only updates the
 // slots' rows and appends no event (envoy dispatch/workflowstore/task_plan.go:472-529), so the board publishes
 // nothing for it: a parent hears of its child's close through the task dependency wake of the child's own close event
-// (outbox/publisher.go:1500), which place does not store.
+// (outbox/publisher.go:1500), which closeDelegatedChildLocked stores and publishes.
 func (b *liveDispatch) refreshTaskReadinessLocked(key string) {
 	work := b.taskWork[key]
 	if work == nil {
@@ -266,14 +266,36 @@ func (b *liveDispatch) announceTaskChangeLocked(key, task string, actor map[stri
 	}
 }
 
+// closeDelegatedChildLocked stores and publishes the close of key when its parent's task plan delegates a task to it,
+// as Dispatch does for a status write that makes an issue done: it appends issue.closed, whose payload is the issue
+// with its status changed and an ordinary close mark by its writer (envoy dispatch/api/core/issue_patch.go:1270-1273,
+// 1293-1301; issue_close.go:176-178), and the outbox sends that event on the issue's own subject and as a task
+// dependency wake to each ancestor (publishLocked). The board leaves the close of any other issue to the test that
+// places it, as before: those tests send the events they read themselves.
+func (b *liveDispatch) closeDelegatedChildLocked(key string) {
+	work := b.taskWork[b.issues[key].parent]
+	if work == nil || !slices.ContainsFunc(work.plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ChildIssue == key }) {
+		return
+	}
+	actor := map[string]string{"kind": "user", "id": "operator"}
+	_, raw, id := b.writeEventLocked(key, b.lastSeq(key)+1, "issue.closed", actor, func() map[string]any {
+		body := b.issueBody(key)
+		body["changed"] = []string{"status"}
+		body["close"] = map[string]any{"disposition": "ordinary", "request_id": nil, "actor": actor}
+		return body
+	})
+	b.publishLocked(b.t, key, "issue.closed", raw, id)
+}
+
 // publishLocked sends the event id of key, raw, through the board's publish hook as Dispatch's outbox sends a stored
 // event: on the issue's own subject (envoy dispatch/outbox/publisher.go:2499, LegacyDispatchIssueSubject), whose
 // workflow.task.changed makes the daemon reload the issue (daemon intake/task_issue.go:1004-1006). An event that
-// changes task dependencies, as workflow.task.changed and workflow.report.accepted do (publisher.go:1499-1501), also
-// goes to each ancestor of the issue as a task dependency wake (publisher.go:1393-1404, 1436-1451; ancestry in
-// readTaskDependentIssues, :1604-1617; the envelope in taskDependentDestination, :1655-1672), which makes the daemon
-// reload the ancestor (intake/task_issue.go:987-999). The board holds no blocked_by link and no plan that depends on
-// another issue, so it wakes no other issue. It publishes no event its history does not hold (raw is nil).
+// changes task dependencies, as workflow.task.changed, workflow.report.accepted and issue.closed do
+// (publisher.go:1499-1501), also goes to each ancestor of the issue as a task dependency wake (publisher.go:1393-1404,
+// 1436-1451; ancestry in readTaskDependentIssues, :1604-1617; the envelope in taskDependentDestination, :1655-1672),
+// which makes the daemon reload the ancestor (intake/task_issue.go:987-999). The board holds no blocked_by link and no
+// plan that depends on another issue, so it wakes no other issue. It publishes no event its history does not hold (raw
+// is nil).
 func (b *liveDispatch) publishLocked(t testing.TB, key, kind string, raw json.RawMessage, id int64) {
 	if b.publish == nil || raw == nil {
 		return
@@ -282,7 +304,7 @@ func (b *liveDispatch) publishLocked(t testing.TB, key, kind string, raw json.Ra
 	if err := b.publish("notifications.dispatch.issue."+key+"."+kind, eventID, eventID, string(raw)); err != nil {
 		t.Errorf("publish the %s event %d of %s: %v", kind, id, key, err)
 	}
-	if kind != report.TaskChangedEvent && kind != report.Event {
+	if kind != report.TaskChangedEvent && kind != report.Event && kind != "issue.closed" {
 		return
 	}
 	walked := map[string]bool{key: true}
