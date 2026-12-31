@@ -3,6 +3,7 @@
   in a container of its own at keeper on the store's network, so a stop or a kill of either server
   leaves it running and the other server keeps inserting. One member, as a test needs no quorum of
   Keepers; the deployment runs three.
+  Term-4 measurement 3 of 3 (INFRA-9347): this line only makes the state actions run again.
 -->
 <clickhouse>
     <logger>
