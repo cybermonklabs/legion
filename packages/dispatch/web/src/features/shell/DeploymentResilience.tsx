@@ -2,6 +2,7 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -21,7 +22,7 @@ const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
 const CHECKS_WHILE_ROLLING = 10;
-const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
+const DASHBOARD_BUILDS_PATH = "/api/v2/dashboard-builds";
 
 interface NavigateEvent extends Event {
   readonly destination: { readonly sameDocument: boolean; readonly url: string };
@@ -50,19 +51,15 @@ export async function readDeployment(): Promise<"changed" | "rolling" | "same" |
   } finally {
     endRead(read, utf8Bytes(body));
   }
-  const { live } = JSON.parse(body) as { live?: unknown };
-  if (!Array.isArray(live) || live.length === 0) {
-    return "unknown";
-  }
-  if (live.length > 1) {
+  const { items, total } = JSON.parse(body) as Partial<PageOfDashboardBuildV2>;
+  if (typeof total === "number" && total > 1) {
     return "rolling";
   }
-  const [newest] = live;
-  return typeof newest === "string" &&
-    DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) &&
-    newest !== running
-    ? "changed"
-    : "same";
+  const newest = total === 1 ? items?.[0]?.entry : undefined;
+  if (typeof newest !== "string") {
+    return "unknown";
+  }
+  return DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running ? "changed" : "same";
 }
 
 let leavingPage = false;

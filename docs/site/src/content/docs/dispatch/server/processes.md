@@ -238,7 +238,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
   While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
   Once only the new build serves, the next ask shows the notice of a newer build.
-  `GET /api/v1/dashboard/builds` cannot go this way, because the notice itself reads it.
+  `GET /api/v1/dashboard/builds` cannot go this way: a page of an earlier build that does not yet ask `GET /api/v2/dashboard-builds` reads it for the notice itself.
   `packages/dispatch/e2e/two-builds.multiprocess.e2e.ts` excuses the content of such a visit alone, and only in an earlier release's page.
   A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.
 
