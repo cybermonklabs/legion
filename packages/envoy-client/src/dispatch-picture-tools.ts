@@ -82,7 +82,13 @@ async function localPicture(
   if (type === undefined) {
     return `images: ${path} is not ${PICTURE_TYPE_NAMES} picture (judged by its bytes, not its name)`;
   }
-  return { path, name: basename(absolute), file: Bun.file(absolute, { type }), size, head };
+  const name = basename(absolute);
+  // The upload's name is the file's; Dispatch trims it with Go's strings.TrimSpace and refuses an
+  // upload left with no name (core/artifacts.go uploadKind), after any earlier picture is stored.
+  if (goTrimSpace(name) === "") {
+    return `images: ${path} has a file name of only spaces, and Dispatch refuses an upload with no name: rename the file`;
+  }
+  return { path, name, file: Bun.file(absolute, { type }), size, head };
 }
 
 export type UploadedPicture = NonNullable<CreateAskInput["pictures"]>[number];

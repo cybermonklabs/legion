@@ -1542,6 +1542,11 @@ describe("asks check their pictures before any upload", () => {
       [{ label: "Yes" }, { label: " \u00a0" }],
       "INVALID_ASK: Option 2 has no label",
     ],
+    [
+      "two labels the same once Go's JSON decoder reads a lone surrogate as U+FFFD",
+      [{ label: "\ud800" }, { label: "\ufffd" }],
+      "INVALID_ASK: Options 1 and 2 have the same label",
+    ],
   ] as const)(
     "an ask or an edit with pictures and %s is refused before any request, in the call and in its dry run",
     async (_name, options, problem) => {
@@ -1582,6 +1587,37 @@ describe("asks check their pictures before any upload", () => {
     }
   );
 
+  // Dispatch trims an upload's name and refuses one left with none, after it has stored the
+  // pictures before it.
+  test("an ask or an edit whose second picture's file name is only a space is refused before any request, in the call and in its dry run", async () => {
+    const asked = askDispatch([]);
+    const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
+    const images = [file("ridge.png", PNG), file(" ", PNG)];
+    const ask = { issue: "DSP-41", question: "Which ridge?", images };
+    const edit = { ask: ASK_ID, question: REWORDED, images };
+
+    const refused = [
+      await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
+      await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
+    ];
+    const checked = [
+      await checkCall("dispatch_ask", ask),
+      await checkCall("dispatch_edit_ask", edit),
+    ];
+
+    const problem = `images: ${images[1]} has a file name of only spaces`;
+    for (const failure of refused) {
+      expect(failure).toBeInstanceOf(ToolInputError);
+      expect((failure as ToolInputError).problems).toHaveLength(1);
+      expect((failure as ToolInputError).problems[0]).toStartWith(problem);
+    }
+    for (const { problems } of checked) {
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toStartWith(problem);
+    }
+    expect([...asked.requests, ...edited.requests]).toEqual([]);
+  });
+
   test("options an older server takes, one label holding ': ', pass the check and the pictures upload", async () => {
     const server = askDispatch([]);
     const options = [{ label: "Yes" }, { label: "Yes, after dusk: the north route" }];
@@ -1619,6 +1655,21 @@ describe("asks check their pictures before any upload", () => {
     ]);
   });
 
+  test("on a server with no create preflight, wording whose lines end in lone carriage returns gets the closing fence that the line feeds Dispatch stores them as need", async () => {
+    const server = askDispatch([]);
+    const question = "Which output?\r\r~~~sh\rvalue";
+
+    await run(
+      "dispatch_ask",
+      { issue: "DSP-41", question, images: [file("ridge.png", PNG)] },
+      server.fetchImpl
+    );
+
+    expect(server.posted).toMatchObject([
+      { question: `${question}\n~~~\n\n![ridge.png](dispatch://DSP-41/artifact/ridge-png@v1)` },
+    ]);
+  });
+
   test("on a server with no edit preflight, the reference footer after wording that ends inside a fenced code block comes after a closing fence, and the pictures after it", async () => {
     const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
     const question = "Which output?\n\n````\nvalue\n";
@@ -1639,9 +1690,10 @@ describe("asks check their pictures before any upload", () => {
 });
 
 // The closing fence the CLI writes before what Dispatch adds after an ask's wording is the one the
-// server's fenceCloser gives: these rows are the ones of the server's
+// server's fenceCloser gives: the LF rows are the ones of the server's
 // TestTheWordingComesBackFromWhatDispatchRendered whose wording ends in a code block, a fence or a
-// container.
+// container. The server renders wording only after it has turned each CR LF and lone CR into LF,
+// so the CR rows expect the closer of their LF twin.
 describe("the closing fence before what Dispatch adds after an ask's wording", () => {
   test.each([
     ["a fenced code block", "Which output?\n\n~~~text\nvalue", "\n~~~"],
@@ -1656,6 +1708,17 @@ describe("the closing fence before what Dispatch adds after an ask's wording", (
     ["an indented code block", "Which output?\n\n    ```\n    value", ""],
     ["spaces that end an indented code block", "Which output?\n\n    value  ", ""],
     ["a closed fenced code block", "Which output?\n\n```\nvalue\n```", ""],
+    [
+      "a fenced code block whose lines end in lone carriage returns, which Dispatch stores as line feeds",
+      "Which output?\r\r~~~sh\rvalue",
+      "\n~~~",
+    ],
+    [
+      "a fenced code block whose lines end in CR LF, the wording ending with one",
+      "Which output?\r\n\r\n```\r\nvalue\r\n",
+      "```",
+    ],
+    ["a lone carriage return in a line, which ends it", "Which output?\r```", "\n```"],
     ["no code", "Which way?", ""],
   ] as const)("%s", (_name, wording, closer) => {
     expect(fenceCloser(wording)).toBe(closer);

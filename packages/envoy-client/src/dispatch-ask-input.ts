@@ -4,20 +4,24 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
 import { goSpaceAtEnd } from "./go-space";
 
 const ASK_OPTIONS_MAX = 8;
+// A UTF-16 surrogate with no partner, which JSON carries as an escape and Go reads as U+FFFD.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
 // The closing fence of the fenced code block that text ends inside, on a line of its own, or ""
 // where a paragraph after text is not code. It is the Dispatch server's fenceCloser
 // (usecases/asking/words.go): a reference footer or a paragraph of pictures added after an ask's
-// wording first closes that block, so neither is code.
+// wording first closes that block, so neither is code. Dispatch stores an ask's question with each
+// CR LF and lone CR as LF (lineending.ToLF), and finds its fences there, so this reads text so.
 export function fenceCloser(text: string): string {
-  const probe = `${text}\n\nx`;
+  const lined = text.replace(/\r\n?/g, "\n");
+  const probe = `${lined}\n\nx`;
   const at = probe.length - 1;
   for (const span of codeRanges(probe, { wholeText: true })) {
     if (!span.block || span.start > at || span.end <= at) continue;
     const opener = (probe.slice(span.start).split("\n", 1)[0] ?? "").replace(/^ +/, "");
     const fence = /^(?:`+|~+)/.exec(opener)?.[0] ?? "";
     if (fence.length < 3) return "";
-    return text.endsWith("\n") ? fence : `\n${fence}`;
+    return lined.endsWith("\n") ? fence : `\n${fence}`;
   }
   return "";
 }
@@ -46,8 +50,8 @@ export function askWordingProblem(question: string, options: unknown): string | 
 
 // Why a Dispatch server refuses the options that a new ask or an edit sends, as it reads them
 // before it writes anything (asks/routes/open.go refuseOptions): more than 8 options, or a label
-// that is blank, or the same as an earlier one, once its line endings are LF and Go's
-// strings.TrimSpace has trimmed it.
+// that is blank, or the same as an earlier one, once Go's JSON decoder has read each lone surrogate
+// as U+FFFD, its line endings are LF and Go's strings.TrimSpace has trimmed it.
 export function askOptionsProblem(options: unknown): string | undefined {
   if (!Array.isArray(options)) return undefined;
   if (options.length > ASK_OPTIONS_MAX) {
@@ -56,7 +60,7 @@ export function askOptionsProblem(options: unknown): string | undefined {
   const seen = new Map<string, number>();
   for (const [index, option] of options.entries()) {
     const written = typeof option?.label === "string" ? option.label : "";
-    const label = goTrimSpace(written.replace(/\r\n?/g, "\n"));
+    const label = goTrimSpace(written.replace(LONE_SURROGATE, "\ufffd").replace(/\r\n?/g, "\n"));
     if (label === "") {
       return `INVALID_ASK: Option ${index + 1} has no label. Give each option a label.`;
     }
