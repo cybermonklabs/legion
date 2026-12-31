@@ -206,7 +206,7 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 		info, err := leaderInfo(ctx, r.api, r.stream, struct {
 			SubjectsFilter string `json:"subjects_filter"`
 		}{r.subject})
-		if errors.Is(err, errNotLeader) {
+		if errors.Is(err, ErrNotFromLeader) {
 			continue
 		}
 		if err != nil {

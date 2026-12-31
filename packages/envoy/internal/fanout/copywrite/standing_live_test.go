@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -500,54 +501,95 @@ func TestAGapStandsOnceForTwoOwners(t *testing.T) {
 func TestADefiniteRefusalEndsTheCopyAndHoldsItsSession(t *testing.T) {
 	js, reads := clusterWriter(t)
 	full := &jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}
+	sent := make(chan struct{})
 	var writes atomic.Int32
 	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 		if writes.Add(1) == 1 {
+			<-sent
 			return nil, full
 		}
 		return js.PublishMsg(ctx, msg, opts...)
 	}}, Config{MailboxID: "mailbox"})
-	c, m := copyFor("session", strings.Repeat("a", 64), 1)
-	done, later := make(chan Result, 1), make(chan Result, 1)
-	w.Send(c, m, func(r Result) { done <- r })
-	next, message := copyFor("session", strings.Repeat("a", 64), 2)
-	w.Send(next, message, func(r Result) { later <- r })
-	if got := result(t, done); got.Answer.Outcome != Refused || !errors.Is(got.Err, full) {
+	ended := make(chan Result, 3)
+	for seq := uint64(1); seq <= 3; seq++ {
+		c, m := copyFor("session", strings.Repeat("a", 64), seq)
+		w.Send(c, m, func(r Result) { ended <- r })
+	}
+	close(sent)
+	if got := result(t, ended); got.Answer.Outcome != Refused || !errors.Is(got.Err, full) {
 		t.Fatalf("the refused copy: %+v, want its refusal", got)
 	}
-	other, message := copyFor("other", strings.Repeat("a", 64), 3)
-	if got := send(t, w, other, message); got.Answer.Outcome != Stored {
+	for seq := 2; seq <= 3; seq++ {
+		if got := result(t, ended); got.Answer.Outcome != Unknown || !errors.Is(got.Err, errHeld) || got.Copy.MessageID != fmt.Sprintf("%064x", seq) {
+			t.Fatalf("result %d: %+v, want the copy that waited behind the refused one to end after it, unwritten", seq, got)
+		}
+	}
+	c, m := copyFor("other", strings.Repeat("a", 64), 3)
+	if got := send(t, w, c, m); got.Answer.Outcome != Stored {
 		t.Fatalf("another session's copy: %+v", got)
 	}
-	if standing := held(t, reads, "session"); len(standing) != 0 || writes.Load() != 2 {
-		t.Fatalf("the mailbox holds %q after %d writes, want the held session's next copy to wait", kinds(standing), writes.Load())
+	c, m = copyFor("session", strings.Repeat("a", 64), 4)
+	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || !errors.Is(got.Err, errHeld) {
+		t.Fatalf("a copy sent while the session is held: %+v, want it to end unwritten", got)
 	}
-	w.Known("session", 0, 0)
-	if got := result(t, later); got.Answer.Outcome != Stored || got.Before != 0 {
-		t.Fatalf("the next copy after Known: %+v", got)
+	if standing := held(t, reads, "session"); len(standing) != 0 || writes.Load() != 2 {
+		t.Fatalf("the mailbox holds %q after %d writes, want nothing written for the held session", kinds(standing), writes.Load())
+	}
+	if !w.Known("session", 0, 0) {
+		t.Fatal("Known did not end the hold of an idle session")
+	}
+	for seq := uint64(1); seq <= 3; seq++ {
+		c, m := copyFor("session", strings.Repeat("a", 64), seq)
+		if got := send(t, w, c, m); got.Answer.Outcome != Stored {
+			t.Fatalf("copy %d sent again after Known: %+v", seq, got)
+		}
+	}
+	if standing := strings.Join(kinds(held(t, reads, "session")), ", "); standing != "message 1@1, message 2@1, message 3@1" {
+		t.Fatalf("the mailbox holds %q, want each copy once and in order", standing)
 	}
 	closeWriter(t, w)
 }
 
-func TestKnownFromTheCallbackFreesAHeldSession(t *testing.T) {
+func TestKnownTakesEffectOnceNoCopyOfTheSessionIsWithoutAResult(t *testing.T) {
 	js, _ := clusterWriter(t)
 	refusal := &jetstream.APIError{Code: 400, ErrorCode: 10052, Description: "no"}
+	asked := make(chan struct{})
 	var writes atomic.Int32
 	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 		if writes.Add(1) == 1 {
+			<-asked
 			return nil, refusal
 		}
 		return js.PublishMsg(ctx, msg, opts...)
-	}}, Config{MailboxID: "mailbox"})
+	}}, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	later := make(chan Result, 1)
-	next, message := copyFor("session", strings.Repeat("a", 64), 2)
-	c, m := copyFor("session", strings.Repeat("a", 64), 1)
-	w.Send(c, m, func(Result) {
-		w.Send(next, message, func(r Result) { later <- r })
-		w.Known("session", 0, 0)
+	mail := func(session string, seq uint64, done func(Result)) {
+		c, m := copyFor(session, strings.Repeat("a", 64), seq)
+		w.Send(c, m, done)
+	}
+	took := make(chan bool, 3)
+	mail("session", 1, func(Result) { took <- w.Known("session", 0, 0) })
+	mail("session", 2, func(Result) {
+		took <- w.Known("session", 0, 0)
+		mail("session", 3, func(Result) { took <- w.Known("session", 0, 0) })
 	})
-	if got := result(t, later); got.Answer.Outcome != Stored {
-		t.Fatalf("the copy after a Known from the callback: %+v", got)
+	mail("quiet", 1, func(Result) {})
+	underWay, waiting := w.Known("session", 0, 0), w.Known("quiet", 0, 0)
+	close(asked)
+	if underWay || waiting {
+		t.Errorf("Known answers %v for a session with a copy under way and %v for one behind the quiet brake, want false", underWay, waiting)
+	}
+	for _, want := range []struct {
+		from  string
+		takes bool
+	}{{"the refused copy, with another behind it", false}, {"the last copy that ended", true}, {"the copy stored after that Known", false}} {
+		select {
+		case got := <-took:
+			if got != want.takes {
+				t.Fatalf("Known answers %v from the callback of %s, want %v", got, want.from, want.takes)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no callback of %s", want.from)
+		}
 	}
 }

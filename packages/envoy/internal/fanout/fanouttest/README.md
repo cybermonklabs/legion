@@ -238,6 +238,7 @@ A copy that is late because of such a wait counts as late.
 - `TestALateWriteCannotUndoANewerOne` fails under `faults/mark-under-the-old-claim.patch`.
 - `TestAnOldOwnerWritesNoRowOverTheNewOwners` fails under `faults/claim-not-looked-at.patch`.
 - `TestASliceWhoseLastPlaceIsNotStoredIsNotDone` fails under `faults/last-place-not-judged.patch`.
+- `TestASliceIsJudgedByThePlaceThatItStored` fails under `faults/place-judged-by-the-entries-passed.patch`.
 
 ## Rows
 

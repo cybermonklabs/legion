@@ -160,7 +160,7 @@ func (s *oneSlice) mark(session string) error {
 
 func (s *oneSlice) placing() (stop func()) {
 	ended := make(chan struct{})
-	go func() { defer close(ended); _ = s.place() }()
+	go func() { defer close(ended); _, _ = s.place() }()
 	stop = func() { s.front.stop(); <-ended }
 	s.t.Cleanup(stop)
 	return stop
@@ -450,6 +450,25 @@ func TestASliceWhoseLastPlaceIsNotStoredIsNotDone(t *testing.T) {
 				t.Fatalf("done %v with the error %q, and the place stands: %v; want done and no error only where the last place stands", s.result.Done, s.result.Err, s.stands(placeKey))
 			}
 		})
+	}
+}
+
+func TestASliceIsJudgedByThePlaceThatItStored(t *testing.T) {
+	s := startSlice(t, func(s *oneSlice, key string, n int, send bucketWrite) (*jetstream.PubAck, error) {
+		if key == placeKey && n == 1 {
+			s.front.settle(2, 0)
+		}
+		return send()
+	})
+	s.reader, s.route = &logread.Reader{}, &route.State{}
+	s.front = newFrontier(time.Now(), 1, 2, nil)
+	s.front.add(0, 0, 1)
+	s.front.add(1, 0, 2)
+	ended, end := context.WithCancel(s.ctx)
+	end()
+	s.run(ended)
+	if passed, _ := s.front.at(); passed != 2 || s.result.Done {
+		t.Fatalf("passed %d, done %v; want a slice that passes its end during the write of its last place not done", passed, s.result.Done)
 	}
 }
 

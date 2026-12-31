@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -171,7 +171,7 @@
+ 		s = &session{name: c.Session}
+ 		w.sessions[c.Session] = s
+ 	}
+-	if s.held && !s.busy {
++	if s.held && w.closed {
+ 		w.mu.Unlock()
+ 		done(Result{Copy: c, Err: errHeld})
+ 		return
