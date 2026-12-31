@@ -2431,8 +2431,8 @@ A tab opened before the deploy needs a reload: its event route is gone and it sh
 
 From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
 Dispatch keeps each key's answer for 24 hours, so a change tried again after a lost answer, a timeout or an outage is made once.
-`PUT`, `DELETE`, and the sign-out (`POST /auth/logout`) carry no key.
-The first two are already idempotent and sign-out cannot create content twice.
+A `PUT` or `DELETE` to `/api/v2` carries one where its route reads it, and one to `/api/v1` carries none.
+The sign-out (`POST /auth/logout`) carries no key, since it cannot create content twice.
 The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
 The read-only `dispatch delivery-rank` and `dispatch next-issue` commands send unkeyed `POST`s.
 A page that has not heard back keeps trying and says so.
