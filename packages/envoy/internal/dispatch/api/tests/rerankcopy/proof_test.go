@@ -291,6 +291,31 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	apitest.CreateSearchIssue(t, handler, "ACME", "Osprey ledger", "The osprey ledger token is "+proofPlant+" for the ledger.")
 	apitest.CreateSearchIssue(t, handler, "ACME", "Osprey ledger notes", "More osprey ledger notes.")
 	kestrel := apitest.CreateSearchIssue(t, handler, "ACME", "Kestrel roost tally", "The kestrel roost tally of the cliff.")
+	askShapes := [][2]string{
+		{"::::ask{#a urgency=\"med\" multiple=\"false\"}\nWhat about this example?\n:::\nDoes WORD QUESTION stay?\n", "::::\n"},
+		{":::ask{#a}\nQ?\n    :::\nWORD QUESTION\n", ":::\n"},
+		{":::ask{#a}\nQ?\n> :::\nWORD QUESTION\n", ":::\n"},
+		{"> :::ask{#a}\n> Q?\n> > :::\n> WORD QUESTION\n", "> :::\n"},
+		{"::::ask{#a}\nQ?\n:::reading{#r1}\ntext\n:::\n:::reading{#r2}\nWORD QUESTION\n", ":::\n::::\n"},
+		{"::::ask{#a}\n```\n:::\n```\nWORD QUESTION\n", "::::\n"},
+		{":::ask\nWORD QUESTION\n", ":::\n"},
+	}
+	plantMarkdown := func(title, markdown string) {
+		issue := apitest.CreateSearchIssue(t, handler, "ACME", title, "Wrenfield placeholder.")
+		apitest.SeedExec(t, database, "write the primary document's exact markdown",
+			`update artifact_versions set markdown = $2 where artifact_id in (select id from artifacts where issue_key = $1 and is_primary)`, issue, markdown)
+	}
+	for n, shape := range askShapes {
+		opening := strings.NewReplacer("WORD", "quillwort", "QUESTION", "leakquestion").Replace(shape[0])
+		lead := strings.Repeat("Tide and wind notes. ", 3040) + fmt.Sprintf("\n\nWrenfield line before the ask wfatag%c.\n\n", 'a'+n)
+		markdown := lead + opening + strings.Repeat("Tide and wind notes. ", 150) + "\n" + shape[1] + "\nAfter the ask.\n"
+		if len(lead)+len(opening) >= 65536 || len(markdown) <= 65536 {
+			t.Fatalf("ask shape %d: the opening ends at %d and the text has %d characters, want the opening before 65,536 and the text past it", n+1, len(lead)+len(opening), len(markdown))
+		}
+		plantMarkdown(fmt.Sprintf("Wrenfield long shape %d", n+1), markdown)
+		short := strings.NewReplacer("WORD", "shortwort", "QUESTION", "shortquestion").Replace(shape[0]) + shape[1]
+		plantMarkdown(fmt.Sprintf("Wrenfield short shape %d", n+1), fmt.Sprintf("Wrenfield short line wfstag%c.\n\n", 'a'+n)+short+"\nAfter the ask.\n")
+	}
 	cleanComment := readerSeedRow(t, database, "a comment on an ACME issue",
 		`insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2) returning id::text`, issues[1], "A "+proofWord+" note on the count.")
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VLX", "name": "Left out"}, "alice"); response.Code != http.StatusCreated {
@@ -323,9 +348,9 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	}
 	searchDir := filepath.Join(dir, "searches")
 	_ = os.Mkdir(searchDir, 0o700)
-	searchTexts := map[string]string{"s-plain": proofWord + " survey", "s-marker": proofMarker + " " + proofWord, "s-shore": "shore nests " + proofWord, "s-leak": "osprey ledger", "s-kestrel": "kestrel roost"}
+	searchTexts := map[string]string{"s-plain": proofWord + " survey", "s-marker": proofMarker + " " + proofWord, "s-shore": "shore nests " + proofWord, "s-leak": "osprey ledger", "s-kestrel": "kestrel roost", "s-quill": "wrenfield quillwort leakquestion shortwort"}
 	var searchLines, argLines, vectorLines []string
-	for _, id := range []string{"s-plain", "s-marker", "s-shore", "s-leak", "s-kestrel"} {
+	for _, id := range []string{"s-plain", "s-marker", "s-shore", "s-leak", "s-kestrel", "s-quill"} {
 		raw, _ := json.Marshal(map[string]string{"id": id, "text": searchTexts[id]})
 		searchLines = append(searchLines, string(raw))
 		raw, _ = json.Marshal(map[string]string{"id": id, "ranked": "yes"})
@@ -537,6 +562,32 @@ func TestRerankCopyLocalProof(t *testing.T) {
 			t.Errorf("a sealed request holds the planted key")
 		}
 	}
+	sentDocuments := []string{}
+	for _, line := range sealed {
+		var body rerankBody
+		if err := json.Unmarshal([]byte(line.Body), &body); err != nil {
+			t.Fatalf("a sealed request does not read: %v", err)
+		}
+		sentDocuments = append(sentDocuments, body.Documents...)
+	}
+	for _, text := range sentDocuments {
+		for _, word := range []string{"quillwort", "leakquestion"} {
+			if strings.Contains(text, word) {
+				t.Errorf("a sealed text holds %q, a word of an ask that a cut at 65,536 characters left open", word)
+			}
+		}
+	}
+	shortKept := []string{}
+	for n := range askShapes {
+		long, short := fmt.Sprintf("wfatag%c", 'a'+n), fmt.Sprintf("wfstag%c", 'a'+n)
+		if !slices.ContainsFunc(sentDocuments, func(text string) bool { return strings.Contains(text, long) }) {
+			t.Errorf("CONTROL: no sealed request holds the line before ask shape %d over the bound, so the test of its cut proves nothing", n+1)
+		}
+		if slices.ContainsFunc(sentDocuments, func(text string) bool { return strings.Contains(text, short) && strings.Contains(text, "shortwort") }) {
+			shortKept = append(shortKept, fmt.Sprint(n+1))
+		}
+	}
+	t.Logf("ask shapes under the bound whose question words the full reader keeps, as Dispatch indexes them: %v of %d", shortKept, len(askShapes))
 
 	for _, name := range []string{"record.jsonl", "requests.dxrr"} {
 		if err := os.Remove(filepath.Join(stay, name)); err != nil {
