@@ -585,9 +585,11 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
     if (input === "enter-repeat") {
       // A real keyboard: one keydown, then auto-repeat keydowns about every 30 ms after 500 ms, then keyup.
       await enterKey("keyDown", false);
+      const keyDownAt = Date.now();
       up = async () => {
         const began = Date.now();
-        await page.waitForTimeout(500);
+        // The first auto-repeat comes 500 ms after the keydown, as on a real keyboard.
+        await page.waitForTimeout(Math.max(0, 500 - (Date.now() - keyDownAt)));
         for (;;) {
           const done = await page.evaluate((after) => {
             const at = window.__wr?.drawn.all["5"];
@@ -611,9 +613,13 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
     }
     await mark(page, "held down");
     releaseReads();
-    await waitIn(page, drewAll, "5", 10_000, notes, "v5 not wholly drawn in 10 s; lifted anyway");
-    if (input !== "enter-repeat") await waitAllPlus(page, timing.ms, notes);
-    await up();
+    if (input === "enter-repeat") {
+      await up();
+    } else {
+      await waitIn(page, drewAll, "5", 10_000, notes, "v5 not wholly drawn in 10 s; lifted anyway");
+      await waitAllPlus(page, timing.ms, notes);
+      await up();
+    }
     // When the held press stored nothing: one fresh deliberate press, 1.5 s after the lift, where the button now is.
     await page.waitForTimeout(1_500);
     const heldStored = await page.evaluate(() => {
