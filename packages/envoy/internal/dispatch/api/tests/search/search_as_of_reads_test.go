@@ -298,6 +298,32 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	t.Logf("SEARCH PROFILE history-seed wall=%s", time.Since(setupStarted))
 	const added = 1000
+	seedWithTriggerProfile := func(what, query string, args ...any) {
+		t.Helper()
+		ctx := context.Background()
+		var raw json.RawMessage
+		if err := storetest.WithoutStatementTimeout(ctx, w.database.Pool, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, "explain (analyze, format json) "+query, args...).Scan(&raw)
+		}); err != nil {
+			t.Fatalf("seed %s with trigger timings: %v", what, err)
+		}
+		var plans []struct {
+			Execution float64 `json:"Execution Time"`
+			Triggers  []struct {
+				Name  string  `json:"Trigger Name"`
+				Table string  `json:"Relation"`
+				Calls int     `json:"Calls"`
+				Time  float64 `json:"Time"`
+			}
+		}
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 || len(plans[0].Triggers) == 0 {
+			t.Fatalf("%s seed produced no executable trigger plan: %v", what, err)
+		}
+		t.Logf("HISTORY TRIGGERS %s execution_ms=%.3f", what, plans[0].Execution)
+		for _, trigger := range plans[0].Triggers {
+			t.Logf("HISTORY TRIGGERS %s table=%s trigger=%s calls=%d ms=%.3f", what, trigger.Table, trigger.Name, trigger.Calls, trigger.Time)
+		}
+	}
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		started := time.Now()
@@ -307,10 +333,10 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
 			started := time.Now()
-			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
+			seedWithTriggerProfile("asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
 			t.Logf("SEARCH PROFILE history-asks wall=%s", time.Since(started))
 			started = time.Now()
-			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
+			seedWithTriggerProfile("messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 			t.Logf("SEARCH PROFILE history-messages wall=%s", time.Since(started))
 		}
 		started := time.Now()
