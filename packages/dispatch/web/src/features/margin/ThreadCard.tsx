@@ -812,7 +812,7 @@ export function ThreadCard({
               wrap
             >
               {}
-              <span className="relative block w-screen max-w-full">
+              <span className="block w-screen max-w-full">
                 {showSuggestionDiff ? (
                   <>
                     {root.anchor?.orphaned ? (

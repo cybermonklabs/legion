@@ -701,7 +701,7 @@ function AgentRow({
                   tone="inherit"
                   wrap
                 >
-                  <span className="relative flex min-h-11 items-center gap-1 md:min-h-8">
+                  <span className="flex min-h-11 items-center gap-1 md:min-h-8">
                     <TruncatedText>{name}</TruncatedText>
                     <span className={`shrink-0 ${disclosureButtonText}`}>
                       <ChevronIcon expanded={expanded} />
@@ -794,7 +794,7 @@ function AgentRow({
                 tone="inherit"
                 wrap
               >
-                <span className="relative flex min-h-11 items-center md:min-h-8">
+                <span className="flex min-h-11 items-center md:min-h-8">
                   <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
                 </span>
               </TextButton>
