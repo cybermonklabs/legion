@@ -512,6 +512,9 @@ user (event)
 assistant
   text: It goes on.
 result subagent:kid ok:`)
+	l.mu.Lock()
+	l.state = []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","state":{"state":"idle","stopReason":"end_turn"}},"_meta":{"dev.theorem.legion/line":11}}`, programSession))}
+	l.mu.Unlock()
 	partsGiveTheWhole(t, l, 1)
 }
 

@@ -898,11 +898,15 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 	child := func(id, title, state string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"subagent_update","sessionId":%q,"title":%q,"description":%q,"state":%s}`, id, title, title, state)
 	}
+	message := func(id, from, to string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"session_message","messageId":%q,"senderSessionId":%q,"recipientSessionId":%q,"content":[{"type":"text","text":%q}]}`, id, from, to, strings.Repeat("w", 2000))
+	}
 	done := `{"state":"idle","stopReason":"end_turn"}`
 	l.say(programSession, turnStarted("t1"))
 	for i := range many {
-		l.say(programSession, child(fmt.Sprint("kid", i), fmt.Sprintf("Kid %d %s", i, strings.Repeat("y", 2000)), done),
-			fmt.Sprintf(`{"sessionUpdate":"session_message","messageId":"to%d","senderSessionId":%q,"recipientSessionId":"kid%d","content":[{"type":"text","text":%q}]}`, i, programSession, i, strings.Repeat("w", 2000)),
+		kid := fmt.Sprint("kid", i)
+		l.say(programSession, child(kid, fmt.Sprintf("Kid %d %s", i, strings.Repeat("y", 2000)), done),
+			message("to:"+kid, programSession, kid), message("from:"+kid, kid, programSession),
 			fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":"r%d","state":"refused","reason":"plan_mode","prompt":[{"type":"text","text":%q}]}`, i, strings.Repeat("z", 2000)))
 		if i%100 == 99 {
 			viewer.waitFor("the refusals", shown, func() bool {
@@ -918,6 +922,9 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 	}
 	for _, r := range view.fold.events {
 		kept += r.size
+	}
+	for _, c := range view.fold.calls {
+		kept += len(c.args) + len(c.title)
 	}
 	view.mu.Unlock()
 	if kept > 1<<18 || events != many {
