@@ -76,19 +76,18 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			r.put(t, bucket, "filler", make([]byte, 10_000))
 		}
 		if stream == projectsStream {
-			r.put(t, bucket, bus.PrivateProjectsSyncedKey, nil)
+			r.put(t, bucket, bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
 		}
 		blocks = append(blocks, filepath.Join(r.cluster.Servers[broken].StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "1.blk"))
 	}
 	r.spoil(t, leasesStream, "ACME.architect", "an error")
+	written := map[string]uint64{}
+	for _, stream := range streams {
+		written[stream] = r.last(t, stream)
+	}
 	stored := func() {
-		js := r.cluster.JetStream(t)
-		for _, stream := range streams {
-			info, err := js.StreamInfo(stream)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.cluster.AwaitStreamStored(t, "$G", stream, 3, info.State.LastSeq)
+		for stream, last := range written {
+			r.cluster.AwaitStreamStored(t, "$G", stream, 3, last)
 		}
 	}
 	chmod := func(mode os.FileMode) {

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func secondDocument(t *testing.T, handler http.Handler, issueKey string) (string, string) {
@@ -28,13 +29,11 @@ func secondDocument(t *testing.T, handler http.Handler, issueKey string) (string
 
 func storeAnchorArtifactID(t *testing.T, database *store.Store, askID, blockDocument, rawJSON string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	facts.ExecItems(t, database.Pool, `
 		update asks
 		set anchor = jsonb_set(anchor, '{artifact_id}', $3::jsonb), block_artifact_id = $2
 		where id = $1
-	`, askID, blockDocument, rawJSON); err != nil {
-		t.Fatalf("store the anchor whose artifact_id is %s: %v", rawJSON, err)
-	}
+	`, askID, blockDocument, rawJSON)
 }
 
 func anchorDocument(t *testing.T, database *store.Store, artifactID string) model.AskAnchorArtifact {

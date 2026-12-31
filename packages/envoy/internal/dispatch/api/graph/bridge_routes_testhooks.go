@@ -12,3 +12,5 @@ import (
 type PersonNodesV2QueryForTest = personNodesV2Query
 
 func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
+
+var ServerQuestionMapAADForTest = (*Server).questionMapAAD

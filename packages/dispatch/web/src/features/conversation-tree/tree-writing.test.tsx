@@ -54,7 +54,6 @@ interface Sent {
 }
 
 interface Store {
-  client?: QueryClient;
   nodes: ConversationNode[];
   readonly sent: Sent[];
   held: Promise<void> | undefined;
@@ -68,6 +67,7 @@ interface Store {
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
+  refuseRead?: Error;
   rewordTries?: number;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
@@ -115,15 +115,18 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
 async function withTree(
   store: Store,
   body: (tree: {
+    readonly client: QueryClient;
     readonly readAt: () => number | undefined;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
   }) => Promise<void>
 ): Promise<void> {
   const client = new DispatchQueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, retryDelay: 0 },
+    },
   });
-  store.client = client;
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json(store.asks ?? sampleAsks(store.nodes))
@@ -150,6 +153,7 @@ async function withTree(
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     await store.heldRead;
+    if (store.refuseRead !== undefined) throw store.refuseRead;
     return conversationPage(store.nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: {
@@ -245,7 +249,7 @@ async function withTree(
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
     const readAt = () => client.getQueryState(conversationTreeKey(KEY))?.dataUpdatedAt;
-    await body({ readAt, row, user });
+    await body({ client, readAt, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -537,8 +541,7 @@ test("of two edits of a post the second goes out only after the first is answere
   });
 });
 
-function pressAtAnswer({ client }: Store, row: () => HTMLElement): void {
-  if (client === undefined) throw new Error("no tree is drawn");
+function pressAtAnswer(client: QueryClient, row: () => HTMLElement): void {
   const stop = client.getQueryCache().subscribe((event) => {
     if (event.type !== "updated" || event.action.type !== "invalidate") return;
     stop();
@@ -550,7 +553,7 @@ test("a field opened the moment its save is answered, before the page draws that
   const id = `comment/${IDS.post}`;
   const answer = Promise.withResolvers<void>();
   const store: Store = { held: answer.promise, nodes: nodesWithMyQuestion(), sent: [] };
-  await withTree(store, async ({ row, user }) => {
+  await withTree(store, async ({ client, row, user }) => {
     const field = () =>
       within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
     act(() => row(id).focus());
@@ -560,7 +563,7 @@ test("a field opened the moment its save is answered, before the page draws that
     const first = field().value;
     await user.keyboard("{Escape}");
     await waitFor(() => expect(store.rewordTries).toBe(1));
-    pressAtAnswer(store, () => row(id));
+    pressAtAnswer(client, () => row(id));
     act(() => answer.resolve());
     await waitFor(() => expect(field().value).toBe(first));
     await user.type(field(), " Second.");
@@ -1604,6 +1607,35 @@ test("the menu of a post offers Write beside it with Enter, and Write under it w
       return found;
     });
     expect(levelOf(line)).toBe(levelOf(row(POST)));
+  });
+});
+
+test("a read of the tree that fails while the person types the first line of an empty issue keeps the field, its words and the focus", async () => {
+  const store: Store = { held: undefined, nodes: [], sent: [] };
+  await withTree(store, async ({ client, user }) => {
+    const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
+    const field = await waitFor(() => {
+      const found = within(tree).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.fieldLabel,
+      });
+      expect(document.activeElement).toBe(found);
+      return found;
+    });
+    await user.keyboard("The first words of the issue");
+    store.refuseRead = new Error("the tree read failed");
+    await act(async () => {
+      await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+    });
+    expect(client.getQueryState(conversationTreeKey(KEY))?.status, "the read did not fail").toBe(
+      "error"
+    );
+    expect(
+      screen.queryByText(TREE_WORDS.failed),
+      "the tree gave its place to the error"
+    ).toBeNull();
+    expect(field.isConnected, "the field left the page").toBe(true);
+    expect(field.value).toBe("The first words of the issue");
+    expect(document.activeElement, "the field lost the focus").toBe(field);
   });
 });
 

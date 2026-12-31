@@ -183,7 +183,7 @@ export const PRESS_AREAS: readonly string[] = [
   ".ds-control:is(a, button, label, [role])::before",
   ".ds-press::before",
   '[class~="any-pointer-coarse:before:min-w-[min(44px,2.75rem)]"]::before',
-  ':is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after',
+  '[data-control="control-row"] :is(button, a[href])::after',
   '[class~="max-md:after:w-11"]::after',
 ];
 
