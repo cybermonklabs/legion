@@ -131,6 +131,25 @@ test("the pause after an answer of no use outlasts the page of an older try that
   }
 });
 
+test("a page to an older try of a read that has its page ends the pause that another try's answer of no use began, and no answer of no use does", () => {
+  const early = "calls: one_at_a_time (mail)";
+  for (const isPage of [true, false]) {
+    const b = reads([]);
+    b.judge.connects(b.now);
+    const tries = [0, 6_250, 12_500].map((ms) => {
+      b.now += ms;
+      return b.send(read);
+    });
+    const [oldest = 0, older = 0, newest = 0] = tries;
+    b.answer(older, page());
+    saysNothing(b, newest);
+    if (isPage) b.answer(oldest, page());
+    else saysNothing(b, oldest);
+    b.send(read);
+    expect(b.judge.faults.includes(early)).toBe(!isPage);
+  }
+});
+
 test("a wait that a dropped page has named holds the first read of the next connection, also where the page of a read that was out already names none", () => {
   for (const isOutAlready of [true, false]) {
     const b = reads([]);
