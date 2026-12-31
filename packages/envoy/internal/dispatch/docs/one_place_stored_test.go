@@ -169,11 +169,11 @@ func TestAnEditIsComparedWithTheDocumentAfterItsMarksArePlaced(t *testing.T) {
 	var write batchWrite
 	err := joinedWrite(stored.service, func(ctx context.Context) error {
 		return stored.service.applyLiveOperation(ctx, stored.artifactID, model.Actor{Kind: "user", ID: "alice"}, write.options(),
-			func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+			func(_ *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), _ func(func(*crdt.Transaction))) error {
 				if got := drawPlaces(current.Node(), open.mark, open.id); got != drawn {
 					t.Errorf("the edit starts at %q, want %q", got, drawn)
 				}
-				before, err := write.previous()
+				before, err := previous()
 				if err != nil {
 					return err
 				}

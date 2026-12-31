@@ -532,6 +532,8 @@ type optionsLeft struct {
 	brought   map[string]bool
 	twinned   map[string]bool
 	swapped   bool
+
+	swappedByUpload map[madeRef]madeRef
 }
 
 func (o *optionsLeft) copied() *optionsLeft {
@@ -542,6 +544,7 @@ func (o *optionsLeft) copied() *optionsLeft {
 	}
 	copied.relabeled, copied.deleted = maps.Clone(o.relabeled), maps.Clone(o.deleted)
 	copied.dropped, copied.brought, copied.twinned = maps.Clone(o.dropped), maps.Clone(o.brought), maps.Clone(o.twinned)
+	copied.swappedByUpload = maps.Clone(o.swappedByUpload)
 	return &copied
 }
 
@@ -973,6 +976,9 @@ func (r *changedAskRig) change(t *testing.T, document string, peer *roomPeer, ch
 		})
 	}
 	*options = *tried
+	if change.kind == "swap" && change.way == "upload" && err == nil {
+		options.swappedByUpload[change.option], options.swappedByUpload[change.toOption] = change.toOption, change.option
+	}
 	r.done[change.way+" "+change.kind]++
 	for ask, origins := range options.origins {
 		items := optionsIn(madeAskIn(liveTree(t, r.service, document), ask))
@@ -1050,7 +1056,7 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 
 	options := &optionsLeft{
 		run: r.runs, relabeled: map[madeRef]bool{}, deleted: map[string]bool{}, dropped: map[string]madeRef{}, brought: map[string]bool{},
-		twinned: map[string]bool{},
+		twinned: map[string]bool{}, swappedByUpload: map[madeRef]madeRef{},
 	}
 	for ask := range made.asks {
 		options.origins = append(options.origins, nil)
@@ -1373,6 +1379,15 @@ func (j *judgedChange) labelStandsOnTheLineOfAnother(option madeRef) bool {
 	})
 }
 
+func (j *judgedChange) anUploadGaveItsLabelToAnother(option madeRef) bool {
+	other, swapped := j.options.swappedByUpload[option]
+	line, stands := j.left.lines[other.String()]
+	label, _ := j.decided.lines[option.String()].option()
+	now, _ := line.option()
+	holder := j.heldBy(option.ask, line)
+	return swapped && stands && now == label && (holder == option || holder == neverDecided)
+}
+
 func (j *judgedChange) wentWithLabelOrDescription(line decidedLine, ask int, to madeRef) bool {
 	label, description := line.option()
 	labelled := j.decidedOption(ask, func(decided decidedLine) bool { was, _ := decided.option(); return was == label })
@@ -1481,7 +1496,8 @@ func (j *judgedChange) judgeWhatCameBack() {
 				j.limits["an option of another ask with the same words takes the place of a deleted one, and what stood under that one is gone"] = was.String()
 				continue
 			}
-			if with, dropped := j.options.dropped[tag]; dropped && with == was.option && j.left.copies[tag] == 0 && j.labelStandsOnTheLineOfAnother(was.option) {
+			if with, dropped := j.options.dropped[tag]; dropped && with == was.option && j.left.copies[tag] == 0 &&
+				(j.labelStandsOnTheLineOfAnother(was.option) || j.anUploadGaveItsLabelToAnother(was.option)) {
 				j.limits[limitByLabel] = was.String()
 				continue
 			}
