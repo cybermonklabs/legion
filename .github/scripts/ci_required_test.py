@@ -2001,8 +2001,12 @@ sh_test rule //pkg/new:moved
         for job in (worker, ci):
             self.assertEqual('write', job.get('permissions', workflow['permissions']).get('id-token'))
         secrets = ('secret', '')
-        for planned, at_worker, at_ci in [(p, w, c) for p in secrets for w in secrets for c in secrets]:
-            with self.subTest(planned=planned, worker=at_worker, ci=at_ci):
+        # Both jobs check out the same comparison base, so both read the same LEGION_BASE_SIGNS_IN. A base
+        # that cannot sign in sends every job of the run to its runner.
+        bases = ('', 'false')
+        for planned, at_worker, at_ci, base in [(p, w, c, b) for p in secrets for w in secrets for c in secrets
+                                                for b in bases]:
+            with self.subTest(planned=planned, worker=at_worker, ci=at_ci, base=base):
                 decided = github_value(prepare['outputs'].get('build-service', "''"),
                                        {'secrets': {'BUILD_SERVICE': planned}})
                 needs = {'needs': {'prepare-packages': {'outputs': {'build-service': str(decided).lower()}}}}
@@ -2010,12 +2014,19 @@ sh_test rule //pkg/new:moved
                 for job, secret in ((worker, at_worker), (ci, at_ci)):
                     env = {name: github_value(value, needs) for name, value in job['env'].items()
                            if name == 'LEGION_RUN_BUILD_SERVICE'}
+                    if base:
+                        env['LEGION_BASE_SIGNS_IN'] = base
                     token = job.get('permissions', workflow['permissions']).get('id-token') == 'write'
                     selected.append(github_value(switch, {'env': env, 'secrets': {'BUILD_SERVICE': secret}}) and token)
-                self.assertEqual([bool(planned)] * 2, selected, switch)
-        for secret in ('secret', ''):
-            # Without a plan (a merge bot push, or Main cache), the job's own secret decides.
-            self.assertIs(bool(secret), github_value(switch, {'env': {}, 'secrets': {'BUILD_SERVICE': secret}}))
+                self.assertEqual([bool(planned) and not base] * 2, selected, switch)
+        for secret, base in [(s, b) for s in secrets for b in bases]:
+            # Without a plan (a merge bot push, or Main cache), the job's own secret and its base decide.
+            env = {'LEGION_BASE_SIGNS_IN': base} if base else {}
+            self.assertIs(bool(secret) and not base,
+                          github_value(switch, {'env': env, 'secrets': {'BUILD_SERVICE': secret}}))
+        # The base check reads no secret, so every job of a run gets the same answer for the same base.
+        base_check, = [step for step in ci['steps'] if 'LEGION_BASE_SIGNS_IN=' in step.get('run', '')]
+        self.assertNotIn('secrets.', repr(base_check))
         # The plan runs the pull request's ci-merge.py, so it reads the environment's secret but gets
         # no OIDC token that names the environment.
         self.assertEqual({'name': 'build-service', 'deployment': False}, prepare['environment'])
