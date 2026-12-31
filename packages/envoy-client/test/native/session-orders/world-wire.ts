@@ -9,7 +9,7 @@ import type { SessionAnswer } from "../session-judge/types";
 import type { Delivery } from "../session-mail/types";
 import { observesLists } from "./list-stores";
 import { kindOf } from "./open";
-import { awaited, type Link, type Way } from "./ways";
+import { awaited, type Link, type Way, withoutRepeats } from "./ways";
 import {
   answerOf,
   heartbeatAnswerOf,
@@ -157,7 +157,7 @@ export function answersWith(world: World, i: number, answer: Answer): void {
   world.service.settings.isAway = false;
   if (way.kind !== "request" || way.verb === "heartbeat") throw new Error("no such call is out");
   const request_id = idOf(way.call);
-  const noList = { status: "no_list", last_write: null, came_by: null } as const;
+  const noList = { status: "no_list", last_write: null } as const;
   hearAnswer(
     world,
     way,
@@ -225,6 +225,7 @@ function hearAnswer(
     if (way.request.verb === "refuse") {
       world.heardRefusal = way;
       const { mailbox_id, seq } = way.request.request;
+      if ("result" in answer) world.unanswered = withoutRepeats(world, way.request.request);
       world.refusalLinks = new Map(
         [...world.refusalLinks].filter(([name]) => name !== `${mailbox_id}/${seq}`)
       );

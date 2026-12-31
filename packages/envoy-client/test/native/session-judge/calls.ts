@@ -1,8 +1,11 @@
+import { isToldByList } from "./answer-gaps";
+import { confirmingFaults } from "./confirming";
 import { SESSION, sees } from "./context";
 import { holdingSurely } from "./dropped";
 import { elsewhereFaults } from "./elsewhere";
 import { endingFaults } from "./ending";
 import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
+import { isForFull } from "./full-page";
 import { gapName } from "./host";
 import type { Seen } from "./judge";
 import { listFaults, replacesOlder } from "./lists";
@@ -12,6 +15,7 @@ import { spotOf } from "./page-place";
 import { readSent } from "./read-sent";
 import { readingOf } from "./reading";
 import { pauseOf, receiptSent } from "./receipts";
+import { refuseFaults } from "./refuse-sent";
 import { restoredTopics } from "./restoration";
 import { begins } from "./standstill";
 import { callKey, type SessionRequest } from "./types";
@@ -78,6 +82,7 @@ export function sentFacts(
     next = { ...next, overtaken: sentRow(next.overtaken, request.request) };
     if (!("end" in request.request)) {
       const list = request.request;
+      faults.push(...confirmingFaults(facts, list, now));
       if (list.start && facts.listObservations.some((one) => restoredTopics(one).length > 0))
         faults.push("follows: a restored topic's notice is not saved before the sign-in");
       if (facts.storedList === undefined && !list.start) fail("no_start");
@@ -118,14 +123,18 @@ export function sentFacts(
   if (
     (verb === "receipt" || verb === "refuse") &&
     request.request.mailbox_id === seen.store &&
-    (facts.pageThrough === undefined || facts.store !== request.request.mailbox_id)
+    (facts.pageThrough === undefined || facts.store !== request.request.mailbox_id) &&
+    !(request.verb === "receipt" && isForFull(facts, request.request))
   )
     fail("before_page");
+  if (request.verb === "refuse") faults.push(...refuseFaults(facts, request.request, target));
   if (verb === "receipt") {
     const receipt = request.request;
-    const result = receiptSent(facts, receipt, now);
-    faults.push(...result.faults);
-    next = { ...next, receipts: result.receipts };
+    if (!isForFull(facts, receipt)) {
+      const result = receiptSent(facts, receipt, now);
+      faults.push(...result.faults);
+      next = { ...next, receipts: result.receipts };
+    }
     const place = receipt.places.get(SESSION);
     if (place !== undefined && receipt.mailbox_id === facts.store) {
       if (reading !== undefined && place.seq > reading.seq) fail("beyond_reading");
@@ -184,6 +193,8 @@ export function sentFacts(
         fail("handled_lower");
     }
     if (receipt.gaps.some((gap) => !host.gaps.has(gapName(gap)))) fail("gap_not_saved");
+    if (receipt.gaps.some((gap) => isToldByList(facts, gapName(gap))))
+      faults.push("receipts: a receipt names a gap before the list that brought it is saved");
   }
   const last = facts.sent.get(key);
   if (
@@ -235,6 +246,7 @@ export function sentFacts(
           ? new Map(facts.refusing).set(key, {
               store: request.request.mailbox_id,
               seq: request.request.seq,
+              id: target,
             })
           : facts.refusing,
     },

@@ -6,8 +6,8 @@ type Edit = Control["edits"][number];
 export const SECOND_ANSWER: readonly Edit[] = [
   [
     "session-answers.ts",
-    'settle(turn, "list", isNew ? Infinity : call, !(isLost && list.whole));',
-    'settle(turn, "list", call, !(isLost && list.whole));',
+    'settle(turn, "list", isNew ? Infinity : call);',
+    'settle(turn, "list", call);',
   ],
   [
     "list-answer.ts",
@@ -56,8 +56,8 @@ export const LIST_CONTROLS: readonly Control[] = [
       ...SECOND_ANSWER,
       [
         "list-answer.ts",
-        "isOther ? whole : list.list_seq < base.list_seq",
-        "isOther ? whole : list.list_seq <= base.list_seq || whole",
+        "isLower = base !== null && !isOtherLog && list.list_seq < base.list_seq;",
+        "isLower = base !== null && !isOtherLog && (list.list_seq <= base.list_seq || whole);",
       ],
     ],
     expects: /^follows: the host is asked for its whole list/,
@@ -164,8 +164,8 @@ export const LIST_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "isOther && start && !whole && state.listWasAsked;",
-        "isOther && start && !whole && state.listWasAsked && base === null;",
+        "isByMark = start && !whole && state.listWasAsked && !isLower;",
+        "isByMark = start && !whole && state.listWasAsked && !isLower && base === null;",
       ],
     ],
     expects: /^follows: a list is saved before the host has named its own/,

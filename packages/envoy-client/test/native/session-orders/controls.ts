@@ -2,6 +2,7 @@ import { DIFFERING_CONTROLS } from "./differing-controls";
 import { ENDING_CONTROLS } from "./ending-controls";
 import { FOLLOW_CONTROLS } from "./follow-controls";
 import { FOUND_CONTROLS } from "./found-controls";
+import { GAP_CONTROLS } from "./gap-controls";
 import { LATE_CONTROLS } from "./late-controls";
 import { LIST_CONTROLS } from "./list-controls";
 import { MAILBOX_CONTROLS } from "./mailbox-controls";
@@ -212,7 +213,7 @@ export const CONTROLS: readonly Control[] = [
       ["session-answers.ts", "  update(turn, { mailbox: outdateReads(mailbox) });\n", ""],
       ["session-answers.ts", "  outdateReads,\n", ""],
     ],
-    expects: /^follows: a gap says that they slept, and no page of the recovery/,
+    expects: /^follows: no read follows the sign-in after a lost list/,
   },
   {
     name: "22 after `no_list` the number falls back below a live copy that the host got",
@@ -239,4 +240,5 @@ export const CONTROLS: readonly Control[] = [
   ...TOLD_CONTROLS,
   ...NARROW_CONTROLS,
   ...DIFFERING_CONTROLS,
+  ...GAP_CONTROLS,
 ];

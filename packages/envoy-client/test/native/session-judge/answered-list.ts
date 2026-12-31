@@ -1,9 +1,12 @@
 import type { SessionListResult } from "@legion/contracts/envoy-native";
+import { confirmingAfter } from "./confirming";
+import { rightsAt } from "./context";
 import { deferredAfter } from "./deferral";
 import type { Asked, Facts } from "./facts";
 import type { Seen } from "./judge";
 import { listedFacts } from "./lists";
 import { rowsAfter } from "./overtaken";
+import { lacksHeard } from "./projects";
 import { refusalsAfter } from "./refusals";
 import { hostQuestionOf, takesIn } from "./taking";
 import { answeredIn } from "./too-large";
@@ -29,9 +32,12 @@ export function takesListAnswer(
   {
     asked: { moment: sent, wishes },
     needsStart,
-    seen: { host, now },
+    seen: { host, level, now },
   }: { readonly asked: Asked; readonly needsStart: boolean; readonly seen: Seen }
 ): Facts {
+  const { context, projects } = rightsAt(level);
+  const isUnderOwn =
+    result.status === "stored" || (result.status === "changed" && result.context_id === context);
   const next = {
     ...listedFacts(facts, call, result, request),
     listObservations: [],
@@ -41,6 +47,12 @@ export function takesListAnswer(
         ? deferredAfter(facts.deferred, request, result.later, now)
         : facts.deferred,
     tooLarge: result.status === "no_list" ? [] : facts.tooLarge,
+    confirming: confirmingAfter(facts, request, result, sent, now),
+    lacking: lacksHeard(
+      facts.lacking,
+      "lacks" in result ? result.lacks : undefined,
+      isUnderOwn ? projects : undefined
+    ),
   };
   if (result.status === "stored") {
     const open = host.changes.filter(({ id }) => wishes.has(id));
@@ -51,14 +63,20 @@ export function takesListAnswer(
         tooLarge: answeredIn(next.tooLarge, request),
       },
       result.list,
-      { sent, added: request.add, named: request.saved, later: result.later?.topics ?? [] },
+      {
+        sent,
+        added: request.add,
+        named: request.saved,
+        later: result.later?.topics ?? [],
+        gap: result.gap,
+      },
       host
     );
   }
   if (result.status !== "changed") return next;
-  const { list } = result;
-  const question = hostQuestionOf(request, list, host.isAsked);
-  const { changes, isAsked, topics } = host;
+  const { gap, list } = result;
+  const question = hostQuestionOf(request, list, host, next.lost);
+  const { at, changes, isAsked, topics } = host;
   const observed: Facts = {
     ...next,
     mayAsk: next.mayAsk || question === "mark",
@@ -71,6 +89,7 @@ export function takesListAnswer(
           changes: changes.filter(({ id }) => !next.refusals.settled.has(id)),
           topics,
           isAsked,
+          ...(at && { at }),
         },
         needsStart,
         wasSaved: false,
@@ -80,6 +99,6 @@ export function takesListAnswer(
     ],
   };
   return question === undefined
-    ? takesIn(observed, list, { sent }, host)
-    : { ...observed, waitingList: { list, sent, isByMark: question === "mark" } };
+    ? takesIn(observed, list, { sent, gap }, host)
+    : { ...observed, waitingList: { list, sent, isByMark: question === "mark", gap } };
 }

@@ -10,9 +10,10 @@ import type { SessionAnswer, SessionRequest } from "./types";
 /** @internal A page that says `more` has to come further for one mailbox at least, or to name one for which its read had no
  * number. A page that says nothing of the own mailbox has to say `more` or to name a wait. */
 function isUnreadable(
-  { more, retry_after_ms: wait, through }: SessionMailPage,
+  { gaps_full, more, retry_after_ms: wait, through }: SessionMailPage,
   after: SessionMailRequest["after"]
 ): boolean {
+  if (gaps_full) return false;
   if (!more) return !through.has(SESSION) && wait === undefined;
   return ![...through].some(([session, { seq }]) => seq > (after.get(session) ?? -1n));
 }
@@ -24,7 +25,10 @@ export function heardAs(answer: SessionAnswer, { verb, request }: SessionRequest
   const { result, request_id } = answer;
   const through = result.through.get(SESSION)?.seq;
   const isShort =
-    result.retry_after_ms === undefined && through !== undefined && through < (request.reach ?? 0n);
+    result.gaps_full !== true &&
+    result.retry_after_ms === undefined &&
+    through !== undefined &&
+    through < (request.reach ?? 0n);
   return isShort ? { request_id, result: { ...result, more: true } } : answer;
 }
 

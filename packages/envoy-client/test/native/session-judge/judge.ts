@@ -26,7 +26,7 @@ import {
   silentChangeFaults,
   toldFaults,
 } from "./standstill";
-import { takesWaiting } from "./taking";
+import { hostNamed } from "./taking";
 import { beatText, textOf } from "./text";
 import type { SessionAnswer, SessionItem, SessionNews, SessionRequest } from "./types";
 import { heardIn, namedIn, Sides, type Ways } from "./ways";
@@ -175,7 +175,7 @@ export class Judge extends Sides {
   }
 
   named(host: Host): void {
-    this.turns((facts) => takesWaiting({ ...facts, question: "answered" }, host));
+    this.turns((facts) => hostNamed(facts, host));
   }
 
   knowsNone(host: Host): void {

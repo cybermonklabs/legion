@@ -150,7 +150,7 @@ test("a changed whole list waits for the restored-topic notice save before signi
   const rig = withOptions({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] },
   })
     .event({ kind: "up" })
     .run()
@@ -161,10 +161,10 @@ test("a changed whole list waits for the restored-topic notice save before signi
     .event({
       kind: "heartbeat",
       fence: heartbeatFence(rig.state, rig.now),
-      mail: { ...known(), log_id: "l2", list_seq: null },
+      mail: { ...known(), log_id: "l2", list_seq: null, list_write: null },
     })
     .run()
-    .answer("list", { status: "no_list" });
+    .answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   rig
     .event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow", wasFollowed: true }] })

@@ -9,12 +9,13 @@ import { namedBy } from "./lists";
 import { leadsElsewhere } from "./mailbox";
 import { NO_REFUSED_READS } from "./nothing";
 import { heardAs, isOfNoUse } from "./page-place";
-import { lateFacts, namedWait, pageFacts, wordsOf } from "./pages";
+import { lateFacts, pageFacts, wordsOf } from "./pages";
 import { refusedAlone } from "./refusals";
+import { refusingAfter } from "./refuse-sent";
 import { needsStart, startOwed } from "./restoration";
 import { loneFollow, refusedIn } from "./too-large";
 import { callKey, type SessionAnswer, type SessionRequest } from "./types";
-import { longestOf, olderOf } from "./waits";
+import { longestOf, namedWait, olderOf } from "./waits";
 
 const receiptsOut = ({ open }: Facts): number =>
   [...open.values()].filter(({ request }) => request.verb === "receipt").length;
@@ -120,7 +121,7 @@ export function answerFacts(
       return { ...next, answeredCalls, ...namedBy(next, call, list) };
     }
     return request.verb === "mail" && "result" in answer && "copies" in answer.result
-      ? lateFacts(next, call, answer.result, request.request, seen.now)
+      ? lateFacts(next, call, answer.result, request.request, seen)
       : next;
   }
   if (isDefinite) next = { ...next, listAnswers: next.listAnswers + 1, trying: new Set() };
@@ -222,7 +223,7 @@ export function answerFacts(
     return {
       ...next,
       settled: new Set([...next.settled, asked.target]),
-      refusing: new Map([...next.refusing].filter(([other]) => other !== key)),
+      refusing: refusingAfter(next, key, asked.target),
     };
   }
   if (request.verb === "list" && !("end" in request.request) && isListResult(answer.result))
@@ -233,6 +234,7 @@ export function answerFacts(
     });
   if (request.verb === "mail" && "copies" in answer.result) {
     if (
+      answer.result.gaps_full !== true &&
       request.request.mailbox_id === undefined &&
       (asked.store === "" || call <= facts.pagedAt) &&
       request.request.after.size === 0 &&
