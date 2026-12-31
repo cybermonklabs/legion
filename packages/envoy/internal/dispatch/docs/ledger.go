@@ -51,6 +51,7 @@ type Ledger struct {
 	wholeTexts      map[string]wholeText
 	uploads         []uploadOrphans
 	owedSettlements []string
+	committed       []func()
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
 	flushes         []*RoomFlush
@@ -657,8 +658,13 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	for _, room := range l.owedSettlements {
 		l.service.scheduleSettle(room)
 	}
+	for _, done := range l.committed {
+		done()
+	}
 	return nil
 }
+
+func (l *Ledger) onceCommitted(done func()) { l.committed = append(l.committed, done) }
 
 func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
@@ -854,6 +860,7 @@ func (l *Ledger) release() {
 	l.owners = nil
 	l.lockedOwners = nil
 	l.events = nil
+	l.committed = nil
 	l.signals = nil
 	l.forgetOwnerTakes()
 	l.endRebuilds()
