@@ -248,26 +248,32 @@ test("Reply answers the root once the post under a refused reply is deleted, and
   }
 });
 
+function suggested(accepted: boolean | null): Comment {
+  return comment("root-1", "Name the export ledger.", {
+    suggestion: { accepted, replace_with: "the export ledger" },
+  });
+}
+
+function answerDecision(accepted: boolean): void {
+  answerRequests(
+    http.get(`/api/v2/comments/${root.id}`, () =>
+      Response.json({
+        ...suggested(accepted),
+        replies: [],
+        suggestion_decision: {
+          actor: { id: "alice", kind: "user" },
+          at: "2026-09-10T00:02:00Z",
+        },
+      })
+    )
+  );
+}
+
 for (const accepted of [true, false]) {
   const decided = accepted ? "accepted" : "rejected";
   test(`words kept for one nested post stay beside another's address once the suggestion is ${decided}`, async () => {
     const user = userEvent.setup();
-    const suggested = (decision: boolean | null) =>
-      comment("root-1", "Name the export ledger.", {
-        suggestion: { accepted: decision, replace_with: "the export ledger" },
-      });
-    answerRequests(
-      http.get(`/api/v2/comments/${root.id}`, () =>
-        Response.json({
-          ...suggested(accepted),
-          replies: [],
-          suggestion_decision: {
-            actor: { id: "alice", kind: "user" },
-            at: "2026-09-10T00:02:00Z",
-          },
-        })
-      )
-    );
+    answerDecision(accepted);
     const first = comment("reply-1", "The export ledger.", {
       author: { id: "carol", kind: "user" },
       reply_to: root.id,
@@ -276,23 +282,69 @@ for (const accepted of [true, false]) {
     const page = (named: Comment, decision: boolean | null) => (
       <Margin landing={landingOn(named, suggested(decision), [first, second])} />
     );
-    const keptLine =
-      "Your reply to the comment by carol is kept. Press Continue reply to go on with it.";
     const lines = () => screen.queryAllByRole("status").map((line) => line.textContent);
     const view = renderWithQueries(page(first, null), { wrapper: MemoryRouter });
     try {
       await user.click(screen.getByRole("button", { name: "Reply" }));
       await user.type(await screen.findByRole("textbox", { name: "Reply" }), "Then rename it.");
       view.rerender(page(second, null));
-      expect(lines()).toEqual([keptLine]);
+      expect(lines()).toEqual([
+        "Your reply to the comment by carol is kept. Press Continue reply to go on with it.",
+      ]);
 
       view.rerender(page(second, accepted));
       const label = accepted ? "Accepted" : "Rejected";
       expect(await screen.findByText(new RegExp(`${label} by alice`))).toBeVisible();
-      expect(lines()).toEqual([keptLine]);
-      expect(screen.getByRole("button", { name: "Continue reply" })).toBeVisible();
+      expect(lines()).toEqual([
+        `The suggestion by bob that your reply answered was ${decided}, so its thread offers no reply. ` +
+          "Your reply is kept here:Then rename it.",
+      ]);
+      expect(screen.queryByRole("button", { name: "Continue reply" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Discard my draft" }));
+      expect(screen.queryByText("Then rename it.")).toBeNull();
     } finally {
       view.unmount();
+    }
+  });
+}
+
+for (const kept of ["refused", "never sent"] as const) {
+  test(`words ${kept} under a post deleted since show once, with no Reply, once the suggestion is decided`, async () => {
+    const user = userEvent.setup();
+    answerDecision(true);
+    const createComment = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const reply = comment("reply-1", "The export ledger.", { reply_to: root.id });
+    const gone = comment("reply-1", "", {
+      deleted_at: "2026-09-10T00:01:00Z",
+      deleted_by: { id: "bob", kind: "user" },
+      reply_to: root.id,
+    });
+    const page = (named: Comment, decision: boolean | null) => (
+      <Margin landing={landingOn(named, suggested(decision))} />
+    );
+    const view = renderWithQueries(page(reply, null), { wrapper: MemoryRouter });
+    try {
+      await user.click(screen.getByRole("button", { name: "Reply" }));
+      await user.type(await screen.findByRole("textbox", { name: "Reply" }), "Then rename it.");
+      if (kept === "refused") {
+        await user.click(screen.getByRole("button", { name: "Send" }));
+        await screen.findByText(/the server is down/);
+      }
+      view.rerender(page(gone, null));
+      expect(screen.getByRole("button", { name: "Reply" })).toBeVisible();
+
+      view.rerender(page(gone, true));
+      expect(await screen.findByText(/Accepted by alice/)).toBeVisible();
+      expect({
+        discards: screen.queryAllByRole("button", { name: "Discard my draft" }).length,
+        replies: screen.queryAllByRole("button", { name: "Reply" }).length,
+        words: screen.queryAllByText("Then rename it.").length,
+      }).toEqual({ discards: 1, replies: 0, words: 1 });
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
     }
   });
 }

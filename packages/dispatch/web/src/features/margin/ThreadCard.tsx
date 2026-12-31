@@ -334,9 +334,11 @@ function KeptReplyToDecided({
 }
 
 function OtherKeptReply({
+  decided,
   onOpen,
   post,
 }: {
+  readonly decided: { readonly accepted: boolean; readonly actor: Actor } | undefined;
   readonly onOpen: (id: string) => void;
   readonly post: ThreadComment;
 }): ReactNode {
@@ -346,6 +348,9 @@ function OtherKeptReply({
   if (held?.status !== "refused" && !kept) return null;
   if (postDeletion(post) !== null) {
     return <KeptReplyToDeleted actor={post.author} mutationKey={key} parentKind="comment" />;
+  }
+  if (decided !== undefined && held?.status !== "refused") {
+    return <KeptReplyToDecided {...decided} mutationKey={key} />;
   }
   return (
     <div className="mt-2 flex flex-wrap items-center gap-3">
@@ -524,7 +529,12 @@ export function ThreadCard({
   const unsentReply = useUnsentDrafts().useKept(
     (expanded && replyOpen) || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
-  const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
+  const decided =
+    rootDeleted === null && rootSuggestion !== null && rootSuggestion.accepted !== null
+      ? { accepted: rootSuggestion.accepted, actor: root.author }
+      : undefined;
+  const decidedWithNoSend =
+    decided !== undefined && (heldReply === undefined || replyDeleted !== null);
   const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
   const canOpenReply =
     (!replyOpen || onOpenReply !== undefined) && takesReply && !decidedWithNoSend;
@@ -611,16 +621,12 @@ export function ThreadCard({
       />
     );
   const keptReplyToDecided =
-    !decidedWithNoSend || replyMutationKey === undefined ? null : (
-      <KeptReplyToDecided
-        accepted={rootSuggestion?.accepted === true}
-        actor={root.author}
-        mutationKey={replyMutationKey}
-      />
+    !decidedWithNoSend || replyDeleted !== null || replyMutationKey === undefined ? null : (
+      <KeptReplyToDecided {...decided} mutationKey={replyMutationKey} />
     );
   const otherKeptReply = (post: ThreadComment) =>
     reply === undefined || post.id === replyParent.id ? null : (
-      <OtherKeptReply onOpen={reply.open} post={post} />
+      <OtherKeptReply decided={decided} onOpen={reply.open} post={post} />
     );
   const articleRef = useRef<HTMLElement>(null);
   const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);

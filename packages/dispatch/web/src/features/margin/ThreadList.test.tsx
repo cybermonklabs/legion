@@ -448,6 +448,9 @@ for (const accepted of [true, false]) {
           view.rerender(page(suggestion(gone, null)));
         }
         expect(card().getByText("Refused words")).toBeVisible();
+        const box = card().getByRole("textbox", { name: "Reply" });
+        expect(box).toHaveValue("");
+        expect(box.closest("[data-thread-reply-editor='held']")).not.toBeNull();
 
         view.rerender(page(suggestion(gone, accepted)));
         const label = accepted ? "Accepted" : "Rejected";
