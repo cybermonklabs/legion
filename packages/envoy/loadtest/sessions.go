@@ -166,9 +166,9 @@ func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
 }
 
 func registrationFieldsOf(id string, topics []string, mentions bool) listenerwire.SubscribeRequest {
-	capabilities := []string{}
+	capabilities := []string{messageDelivery}
 	if mentions {
-		capabilities = []string{mentionDelivery}
+		capabilities = append(capabilities, mentionDelivery)
 	}
 	return listenerwire.SubscribeRequest{SessionID: id, Dir: "/work/" + id, Title: "load " + id,
 		Topics: topics, SelfSubscribed: true, Capabilities: capabilities}

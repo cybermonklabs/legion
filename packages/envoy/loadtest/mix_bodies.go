@@ -106,7 +106,7 @@ func genAsk(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) 
 }
 
 func genMessage(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	return map[string]any{"body": s.text(r, in.marker, answerSize(e, r)), "delivery": "btw"}, ""
+	return map[string]any{"body": s.text(r, in.marker, answerSize(e, r)), "delivery": messageDelivery}, ""
 }
 
 func mixActor(body map[string]any, session string) map[string]any {

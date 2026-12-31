@@ -831,7 +831,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	for _, id := range targets {
 		at := st.winStart.Add(time.Duration(r.Float64() * float64(window)))
 		marker := st.marker.Add(1)
-		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": "btw"}
+		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": messageDelivery}
 		wg.Go(func() {
 			if !sleepUntil(ctx, at) {
 				return
