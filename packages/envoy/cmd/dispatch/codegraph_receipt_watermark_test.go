@@ -283,7 +283,9 @@ func TestCodegraphReceiptHistorySurvivesFailedHaltWrite(t *testing.T) {
 	requireWestReadable := func(entry codegraphbases.Entry) {
 		t.Helper()
 		states, err := restartedPorts.ReadState(ctx, address)
-		require.ErrorContains(t, err, refusal)
+		// Ruling 196d item 2: an index that cannot be read at all gives the typed reason with
+		// no other text (ruling 145), so the storage refusal does not follow it.
+		require.EqualError(t, err, "us-central1: index-unreadable: gs://"+fixedRetryCentral+"/"+indexName)
 		require.False(t, states[1].Readable, "Central index must be unknown during the outage")
 		require.False(t, states[1].IndexMissing, "a denial is distinct from a missing index")
 		require.True(t, states[0].Readable, "West must remain usable during the outage")

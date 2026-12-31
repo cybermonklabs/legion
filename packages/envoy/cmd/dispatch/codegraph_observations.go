@@ -213,21 +213,16 @@ func unreadIndexReason(withdrawals codegraphbases.Withdrawals, bucket string) st
 	return ""
 }
 
-// unreadIndexError is a region's error for an index read only partly or not at all. For a
-// partial read its text is the typed reason alone, because the read's own error can quote the
-// index (ruling 196b item 2). An unread index returned no bytes, so its storage error follows
-// the reason.
+// unreadIndexError is a region's error for an index read only partly or not at all. Its text
+// is the typed reason alone: a partial read's own error can quote the index (ruling 196b item
+// 2), and an index that cannot be read gives its reason with no other text (rulings 145 and
+// 196d item 2). The read's error stays reachable through Unwrap.
 type unreadIndexError struct {
 	reason string
 	err    error
 }
 
-func (e *unreadIndexError) Error() string {
-	if e.err == nil || errors.Is(e.err, codegraphbases.ErrIndexPartial) {
-		return e.reason
-	}
-	return e.reason + ": " + e.err.Error()
-}
+func (e *unreadIndexError) Error() string { return e.reason }
 
 func (e *unreadIndexError) Unwrap() error { return e.err }
 

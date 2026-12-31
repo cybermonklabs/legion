@@ -234,7 +234,8 @@ func TestCodegraphReceiptSequenceHistory(t *testing.T) {
 			if deniedCentralReads.Load() == 0 {
 				require.Equal(t, "sequence-history-lost", readChain().reason, "settlement must reach the denied read or already have persisted the halt")
 				state, err := ports.ReadState(ctx, codegraphsched.Chain{ID: chain, Source: request.Source, Engine: request.Engine})
-				require.ErrorContains(t, err, "fixture refused Central index media")
+				// Ruling 196d item 2: the typed reason alone, with no storage refusal after it.
+				require.EqualError(t, err, "us-central1: index-unreadable: gs://"+fixedRetryCentral+"/"+indexName)
 				require.True(t, state[0].Readable, "West should still be readable after the halt")
 				require.False(t, state[1].Readable, "Central should refuse subsequent reads")
 				require.Positive(t, deniedCentralReads.Load())

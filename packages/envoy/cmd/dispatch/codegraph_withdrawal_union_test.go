@@ -59,6 +59,7 @@ type unionRig struct {
 	indexName string
 	mu        sync.Mutex
 	indexes   map[string][]byte
+	denied    map[string]bool // buckets whose index read the fake storage refuses before any byte
 }
 
 func unionEntry(generation, commit string, sequence int64, withdrawn bool) map[string]any {
@@ -135,7 +136,7 @@ func newUnionRig(t *testing.T, west, central []byte) *unionRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &unionRig{t: t, db: db, indexName: indexName, indexes: map[string][]byte{receiptWest: west, receiptCenter: central}}
+	rig := &unionRig{t: t, db: db, indexName: indexName, indexes: map[string][]byte{receiptWest: west, receiptCenter: central}, denied: make(map[string]bool)}
 
 	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -151,8 +152,13 @@ func newUnionRig(t *testing.T, west, central []byte) *unionRig {
 			_, _ = fmt.Fprint(w, `{"role":"test"}`)
 		case path == "/"+indexName && media:
 			rig.mu.Lock()
-			body := rig.indexes[bucket]
+			body, denied := rig.indexes[bucket], rig.denied[bucket]
 			rig.mu.Unlock()
+			if denied {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": http.StatusForbidden, "message": "fixture refused the index"}})
+				return
+			}
 			if body == nil {
 				http.NotFound(w, r)
 				return
@@ -403,6 +409,54 @@ func TestCodegraphSchedulerCompleteReadsGiveNoIndexPartialReason(t *testing.T) {
 		Engine: codegraphsched.Engine{Hash: receiptEngine, Release: "v1.2.3", Settings: map[string]string{}, State: codegraphsched.Active, Test: true},
 	}); err != nil {
 		t.Errorf("ReadState of two complete indexes = %v, want no error", err)
+	}
+}
+
+// Control for ruling 196d item 2: a complete read gives no index-unreadable text, both when
+// every index is complete and beside a Central index that cannot be read at all.
+func TestCodegraphSchedulerCompleteReadsGiveNoIndexUnreadableReason(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name        string
+		denyCentral bool
+	}{
+		{"both-complete", false},
+		{"central-unreadable", true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newUnionRig(t, westIndexBody(t), centralIndexBody(t))
+			rig.mu.Lock()
+			rig.denied[receiptCenter] = arm.denyCentral
+			rig.mu.Unlock()
+			chain := codegraphsched.Chain{ID: rig.chain,
+				Source: codegraphsched.Source{Repo: receiptRepo, RepositoryID: receiptRepoID, DefaultBranch: "main", Test: true},
+				Engine: codegraphsched.Engine{Hash: receiptEngine, Release: "v1.2.3", Settings: map[string]string{}, State: codegraphsched.Active, Test: true},
+			}
+			states, err := rig.backend.ReadState(t.Context(), chain)
+			if !arm.denyCentral {
+				if err != nil {
+					t.Errorf("ReadState of two complete indexes = %v, want no error", err)
+				}
+				if err := rig.scheduler.Repair(t.Context()); err != nil && strings.Contains(err.Error(), "index-unreadable") {
+					t.Errorf("Repair error %q gives an index-unreadable reason for complete reads", err)
+				}
+				return
+			}
+			central := "us-central1: index-unreadable: gs://" + receiptCenter + "/" + rig.indexName
+			if err == nil || !strings.HasPrefix(err.Error(), central) {
+				t.Fatalf("ReadState with Central's index refused = %v, want an error that starts %q", err, central)
+			}
+			if strings.Contains(err.Error(), "us-west1") || strings.Contains(err.Error(), "gs://"+receiptWest+"/") {
+				t.Errorf("ReadState error %q gives a reason for West's complete read", err)
+			}
+			if !states[0].Readable || states[0].Newest == nil || states[0].Newest.Generation != receiptGenWest {
+				t.Errorf("West state = %+v, want readable with newest %s", states[0], receiptGenWest)
+			}
+			if err := rig.scheduler.Repair(t.Context()); err != nil && (strings.Contains(err.Error(), "us-west1") || strings.Contains(err.Error(), "gs://"+receiptWest+"/")) {
+				t.Errorf("Repair error %q gives a reason for West's complete read", err)
+			}
+		})
 	}
 }
 
