@@ -120,7 +120,7 @@ func (r *runner) unwritten(message string) bool {
 	defer r.mu.Unlock()
 	t := r.unshown[message]
 	last, _ := r.journal.LastEnd()
-	return t != nil && !t.shown && last.Turn == t.id
+	return t != nil && last.Turn == t.id
 }
 
 func (r *runner) tookBack(back acphub.Rewind, point acphub.Point) {
