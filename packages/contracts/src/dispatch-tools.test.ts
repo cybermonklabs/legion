@@ -814,7 +814,7 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
-  test("dispatch_api sends only POST /api/v2/session-moves under /api/v2", () => {
+  test("dispatch_api reserves a session move with an exact POST alone, and sends no other session-move request", () => {
     const schema = schemaFor("dispatch_api");
     const path = "/api/v2/session-moves";
     expect(schema.safeParse({ path, method: "POST", body: "{}" }).success).toBe(true);
@@ -825,28 +825,35 @@ describe("dispatchToolSpecs", () => {
       `${path}/`,
       `${path}?actor=other`,
       "/api/v2/session-moves/consume",
-      "/api/v2/asks",
+      "/api/v2/session-moves%2Fconsume",
       "/api/v2/%73ession-moves",
+      "/api/v2/%73ession-moves/assign?actor=other",
       "/api/v2/other/../session-moves",
     ]) {
       expect(schema.safeParse({ path: other, method: "POST" }).success).toBe(false);
     }
   });
 
-  test("dispatch_api takes a route under /api/v1, a write method with a body, and refuses the rest by name", () => {
+  test("dispatch_api takes a route under /api/v1 or /api/v2, a write method with a body, and refuses the rest by name", () => {
     const schema = schemaFor("dispatch_api");
     const refusals = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
 
-    expect(schema.safeParse({ path: "/api/v1" }).success).toBe(true);
-    expect(schema.safeParse({ path: "/api/v1/issues?project=ACME" }).success).toBe(true);
-    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-      const call = { path: "/api/v1/issues/ACME-1/comments", method };
-      expect(schema.safeParse(call).success, method).toBe(true);
-      expect(schema.safeParse({ ...call, body: '{"body":"Looks good."}' }).success, method).toBe(
+    for (const version of ["/api/v1", "/api/v2"]) {
+      expect(schema.safeParse({ path: version }).success, version).toBe(true);
+      expect(schema.safeParse({ path: `${version}/issues?project=ACME` }).success, version).toBe(
         true
       );
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const call = { path: `${version}/issues/ACME-1/comments`, method };
+        const named = `${method} ${version}`;
+        expect(schema.safeParse(call).success, named).toBe(true);
+        expect(schema.safeParse({ ...call, body: '{"body":"Looks good."}' }).success, named).toBe(
+          true
+        );
+      }
     }
+    expect(schema.safeParse({ path: "/api/v2/issues?q=/session-moves" }).success).toBe(true);
     expect(schema.safeParse({ path: "/api/v1/whoami", method: "GET" }).success).toBe(false);
     expect(refusals({ path: "/api/v1/whoami", body: "{}" })).toEqual([
       "body goes only with method: a call that names no method is a GET, which sends no body.",
@@ -866,8 +873,11 @@ describe("dispatchToolSpecs", () => {
       "\\\\dispatch.internal.example/api/v1/whoami",
       "/healthz",
       "/api/v1x",
-      "/api/v2/whoami",
+      "/api/v2x",
+      "/api/v3/me",
+      "/api",
       "/api/v1/../healthz",
+      "/api/v2/%2e%2e/healthz",
       "/api/v1/%2e%2e/healthz",
     ]) {
       const [refusal, ...more] = refusals({ path }) ?? [];

@@ -1254,10 +1254,22 @@ const DELIVERY_RANK_INPUT_RULE =
 
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
+export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
+
+const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
 export function isSessionMoveAPIPath(path: string): boolean {
-  return path === "/api/v2/session-moves";
+  return path === SESSION_MOVE_API_PATH;
+}
+
+export function isSessionMoveRoute(route: string): boolean {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(route);
+  } catch {
+    return false;
+  }
+  return decoded === SESSION_MOVE_API_PATH || decoded.startsWith(`${SESSION_MOVE_API_PATH}/`);
 }
 
 const API_ROUTE_REWRITTEN = /["<>^`{}]/;
@@ -1267,7 +1279,7 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1282,7 +1294,7 @@ function apiPathProblem(value: unknown): string | undefined {
     return method === "POST" ? undefined : `path ${named} requires method POST.`;
   }
   if (!API_ROUTE_PATTERN.test(path)) {
-    return `path ${named} is no route under /api/v1: give the route alone, beginning /api/v1, with no scheme or host (dispatch api --path /api/v1 lists every route).`;
+    return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
     return `path ${named} holds a space, a backslash, a # or a character outside printable ASCII: percent-encode it.`;
@@ -1293,6 +1305,9 @@ function apiPathProblem(value: unknown): string | undefined {
   }
   if (route.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
     return `path ${named} holds a . or .. segment: name the route itself.`;
+  }
+  if (isSessionMoveRoute(route)) {
+    return `path ${named} is a session-move request this command does not send: it sends only ${SESSION_MOVE_API_PATH}, exactly so, with method POST.`;
   }
   return undefined;
 }
