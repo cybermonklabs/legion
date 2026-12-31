@@ -235,3 +235,39 @@ func TestEachChangeOfTheBusConnectionAsksForTheOpenRoomsAwareness(t *testing.T) 
 	pair.busServer.Start(t)
 	requireAwarenessQueries(t, postgres, pair, false, "once their bus connections were back")
 }
+
+func TestARoomLoadDoesNotStopAnEditorInAnotherDocument(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	runAwareness(t, pair.taskA)
+	runAwareness(t, pair.taskB)
+	typingRoom, alice, observer := openTypingRoom(t, pair)
+	carol := pair.openReader(t, pair.serverA, "carol")
+	release, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
+	joined := dialWhileLoading(t, pair.taskB, pair.serverB.URL, pair.artifactID, "0")
+	testwait.Until(t, "bob's admitted socket to wait for the held room", func() (int, bool) {
+		count := connectedBrowsers(pair.taskB, pair.artifactID)
+		return count, count == 1
+	})
+	setAwareness(t, carol, carolClient, cursorOf("carol", 1))
+	testwait.Eventually(t, "task B to hear carol while its room load remains held", func() bool {
+		relay := pair.taskB.awarenessRelay
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		_, heard := relay.roomIn(pair.artifactID).states[heardClient{sender: pair.taskA.ProcessID(), client: carolClient}]
+		return heard
+	})
+
+	requireTypingGoesOn(t, pair, typingRoom, alice, observer)
+	release()
+	if err := testwait.Receive(t, "the held room to finish loading", loaded); err != nil {
+		t.Fatal(err)
+	}
+	bob := testwait.Receive(t, "bob's socket to join the loaded room", joined)
+	if bob.err != nil {
+		t.Fatalf("join the loaded room: %v", bob.err)
+	}
+	testcleanup.Add(t, bob.peer.Close)
+	requireAwareness(t, bob.peer, holdsAwareness(carolClient, cursorOf("carol", 1)),
+		"bob seeing carol after the room's load asks for current awareness")
+}

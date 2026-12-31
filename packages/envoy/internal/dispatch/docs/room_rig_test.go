@@ -4,11 +4,11 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
@@ -72,29 +72,6 @@ func holdFirst(t *testing.T, room string) (hook func(name string), entered <-cha
 		<-held
 	}
 	return hook, at, release
-}
-
-func holdFailedEviction(t *testing.T, service *Service, room string) (evicting <-chan struct{}, release func()) {
-	t.Helper()
-	service.beforeFailedEviction, evicting, release = holdFirst(t, room)
-	return evicting, release
-}
-
-func watchRoomFailed(t *testing.T, service *Service, room string) func() bool {
-	t.Helper()
-	var evicted atomic.Bool
-	service.beforeFailedEviction = func(name string) {
-		if name == room {
-			evicted.Store(true)
-		}
-	}
-	return func() bool { return service.roomFailure(room) != nil || evicted.Load() }
-}
-
-func holdFailedSettlement(t *testing.T, service *Service, room string) (failing <-chan struct{}, release func()) {
-	t.Helper()
-	service.afterSettleCommitFailed, failing, release = holdFirst(t, room)
-	return failing, release
 }
 
 func docRoomStateRow(t *testing.T, database *store.Store, artifactID string) (generation, head int64) {
@@ -172,4 +149,37 @@ func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID strin
 			t.Fatalf("commit the build before's prune: %v", err)
 		}
 	}
+}
+
+func renderDocument(doc *crdt.Doc) (string, error) {
+	tree, err := treeOf(doc)
+	if err != nil {
+		return "", err
+	}
+	return documentMarkdown(tree)
+}
+
+func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
+	c.catchUpFor(ctx, room, catchUpAsked)
+}
+
+func (s *Service) waitForPendingUpdates(ctx context.Context, room string) error {
+	return s.waitForRoomIdle(ctx, room, (*roomState).pendingLocked)
+}
+
+func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	if service.srv.GetDoc(artifactID) == nil {
+		return
+	}
+	if err := closeRoomJoined(t, service, artifactID, true); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	waitForNoLiveDocument(t, service, artifactID)
+}
+
+func armSettlement(service *Service, artifactID string) {
+	state := service.lockState(artifactID)
+	defer service.unlockState(artifactID, state)
+	service.scheduleSettleAfterLocked(artifactID, state, 0)
 }

@@ -55,7 +55,6 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 		appendKept  bool
 		head        int64
 		heads       []int64
-		unowed      bool
 	}{
 		{
 			name:        "append then rebuild",
@@ -74,15 +73,6 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 			appendKept:  true,
 			head:        3,
 			heads:       []int64{2, 3},
-		},
-		{
-			name:       "rebuild then unowed append past the seed",
-			appendAt:   3,
-			seedAt:     2,
-			appendKept: true,
-			head:       3,
-			heads:      []int64{2, 3},
-			unowed:     true,
 		},
 	}
 	for _, ledger := range ledgers {
@@ -111,11 +101,7 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 				defer joinedLedger.Discard()
 				appendUpdate := func() {
 					t.Helper()
-					appendContext := joined
-					if order.unowed {
-						appendContext = withUnowedAppend(joined)
-					}
-					version, err := versioned.AppendUpdateTx(appendContext, tx, artifactID, update, true)
+					version, err := versioned.AppendUpdateTx(joined, tx, artifactID, update, true)
 					if err != nil {
 						t.Fatalf("append in the joined transaction: %v", err)
 					}

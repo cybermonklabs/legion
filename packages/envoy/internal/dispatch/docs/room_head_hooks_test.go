@@ -14,15 +14,27 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func residentRoomHead(service *Service, artifactID string) (RoomHead, bool) {
+	live := service.srv.GetDoc(artifactID)
+	if live == nil {
+		return RoomHead{}, false
+	}
+	instance := service.instanceOf(live)
+	if instance == nil {
+		return RoomHead{}, false
+	}
+	generation, head := instance.committed.read()
+	return RoomHead{Generation: generation, Head: head}, true
+}
+
 func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
 	t.Helper()
-	kept, ok := service.ResidentRoomHead(artifactID)
+	kept, ok := residentRoomHead(service, artifactID)
 	if !ok {
 		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
 	}
@@ -62,12 +74,6 @@ type readerStatements struct {
 	count  atomic.Int64
 }
 
-func (c *readerStatements) during(read func()) int64 {
-	c.reader.Store(goroutinetest.ID())
-	read()
-	return c.count.Load()
-}
-
 func (c *readerStatements) started(statements int) {
 	if reader := c.reader.Load(); reader != 0 && goroutinetest.ID() == reader {
 		c.count.Add(int64(statements))
@@ -91,7 +97,7 @@ func (c *readerStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trace
 func (c *readerStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // TestTheResidentRoomHeadIsNeverAheadOfTheRow: the value a
-// resident room keeps, read with no statement, is the stored row or a pair that row held before
+// resident room keeps is the stored row or a pair that row held before
 // now, and never one it has not held. Process A holds the room; the writers are A's own browser
 // batch and process B's API writes and prune.
 //
@@ -141,7 +147,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 
 		held.freeLock(t)
 		testwait.Eventually(t, "the room to keep the head of its own committed batch", func() bool {
-			kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
+			kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
 			return ok && kept.Head > loaded.Head
 		})
 		waitForLandedAppends(t, pair.taskA, pair.artifactID)
@@ -160,7 +166,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if !written.Recorded || written.Removed || written.Head <= appended.Head {
 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", written, appended.Head)
 		}
-		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
+		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
 		if !ok {
 			t.Fatal("process A holds no room of the document while the other process's signal waits")
 		}
@@ -205,7 +211,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if !row.Recorded || row.Removed || row.Head <= loaded.Head {
 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", row, loaded.Head)
 		}
-		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
+		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
 		if !ok {
 			t.Fatal("process A holds no room of the document after its signals were dropped")
 		}
@@ -224,7 +230,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if evicted != nil {
 			t.Fatalf("evict the document's room: %v", evicted)
 		}
-		if kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID); ok {
+		if kept, ok := residentRoomHead(pair.taskA, pair.artifactID); ok {
 			t.Fatalf("an evicted room answers %+v, want no kept value at all", kept)
 		}
 
@@ -233,43 +239,5 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		}
 		again := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the room loaded again")
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, again.Generation, again.Head, "after the room loaded again")
-	})
-
-	t.Run("the kept value costs no statement", func(t *testing.T) {
-		statements := &readerStatements{}
-		database := storetest.TracedStore(t, storetest.Open(t), statements)
-		artifactID := createDocument(t, database, "# Kept value")
-		absent := createDocument(t, database, "# No room of its own")
-		service, _ := newTestServiceInstance(t, database)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "Base line.\n")
-		if err := service.warmLiveDocument(ctx, artifactID); err != nil {
-			t.Fatalf("load the document's room: %v", err)
-		}
-		waitForLandedAppends(t, service, artifactID)
-		row := roomHeadThrough(t, ctx, database.Pool, artifactID, "the loaded room's row")
-		if !row.Recorded || row.Removed {
-			t.Fatalf("the seeded document's room head = %+v, want a recorded, present row", row)
-		}
-
-		var kept, unloaded RoomHead
-		var ok, loaded bool
-		made := statements.during(func() {
-			kept, ok = service.ResidentRoomHead(artifactID)
-			unloaded, loaded = service.ResidentRoomHead(absent)
-		})
-		if made != 0 {
-			t.Fatalf("reading the kept value made %d statements, want none", made)
-		}
-		if !ok {
-			t.Fatal("the resident room answered no kept value")
-		}
-		requireRoomHead(t, kept, RoomHead{Generation: row.Generation, Head: row.Head}, "the kept value of the loaded room")
-		if loaded {
-			t.Fatalf("a document with no resident room answered %+v, want none", unloaded)
-		}
-		if live := service.srv.GetDoc(absent); live != nil {
-			t.Fatal("reading the kept value of a document with no resident room loaded one")
-		}
 	})
 }
