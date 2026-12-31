@@ -79,6 +79,7 @@ export interface TopicTurns {
   wait(named: readonly string[], at: number): WaitingFollow;
   remove(topics: readonly string[]): number;
   removeUnawaited(topics: readonly string[]): number;
+  forgetTimes(): void;
   isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   isAwaited(topic: string): boolean;
@@ -215,6 +216,11 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     },
     remove,
     removeUnawaited: (topics) => remove(topics.filter((topic) => !isAwaited(topic))),
+    forgetTimes() {
+      for (const [interest, { followed, removed }] of wishes) {
+        wishes.set(interest, { followed, removed });
+      }
+    },
     isFollowedSince,
     isFollowedAfter(topic, askedAt) {
       const { followed, removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);

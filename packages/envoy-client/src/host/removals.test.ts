@@ -1186,4 +1186,25 @@ describe("the time of a follow", () => {
       )
     ).toBe(true);
   });
+
+  test("is forgotten with the session that made it, and its number stays", () => {
+    let now = FOLLOWED_AT;
+    const turns = createTopicTurns(() => now);
+    const [left, again] = ["notifications.team.left", "notifications.team.again"];
+    const before = turns.remove([left, again]);
+    turns.follow([TOPIC, again]);
+    now += 60_000;
+
+    turns.forgetTimes();
+    expect(turns.returned([left, again])).toMatchObject({ topics: [] });
+    expect(turns.isFollowedAfter(TOPIC, 0)).toBe(false);
+    expect([left, again].map((topic) => turns.isFollowedSince(topic, before))).toEqual([
+      false,
+      true,
+    ]);
+
+    turns.follow([TOPIC], FOLLOWED_AT - 60_000);
+    expect(turns.isFollowedAfter(TOPIC, FOLLOWED_AT - 30_000)).toBe(false);
+    expect(turns.isFollowedAfter(TOPIC, FOLLOWED_AT - 90_000)).toBe(true);
+  });
 });
