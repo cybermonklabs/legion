@@ -1,6 +1,7 @@
 package delivery_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ func insertOptionalStatus(t *testing.T, w statusLossWindow, head string, id int6
 	w.project(t, head)
 }
 
-func TestARequiredStatusUsesItsOwnRepositoryIdentity(t *testing.T) {
+func TestAnOptionalStatusWithoutRepositoryIdentityDoesNotHideRequiredStatusLoss(t *testing.T) {
 	t.Parallel()
 	w := newStatusLossWindow(t)
 	head := w.open(t, 1, "required.txt", 90*time.Second)
@@ -28,8 +29,8 @@ func TestARequiredStatusUsesItsOwnRepositoryIdentity(t *testing.T) {
 	w.Evaluator = &mergewindow.Evaluator{Pool: warm.Pool, GitHub: w.GitHubClient(), Worker: warm.Worker,
 		Repos: warm.Repos, Load: warm.Load, Clock: warm.Clock}
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	w.assertPass(t, "cold loss", "failure", []string{head},
-		[]string{"GET /repos/o/r/installation", "POST /app/installations/1/access_tokens", "POST /repos/o/r/check-runs"})
+	w.assertPass(t, "cold loss", "action_required", []string{head},
+		slices.Concat(statusLossColdCredentials, []string{"POST /repos/o/r/check-runs"}))
 	w.assertPass(t, "repeat loss", "", nil, []string{})
 }
 
@@ -42,6 +43,7 @@ func TestAHeadWhoseOnlyLostStatusIsOptionalDoesNotHideAnotherHeadsLoss(t *testin
 	w.assertPass(t, "initial", "success", []string{lost, kept}, nil)
 	w.assertPass(t, "quiet", "", nil, []string{})
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	w.assertPass(t, "loss", "failure", []string{lost}, []string{"POST /repos/o/r/check-runs"})
+	w.project(t, kept)
+	w.assertPass(t, "loss", "action_required", []string{lost}, []string{"POST /repos/o/r/check-runs"})
 	w.assertPass(t, "repeat loss", "", nil, []string{})
 }

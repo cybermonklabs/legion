@@ -27,11 +27,13 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, ow
 		return stagingConclusion{judged: true}
 	}
 	if input != seen.evaluation.InputFingerprint {
-		return stagingConclusion{coveragePending: seen.evaluation.WaitingForStatusCoverage}
+		return stagingConclusion{coveragePending: slices.ContainsFunc(s.Members, func(member Member) bool {
+			return stagedStatusUnread(seen.evaluation, member)
+		})}
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	var notReady []StagingLeft
-	wait := false
+	wait, coveragePending := false, false
 	for _, member := range s.Members {
 		leaves := func(issue, fact string, named []int) {
 			left := stagingLeft(s, member, LeftNotReady, run, fact, named)
@@ -59,6 +61,10 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, ow
 		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
+		if stagedStatusUnread(seen.evaluation, member) {
+			coveragePending = true
+			continue
+		}
 		kept := ownCI[stagingOwnCIKey{s.Repo, pr.BaseRef, pr.Head, pr.Number, seen.evaluation.Judgement}]
 		r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, bases, kept)
 		switch {
@@ -74,7 +80,21 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, ow
 			leaves(pr.Rank.IssueKey, fact, named)
 		}
 	}
-	return stagingConclusion{left: notReady, ready: !wait && len(notReady) == 0, judged: !wait || len(notReady) > 0, pending: wait && len(notReady) == 0}
+	wait = wait || coveragePending
+	return stagingConclusion{left: notReady, ready: !wait && len(notReady) == 0,
+		judged: !wait || len(notReady) > 0, pending: wait && len(notReady) == 0,
+		coveragePending: coveragePending && len(notReady) == 0}
+}
+
+func stagedStatusUnread(e mergewindow.Evaluation, member Member) bool {
+	for _, head := range e.Heads {
+		if head.Head == member.Head {
+			return slices.ContainsFunc(head.PullRequests, func(pr mergewindow.PullRequestVerdict) bool {
+				return pr.Number == member.Number && pr.UnreadRequiredStatus != ""
+			})
+		}
+	}
+	return false
 }
 
 func readinessFact(r Readiness) (fact string, named []int) {

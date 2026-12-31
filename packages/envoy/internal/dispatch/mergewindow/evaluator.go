@@ -201,9 +201,6 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		m.owner, m.name, _ = strings.Cut(repo, "/")
 		m.token = e.cachedRepoToken(repo, &e.checkTokens)
 		e.classify(lease, m)
-		if !e.ReadOnly && e.publishStatusCoverage(lease, m) {
-			m.class = classUnread
-		}
 		if m.fill {
 			if err := e.fillDecided(m.ctx, lease, repo, m.undecided, e.clock().Now()); err != nil {
 				m.log.Error("dispatch: merge window: fill the decision journal from the recorded decisions", "error", err)
@@ -332,8 +329,6 @@ type member struct {
 	fill             bool
 	judgement        int64
 	labelsSet        bool
-	lostStatuses     map[string]int64
-	coverageInput    string
 }
 
 func (m *member) logPass() {
@@ -489,13 +484,6 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		heads = append(heads, p.Head)
 	}
 	state, err := e.readPass(ctx, lease, m.repo, heads, m.now)
-	if err == nil && state.observe && !e.ReadOnly {
-		var settled bool
-		settled, err = settleAcknowledgedCoverage(ctx, lease, m.repo, heads, m.now)
-		if err == nil && settled {
-			state, err = e.readPass(ctx, lease, m.repo, heads, m.now)
-		}
-	}
 	if err != nil {
 		log.Error("dispatch: merge window: read the completed input", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
@@ -513,7 +501,6 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		build = connectionBuild()
 	}
 	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
-	m.lostStatuses, m.coverageInput = statusCoverageInput(build, s)
 	if s.GiveWay && m.token == "" {
 		since := state.watched.Truncate(time.Microsecond)
 		if s.readAt != nil {
@@ -1069,8 +1056,6 @@ type verdictRow struct {
 	confirmed                  bool
 	revision, appID            int64
 	postedAt                   time.Time
-	coverageRevocation         *coverageRevocation
-	checkSummary               string
 }
 
 const legacyGiveWayPrefix = "Could not judge, holds nothing: "
@@ -1092,8 +1077,7 @@ type change struct {
 	revision int64
 	current  func(context.Context, store.Queryer) (bool, error)
 
-	revokes            bool
-	coverageRevocation *coverageRevocation
+	revokes bool
 
 	queuePosition int
 }
@@ -1294,9 +1278,6 @@ func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[strin
 	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, p.token, p.heads, rows, p.now, reads)
 	p.all = p.all && observed
 	p.creates, p.patches, p.cost.kept, p.cost.withheld, p.cost.waiting = planPosts(verdicts, rows, unread, stays)
-	if !p.journal.named() {
-		p.creates = slices.DeleteFunc(p.creates, p.member.keepsCoverageFailure)
-	}
 	p.left = len(p.creates) + len(p.patches)
 	p.logPlan(verdicts, rows)
 	return true
@@ -1477,13 +1458,13 @@ func (e *Evaluator) post(p *publication, c change) {
 		hold = reservedAt.Add(createHeld)
 	}
 	invalidate := c.update || (c.create && !j.named())
-	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold, c.coverageWriteIntent()); err != nil {
+	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold); err != nil {
 		_, _ = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
 		log.Error(j.logPrefix+" journal the check-write intent", "error", err)
 		p.stop(time.Time{})
 		return
 	}
-	if (j.named() || c.current != nil) && c.verdict.Conclusion == "success" {
+	if j.named() && c.verdict.Conclusion == "success" {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
 			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
@@ -1575,14 +1556,6 @@ func (e *Evaluator) post(p *publication, c change) {
 	}
 	row := verdictRow{id: id, conclusion: c.verdict.Conclusion, title: c.verdict.Title, summary: c.summary,
 		postedAt: at, confirmed: c.create || c.update || c.row.confirmed, revision: c.revision, appID: p.appID}
-	if c.revokes && c.coverageRevocation != nil {
-		revocation := *c.coverageRevocation
-		revocation.FailureRun = id
-		row.coverageRevocation = &revocation
-	}
-	if row.conclusion == "success" {
-		row.checkSummary = c.verdict.Summary
-	}
 	if err := j.confirmPublication(ctx, lease, reservation, repo, c.verdict.Head, row); err != nil {
 		j.publicationReceipt(e, reservation, id)
 		p.all = false
@@ -1612,15 +1585,14 @@ func (j publicationJournal) readVerdicts(ctx context.Context, lease *pgxpool.Con
 		v.confirmed and not exists (select 1 from merge_window_post_attempts a
 			where a.repo=v.repo and a.head_sha=v.head_sha and a.unresolved and a.creates_run
 				and a.received_run_id>v.check_run_id), v.posted_at
-		, v.coverage_revocation, coalesce(v.check_summary, '') from merge_window_verdicts v where v.repo=$1`, repo)
+		from merge_window_verdicts v where v.repo=$1`, repo)
 	if err != nil {
 		return nil, err
 	}
 	byHead := map[string]verdictRow{}
 	var head string
 	var row verdictRow
-	_, err = pgx.ForEachRow(rows, []any{&head, &row.id, &row.conclusion, &row.title, &row.summary,
-		&row.confirmed, &row.postedAt, &row.coverageRevocation, &row.checkSummary}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&head, &row.id, &row.conclusion, &row.title, &row.summary, &row.confirmed, &row.postedAt}, func() error {
 		byHead[head] = row
 		return nil
 	})

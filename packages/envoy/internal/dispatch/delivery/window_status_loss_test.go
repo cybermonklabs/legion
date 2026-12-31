@@ -22,6 +22,12 @@ import (
 
 const statusLossCheck = "ci/required"
 
+var statusLossColdCredentials = []string{
+	"GET /repos/o/r/installation", "POST /app/installations/1/access_tokens",
+	"GET /repos/o/r", "POST /app/installations/1/access_tokens",
+	"GET /repos/o/r", "POST /app/installations/1/access_tokens",
+}
+
 type statusLossWindow struct {
 	*mergewindowtest.Harness
 	start time.Time
@@ -97,19 +103,17 @@ func (w statusLossWindow) assertPass(t *testing.T, stage, conclusion string, hea
 	}
 }
 
-func TestAConfirmedStatusLossPublishesOnlyToReplaceASuccess(t *testing.T) {
+func TestAConfirmedStatusLossUsesTheOrdinaryVerdict(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                              string
-		heads                             int
-		cold, absent, superseded, patched bool
+		name         string
+		heads        int
+		cold, absent bool
 	}{
 		{name: "one success", heads: 1},
 		{name: "two successes", heads: 2},
 		{name: "no posted check", heads: 1, absent: true},
 		{name: "two successes on a cold replica", heads: 2, cold: true},
-		{name: "a newer run replaces the coverage failure", heads: 1, superseded: true},
-		{name: "an older writer patches the coverage failure", heads: 1, patched: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -149,40 +153,28 @@ func TestAConfirmedStatusLossPublishesOnlyToReplaceASuccess(t *testing.T) {
 					t.Fatalf("loss left checks readable at %s", p.Head)
 				}
 			}
-			affected, writes := heads, []string{}
-			if row.absent {
-				affected = nil
-			}
-			for range affected {
-				writes = append(writes, "POST /repos/o/r/check-runs")
+			writes := make([]string, len(heads))
+			for i := range writes {
+				writes[i] = "POST /repos/o/r/check-runs"
 			}
 			loss := writes
 			if row.cold {
-				loss = append([]string{"GET /repos/o/r/installation", "POST /app/installations/1/access_tokens"}, writes...)
+				loss = slices.Concat(statusLossColdCredentials, writes)
+			} else if row.absent {
+				loss = slices.Concat(statusLossColdCredentials[2:], writes)
 			}
-			w.assertPass(t, "loss", "failure", affected, loss)
+			w.assertPass(t, "loss", "action_required", heads, loss)
 			w.assertPass(t, "repeat loss", "", nil, quiet)
 			for _, head := range heads {
 				w.project(t, head)
 			}
 			w.assertPass(t, "after projecting the still missing status", "", nil, quiet)
-			if row.superseded {
-				w.Exec(`update merge_window_verdicts
-					set check_run_id=check_run_id+1, title='A later failure'
-					where repo=$1 and head_sha=$2`, mergewindowtest.Repo, heads[0])
-				affected, writes = nil, quiet
-			}
-			if row.patched {
-				w.Exec(`update merge_window_verdicts set summary_sha256='a replacement summary digest'
-					where repo=$1 and head_sha=$2`, mergewindowtest.Repo, heads[0])
-				affected, writes = nil, quiet
-			}
 			for _, head := range heads {
 				w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, stream_seq=13
 					where repo=$2 and head_sha=$3`, w.start.Add(150*time.Second), mergewindowtest.Repo, head)
 				w.project(t, head)
 			}
-			w.assertPass(t, "restored", "success", affected, writes)
+			w.assertPass(t, "restored", "success", heads, writes)
 			w.assertPass(t, "quiet after restoration", "", nil, quiet)
 		})
 	}
@@ -197,7 +189,7 @@ func TestIndependentHeadPublishesWhileAnOlderHeadLacksCoverage(t *testing.T) {
 	w.assertPass(t, "initial covered head", "success", []string{original}, nil)
 	w.assertPass(t, "quiet covered head", "", nil, quiet)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	w.assertPass(t, "confirmed loss", "failure", []string{original}, onePost)
+	w.assertPass(t, "confirmed loss", "action_required", []string{original}, onePost)
 	independent := w.open(t, 1, "independent.txt", 150*time.Second)
 	w.assertPass(t, "independent input", "success", []string{independent}, onePost)
 	w.assertPass(t, "quiet independent input", "", nil, quiet)
@@ -232,10 +224,10 @@ func TestAnAcknowledgedCoverageLossCanRestoreItsSuccess(t *testing.T) {
 	w.Exec(`create function refuse_coverage_loss_verdict() returns trigger language plpgsql as $$
 		begin raise exception 'injected coverage loss verdict write failure'; end $$;
 		create trigger refuse_coverage_loss_verdict before update of check_run_id on merge_window_verdicts
-		for each row when (old.conclusion = 'success' and new.conclusion = 'failure'
+		for each row when (old.conclusion = 'success' and new.conclusion = 'action_required'
 			and old.check_run_id <> new.check_run_id) execute function refuse_coverage_loss_verdict()`)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	w.assertPass(t, "acknowledged coverage loss", "failure", heads, []string{post})
+	w.assertPass(t, "acknowledged coverage loss", "action_required", heads, []string{post})
 	if t.Failed() {
 		return
 	}
@@ -256,7 +248,9 @@ func TestAnAcknowledgedCoverageLossCanRestoreItsSuccess(t *testing.T) {
 	requireReceipt("acknowledged coverage loss", true)
 	w.Exec(`drop trigger refuse_coverage_loss_verdict on merge_window_verdicts; drop function refuse_coverage_loss_verdict()`)
 
-	w.assertPass(t, "adopt acknowledged coverage loss", "", nil, []string{})
+	w.Clock.Advance(time.Minute)
+	list := "GET /repos/o/r/commits/" + head + "/check-runs"
+	w.assertPass(t, "adopt acknowledged coverage loss", "", nil, []string{"GET /app", list, list})
 	requireVerdict("adopted coverage loss", loss, true)
 	requireReceipt("adopted coverage loss", false)
 
@@ -267,7 +261,7 @@ func TestAnAcknowledgedCoverageLossCanRestoreItsSuccess(t *testing.T) {
 	w.Evaluator = &mergewindow.Evaluator{Pool: warm.Pool, GitHub: w.GitHubClient(), Worker: warm.Worker,
 		Repos: warm.Repos, Load: warm.Load, Clock: warm.Clock}
 	w.assertPass(t, "restored success on a cold replica", "success", heads,
-		[]string{"GET /repos/o/r/installation", "POST /app/installations/1/access_tokens", post})
+		slices.Concat(statusLossColdCredentials, []string{post}))
 	restored, ok := w.GitHub.LatestCheckRun(head)
 	if !ok || restored.ID <= loss.ID || restored.Conclusion != "success" || restored.Title != success.Title || restored.Summary != success.Summary {
 		t.Errorf("coverage repair left run %d %s %q (%t), want a new success with the original title and summary from run %d",

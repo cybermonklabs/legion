@@ -512,6 +512,52 @@ func TestTheIntakeCountsOnceARangeWhosePurgeSucceededAndWhoseMarkFailed(t *testi
 	}
 }
 
+func TestCIPurgeConfirmsAnEarlierMarkOnlyAfterTheCopiesAreGone(t *testing.T) {
+	r := newBackfillRig(t, time.Now().UTC())
+	stop := r.startIntakeUntilStopped()
+	at := time.Now().UTC().Truncate(time.Second)
+	sha := backfillSHA(1)
+	r.deliverStatus(sha, "ci/purge", "success", 1, at, "legion-bot[bot]", 77)
+	stop()
+	_, first := r.publishStatus(sha, "ci/purge", "failure", 2, at.Add(time.Minute), "legion-bot[bot]", 77)
+	_, last := r.publishStatus(sha, "ci/purge", "success", 3, at.Add(2*time.Minute), "legion-bot[bot]", 77)
+	info, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := at.Add(-time.Minute)
+	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+		values ($1, $2, $3, $4, $4, $4, true)`, envoybustest.StreamEpoch(info.Created), int64(first), int64(last), before)
+	r.exec(`insert into projects (key, name, default_assignee) values ('PURGE', 'PURGE', 'alice');
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('PURGE-1', 'PURGE', 1, 'PURGE-1', 'todo', '{"kind":"system","id":"test"}', 'PURGE-1');
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+			values ('o/r', 1, repeat('ab', 20), 'open', 'PURGE-1');
+		delete from check_states_owed where issue_key = 'PURGE-1'`)
+	var out bytes.Buffer
+	if code := runSubcommand(t.Context(), []string{"ci-purge", "--seq", strconv.FormatUint(last+1, 10), "--token-file", unauthenticatedToken(t)},
+		envGetter(r.env), &out, &out); code != 0 {
+		t.Fatalf("rerun ci-purge: code %d, output %s", code, &out)
+	}
+	var end time.Time
+	var reason string
+	if err := r.db.Pool.QueryRow(t.Context(), `select gap_to, coalesce(reason, '') from ci_event_gaps`).Scan(&end, &reason); err != nil ||
+		!end.After(at) || reason != delivery.CIGapPurged {
+		t.Fatalf("the reused row ended at %s for reason %q (%v), want a confirmed purge after %s", end, reason, err, at)
+	}
+	var marks, ciOnly int
+	if err := r.db.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where ci_only)
+		from check_states_owed where issue_key = 'PURGE-1'`).Scan(&marks, &ciOnly); err != nil || marks != 1 || ciOnly != 1 {
+		t.Fatalf("the purge left %d owed marks, %d CI-only (%v), want one CI-only mark", marks, ciOnly, err)
+	}
+	r.startIntakeUntilStopped()
+	r.deliverStatus(sha, "ci/purge", "success", 4, at.Add(3*time.Minute), "legion-bot[bot]", 77)
+	want := []purgeGapRow{{first: int64(first), last: int64(last), closed: true, marked: true, counted: true}}
+	if rows := purgeGapRows(t, r.db.Pool); !slices.Equal(rows, want) {
+		t.Fatalf("after the intake, gap rows = %+v, want only the original row counted once: %+v", rows, want)
+	}
+}
+
 // A rerun of ci-purge after a run whose purge succeeded and whose mark failed finds no copy left to
 // plan. Its purge removes every copy below the cutoff, so it marks the first run's row.
 func TestARerunOfCIPurgeMarksTheRowThatARunWithAFailedMarkLeft(t *testing.T) {

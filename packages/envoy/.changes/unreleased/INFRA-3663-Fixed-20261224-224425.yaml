@@ -19,6 +19,10 @@ body: |-
   the copies they removed recoverable, and a status stored before the purge reads as incomplete. An
   open marker row no longer holds the later loss of its own sequence: that loss is counted once,
   at its time.
+  The merge window treats a required commit status older than a confirmed gap as unread.
+  Its ordinary verdict is `action_required` when that unread fact prevents judgement. It can
+  restore `success` as soon as it clears a head whose coverage has returned. The merge bot
+  retains a completed staging result while a member waits for coverage, up to the stall limit.
 time: 2026-12-24T22:44:25Z
 custom:
   Issue: INFRA-3663

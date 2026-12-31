@@ -432,6 +432,8 @@ go_test(
         "window_snapshot_test.go",
         "window_status_loss_contexts_test.go",
         "window_status_loss_test.go",
+        "window_status_loss_zz_review2_test.go",
+        "window_status_loss_zz_review_test.go",
         "window_subjects_test.go",
         "window_sweep_test.go",
         "window_task_readiness_test.go",

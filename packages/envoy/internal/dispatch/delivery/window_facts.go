@@ -91,6 +91,7 @@ type WindowFacts struct {
 	EventCIEvidence       bool
 	NotPassedChecks       map[string]string
 	Statuses              []mergewindow.CommitStatus
+	lostStatusContexts    []string
 	RequiredCheckStart    time.Time
 	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
@@ -107,9 +108,6 @@ type WindowFacts struct {
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
 	checkRuns             []cievents.RunRef
-	coverageBefore        *cievents.WindowChecks
-	coverageStatuses      map[string]int64
-	coverageCheckStart    time.Time
 }
 
 func (f *WindowFacts) addCause(fact, cause string) {
@@ -808,8 +806,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var f WindowFacts
 		var factsHead, checksHead *string
 		var queueWaits, checksUnread bool
-		var settlement, coverageBefore []byte
-		var coverageCheckStart *time.Time
+		var settlement []byte
 		var causes map[string]string
 		var checkHead, checkName, checkConclusion *string
 		var checkRun, checkApp *int64
@@ -821,7 +818,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
-			&coverageBefore, &f.coverageStatuses, &coverageCheckStart,
+			&f.lostStatusContexts,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision, &f.Labels, &f.GitHubReadiness); err != nil {
 			return p, err
 		}
@@ -845,15 +842,6 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 					run.Conclusion, run.CompletedAt = *checkConclusion, *checkCompleted
 				}
 				f.approvalCheck.run = run
-			}
-		}
-		if len(f.coverageStatuses) > 0 && coverageBefore != nil {
-			f.coverageBefore = &cievents.WindowChecks{}
-			if err := json.Unmarshal(coverageBefore, f.coverageBefore); err != nil {
-				return p, fmt.Errorf("read checks preceding a CI loss of #%d: %w", p.Head.Number, err)
-			}
-			if coverageCheckStart != nil {
-				f.coverageCheckStart = *coverageCheckStart
 			}
 		}
 		if checksHead != nil {
@@ -970,13 +958,14 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
 			end, f.mergeable_read_at,
-			case when c.is_current then c.head_sha end, case when c.is_current then c.settlement end,
-			not coalesce(c.is_current and not c.unread, false), mode.serving,
-			case when c.is_current then first.required_check_started_at end,
+			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,
-			case when covered.statuses is not null then c.before_coverage_loss end,
-			coalesce(covered.statuses, '{}'::jsonb),
-			first.required_check_started_at,
+			case when mode.serving and loss.ended_at is not null then array(
+				select s.context from ci_commit_statuses s
+				where lower(s.repo) = lower(h.repo) and s.head_sha = h.head_sha
+					and s.last_message_at < loss.ended_at
+				order by s.context
+			) end,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
@@ -998,34 +987,15 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		cross join confirmed_loss loss
 		left join lateral (
 			with candidate as materialized (
-				select repo, head_sha, settlement, unread from pull_request_window_checks
+				select head_sha, settlement, unread from pull_request_window_checks
 				where not mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
 				union all
-				select repo, head_sha, settlement, unread from pull_request_event_window_checks
+				select head_sha, settlement, unread from pull_request_event_window_checks
 				where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
-			), checked as materialized (
-				select repo, head_sha, settlement, unread, mode.serving as event_source,
-					case when mode.serving then ci_window_evidence_current(repo, head_sha, settlement) else true end as is_current,
-					coalesce(settlement->'before_coverage_loss', settlement) as before_coverage_loss
-				from candidate
 			)
-			select * from checked
+			select head_sha, settlement, unread from candidate
+			where case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end
 		) c on true
-		left join lateral (
-			select jsonb_object_agg(context, repository_id) as statuses
-			from (
-				select s.context, case when min(s.repository_id) = max(s.repository_id)
-					then min(s.repository_id) else 0 end as repository_id
-				from ci_commit_statuses s
-				where c.event_source and not c.unread and (not c.is_current or c.settlement ? 'before_coverage_loss')
-					and lower(s.repo) = lower(c.repo) and s.head_sha = c.head_sha
-					and s.last_message_at >= coalesce((c.before_coverage_loss #>> '{evidence,gap_to}')::timestamptz, '-infinity')
-					and s.last_message_at < loss.ended_at
-					and ci_window_evidence_current(c.repo, c.head_sha,
-						jsonb_set(c.before_coverage_loss, '{evidence,gap_to}', to_jsonb(loss.ended_at)))
-				group by s.context
-			) covered_context
-		) covered on true
 		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }

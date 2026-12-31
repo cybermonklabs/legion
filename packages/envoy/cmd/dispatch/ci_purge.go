@@ -90,6 +90,14 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 			fmt.Fprintf(errOut, "ci-purge: %v; it wrote no gap and purged nothing, so run it again\n", err)
 			return 1
 		}
+		// The inspected copy survived a legacy run that marked its rows before purging.
+		// Reuse those rows and let the post-purge mark confirm the actual loss.
+		if _, err = tx.Exec(ctx, `update ci_event_gaps set operator_purge = false, reason = $4
+			where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2
+				and operator_purge and reason is null`, plan.Epoch, int64(gap.First), int64(gap.Last), delivery.CIGapPurged); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: prepare prior gap: %v\n", err)
+			return 1
+		}
 		var parts []delivery.CIGapRange
 		if parts, err = delivery.UncoveredCIPurgeParts(ctx, tx, plan.Epoch, gap.First, gap.Last); err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)

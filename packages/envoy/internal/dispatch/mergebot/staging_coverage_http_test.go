@@ -99,7 +99,11 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 				snapshot.PullRequests = []mergewindow.PullRequest{pull}
 				evaluation.InputFingerprint += "-coverage-lost"
 				evaluation.Admissions = nil
-				evaluation.WaitingForStatusCoverage = !otherUnjudged
+				if !otherUnjudged {
+					evaluation.Heads = []mergewindow.HeadVerdict{{Head: pull.Head, PullRequests: []mergewindow.PullRequestVerdict{{
+						Number: pull.Number, Kind: mergewindow.NotJudged, UnreadRequiredStatus: mergebot.CIOKCheck,
+					}}}}
+				}
 				mergebot.StagingEvaluationForTest(r.b, stagingRepo, snapshot, evaluation)
 			}
 			phases := []string{"loss", "conclusion", "held", "repair", "cleanup"}

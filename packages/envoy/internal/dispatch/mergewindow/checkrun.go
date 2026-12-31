@@ -501,8 +501,14 @@ func (n *lineNames) besides(own int) []int {
 // the head's top ready pull requests, at whose rank the head is judged.
 func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames) string {
 	p := w.prs[i]
-	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
-	names.copied = !p.Rank.Known || w.readiness[i].Copied
+	readiness := w.readiness[i]
+	basis := basisText(readiness)
+	if v.Kind == Held && readiness.approvalBasis != "" {
+		// The confirmed hold can still report the standing approval while CI coverage is missing.
+		basis = readiness.approvalBasis
+	}
+	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basis)
+	names.copied = !p.Rank.Known || readiness.Copied
 	for _, lender := range w.sources[i].judged[1:] {
 		names.add(w.prs[lender].Number)
 	}

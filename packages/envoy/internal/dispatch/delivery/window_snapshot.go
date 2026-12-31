@@ -273,6 +273,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.CheckRuns = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.CheckRuns
 	pr.Labels = f.Labels
 	pr.RequiredCheckStart, pr.Statuses = f.RequiredCheckStart, f.Statuses
+	pr.LostStatusContexts = f.lostStatusContexts
 	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
@@ -280,23 +281,6 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr.StackKnown = f.StackHead == p.Head.HeadSHA && f.StackBase == p.Head.BaseRef && (f.StackNumber == nil) == (f.StackBaseRef == nil)
 	if pr.StackKnown && f.StackNumber != nil {
 		pr.Stack = &mergewindow.StackPlace{Number: *f.StackNumber, Trunk: *f.StackBaseRef}
-	}
-	if prior := f.coverageBefore; prior != nil {
-		before := pr
-		before.ChecksHead = p.Head.HeadSHA
-		before.FailedChecks, before.PassedChecks, before.RunningChecks, before.SuccessfulChecks = windowCheckLists(*prior)
-		before.NotPassedChecks = prior.NotPassed
-		before.CheckRuns, before.Statuses = windowPullRequestCheckRuns(*prior), windowEventStatuses(*prior)
-		before.RequiredCheckStart = f.coverageCheckStart
-		before.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadChecks })
-		if _, exists := pr.UnreadCauses[mergewindow.UnreadChecks]; exists {
-			before.UnreadCauses = maps.Clone(pr.UnreadCauses)
-			delete(before.UnreadCauses, mergewindow.UnreadChecks)
-		}
-		pr = pr.WithPriorStatusCoverage(mergewindow.PriorStatusCoverage{
-			Statuses: f.coverageStatuses,
-			Pull:     before,
-		})
 	}
 	return pr
 }

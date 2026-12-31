@@ -384,7 +384,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if result := push.Result; result != nil {
 		readiness := b.notReadyAtConclusion(ctx, s, push.Run, cache.ownCI)
 		switch {
-		case readiness.pending || readiness.coveragePending:
+		case readiness.coveragePending:
+			return false, nil
+		case readiness.pending:
 			return false, errPeerReadPending
 		case !readiness.judged:
 			return false, nil
@@ -394,7 +396,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			return b.applyStagingRunResult(ctx, s, push, dbNow, *result)
 		}
 	}
-	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	var runs []StagingRun
+	var completionErr error
+	if push.Run == 0 {
+		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	} else {
+		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
+	}
 	var pushRun StagingRun
 	if completionErr == nil {
 		for _, run := range runs {
@@ -473,7 +481,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		case readiness.coveragePending || readiness.pending || !readiness.judged:
 			keepResult = pushRun.Completed && readiness.coveragePending
 			if !keepResult {
-				if readiness.pending || readiness.coveragePending {
+				if readiness.pending && !readiness.coveragePending {
 					return false, errPeerReadPending
 				}
 				return false, nil
@@ -520,10 +528,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 	}
 	if keepResult {
-		if recorded, err := b.Stagings.RecordStagingResult(ctx, s.Repo, s.ID, push.N, push.Run, result); err != nil || !recorded {
-			return stagingCAS(recorded, err)
-		}
-		return false, errPeerReadPending
+		return stagingCAS(b.Stagings.RecordStagingResult(ctx, s.Repo, s.ID, push.N, push.Run, result))
 	}
 	return b.applyStagingRunResult(ctx, s, push, dbNow, result)
 }
