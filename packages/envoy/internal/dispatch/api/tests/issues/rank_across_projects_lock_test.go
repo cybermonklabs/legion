@@ -116,7 +116,7 @@ func testCrossRankWaitsForCreate(t *testing.T) {
 }
 
 // testCrossRankBesideAnEarlierCreate runs a write of this build beside a create of an earlier release,
-// such as aa4eb952, which production served when this test was written: that create takes its project's
+// such as legion-envoy-v59.3.0 (aa4eb952): that create takes its project's
 // owner lock and then waits for the project's board rank key. A write of this build that waits for the
 // project's owner lock must hold no rank key while it waits, or the two wait on each other until
 // PostgreSQL ends one of them with 40P01 and its request answers 500.
@@ -163,10 +163,11 @@ func testCrossRankBesideAnEarlierCreate(t *testing.T) {
 // testCrossRankWritesFinishUnderContention sends creates and board moves of two projects at once to one
 // build. A create that finds its project's board rank key held, and a move that holds a rank key and
 // finds an owner lock of a project whose order it publishes held, lets go of everything, waits for that
-// lock alone and starts again. Each write of the wave must answer within bound of the wave's start, and
-// none may start again more often than there are other writes in the wave: a write starts again only
-// after another write let go of the lock it waited for, so one that started again more often than that
-// would be losing its lock to writes again and again.
+// lock alone and starts again. Each write of the wave must answer within bound of the wave's start. The
+// limit on one write's back-offs, the number of other writes in the wave (29), is a ceiling measured on
+// this wave and not a proof: a write that backed off can take the lock again before a write that waits,
+// so one write can lose to the same other write more than once. Waves at the change that added this
+// test reached 18, always a move between equal neighbours, which tries the key of each of its projects.
 func testCrossRankWritesFinishUnderContention(t *testing.T) {
 	const creates, bound = 24, 60 * time.Second
 	r := testserver.NewCrossRankRig(t, nil)

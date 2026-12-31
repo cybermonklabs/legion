@@ -9,10 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func rankOrderProjects(ctx context.Context, q Queryer, seeds []string) ([]string, error) {
@@ -51,13 +53,13 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 }
 
 // tryRankOrders is LockRankOrders for a write that holds a board rank key: it only tries the
-// projects' owner locks. A create of a release before this one holds its project's owner lock while
+// projects' owner locks. A create of release 59.7.2 or earlier holds its project's owner lock while
 // it waits for that project's rank key, so a write that waited for the owner while it held the key
 // would wait on that create while the create waits on it. An owner held elsewhere answers
 // *rankOrderOwnersHeld, and the caller lets go of its transaction and waits for those owners
 // holding nothing (waitRankOrderOwners) before it writes again.
-func (s *Server) tryRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, also ...string) (rankOrders, error) {
-	return s.rankOrdersUnder(ctx, tx, seeds, also, func(attempt pgx.Tx, projects []string) error {
+func (s *Server) tryRankOrders(ctx context.Context, tx pgx.Tx, seeds []string) (rankOrders, error) {
+	return s.rankOrdersUnder(ctx, tx, seeds, nil, func(attempt pgx.Tx, projects []string) error {
 		owners := make([]store.Owner, len(projects))
 		for index, project := range projects {
 			owners[index] = store.ProjectOwner(project)
@@ -115,18 +117,29 @@ func (s *Server) rankOrdersUnder(ctx context.Context, tx pgx.Tx, seeds, also []s
 
 // lockBackOffs bounds how many times one write lets go of everything to wait for a lock it only
 // tried (a board rank key, or the owner locks of the projects whose delivery order it publishes) and
-// starts again. Each wait ends when the holder commits or rolls back, so a write backs off again
-// only when another write took the lock first; the bound turns a write that loses that race at
-// every attempt into WRITE_CONFLICT, which applied nothing, in place of a wait without end.
+// starts again. A write backs off again only when another write took the lock first, and a write
+// that backed off can take the lock again before it, so no count follows from the number of writers:
+// the bound turns a write that keeps losing its locks into WRITE_CONFLICT, which applied nothing, in
+// place of a wait without end. A move between equal neighbours, which tries the keys of every project
+// of its run, loses to creates most often; waves of 24 creates and 6 moves showed up to 18.
 const lockBackOffs = 100
+
+// LockBackOffSeries counts the writes refused because they backed off more than lockBackOffs times.
+type LockBackOffSeries struct {
+	Refusals *metrics.FixedCounter
+}
 
 // backOff counts one more back-off of a write and refuses it past lockBackOffs.
 func (s *Server) backOff(ctx context.Context, write string, backOffs *int) error {
-	if *backOffs++; *backOffs > lockBackOffs {
-		return s.writeConflict(ctx, "it let go of its locks to wait for a lock it tried at each of its attempts",
-			"write", write, "back_offs", lockBackOffs)
+	if *backOffs++; *backOffs <= lockBackOffs {
+		return nil
 	}
-	return nil
+	s.LockBackOffs.Refusals.Inc()
+	s.Log().WarnContext(ctx, "dispatch: a write was refused with WRITE_CONFLICT after its lock back-offs",
+		"route", RouteName(ctx), "write", write, "back_offs", lockBackOffs)
+	refusal := Errorf(apicode.WriteConflict, "other writes took the locks this write needed %d times; nothing was applied", lockBackOffs)
+	refusal.RetryAfter = 1
+	return refusal
 }
 
 // noteBackOffs logs how many times a write that ended backed off, where it backed off at all.

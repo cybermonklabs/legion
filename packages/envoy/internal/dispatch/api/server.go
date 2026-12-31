@@ -625,6 +625,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
 	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
+	s.LockBackOffs = registerLockBackOffSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
