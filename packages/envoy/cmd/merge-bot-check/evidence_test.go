@@ -115,20 +115,25 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 // member from it: the goal reads it as unread, whatever input keys main's record holds. A fault of
 // the build service, a remote cache's eviction, is no failure of the landed change, and the bot
 // merges beside it: the goal reads nothing from it, also where the target's rule can read a state no
-// input shows and the file is complete for every other target. The same target failing on its
-// action's own error, with its log line, reads as the known failure it is.
+// input shows and the file is complete for every other target. A file marked for another fault,
+// such as an out-of-memory kill, is unread beside it, as the bot reads that mark as an unknown
+// cause. The same target failing on its action's own error, with its log line, reads as the known
+// failure it is.
 func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
+	const kill = "the kernel's out-of-memory killer ended 1 process while the run lasted (/proc/vmstat oom_kill 3 to 4)"
 	for _, tc := range []struct {
 		name, class, log string
 		infrastructure   bool
 		defects          []string
+		mark             string
 		unknown          bool
 	}{
-		{"a fault of the build service", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, false},
-		{"a fault of the build service on a target that can read the network", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, false},
-		{"an infrastructure class an action can cause", "worker.BORROW_FAILURE", "pkg/a.go:1: missing flagfile", true, nil, true},
-		{"no log line", "spawn.NON_ZERO_EXIT", "", false, nil, true},
-		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, nil, false},
+		{"a fault of the build service", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, "", false},
+		{"a fault of the build service on a target that can read the network", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, "", false},
+		{"a fault of the build service beside an out-of-memory kill", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, kill, true},
+		{"an infrastructure class an action can cause", "worker.BORROW_FAILURE", "pkg/a.go:1: missing flagfile", true, nil, "", true},
+		{"no log line", "spawn.NON_ZERO_EXIT", "", false, nil, "", true},
+		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, nil, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goalWeekRecord(t)
@@ -139,10 +144,11 @@ func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 			if len(tc.defects) > 0 {
 				file.Complete, file.LegDefects = false, &[]string{}
 			}
+			file.Infrastructure = tc.mark
 			out := checkGoal(r, options{})
 			named := false
 			for _, line := range out.unknown {
-				named = named || strings.Contains(line, "evidence target //tests:new failed to build")
+				named = named || strings.Contains(line, "evidence target //tests:new failed to build") || tc.mark != "" && strings.Contains(line, tc.mark)
 			}
 			if named != tc.unknown {
 				t.Fatalf("unknown %q; want the build failure unread: %t", out.unknown, tc.unknown)
