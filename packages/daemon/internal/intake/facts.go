@@ -1561,9 +1561,6 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
-		if err := checkReplayHold(ctx, tx); err != nil {
-			return err
-		}
 
 		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
 			return err
