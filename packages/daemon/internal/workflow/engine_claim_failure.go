@@ -138,7 +138,8 @@ func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue reco
 		return err
 	}
 	failed := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: issue.Phase, Failure: noticeFailure(fact),
-		Reason:                fmt.Sprintf("%s's own architect failed. The daemon retries the failed claim after its retry delay.", issue.Key),
+		Reason: fmt.Sprintf("%[1]s's own architect failed. The daemon retries the failed claim after its retry delay. "+
+			"If the failure persists across starts, use your managing architect session to move %[1]s to Backlog in Dispatch and stop its local team.", issue.Key),
 		ChildArchitectFailure: &record.ChildArchitectFailure{Generation: issue.Generation, Launch: fact.Launch}}
 	if err := e.notice(ctx, tx, issue.Key, failed); err != nil {
 		return err

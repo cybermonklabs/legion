@@ -374,8 +374,8 @@ func checkChildArchitectRetryNotice(t *testing.T, child string, notices []record
 	}
 	notice, ok := notices[0].(record.Notice)
 	if !ok || notice.Kind != "worker-died" || notice.Role != claim.RoleArchitect || notice.ChildArchitectFailure == nil ||
-		!strings.Contains(notice.Reason, child) || strings.Contains(strings.ToLower(notice.Reason), "phase start") {
-		t.Fatalf("notice %+v, want the identified failure of %s's architect", notices[0], child)
+		!strings.Contains(notice.Reason, "move "+child+" to Backlog") || strings.Contains(strings.ToLower(notice.Reason), "phase start") {
+		t.Fatalf("notice %+v, want the identified failure of %s's architect and the managing architect's Backlog direction", notices[0], child)
 	}
 	notice.Reason = ""
 	return []record.OutboxPayload{notice}
