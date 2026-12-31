@@ -55,8 +55,10 @@ func TestAnEventThatDoesNotDecodeConcealsAPrivateIssue(t *testing.T) {
 	references := fmt.Sprintf(`[{"kind":"issue","id":%q,"project":%q}]`, private, apitest.PrivateTestProject)
 	broken := map[int64]string{}
 	for _, stored := range []struct{ kind, member, payload string }{
-		{"issue.updated", "title", fmt.Sprintf(`{"key":%q,"title":7,"parent":%q,"ancestors":[%[2]q],"blocked_by":[%[2]q],"needs":[%[2]q],"references_changed":%s}`, public, private, references)},
-		{"comment.created", "body", fmt.Sprintf(`{"id":"7f9d2c1e-0b1a-4c3d-8e5f-6a7b8c9d0e1f","issue_key":%q,"author":{"kind":"system","id":%q},"body":7,"references_changed":%s}`, public, contracts.DispatchStatusCommentActor, references)},
+		{"issue.updated", "title", fmt.Sprintf(`{"key":%q,"title":7,"parent":%q,"ancestors":[%[2]q],"blocked_by":[%[2]q],"needs":[%[2]q],"approval_followers":[%[2]q],"references_changed":%s}`, public, private, references)},
+		{"issue.role_holders_changed", "key", fmt.Sprintf(`{"key":7,"holders":{"of":%q},"previous_holders":[%[1]q]}`, private)},
+		{model.CheckStateChangedEventType, "state", fmt.Sprintf(`{"state":7,"results":{"of":%q},"roles":{"of":%[1]q}}`, private)},
+		{"comment.created", "body", fmt.Sprintf(`{"id":"7f9d2c1e-0b1a-4c3d-8e5f-6a7b8c9d0e1f","issue_key":%q,"author":{"kind":"system","id":%q},"body":7,"ask_sessions":{"of":%q},"suppressed_authors":{"of":%[3]q},"deliveries":{"of":%[3]q},"mentions":[%[3]q],"references_changed":%s}`, public, contracts.DispatchStatusCommentActor, private, references)},
 	} {
 		if _, err := model.DecodeEventPayload(stored.kind, []byte(stored.payload)); err == nil {
 			t.Fatalf("the payload of %s decodes: %s", stored.kind, stored.payload)

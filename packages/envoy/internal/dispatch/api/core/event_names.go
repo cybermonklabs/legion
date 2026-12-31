@@ -124,10 +124,7 @@ func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func(
 	if err != nil {
 		return err
 	}
-	resultsHidden, err := cut.hideResults(sees, names.Results)
-	if err != nil {
-		return err
-	}
+	resultsHidden := cut.hideResults(sees, names.Results)
 	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession)
 	if err != nil {
 		return err
@@ -149,16 +146,20 @@ func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func(
 	return nil
 }
 
-func (cut eventCut) hideResults(sees func(project string) bool, results map[string]string) (bool, error) {
+func (cut eventCut) hideResults(sees func(project string) bool, results map[string]string) bool {
 	kind := cut.event.Type
 	if kind == model.CheckStateChangedEventType {
-		return contracts.KeepDispatchCheckResults(cut.payload, func(_ int, id string) (string, bool) {
+		changed, err := contracts.KeepDispatchCheckResults(cut.payload, func(_ int, id string) (string, bool) {
 			if strings.HasPrefix(id, CiResultIDPrefix) {
 				return ciResultRole, true
 			}
 			role, readable := results[id]
 			return role, readable
 		})
+		if err != nil {
+			cut.payload["results"], cut.payload["roles"] = json.RawMessage(`[]`), json.RawMessage(`[]`)
+		}
+		return changed || err != nil
 	}
 	hidden := false
 	switch {
@@ -170,7 +171,7 @@ func (cut eventCut) hideResults(sees func(project string) bool, results map[stri
 		project, named := contracts.IssueProject(cut.text(contracts.DispatchSecondIssueField(kind)))
 		hidden = named && !sees(project)
 	}
-	return hidden && contracts.HideDispatchResult(cut.payload), nil
+	return hidden && contracts.HideDispatchResult(cut.payload)
 }
 
 // DirectConversationEvent reports whether event is of a direct conversation: a message event of no issue, or a comment event of no
@@ -230,11 +231,7 @@ func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, c
 		var named []string
 		switch cut.event.Type {
 		case model.CheckStateChangedEventType:
-			if raw := cut.payload["results"]; raw != nil {
-				if err := json.Unmarshal(raw, &named); err != nil {
-					return nil, fmt.Errorf("decode the results that event %d names: %w", cut.event.ID, err)
-				}
-			}
+			_ = json.Unmarshal(cut.payload["results"], &named)
 		case resultSuperseded:
 			named = []string{cut.text("result_id"), cut.text("supersedes")}
 		}

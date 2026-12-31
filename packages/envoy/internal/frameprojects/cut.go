@@ -346,7 +346,8 @@ func (r Reader) hideSessions(kind string, payload map[string]json.RawMessage) (b
 	if raw := payload["ask_sessions"]; raw != nil {
 		var followers []string
 		if err := json.Unmarshal(raw, &followers); err != nil {
-			return false, err
+			hidden, err := r.hideUnreadable(payload, "ask_sessions", `[]`, err)
+			return changed || hidden, err
 		}
 		if slices.ContainsFunc(followers, others) && !r.seesUnplaced() {
 			payload["ask_sessions"], _ = json.Marshal(slices.DeleteFunc(followers, others))
@@ -354,6 +355,14 @@ func (r Reader) hideSessions(kind string, payload map[string]json.RawMessage) (b
 		}
 	}
 	return changed, nil
+}
+
+func (r Reader) hideUnreadable(payload map[string]json.RawMessage, member, empty string, unread error) (bool, error) {
+	if r.seesListed == nil {
+		return false, unread
+	}
+	payload[member] = json.RawMessage(empty)
+	return true, nil
 }
 
 func (r Reader) hideApprovalFollowers(payload map[string]json.RawMessage) (bool, error) {
@@ -364,7 +373,7 @@ func (r Reader) hideApprovalFollowers(payload map[string]json.RawMessage) (bool,
 	}
 	var followers map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &followers); err != nil {
-		return false, err
+		return r.hideUnreadable(payload, approvalFollowers, `{}`, err)
 	}
 	count := len(followers)
 	maps.DeleteFunc(followers, func(id string, _ json.RawMessage) bool { return !r.knowsSession(id) })
@@ -379,7 +388,7 @@ func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, o
 	var holders []map[string]json.RawMessage
 	if raw := payload[member]; raw != nil {
 		if err := json.Unmarshal(raw, &holders); err != nil {
-			return false, err
+			return r.hideUnreadable(payload, member, `[]`, err)
 		}
 	}
 	hidden := func(holder map[string]json.RawMessage) bool { return others(roleframe.JSONText(holder["session"])) }
@@ -437,10 +446,11 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 	if raw := payload["suppressed_authors"]; raw != nil {
 		var authors []string
 		if err := json.Unmarshal(raw, &authors); err != nil {
-			return false, err
-		}
-		kept := slices.DeleteFunc(authors, func(session string) bool { return !r.knowsSession(session) })
-		if len(kept) != len(authors) {
+			if _, err := r.hideUnreadable(payload, "suppressed_authors", `[]`, err); err != nil {
+				return false, err
+			}
+			changed = true
+		} else if kept := slices.DeleteFunc(authors, func(session string) bool { return !r.knowsSession(session) }); len(kept) != len(authors) {
 			payload["suppressed_authors"], _ = json.Marshal(kept)
 			changed = true
 		}
@@ -466,16 +476,16 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string,
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil {
-		return false, err
+		return r.hideUnreadable(payload, field, `[]`, err)
 	}
 	changed := false
 	for index, raw := range entries {
 		entry, err := roleframe.JSONObject(raw)
-		if err != nil {
-			return false, err
+		if err == nil && entry == nil {
+			err = errListEntry
 		}
-		if entry == nil {
-			return false, errListEntry
+		if err != nil {
+			return r.hideUnreadable(payload, field, `[]`, err)
 		}
 		target := roleframe.JSONText(entry["target"])
 		if target == "" {

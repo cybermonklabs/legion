@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, an event whose stored followers, holders of a role, deliveries, mentions or check results have a form that Dispatch cannot read no longer makes a list of events fail or ends a page's live events. For a reader who may not see that project, that member of the event is empty, and the rest of the event is shown.
+time: 2026-12-31T10:36:00Z
+custom:
+  Issue: INFRA-7344
