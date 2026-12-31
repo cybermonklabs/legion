@@ -246,7 +246,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
 	}, hub.RequiredInputs)
 	for name, in := range hub.InputProperties {
-		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "only kubeconfig and tailnetAuthKey are secret inputs, not %s", name)
+		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "%s: kubeconfig and tailnetAuthKey are the only secret inputs", name)
 	}
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubGkeCluster", hub.InputProperties["gkeCluster"].Ref)
 	gkeCluster := s.Types["envoy-infra:gcp:ClusteredHubGkeCluster"]
