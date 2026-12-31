@@ -2161,6 +2161,48 @@ func TestAReconnectedWorkerNegotiatesBeforeItsFirstModelTotalsRead(t *testing.T)
 	}
 }
 
+func TestAEarlyModelTotalsOnReconnectDoesNotInventCoverage(t *testing.T) {
+	h := startListener(t, harnessOptions{negotiateModelTotalsOnConnect: true})
+	first := h.connectCounting()
+	first.negotiate()
+	if err := h.conn().Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
+		t.Fatalf("first connection closed with %#v", got)
+	}
+
+	reconnected := h.connectCounting()
+	negotiate := reconnected.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol)
+	conn := h.conn()
+	beforeReply := time.Now()
+	result, got := readModelTotals(t.Context(), conn)
+	request := reconnected.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	totals := someTotals()
+	reconnected.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil || got.Generation != testGeneration ||
+		!reflect.DeepEqual(got.Totals, totals) || got.ObservedAt.Before(beforeReply) ||
+		!got.StableSince.IsZero() || got.Covers(beforeReply) {
+		t.Fatalf("read while reconnect negotiation was held = %+v, %v, want exact launch totals without earlier coverage", got, err)
+	}
+	reconnected.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+	if err := conn.Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	afterNegotiation := time.Now()
+	result, got = readModelTotals(t.Context(), conn)
+	request = reconnected.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	totals.Read++
+	reconnected.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil || got.Generation != testGeneration ||
+		!reflect.DeepEqual(got.Totals, totals) || !got.Covers(afterNegotiation) || got.Covers(beforeReply) {
+		t.Fatalf("read after reconnect negotiation = %+v, %v, want exact launch totals covering only the later fact", got, err)
+	}
+}
+
 func TestAReadOfAShimThatSaidNothingFailsAtOnce(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)

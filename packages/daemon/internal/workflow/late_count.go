@@ -172,6 +172,12 @@ func (e *Engine) applyCommittedEnds(ctx context.Context, tx pgx.Tx, count *recor
 	if err != nil {
 		return nil, nil, err
 	}
+	if count.EndBoundary.IsZero() && count.Starts == 0 && count.AwaitRead == nil && count.StartGeneration == 0 {
+		count.EndBoundary, err = record.LegacyLateCountEnd(ctx, tx, *count)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	var missing []record.AwaitedEnd
 	for _, awaited := range awaits {
 		if awaited.Span < 0 || awaited.Span >= len(spans) {

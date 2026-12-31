@@ -132,6 +132,31 @@ func (s *Postgres) LateCountOfRun(ctx context.Context, tx pgx.Tx, project string
 	return count, matches, nil
 }
 
+// LegacyLateCountEnd reads the original step end still in the outbox for an old pending count.
+func LegacyLateCountEnd(ctx context.Context, tx pgx.Tx, count LateCount) (time.Time, error) {
+	write := count.Record
+	rows, err := tx.Query(ctx, `select distinct payload->>'ended_at' from outbox
+		where issue = $1 and kind = 'step_record' and payload->>'ended_at' is not null
+		and payload @> jsonb_build_object('id', $2::text, 'agent', $3::text, 'generation', $4::bigint,
+			'task', $5::text, 'kind', $6::text, 'step', $7::integer) and project = $8
+		limit 2`, count.Issue, write.ID, write.Agent, int64(write.Generation), write.Task, write.Kind, write.Step, count.Project)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the retained end of late count %s: %w", write.ID, err)
+	}
+	ends, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the retained end of late count %s: %w", write.ID, err)
+	}
+	if len(ends) != 1 || count.StartedAt.IsZero() {
+		return time.Time{}, nil
+	}
+	end, err := time.Parse(time.RFC3339Nano, ends[0])
+	if err != nil || end.Before(count.StartedAt) {
+		return time.Time{}, nil
+	}
+	return end, nil
+}
+
 // KeepAwaitedEndRead preserves a covering authenticated read for the exact end that awaits it.
 func KeepAwaitedEndRead(ctx context.Context, tx pgx.Tx, project, issue string, boundary time.Time, key LaunchKey, read LaunchRead) error {
 	encodedBoundary, err := boundary.MarshalText()

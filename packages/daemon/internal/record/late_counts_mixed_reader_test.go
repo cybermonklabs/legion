@@ -103,6 +103,85 @@ func TestRetiredLateCountQueriesFindLegacyRows(t *testing.T) {
 	assertMixedReaderCountState(t, st, count, false, 0)
 }
 
+func TestUpgradeCountsOnlyAFinalCoveredByTheRetainedStepEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		keepEnd      bool
+		otherRun     bool
+		conflict     bool
+		laterCalls   bool
+		afterEnd     bool
+		otherLaunch  bool
+		missingFinal bool
+		wantWrites   int
+	}{
+		{name: "exact prior step end and launch", keepEnd: true, wantWrites: 1},
+		{name: "end record missing"},
+		{name: "end record from another run", keepEnd: true, otherRun: true},
+		{name: "conflicting ends for the same step", keepEnd: true, conflict: true},
+		{name: "final contains later calls", keepEnd: true, laterCalls: true},
+		{name: "final arrives a nanosecond after the boundary without coverage", keepEnd: true, afterEnd: true},
+		{name: "only the replacement has a final", keepEnd: true, otherLaunch: true},
+		{name: "no launch has a final", keepEnd: true, missingFinal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, st := t.Context(), migratedStore(t)
+			records := record.NewStore()
+			count, key, final := mixedReaderLateCount()
+			end := count.EndBoundary
+			end = end.Add(600 * time.Nanosecond)
+			final.At, final.StableSince = end.Add(-time.Nanosecond), time.Time{}
+			count.EndBoundary = time.Time{}
+			count.StartedAt = end.Add(-10 * time.Second)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.KeepLateCount(ctx, tx, count))
+				if tc.keepEnd {
+					ended := count.Record
+					ended.StartedAt, ended.EndedAt = &count.StartedAt, &end
+					if tc.otherRun {
+						ended.Generation++
+					}
+					row, err := record.NewOutboxRow(count.Issue, ended, end)
+					must(t, err)
+					must(t, records.Enqueue(ctx, tx, row))
+					if tc.conflict {
+						ended.EndedAt = new(end.Add(time.Second))
+						other, err := record.NewOutboxRow(count.Issue, ended, end)
+						must(t, err)
+						must(t, records.Enqueue(ctx, tx, other))
+					}
+				}
+			})
+			if tc.laterCalls {
+				final.StableSince = end.Add(time.Second)
+				final.At = end.Add(2 * time.Second)
+				final.Totals.Counts[0].Calls++
+			}
+			if tc.afterEnd {
+				final.At = end.Add(time.Nanosecond)
+				final.Totals.Counts[0].Calls++
+			}
+			if tc.otherLaunch {
+				key.Generation++
+			}
+			if !tc.missingFinal {
+				inTx(t, st, func(tx pgx.Tx) {
+					must(t, records.KeepFinal(ctx, tx, key, final, ""))
+				})
+			}
+			assertMixedReaderCountState(t, st, count, true, 0)
+			for range 2 {
+				engine := workflow.New(records, workflow.Config{Project: count.Project}, nil,
+					func(record.Store, *workflow.Engine) workflow.CoreEvents { return nil })
+				must(t, store.TransactScoped(ctx, st.Pool(), "count an old launch after upgrade", treelock.Exclusive(), engine.CountStoredFinals))
+				assertMixedReaderCountState(t, st, count, tc.otherLaunch || tc.missingFinal, tc.wantWrites)
+			}
+		})
+	}
+}
+
 func mixedReaderLateCount() (record.LateCount, record.LaunchKey, record.LaunchRead) {
 	const model = "example/model"
 	const agent claim.Token = "legion-legion-legion-209-planner"
@@ -128,7 +207,7 @@ func assertMixedReaderCountState(t *testing.T, st *store.Store, count record.Lat
 	ctx := t.Context()
 	var kept bool
 	must(t, st.Pool().QueryRow(ctx, `select exists(select 1 from step_late_counts where id = $1)`, count.Record.ID).Scan(&kept))
-	rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = $2 order by id`,
+	rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = $2 and payload->>'ended_at' is null order by id`,
 		count.Issue, string(record.OutboxKindStepRecord))
 	must(t, err)
 	writes, err := pgx.CollectRows(rows, pgx.RowTo[record.StepRecord])
