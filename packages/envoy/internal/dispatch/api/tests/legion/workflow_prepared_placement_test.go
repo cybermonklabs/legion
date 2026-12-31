@@ -578,6 +578,11 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			}
 			if tc.imported == pullAlone {
 				f.observePullWithIDs(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true, repositoryID, 0)
+				if got := apitest.CountRows(t, f.Database, `select count(*) from pull_request_heads
+					where repo = $1 and number = $2 and pull_repository_id = $3 and coalesce(pull_request_id, 0) = 0`,
+					apitest.PreparedFixtureRepo, preparedPlacementNumber, repositoryID); got != 1 {
+					t.Fatalf("stored observations with only the original repository ID = %d, want one", got)
+				}
 				apitest.RequireRefused(t, submit(), http.StatusServiceUnavailable, pending)
 				if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`,
 					f.Issue.Key, f.attempt); got != 0 {

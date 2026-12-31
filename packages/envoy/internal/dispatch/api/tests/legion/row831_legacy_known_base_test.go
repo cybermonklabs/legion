@@ -350,6 +350,20 @@ func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
 	}
 	t.Logf("background 404: original IDs=%d/%d head=%s base=%s merge=%s recheck=%s",
 		repoID, pullID, revision, head.BaseRef, merge, marker)
+
+	accepted := submit()
+	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the same key using the recorded pair during the 404", accepted, http.StatusOK))
+	if receipt.ID == "" || receipt.Status != report.Accepted || !receipt.Facts.SameAs(body.Facts) {
+		t.Fatalf("report with the recorded original pair = %+v, want one accepted receipt", receipt)
+	}
+	if count := countReceipts(); count != 1 || reads[1].Load() != 1 {
+		t.Fatalf("accepted report receipts=%d provider reads=%d, want one receipt and only the background read", count, reads[1].Load())
+	}
+	if h := readHead(); h.InRepository != nil {
+		t.Fatalf("the report replaced the missing repository proof: %+v", h)
+	}
+	t.Logf("same-key acceptance during the 404: HTTP %d; receipts=1; foreground reads=0", accepted.Code)
+
 	if due == nil {
 		t.Errorf("404 scheduled recheck %s, want a finite time", marker)
 	} else if due.After(time.Now().Add(5 * time.Second)) {
@@ -366,16 +380,13 @@ func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
 			reads[2].Load(), h.InRepository != nil && *h.InRepository)
 	}
 	background := reads[2].Load()
-	recovered := submit()
-	t.Logf("same-key recovery: HTTP %d; background restored reads=%d; foreground restored reads=%d; receipts=%d",
-		recovered.Code, background, reads[2].Load()-background, countReceipts())
-	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the original pending report after restoration", recovered, http.StatusOK))
-	replayed := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay the original key", submit(), http.StatusOK))
+	recovery := apitest.WantStatus(t, "replay the original accepted report after proof recovery", submit(), http.StatusOK)
+	replayed := apitest.DecodeBody[report.Receipt](t, recovery)
 	acceptedKey := apitest.CountRows(t, rig.Database, `
 		select count(*) from workflow_run_report_acceptances a join workflow_run_reports r on r.id = a.receipt_id
 		where a.receipt_id = $1 and a.request_key = $2 and r.pull_repository_id = $3 and r.pull_request_id = $4`,
 		receipt.ID, key, repoID, pullID)
-	if receipt.ID == "" || receipt.ID != replayed.ID || !receipt.Facts.SameAs(body.Facts) ||
+	if !apitest.Replayed(recovery) || receipt.ID != replayed.ID || !replayed.Facts.SameAs(body.Facts) ||
 		countReceipts() != 1 || acceptedKey != 1 || reads[2].Load() != background {
 		t.Fatalf("same-key receipt=%s replay=%s saved=%d exact acceptance=%d foreground reads=%d",
 			receipt.ID, replayed.ID, countReceipts(), acceptedKey, reads[2].Load()-background)
