@@ -133,16 +133,17 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 	for name, text := range map[string]string{
 		".bazelrc": "common --downloader_config=.github/actions/setup-bazel/downloader.cfg\n" +
 			"build --run_under //bazel:runner\nbuild:ci --keep_going --jobs=HOST_CPUS\n" +
-			"test --run_under=//bazel/sh:test_path\nbuild:other --run_under=//absent:runner\n" +
+			"test --run_under=//bazel/sh:test_path\nbuild:other --run_under=//absent:runner\ntest:alt --run_under=@//bazel/wrap:runner\n" +
 			"build --@rules_go//go/config:race\ntry-import %workspace%/user.bazelrc\ntry-import %workspace%/absent.bazelrc\n",
 		".github/actions/setup-bazel/downloader.cfg": "rewrite (.*) mirror/$1\n",
 		"user.bazelrc": "build --credential_helper %workspace%/tools/helper.sh\nbuild --workspace_status_command=//tools:status.sh\n" +
 			"build --credential_helper=*.example.com=%workspace%/tools/cred.sh\n",
-		"tools/helper.sh":       "exit 0\n",
-		"tools/status.sh":       "echo\n",
-		"tools/cred.sh":         "exit 0\n",
-		"bazel/sh/BUILD.bazel":  "",
-		"bazel/sh/test-path.sh": "exec \"$@\"\n",
+		"tools/helper.sh":        "exit 0\n",
+		"tools/status.sh":        "echo\n",
+		"tools/cred.sh":          "exit 0\n",
+		"bazel/sh/BUILD.bazel":   "",
+		"bazel/sh/test-path.sh":  "exec \"$@\"\n",
+		"bazel/wrap/BUILD.bazel": "",
 	} {
 		p := filepath.Join(w.in.workspace, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -170,7 +171,7 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 			t.Errorf("global names %q hold %s, which names no file of the checkout", file.GlobalNames, name)
 		}
 	}
-	if want := []string{"bazel", "bazel/sh"}; !slices.Equal(file.GlobalDirs, want) {
+	if want := []string{"bazel", "bazel/sh", "bazel/wrap"}; !slices.Equal(file.GlobalDirs, want) {
 		t.Errorf("global directories %q, want %q: the packages of the targets the options label, and not the absent one", file.GlobalDirs, want)
 	}
 	b, err := json.Marshal(file)
@@ -207,8 +208,6 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 		}
 	}
 
-	// A failed test reads the target that --run_under labels, so a member that changes that
-	// target's file is its cause, though the test's inputs do not name the file.
 	rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":false,"reasons":["BuildFinished exit 32"],"infrastructure_exit":32,`,
 		`{"outcome":"FAIL","complete":true,"reasons":[],`)
 	rewrite(t, w.in.verdict, `{"label":"//a:a_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`,
@@ -225,6 +224,93 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 		if verdict, _ := cause.Verdict(); verdict != tc.verdict {
 			t.Errorf("a failed test and a change to %s: %s, want %s (%+v)", tc.changed, verdict, tc.verdict, cause)
 		}
+	}
+}
+
+// A member that deletes a file the job runs is a possible cause of a build-service exit, as one
+// that edits it is: a script that another script still names, and a source file of a tool.
+func TestDeletingAFileTheJobRunsIsAPossibleCauseOfAServiceExit(t *testing.T) {
+	t.Parallel()
+	w := newLegWorkspace(t)
+	scripts := filepath.Join(w.in.workspace, ".github/scripts")
+	if err := os.MkdirAll(scripts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scripts, "part.sh"), []byte("bash .github/scripts/setup.sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inventory, err := executedByCommand(w.in.workspace, []string{".github/scripts/part.sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory.Tools = []string{"//tools:x"}
+	b, err := json.Marshal(inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(w.in.executed, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := failedTargetsFile(w.in)
+	file.Infrastructure, file.InfrastructureExit = "Bazel exited 36, none of 0, 1 and 3", 36
+	file.Targets, file.LegDefects = nil, &[]string{"the verdict names no failed target"}
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		change mergebot.MemberChange
+		want   mergebot.CauseVerdict
+	}{
+		{mergebot.MemberChange{Number: 1, Removed: []string{".github/scripts/setup.sh"}}, mergebot.CauseSplits},
+		{mergebot.MemberChange{Number: 1, Removed: []string{"tools/helper.go"}}, mergebot.CauseSplits},
+		{mergebot.MemberChange{Number: 1, Removed: []string{"docs/old.md"}}, mergebot.CauseRunsAgain},
+	} {
+		got, _ := mergebot.FindCause([]mergebot.FailedJob{{Name: "bazel", Evidence: mergebot.DecodeFailedTargets(data)}}, []mergebot.MemberChange{tc.change}).Verdict()
+		if got != tc.want {
+			t.Errorf("a member that deletes %s: %s, want %s (executed files %v)", tc.change.Removed[0], got, tc.want, file.ExecutedFiles)
+		}
+	}
+}
+
+// The file names the files the job runs only where the checkout holds each file that
+// ci-executed.json lists. A name that the scan found in a script and the checkout does not hold
+// is a file the job runs, so it is named too, and it is no input of a failed target.
+func TestFailedTargetsNamesTheFilesTheJobRunsOnlyWhereTheCheckoutHoldsThem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, executed string
+		want           []string
+	}{
+		{"every listed file is in the checkout", `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":["//tools:x"]}`,
+			[]string{".github/workflows/ci.yaml", "tools/BUILD.bazel", "tools/x.go"}},
+		{"a listed file is not in the checkout", `{"Files":[".github/workflows/ci.yaml",".github/scripts/gone.sh"],"Data":[],"Tools":["//tools:x"]}`, nil},
+		{"a name the scan found is not in the checkout", `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":["//tools:x"],"Missing":[".github/scripts/gone.sh"]}`,
+			[]string{".github/scripts/gone.sh", ".github/workflows/ci.yaml", "tools/BUILD.bazel", "tools/x.go"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLegWorkspace(t)
+			if err := os.WriteFile(w.in.executed, []byte(tc.executed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			file := failedTargetsFile(w.in)
+			switch {
+			case tc.want == nil && file.ExecutedFiles != nil:
+				t.Fatalf("executed files %q, want none", *file.ExecutedFiles)
+			case tc.want != nil && (file.ExecutedFiles == nil || !slices.Equal(*file.ExecutedFiles, tc.want)):
+				t.Fatalf("executed files %v, want %q", file.ExecutedFiles, tc.want)
+			}
+			if tc.want == nil {
+				return
+			}
+			if len(file.Targets) != 1 || !file.Complete {
+				t.Fatalf("targets %+v, complete %t (%s), want //a:a_test and a complete file", file.Targets, file.Complete, file.Reason)
+			}
+			if slices.Contains(file.Targets[0].Inputs, ".github/scripts/gone.sh") {
+				t.Fatalf("inputs of //a:a_test %q hold the name the checkout does not hold", file.Targets[0].Inputs)
+			}
+		})
 	}
 }
 
@@ -572,6 +658,32 @@ func TestFailedTargetsLimitedDropsOptionalEvidenceBeforeTargets(t *testing.T) {
 	data, got, err := limited(file, len(want)+1)
 	if err != nil || !bytes.Equal(data, want) {
 		t.Fatalf("the file without optional evidence fits: got %d targets, complete %t, reason %q, error %v", len(got.Targets), got.Complete, got.Reason, err)
+	}
+}
+
+func TestFailedTargetsLimitedDropsTheExecutedFilesFirst(t *testing.T) {
+	t.Parallel()
+	noLegDefects := []string{}
+	file := mergebot.FailedTargetsFile{
+		Version: 2, Complete: true, BazelOptions: []string{"--cpu=k8"}, LegDefects: &noLegDefects,
+		GlobalNames: []string{"MODULE.bazel"}, Packages: []string{"", "a"},
+		Targets: []mergebot.FailedTarget{{
+			Label: "//a:test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel"}, WholeTree: true,
+			Records: []string{"a failure record"}, NamedPaths: []string{"a/BUILD.bazel"}, Defects: []string{"external"},
+		}},
+	}
+	want, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executed := make([]string, 200)
+	for i := range executed {
+		executed[i] = fmt.Sprintf(".github/scripts/step-%03d.sh", i)
+	}
+	file.ExecutedFiles = &executed
+	data, got, err := limited(file, len(want)+1)
+	if err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("the file without its executed files fits: got %s, complete %t, reason %q, error %v", data, got.Complete, got.Reason, err)
 	}
 }
 

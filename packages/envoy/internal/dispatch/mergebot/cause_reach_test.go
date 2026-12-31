@@ -14,8 +14,8 @@ import (
 // runs outside Bazel, such as a script or a tool that ci-executed.json lists. The file names those
 // files once for the job, and a member that changed one makes the exit an unknown cause, so the
 // group splits instead of running again. A member that changed another file leaves the run with no
-// result. A file that does not list the files its job runs, as a writer before this change writes
-// it, cannot show that no member changed one, so its exit is an unknown cause too.
+// result. A file that does not list the files its job runs, as an older writer writes it, cannot
+// show that no member changed one, so its exit is an unknown cause too.
 func TestMergeBotRedGroupAFileTheJobRunsIsAPossibleCauseOfAServiceExit(t *testing.T) {
 	t.Parallel()
 	const script = ".github/ci/jobs/setup.sh"
@@ -53,11 +53,12 @@ func TestMergeBotRedGroupAFileTheJobRunsIsAPossibleCauseOfAServiceExit(t *testin
 
 // On a staging, a failed test that reads the whole tree and names the paths of its failure can
 // have been caused only by a member that changed one of those paths, their package or a global
-// file (spec v179, "Finding the cause of a red group"). The reader finds the members of such a test
-// by that one rule, also where Bazel exited for a fault of the build service: a member that changed
-// only another input of the test leaves the run with no result, as it lands the group where Bazel
-// gave no such exit, and a member that changed a named path makes the exit an unknown cause. Outside
-// a staging the rule is the inputs' rule, as before, so there such a member reaches the test.
+// file. The reader finds the members of such a test by that one rule, also where Bazel exited for a
+// fault of the build service: a member that changed only another input of the test leaves the run
+// with no result, as it lands the group where Bazel gave no such exit, and a member that changed a
+// named path makes the exit an unknown cause. Outside a staging the rule is the inputs' rule, so
+// there such a member reaches the test. Only a test that failed names the paths of its failure, so
+// a test that timed out takes the inputs' rule too.
 func TestMergeBotStagingFindsTheMembersOfAWholeTreeTestByOneRule(t *testing.T) {
 	t.Parallel()
 	const label = "//:gazelle_test"
@@ -97,4 +98,11 @@ func TestMergeBotStagingFindsTheMembersOfAWholeTreeTestByOneRule(t *testing.T) {
 		t.Fatalf("exit 36 outside a staging, a member that changed an input: cause %+v, want an unknown cause that copies %q", c, mark)
 	}
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
+
+	file.Targets[0].Status = "TIMEOUT"
+	timedOut, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantVerdict(t, mergebot.FindStagingCause(failureEntries(timedOut), other, nil), mergebot.CauseLeaves, []int{2})
 }

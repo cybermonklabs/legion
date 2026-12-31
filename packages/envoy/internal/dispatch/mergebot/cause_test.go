@@ -386,8 +386,6 @@ func marked(t *testing.T, data []byte, mark string, exit int32) []byte {
 	return data
 }
 
-// withExecutedFiles sets the files that the file's job runs outside Bazel, or leaves them out, as
-// a writer that does not list them does, where files is nil.
 func withExecutedFiles(t *testing.T, data []byte, files []string) []byte {
 	t.Helper()
 	var file mergebot.FailedTargetsFile

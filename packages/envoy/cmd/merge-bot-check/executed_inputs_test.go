@@ -89,6 +89,7 @@ bash bazel/linkdir/x.sh
 true  # bash bazel/inline-commented.sh
 bash bazel/thing.test.sh
 cat .github/workflows/ci.yaml .github/data/rows.test.json
+cat .github/data/gone.json
 `,
 		"bazel/change-base-archive.sh": "#!/usr/bin/env bash\ntar -cf \"$1.tar\" \"$1\"\n",
 		"bazel/commented.sh":           "#!/bin/sh\n",
@@ -120,7 +121,7 @@ cat .github/workflows/ci.yaml .github/data/rows.test.json
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got struct{ Files, Data, Tools []string }
+	var got struct{ Files, Data, Tools, Missing []string }
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatalf("ci-executed.json is not JSON: %v\n%s", err, b)
 	}
@@ -135,6 +136,16 @@ cat .github/workflows/ci.yaml .github/data/rows.test.json
 	}
 	if !slices.Equal(got.Files, want.Files) || !slices.Equal(got.Data, want.Data) || !slices.Equal(got.Tools, want.Tools) {
 		t.Fatalf("ci-executed.json = %+v, want %+v", got, want)
+	}
+	for _, name := range []string{"bazel/gone.sh", "gone.sh", ".github/data/gone.json"} {
+		if !slices.Contains(got.Missing, name) {
+			t.Errorf("Missing %v lacks %s, which a reached file names and the checkout does not hold", got.Missing, name)
+		}
+	}
+	for _, name := range got.Missing {
+		if slices.Contains(got.Files, name) || slices.Contains(got.Data, name) {
+			t.Errorf("Missing %v holds %s, which the checkout holds", got.Missing, name)
+		}
 	}
 
 	if _, err := executedInputs(out, ""); err == nil || !strings.Contains(err.Error(), "lists tools, and no query names their inputs") {
@@ -155,7 +166,7 @@ cat .github/workflows/ci.yaml .github/data/rows.test.json
 	}
 
 	code, text = runExecuted(t, "--workspace", root, "--entry", "bazel/change-base-archive.sh", "--out", out)
-	if b, err := os.ReadFile(out); code != 0 || err != nil || string(b) != `{"Files":["bazel/change-base-archive.sh"],"Data":[],"Tools":[]}`+"\n" {
+	if b, err := os.ReadFile(out); code != 0 || err != nil || string(b) != `{"Files":["bazel/change-base-archive.sh"],"Data":[],"Tools":[],"Missing":[]}`+"\n" {
 		t.Fatalf("an entry that runs nothing else: exit %d, %s, file %q (err %v)", code, text, b, err)
 	}
 }
