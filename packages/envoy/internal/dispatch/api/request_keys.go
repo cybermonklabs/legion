@@ -751,7 +751,7 @@ func (s *server) claimRequestKey(
 			lost.NoteChargedSession(r.Context())
 			return claim, true
 		}
-		held, found, err := s.readHeldRequestKey(ctx, login, claim.Key, r.Method, r.URL.Path, mounted.ReleasesRefusals())
+		held, found, err := s.readHeldRequestKeyReleasingRefusal(ctx, login, claim.Key, r.Method, r.URL.Path, mounted.ReleasesRefusals())
 		if err != nil {
 			s.RefuseKeyed(w, r, route, err, nil)
 			lost.NoteChargedSession(r.Context())
@@ -807,12 +807,11 @@ func (s *server) claimRequestKey(
 	return claim, true
 }
 
-const releasedRefusal = `$5::boolean and method = $6 and path = $7 and status between 400 and 499
-	and recovery is null and committed_at is null`
-
-func (s *server) readHeldRequestKey(
+func (s *server) readHeldRequestKeyReleasingRefusal(
 	ctx context.Context, login, key, method, path string, releasesRefusals bool,
 ) (held core.HeldRequestKey, found bool, err error) {
+	const releasedRefusal = `$5::boolean and method = $6 and path = $7 and status between 400 and 499
+		and recovery is null and committed_at is null`
 	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		with released as (
 			delete from request_keys where login = $1 and idempotency_key = $2 and `+releasedRefusal+`
@@ -985,7 +984,7 @@ func (s *server) answerFromKeyAlone(
 	key.Echo(w)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
-	held, found, err := s.readHeldRequestKey(ctx, prepared.login, prepared.storageKey, r.Method, r.URL.Path, mounted.ReleasesRefusals())
+	held, found, err := s.readHeldRequestKeyReleasingRefusal(ctx, prepared.login, prepared.storageKey, r.Method, r.URL.Path, mounted.ReleasesRefusals())
 	if err != nil {
 		s.RefuseKeyed(w, r, route, err, nil)
 		return

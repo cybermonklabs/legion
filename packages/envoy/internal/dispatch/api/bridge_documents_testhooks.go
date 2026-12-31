@@ -36,7 +36,7 @@ var ServerLoadArtifactAtSlugForTest = (*server).LoadArtifactAtSlug
 
 var ServerMultipartArtifactUploadForTest = (*server).MultipartArtifactUpload
 
-var ServerReadHeldRequestKeyForTest = (*server).readHeldRequestKey
+var ServerReadHeldRequestKeyReleasingRefusalForTest = (*server).readHeldRequestKeyReleasingRefusal
 
 var ServerResolveSuggestionProjectForTest = (*server).ResolveSuggestionProject
 

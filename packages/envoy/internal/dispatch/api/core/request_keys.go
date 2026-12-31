@@ -75,9 +75,10 @@ func (row RouteRow) Keyed() KeyedRoute {
 }
 
 // ReleasesRefusals is whether the route withholds a kept success from a caller who may not read
-// what it names, and so its request key keeps no 4xx answer and releases one that an earlier build
-// kept, since a refusal can name such a node too: a repeat of a refused request runs again as its
-// own caller's.
+// what it names, and so its request key keeps no 4xx answer, since a refusal can name such a node
+// too: a repeat of a refused request runs again as its own caller's. Such a route also releases a 4xx
+// that an earlier build kept under the key for the same method and path, where that request has no
+// commit mark and no recovery point; any other kept 4xx stays.
 func (row RouteRow) ReleasesRefusals() bool {
 	return row.WithholdsStoredSuccess != nil
 }
@@ -407,7 +408,8 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 
 // ReplayStoredAnswer answers a repeat with its kept answer. On a route that declares WithholdsStoredSuccess, a kept
 // success goes only to a caller who may read now each node of the graph that it names, and any other caller gets
-// ANSWER_NOT_KEPT at the kept status; such a route keeps no 4xx answer, so a repeat of a refused request runs again.
+// ANSWER_NOT_KEPT at the kept status; a kept 4xx, which on such a route only an earlier build left with a commit mark
+// or a recovery point, is replayed as it was.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended && held.Succeeded() && route.withholdsStoredSuccess != nil && s.withheldKeptSuccess(w, r, route, held) {
 		return
