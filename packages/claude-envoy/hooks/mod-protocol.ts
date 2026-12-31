@@ -20,11 +20,15 @@ export const MOD_ROUTE_REQUESTS = "/requests"
 
 export const MOD_ROUTE_ROW_ATTRIBUTION = "/row-attribution"
 
+export const MOD_ROUTE_LEAVE = "/leave"
+
 export const MOD_POST_CHARS_MAX = 4_194_304
 
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
 export const MOD_STATUS_TAKEN = 409
+
+export const MOD_STATUS_UNNAMED = 428
 
 export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
 
@@ -477,6 +481,7 @@ export interface ModCallArguments {
     readonly eventId: string
     readonly messageId?: string
     readonly recordName?: string
+    readonly sessionId?: string
   }
   "composer.prepare": {
     readonly token: string
@@ -597,6 +602,11 @@ export interface ModRowAttributionAnswer {
 
 export interface ModRequestsBody {
   readonly requests: readonly ModRequest[]
+  readonly socketPath?: string
+}
+
+export interface ModLeaveBody {
+  readonly sessionId: string
 }
 
 export interface ModAckBody {

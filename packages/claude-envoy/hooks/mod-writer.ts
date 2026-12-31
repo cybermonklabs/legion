@@ -86,6 +86,7 @@ interface Arrival {
 
 interface WriteName {
   readonly key: string
+  readonly session?: string | undefined
   readonly isRecorded: boolean
   token?: string
 }
@@ -291,16 +292,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const claudeAtLeast = (minimum: string): boolean =>
     modVersionAtLeast(options.claudeVersion() ?? "", minimum)
 
-  const recordKey = (eventId: string): string =>
-    `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
+  const recordKey = (eventId: string, session = options.sessionId()): string =>
+    `${CARD_KEY_PREFIX}${session ?? ""}:${eventId}`
 
   const recordedName = (
+    session: string | undefined,
     eventId: string,
     messageId: string | undefined,
     mark?: string,
   ): WriteName => ({
     key: JSON.stringify([
-      options.sessionId(),
+      session,
       eventId,
       ...(messageId === undefined ? ["mark", mark] : ["message", messageId]),
     ]),
@@ -313,22 +315,27 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       attributionToken,
       message,
       recordName,
-    }: Pick<ModCallArguments["session.message"], "attributionToken" | "message" | "recordName">,
+      sessionId,
+    }: Pick<
+      ModCallArguments["session.message"],
+      "attributionToken" | "message" | "recordName" | "sessionId"
+    >,
   ): WriteName => {
+    const session = sessionId ?? options.sessionId()
     if (message.kind === "person" && attributionToken !== undefined) {
-      return { ...recordedName(eventId, message.messageId), token: attributionToken }
+      return { ...recordedName(session, eventId, message.messageId), token: attributionToken }
     }
-    if (recordName === undefined) return { key: eventId, isRecorded: false }
+    if (recordName === undefined) return { key: eventId, session: sessionId, isRecorded: false }
     const id = message.kind === "card" ? message.dispatchMessageId : undefined
     return {
-      ...recordedName(eventId, id, recordName),
+      ...recordedName(session, eventId, id, recordName),
       ...(attributionToken === undefined ? {} : { token: attributionToken }),
     }
   }
 
   const remember = async (
     engine: WriterHost,
-    { key, isRecorded }: WriteName,
+    { key, session, isRecorded }: WriteName,
     write: RecordedWrite,
     isLetGo = false,
   ): Promise<void> => {
@@ -340,7 +347,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     writtenEvents.add(key)
     try {
-      await engine.storeSet(recordKey(key), write)
+      await engine.storeSet(recordKey(key, session), write)
       const keys = (await engine.storeKeys()).filter((key) => key.startsWith(CARD_KEY_PREFIX))
       for (const old of keys.slice(0, keys.length - CARD_RECORD_MAX)) {
         await engine.storeDelete(old)
@@ -1103,12 +1110,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   const earlierWrite = async (
     engine: WriterHost,
-    key: string,
+    { key, session }: WriteName,
     serverVerifiedAbsent: boolean,
   ): Promise<RecordedWrite | undefined> => {
-    const stored = recordedWrite(await engine.storeGet(recordKey(key)).catch(() => undefined))
+    const storeKey = recordKey(key, session)
+    const stored = recordedWrite(await engine.storeGet(storeKey).catch(() => undefined))
     if (stored === undefined || !serverVerifiedAbsent || writtenEvents.has(key)) return stored
-    await engine.storeDelete(recordKey(key)).catch(() => undefined)
+    await engine.storeDelete(storeKey).catch(() => undefined)
     return undefined
   }
 
@@ -1125,7 +1133,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (behind !== undefined) await behind.catch(() => undefined)
       const known = name.isRecorded
         ? written.get(key)?.write
-        : await earlierWrite(engine, key, args.serverVerifiedAbsent === true)
+        : await earlierWrite(engine, name, args.serverVerifiedAbsent === true)
       const earlier = known ?? standingWrite(engine, name)
       if (earlier !== undefined) return earlier
       const result = await writeMessage(engine, args, session, name)
@@ -1513,8 +1521,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (committed?.token === token) return { cancelled: false, stop: await committed.stop }
       return { cancelled: false }
     },
-    takeBack({ eventId, messageId, recordName }) {
-      const { key } = recordedName(eventId, messageId, recordName)
+    takeBack({ eventId, messageId, recordName, sessionId = options.sessionId() }) {
+      const { key } = recordedName(sessionId, eventId, messageId, recordName)
       const isNamed = ({ name }: { readonly name?: WriteName }): boolean => name?.key === key
       const waiting = [...unwritten].find(isNamed)
       if (waiting !== undefined) {
