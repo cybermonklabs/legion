@@ -403,7 +403,6 @@ const (
 type excerptSchedule struct {
 	minGap    time.Duration
 	retryBase time.Duration
-	idle      func()
 }
 
 var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBase: time.Minute}
@@ -423,15 +422,14 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 	ctx = poolguard.WithTransactionTracking(ctx)
 	marked := false
 	duty.RunWokenFenced(ctx, duty.WokenLoop{
-		Lease:   ReferenceExcerptLease,
-		Leases:  leases,
-		Logger:  s.logger,
-		Wake:    wake,
-		MinGap:  schedule.minGap,
-		Retry:   schedule.minGap,
-		Clock:   s.clock,
-		Waiting: s.excerptWaiting,
-		Idle:    schedule.idle,
+		Lease:  ReferenceExcerptLease,
+		Leases: leases,
+		Logger: s.logger,
+		Wake:   wake,
+		MinGap: schedule.minGap,
+		Retry:  schedule.minGap,
+		Clock:  s.clock,
+		Hooks:  s.serviceSeams.excerptHooks(),
 		Pass: func(ctx context.Context) time.Time {
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
@@ -521,11 +519,6 @@ func (s *Service) excerptMoment() *time.Time {
 	return store.MomentOn(s.excerptClock)
 }
 
-func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
-	documents, full, _, _, err = s.reconcileReferenceExcerpts(ctx, referenceExcerptSchedule.retryBase)
-	return documents, full, err
-}
-
 func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time.Duration) (documents int, full, undeferred, overtaken bool, err error) {
 	drifted, err := refs.DriftedExcerptsAt(ctx, s.store.Pool, referenceExcerptBatch, s.excerptMoment())
 	if err != nil {
@@ -589,9 +582,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 				cut = &markdown
 			}
 		}
-		if s.afterExcerptRead != nil {
-			s.afterExcerptRead(document.FromID)
-		}
+		s.serviceSeams.runAfterExcerptRead(document.FromID)
 		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, schema)
 		if err != nil && ctx.Err() != nil {
 			return documents, false, undeferred, overtaken, ctx.Err()
@@ -653,9 +644,7 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 		}
 		return excerptRecorded, err
 	}
-	if s.afterExcerptLock != nil {
-		s.afterExcerptLock(document.FromID)
-	}
+	s.serviceSeams.runAfterExcerptLock(document.FromID)
 	if owner.Retired {
 		return excerptSkipped, nil
 	}

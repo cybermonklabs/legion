@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -329,7 +330,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 }
 
 func requestsWaitingOnATokenFlight() int {
-	return goroutinesParkedIn("select", "identity.(*Cache).joinOnce(", "core.(*Server).personalTokenActor(")
+	return len(goroutinetest.ParkedIn("select", "identity.(*Cache).joinOnce(", "core.(*Server).personalTokenActor("))
 }
 
 // A token whose lookup waits for a connection across its last seconds before its expiry is
@@ -412,7 +413,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 }
 
 func lookupsWaitingForAConnection() int {
-	return goroutinesParkedIn("select", "semaphore.(*Weighted).Acquire(", "pgxpool.(*Pool).Acquire(", "core.(*Server).lookUpPersonalToken(")
+	return len(goroutinetest.ParkedIn("select", "semaphore.(*Weighted).Acquire(", "pgxpool.(*Pool).Acquire(", "core.(*Server).lookUpPersonalToken("))
 }
 
 // A request whose token's expiry comes while both of its lookups run late is refused 401
