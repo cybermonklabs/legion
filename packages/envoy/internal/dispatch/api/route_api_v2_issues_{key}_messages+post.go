@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
 			"ISSUE_NOT_FOUND. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&server{Server: s}).createIssueMessageV2,
-		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages"}},
+		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages"}, Row: "Post a message on", Words: goingMessageWords},
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -147,7 +146,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	}
 	for _, turn := range turns {
 		claimed.Earlier = append(claimed.Earlier, agentwire.EarlierTurn{Words: turn.Words, Reply: turn.Reply,
-			Done: turn.Changed, Dropped: turn.Dropped, Withheld: turn.Withheld, Outside: turn.Outside})
+			Done: turn.Changed, Dropped: turn.Dropped, Withheld: turn.Withheld, Outside: turn.Outside, Question: turn.Question})
 	}
 	return lease, nil
 }
@@ -203,24 +202,17 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 	}
 }
 
-func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	asked, err := url.Parse(request.Read)
-	if err != nil || asked.Scheme != "" || asked.Host != "" || !strings.HasPrefix(asked.Path, "/api/") {
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a read names a path of this server")
-	}
-	path := asked.RequestURI()
-	if a.readPattern(ctx, path) == "" {
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentUnknownTool, "%q is no read of this server", asked.Path)
-	}
+func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, path string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	lease := a.leases.of(request.Run, request.LeaseToken)
 	var origin searchorigin.Origin
+	var err error
 	if lease != nil {
 		origin = lease.origin
 	} else if origin, err = goingrun.OriginOf(ctx, a.S.Deps.Store.Pool, request.Run); err != nil {
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if lease == nil {
-		return a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path), nil
+		return a.unleasedRead(searchorigin.WithAnswerer(ctx, origin), request, caller, path)
 	}
 	before, err := a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {

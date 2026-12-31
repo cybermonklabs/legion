@@ -68,6 +68,8 @@ var GoingAutoReviewWordsForTest = goingAutoReviewWords
 
 const GoingClaimWaitForTest = goingClaimWait
 
+var GoingAutoReviewAskedForTest = goingAutoReviewAsked
+
 func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row goingplan.Row, login string) ([]model.Event, error) {
 	call, _, err := s.goingRowCall(row)
 	if err != nil {
@@ -88,6 +90,8 @@ const GoingRowUnknownWordsForTest = goingRowUnknownWords
 var GoingRowWordsForTest = goingRowWords
 
 const ReviewAgentSessionForTest = reviewAgentSession
+
+const ReviewOtherHolderForTest = reviewOtherHolder
 
 const ReviewAlwaysWaitsForTest = reviewAlwaysWaits
 
@@ -188,8 +192,6 @@ const GoingReplyFrameForTest = GoingReplyFrame
 
 var GoingRequestBodyForTest = GoingRequestBody
 
-type GoingRosterForTest = goingRoster
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
@@ -240,8 +242,6 @@ func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}
 }
 
-const QuestionReadToolForTest = questionReadTool
-
 const SourceAskForTest = sourceAsk
 
 const SourceCommentForTest = sourceComment
@@ -269,8 +269,6 @@ const GoingPartShapeForTest = goingPartShape
 const GoingPartWordsForTest = goingPartWords
 
 const GoingPartPlacedForTest = goingPartPlaced
-
-var AgentListenerReadPathForTest = (*AgentListener).readPath
 
 func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
 

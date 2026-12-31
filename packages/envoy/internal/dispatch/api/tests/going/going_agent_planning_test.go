@@ -26,7 +26,7 @@ import (
 func plannerRead(t *testing.T, listener *core.AgentListener, run agentwire.ClaimedRun, step int, path string) agentwire.CallAnswer {
 	t.Helper()
 	answer, refusal := core.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
-		Kind: agentwire.KindRoute, Read: path})
+		Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
 	if refusal != nil || answer.Status != http.StatusOK {
 		t.Fatalf("read %s: status %d, %v", path, answer.Status, refusal)
 	}

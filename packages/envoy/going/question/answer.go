@@ -3,6 +3,7 @@ package question
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"maps"
@@ -152,6 +153,8 @@ type answer struct {
 	counted      string
 	none         bool
 	answering    []string
+	unjudged     bool
+	uncalled     []string
 	general      map[string]bool
 	claimTitles  map[string]string
 	me           string
@@ -232,19 +235,12 @@ func (a *answer) citeIssue(issue issueRead, body string) string {
 }
 
 func (a *answer) gather(ctx context.Context) error {
-	looked, err := a.lookAtSubject(ctx)
-	if err != nil {
-		return err
-	}
-	settled := a.settle(ctx)
+	settled := a.lookAtSubject(ctx)
 	a.run.Hold()
 	read := a.readFirst(ctx)
-	found, settleErr := settled()
-	if err := looked(); err != nil {
+	found, err := settled()
+	if err != nil {
 		return err
-	}
-	if settleErr != nil {
-		return settleErr
 	}
 	if read != nil {
 		return read
@@ -305,27 +301,6 @@ func (a *answer) gather(ctx context.Context) error {
 	}
 	a.citeSessions()
 	return a.readOutside(ctx)
-}
-
-// settle starts the request's Settle beside the first reads, and the function it returns waits for
-// it. A request with no Settle answers.
-func (a *answer) settle(ctx context.Context) func() (Settled, error) {
-	if a.request.Settle == nil {
-		return func() (Settled, error) { return Settled{Answers: true}, nil }
-	}
-	type result struct {
-		found Settled
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		found, err := a.request.Settle(ctx)
-		done <- result{found, err}
-	}()
-	return func() (Settled, error) {
-		got := <-done
-		return got.found, got.err
-	}
 }
 
 // readFirst reads what every question about Dispatch needs first: the issue of the page it was
@@ -441,7 +416,10 @@ func (a *answer) judgeFirst(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	found, err := a.run.Decide(ctx, state, questions)
+	found, err := a.decideRead(ctx, state, questions, doChoose)
+	if errors.Is(err, errNoCall) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

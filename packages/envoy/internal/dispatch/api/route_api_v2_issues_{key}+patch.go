@@ -106,7 +106,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+core.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
-		Going:    goingapi.Declared{Kept: goingapi.KeptFields, Auto: true},
+		Going:    goingapi.Declared{Kept: goingapi.KeptFields, Auto: true, Row: "Change"},
 		Handler:  (&server{Server: s}).patchIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchIssueV2Input{}},
