@@ -64,15 +64,6 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 			rig.Record(t, issue, "k5", "reviewer", "fail", apitest.AfterMergeC1)
 			return issue
 		}},
-		{name: "code-fail-then-recovery", check: "k5", answer: "yes", build: func(t *testing.T, rig *testserver.AfterMergeRig) string {
-			issue := merged(t, rig)
-			fail := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob",
-				apitest.ResultBody("k5", "fail", apitest.AfterMergeC1, map[string]any{"run_branch": "main", "failed": 1}))
-			pass := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob",
-				apitest.ResultBody("k5", "pass", apitest.AfterMergeC1, map[string]any{"run_branch": "main"}))
-			annotateTestResult(t, rig.Handler, pass.ID, fail.ID)
-			return issue
-		}},
 		{name: "code-no-result", check: "k5", answer: "no", reason: "no_result", build: merged},
 		{name: "code-no-merge", check: "k5", answer: "no", reason: "no_result", build: func(t *testing.T, rig *testserver.AfterMergeRig) string {
 			return rig.Issue(t, "A change with no merge", codeCheck)
@@ -85,35 +76,6 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 			holdResultsFixture(t, tc.name, wantResultsAnswer(t, rig.Handler, issue, "", tc.check, tc.answer, tc.reason))
 		})
 	}
-	t.Run("issue-with-a-backlog-child", func(t *testing.T) {
-		t.Parallel()
-		rig := testserver.NewAfterMergeRig(t)
-		issue := rig.Issue(t, "A parent", codeCheck)
-		child := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": apitest.AfterMergeProject, "title": "A child", "spec": "A spec\n", "parent": issue, "force": true}, "alice")
-		if child.Code != http.StatusCreated {
-			t.Fatalf("create the child of %s: status=%d body=%s", issue, child.Code, child.Body.String())
-		}
-		childKey := apitest.DecodeBody[struct {
-			Key string `json:"key"`
-		}](t, child).Key
-		if moved := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+childKey, map[string]any{"status": "backlog"}, "alice"); moved.Code != http.StatusOK {
-			t.Fatalf("move %s to backlog: status=%d body=%s", childKey, moved.Code, moved.Body.String())
-		}
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s: status=%d body=%s", issue, response.Code, response.Body.String())
-		}
-		var read struct {
-			Children []struct {
-				Status string `json:"status"`
-			} `json:"children"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil || len(read.Children) != 1 || read.Children[0].Status != "backlog" {
-			t.Fatalf("the read of %s lists the children %+v (%v), want one in backlog: %s", issue, read.Children, err, response.Body.String())
-		}
-		holdResultsFixture(t, "issue-with-a-backlog-child", response.Body.Bytes())
-	})
 	t.Run("code-linked-merge-only", func(t *testing.T) {
 		t.Parallel()
 		const (

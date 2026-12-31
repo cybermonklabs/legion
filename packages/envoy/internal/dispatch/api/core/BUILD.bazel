@@ -21,6 +21,7 @@ exports_files(
 go_library(
     name = "core",
     srcs = [
+        "actor_origins.go",
         "agent_artifacts.go",
         "agent_pods.go",
         "agent_states_seen.go",
@@ -411,6 +412,7 @@ go_library(
         "server_source_maps_state.go",
         "server_testhooks.go",
         "server_writes_state.go",
+        "session_list.go",
         "session_moves.go",
         "session_use.go",
         "sight.go",
@@ -426,6 +428,7 @@ go_library(
         "steps.go",
         "storable_text.go",
         "stream_caller.go",
+        "stream_origins.go",
         "subscribers.go",
         "suggestions.go",
         "task_dependent_notices.go",
@@ -462,6 +465,7 @@ go_library(
         "v2_projects.go",
         "v2_refusals.go",
         "v2_threads.go",
+        "visible_sessions.go",
         "workflow_people.go",
         "workflow_people_asks.go",
         "workflow_reports.go",
@@ -614,7 +618,9 @@ go_test(
     name = "core_test",
     size = "small",  # keep
     srcs = [
+        "dependency_locks_test.go",
         "event_trees_test.go",
+        "going_plan_refusal_test.go",
         "issue_answer_replay_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
@@ -628,12 +634,16 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/treelocks",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

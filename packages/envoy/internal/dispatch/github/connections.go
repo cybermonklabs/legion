@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,12 +43,9 @@ type Connection struct {
 }
 
 const (
-	Connected         = "connected"
-	ReconnectRequired = "reconnect_required"
-	Unlinked          = "unlinked"
+	Connected = "connected"
+	Unlinked  = "unlinked"
 )
-
-var ConnectionStates = []string{Connected, ReconnectRequired, Unlinked}
 
 const connectionColumns = `state, coalesce(github_user_id, 0), coalesce(github_login, ''),
 	connection_generation, token_generation, access_expires_at, refresh_expires_at, clock_timestamp()`
@@ -117,7 +115,7 @@ func (s *Connections) revoke(ctx context.Context, provider Provider, principal a
 
 func (s *Connections) revokeToken(ctx context.Context, provider Provider, githubUserID int64, token, what string) {
 	if err := provider.Revoke(context.WithoutCancel(ctx), token); err != nil {
-		slog.Warn("dispatch: GitHub did not revoke "+what, "github_user_id", githubUserID, "error", err)
+		slog.Warn("dispatch: GitHub did not revoke "+what, append([]any{"github_user_id", githubUserID}, apirefusal.LogFields(err)...)...)
 	}
 }
 

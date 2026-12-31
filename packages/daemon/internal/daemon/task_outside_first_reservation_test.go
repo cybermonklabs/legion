@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -331,9 +332,9 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 		history = history[:2]
 	}
 	switch r.Method + " " + r.URL.Path {
-	case "GET /api/v1/issues":
-		writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
-	case "GET /api/v1/issues/" + custodyTestIssue + "/events":
+	case "GET /api/v2/issues":
+		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), []any{}))
+	case "GET /api/v2/issues/" + custodyTestIssue + "/events":
 		query := r.URL.Query()
 		after, err := strconv.Atoi(cmp.Or(query.Get("after"), "0"))
 		limit, limitErr := strconv.Atoi(cmp.Or(query.Get("limit"), "200"))
@@ -349,7 +350,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 			switch {
 			case requestedID != "" && requestedID != strconv.FormatInt(event.id, 10):
 				continue
-			case requestedID == "" && (seq <= after || len(page) == limit):
+			case requestedID == "" && seq <= after:
 				continue
 			}
 			payload := map[string]any{"key": custodyTestIssue, "status": event.status}
@@ -361,7 +362,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 				"actor": map[string]string{"kind": "user", "id": "alice"}, "payload": payload,
 			})
 		}
-		writeOutsideTaskTestJSON(t, w, page)
+		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), page))
 	case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
 		writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{
 			Issue: custodyTestIssue, Project: "LEGION", Revision: int64(len(history)), Open: true,

@@ -8,7 +8,7 @@ depends_on:
   dispatch-broadcast: build
   dispatch-duty: build
   dispatch-lib: build
-  dispatch-model: runtime
+  dispatch-model: build
   dispatch-platform: build
   dispatch-pmdoc: build
   dispatch-text: build
