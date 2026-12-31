@@ -73,7 +73,7 @@ invoke_kind() {
 }
 
 pointer() {
-  person_send POST "/api/v1/issues/$key/nodes/$(q "$1")/pointers" "$2"
+  person_send POST "/api/v2/issues/$key/nodes/$(q "$1")/pointers" "$2"
 }
 
 lens_field() {

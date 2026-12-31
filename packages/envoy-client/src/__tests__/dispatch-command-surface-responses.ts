@@ -396,28 +396,23 @@ export function nodeStateBody(previous: string, state: string) {
   };
 }
 
-export function proposedBody() {
+export function proposedNodeBody() {
   return {
-    issue: ISSUE,
-    nodes: [
-      {
-        node: {
-          kind: "block",
-          id: `${ISSUE}/spec#r-cache`,
-          block_id: "r-cache",
-          ref: `dispatch://${ISSUE}/spec#b-r-cache`,
-          made_by: [],
-          made_at: null,
-          changed_by: [],
-          changed_at: null,
-          parent: null,
-          parent_version: null,
-          state: "proposed",
-          visibility: "project",
-        },
-        excerpt: { block_id: "r-cache", text: "The cache holds every read for a minute." },
-      },
-    ],
+    node: {
+      kind: "block",
+      id: `${ISSUE}/spec#r-cache`,
+      block_id: "r-cache",
+      ref: `dispatch://${ISSUE}/spec#b-r-cache`,
+      made_by: [],
+      made_at: null,
+      changed_by: [],
+      changed_at: null,
+      parent: null,
+      parent_version: null,
+      state: "proposed",
+      visibility: "project",
+    },
+    excerpt: { block_id: "r-cache", text: "The cache holds every read for a minute." },
   };
 }
 
