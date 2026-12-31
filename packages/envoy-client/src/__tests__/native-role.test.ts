@@ -1058,8 +1058,13 @@ describe("a host that stands still", () => {
 
   test("H2: an hour of not now is one line, and one when it moves", () => {
     const rig = new Rig().holds(1);
-    for (let i = 0; i < 700; i += 1) rig.word("m1", "not-now").wait(5 * SECOND);
-    const seen = rig.since();
+    const putsOff = (times: number) => {
+      for (let i = 0; i < times; i += 1) rig.word("m1", "not-now").wait(5 * SECOND);
+      return rig.since();
+    };
+    const seen = putsOff(24);
+    expect(seen).toContain("line host");
+    seen.push(...putsOff(676));
     expect(seen.filter((what) => what.startsWith("line"))).toEqual(["line host"]);
     expect(seen.filter((what) => what.startsWith("give"))).toHaveLength(700);
     expect(rig.word("m1", "handled").since()).toEqual(["receipt 7 m1", "line host moves"]);
@@ -1067,14 +1072,20 @@ describe("a host that stands still", () => {
 
   test("H2: a new connection each 50 seconds does not hide it", () => {
     const rig = new Rig().holds(1);
-    for (let i = 0; i < 30; i += 1) {
-      rig.word("m1", "not-now").wait(5 * SECOND);
-      if (i % 10 !== 9) continue;
-      rig.on({ kind: "down" }).on({ kind: "up" });
-      rig.answer("claim", HELD).answer("catchup", page([1]));
-      rig.wait(5 * SECOND);
-    }
-    expect(rig.since().filter((what) => what.startsWith("line"))).toEqual(["line host"]);
+    let turn = 0;
+    const linesBy = (until: number) => {
+      while (rig.now < until) {
+        turn += 1;
+        rig.word("m1", "not-now").wait(5 * SECOND);
+        if (turn % 10 !== 0) continue;
+        rig.on({ kind: "down" }).on({ kind: "up" });
+        rig.answer("claim", HELD).answer("catchup", page([1]));
+        rig.wait(5 * SECOND);
+      }
+      return rig.since().filter((what) => what.startsWith("line"));
+    };
+    expect(linesBy(2 * MINUTE)).toEqual(["line host"]);
+    expect(linesBy(3 * MINUTE)).toEqual([]);
   });
 
   test("H2: a call that throws is told once, until the message is through", () => {
@@ -1836,13 +1847,18 @@ describe("a role with something to do that stands still", () => {
 
   test("rule 13: a hold is no step of the mail, where each page says claim_again", () => {
     const rig = new Rig().start();
-    for (let epoch = 7n; rig.now < 4 * MINUTE; epoch += 1n) {
-      rig
-        .answer("claim", { ...HELD, holder_epoch: epoch })
-        .answer("catchup", { result: "claim_again" });
-      rig.wait(5 * SECOND);
-    }
-    expect(lines(rig)).toEqual(["told held", "told silent", "line no-page"]);
+    let epoch = 7n;
+    const linesBy = (until: number) => {
+      for (; rig.now < until; epoch += 1n) {
+        rig
+          .answer("claim", { ...HELD, holder_epoch: epoch })
+          .answer("catchup", { result: "claim_again" });
+        rig.wait(5 * SECOND);
+      }
+      return lines(rig);
+    };
+    expect(linesBy(2 * MINUTE)).toEqual(["told held", "told silent", "line no-page"]);
+    expect(linesBy(4 * MINUTE)).toEqual([]);
   });
 
   test("A7: a question that has no answer does not hold back the claims after new rights", () => {

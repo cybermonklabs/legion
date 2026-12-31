@@ -84,8 +84,10 @@ describe("the connection", () => {
       const from = new Date(one.clock.now()).toISOString().slice(0, 19);
       await one.run(119);
       expect([one.hears(), one.logged]).toEqual([[], []]);
-      await one.run(HOUR / 2);
+      await one.run(3);
       expect(one.hears()).toEqual(["reviewer silent"]);
+      await one.run(HOUR / 2);
+      expect(one.hears()).toEqual([]);
       expect(one.logged).toEqual([
         expect.stringMatching(new RegExp(`^error: .*waits for ${missing} since ${from}`)),
       ]);
@@ -102,8 +104,10 @@ describe("the connection", () => {
       if (changes) named.program.signInAgain(rightsTo("ACME", "OPS"));
       await named.run(109);
       expect([named.hears(), named.logged]).toEqual([[], []]);
-      await named.run(8 * MINUTE);
+      await named.run(3);
       expect(named.hears()).toEqual(["reviewer silent"]);
+      await named.run(7 * MINUTE);
+      expect(named.hears()).toEqual([]);
       expect(named.logged).toEqual([expect.stringMatching(/^warn: .*a pause that the service/)]);
       await named.run(2 * MINUTE);
       expect(named.hears()).toEqual(["reviewer answers", "m1"]);
@@ -131,7 +135,7 @@ describe("the connection", () => {
       if (bench.hears().includes("reviewer silent")) toldAt.push(bench.now - from);
     }
     expect(toldAt).toHaveLength(1);
-    expect(toldAt[0]).toBeLessThan(4 * MINUTE);
+    expect(toldAt[0]).toBeLessThan(122);
     expect(bench.logged.filter((line) => line.startsWith("error: "))).toHaveLength(1);
   });
 
@@ -194,18 +198,18 @@ describe("the connection", () => {
     async (_name, cut) => {
       const bench = await held();
       bench.service.isSilentTo = isHeartbeat;
-      const from = bench.now;
       const told: string[] = [];
       let silentAt = Number.POSITIVE_INFINITY;
-      for (let minute = 0; minute < 20; minute += 1) {
-        await bench.run(MINUTE);
-        await cut(bench);
+      for (let second = 1; second <= 20 * MINUTE; second += 1) {
+        await bench.run(1);
         const heard = bench.hears();
-        if (heard.includes("presence-silent")) silentAt = bench.now - from;
+        if (heard.includes("presence-silent")) silentAt = bench.now;
         told.push(...heard);
+        if (second % MINUTE === 0) await cut(bench);
       }
       expect(told).toEqual(["presence-silent"]);
-      expect(silentAt).toBeLessThan(4 * MINUTE);
+      const [unanswered = 0] = bench.askedAt("heartbeat");
+      expect(silentAt - unanswered).toBeLessThan(122);
       expect(isKept(bench)).toBe(true);
     }
   );
