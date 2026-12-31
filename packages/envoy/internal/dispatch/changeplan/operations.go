@@ -84,10 +84,11 @@ const fewerChanges = "None: `request` asks for fewer than %d changes."
 // and the other write stands in for it when they do not. A
 // first write chosen with less than one and a half times the likelihood of the answer that there
 // is none counts as none. The first call also asks whether the words ask for more than one write.
-// When they do, the words are read change by change: each further call shows the write chosen for
-// each earlier change and asks which write makes the next change, among every write and the
-// answer that there is no such change. A write chosen for an earlier change may make it too, and
-// is then not chosen twice. The calls end at that answer, or at the fourth change.
+// When they do, one further call shows the write chosen for the first change and asks, for each
+// change up to the fourth, which write makes it, among every write and the answer that there is no
+// such change; these questions do not wait on each other's answers. The changes end at the first
+// that is no such change. A write chosen for an earlier change may make a later one too, and is
+// then not chosen twice.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
 	c, err := newChooser(ctx, source, request, catalogue)
 	if err != nil || len(c.writes) == 0 {
@@ -131,19 +132,22 @@ func (c chooser) choose() ([]string, error) {
 		return nil, nil
 	}
 	changes := []string{route}
-	several := found.yes("several")
-	for number := 2; several && number <= maxWrites; number++ {
-		answer, err := c.decide(map[string]agentloop.Question{
-			"change": choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number),
-		})
+	if found.yes("several") {
+		questions := map[string]agentloop.Question{}
+		for number := 2; number <= maxWrites; number++ {
+			questions[changeID(number)] = choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
+		}
+		later, err := c.decide(questions)
 		if err != nil {
 			return nil, err
 		}
-		next := answer.pick("change")
-		if next == noRoute {
-			break
+		for number := 2; number <= maxWrites; number++ {
+			next := later.pick(changeID(number))
+			if next == noRoute {
+				break
+			}
+			changes = append(changes, next)
 		}
-		changes = append(changes, next)
 	}
 	var chosen []string
 	for _, name := range changes {
@@ -153,6 +157,8 @@ func (c chooser) choose() ([]string, error) {
 	}
 	return c.beyondAsked(c.named(chosen))
 }
+
+func changeID(number int) string { return fmt.Sprintf("change:%d", number) }
 
 func (c chooser) beyondAsked(chosen []string) ([]string, error) {
 	questions := map[string]agentloop.Question{}
