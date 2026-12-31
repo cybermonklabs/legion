@@ -99,15 +99,18 @@ func TestASearchAtACutReadsTheSearchVectorsWhereTheyTellTheOrder(t *testing.T) {
 		messages[at] = w.Message(t, fmt.Sprintf("The ferry leaves pier %d at noon.", at))
 	}
 	w.Settle(t)
-	apitest.ProcessAllPending(t, w.database, w.embedder)
 	vectorOf := func(at int) []float32 { return apitest.AngledVector(0.9-0.1*float64(at), 2) }
 	embedAs := func(at int, vector []float32) {
 		t.Helper()
-		execOnSearchVectors(t, w.database, `update embeddings set embedding = $2::vector where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, messages[at], embed.Literal(vector))
+		changed, err := w.database.Pool.Exec(t.Context(), `update embeddings set embedding = $2::vector where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, messages[at], embed.Literal(vector))
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("gave %d texts of message %d another vector (%v), want 1", changed.RowsAffected(), at, err)
+		}
 	}
-	for at := range messages {
-		embedAs(at, vectorOf(at))
+	for at, message := range messages {
+		w.embedPost(t, "message", message, vectorOf(at))
 	}
+	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	fillSearchVectors(t, w.database)
