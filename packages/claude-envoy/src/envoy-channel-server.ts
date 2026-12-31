@@ -4062,17 +4062,19 @@ function installSessionAdoption(
     closeRelay,
     followedTopics,
   } = scope
+  const handoffPaused = (): boolean => vars.shuttingDown || vars.connectionLost !== undefined
   const adoptHandoff = async (): Promise<string | undefined> => {
     if (handoffFile === undefined) return undefined
     const next = await readSessionHandoff(handoffFile)
-    if (vars.shuttingDown || next === undefined || next === identity.id) return undefined
-    if (vars.connectionLost !== undefined) return undefined
+    if (next === undefined || next === identity.id || handoffPaused()) return undefined
     const previous = identity.id
+    const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
+    if (handoffPaused()) return undefined
     const { hostRecords } = options
     if (hostRecords !== undefined && "leaves" in hostRecords) {
       await hostRecords.leaves?.(previous, next)
+      if (handoffPaused()) return undefined
     }
-    const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
     try {
@@ -4381,15 +4383,16 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     await releaseAtListener([...drifted, ...released], exactShortKeys, state.unreleasedShortKeys)
   }
 
-  let heartbeatInFlight = false
-  let heartbeatRequested: PromiseWithResolvers<void> | undefined
+  let heartbeatRun: { next: PromiseWithResolvers<void> | undefined } | undefined
   let outageReported = false
+  let unreportedHandoffFrom: string | undefined
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (vars.shuttingDown) return
     reopenConnection()
     void vars.tellUntold?.()
-    if (heartbeatInFlight) return
-    heartbeatInFlight = true
+    if (heartbeatRun !== undefined) return
+    heartbeatRun = { next: undefined }
+    const run = heartbeatRun
     const settleHeartbeat = registrations.heartbeatBegan()
     let registrationReachedNothing = false
     try {
@@ -4399,6 +4402,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         await resubscribeRelay()
         return previous
       })
+      unreportedHandoffFrom ??= handedOffFrom
       try {
         await registrations.register()
       } catch (error) {
@@ -4408,11 +4412,12 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }
       await serialized(async () => {
         if (vars.shuttingDown) return
-        if (handedOffFrom !== undefined) {
+        if (unreportedHandoffFrom !== undefined) {
           await transferRole()
           sessionStderr(
-            `envoy: session id changed ${handedOffFrom} -> ${identity.id}; re-registered\n`,
+            `envoy: session id changed ${unreportedHandoffFrom} -> ${identity.id}; re-registered\n`,
           )
+          unreportedHandoffFrom = undefined
         }
         if (vars.shuttingDown) return
         await reassertRole(vars.registrationFailed)
@@ -4432,17 +4437,16 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         `envoy-channel: registry heartbeat failed (${messageFor(error)}); ${registrations.retryingText("retrying at the next heartbeat")}\n`,
       )
     } finally {
-      heartbeatInFlight = false
-      const requested = heartbeatRequested
-      heartbeatRequested = undefined
-      if (requested !== undefined) void heartbeat().then(requested.resolve, requested.reject)
+      heartbeatRun = undefined
+      const { next } = run
+      if (next !== undefined) void heartbeat().then(next.resolve, next.reject)
     }
   }
   later.heartbeat = heartbeat
   const requestHeartbeat = (): Promise<void> => {
-    if (!heartbeatInFlight) return heartbeat()
-    heartbeatRequested ??= Promise.withResolvers<void>()
-    return heartbeatRequested.promise
+    if (heartbeatRun === undefined) return heartbeat()
+    heartbeatRun.next ??= Promise.withResolvers<void>()
+    return heartbeatRun.next.promise
   }
 
   followedTopics.follow(vars.directSubject)

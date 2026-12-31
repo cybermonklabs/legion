@@ -1,5 +1,10 @@
 kind: Fixed
-body: A handoff read that finishes after the channel shuts down no longer writes a Codex session note.
+body: >-
+  If the NATS connection closes during handoff preparation, Claude Code and Codex wait for a
+  replacement before changing the registered session. If shutdown interrupts a handoff read,
+  the channel leaves no Codex session note. If the listener rejects the first registration under
+  the new session ID after a `/clear`, the channel writes its `session id changed` line when a
+  later registration succeeds.
 time: 2026-12-31T11:46:02Z
 custom:
   Issue: INFRA-3530
