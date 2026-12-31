@@ -50,6 +50,7 @@ type droppingDispatch struct {
 	historyAfterRows map[string][]int
 	links            map[string][]dispatch.IssueLink
 	statusesByIssue  map[string]dispatch.WorkflowStatus
+	plansByIssue     map[string]*dispatch.WorkflowPlan
 	eventIDs         map[reconcileEventRevision]int64
 	nextEventID      int64
 	native           bool
@@ -361,6 +362,7 @@ func (c reconcileTaskWorkflows) WorkflowSnapshot(_ context.Context, key string) 
 		Admission: dispatch.WorkflowAdmission{Rank: &summary.Rank,
 			Eligible: open && (summary.HandedOver || summary.Parent != nil) && !dispatch.Parked(summary.Status) && summary.Status != "triage"},
 	}
+	snapshot.Plan = c.board.plansByIssue[key]
 	if summary.Parent != nil {
 		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: *summary.Parent}
 	}

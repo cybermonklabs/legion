@@ -604,6 +604,15 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/8"
 	want := linkedPull{Repo: "acme/widgets", Number: 8}
+	newLinkDeliveryRig := func(t *testing.T) *issueReconcileRig {
+		t.Helper()
+		rig := newNativeIssueReconcileRig(t)
+		rig.client.plansByIssue = map[string]*dispatch.WorkflowPlan{
+			reconcileRunning: {ID: "selected-plan", Generation: 1, Source: "owner",
+				Tasks: []dispatch.WorkflowTask{{ID: "implement", Role: "implementer", Type: "implementation"}}},
+		}
+		return rig
+	}
 	later := map[string]func(*testing.T, *issueReconcileRig) intake.DispatchIssue{
 		"level": func(t *testing.T, rig *issueReconcileRig) intake.DispatchIssue {
 			return rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
@@ -636,12 +645,12 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 		t.Run("the delivery after a "+read+" gap's read", func(t *testing.T) {
 			t.Parallel()
 			t.Run("the control, the link delivered with no read before it", func(t *testing.T) {
-				control := newNativeIssueReconcileRig(t)
+				control := newLinkDeliveryRig(t)
 				control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileRunning, link))
 				linked(t, control, reconcileRunning, "the control's delivered link", want)
 			})
 
-			rig := newNativeIssueReconcileRig(t)
+			rig := newLinkDeliveryRig(t)
 			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
 			laterEvent := later[read](t, rig)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
