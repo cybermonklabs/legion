@@ -23,7 +23,7 @@ import {
 export const DOCUMENT_UNREADABLE =
   "This document can no longer be read. You can review it once it can be read again.";
 
-const DOCUMENT_MAY_BE_OLD =
+export const DOCUMENT_MAY_BE_OLD =
   "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.";
 
 const REVIEW_NOT_LOADED =

@@ -34,7 +34,7 @@ import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/ch
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
-import { DOCUMENT_UNREADABLE } from "../doc/review-write";
+import { DOCUMENT_MAY_BE_OLD, DOCUMENT_UNREADABLE } from "../doc/review-write";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { type VersionTextState, VersionView } from "../doc/VersionView";
@@ -522,6 +522,9 @@ function ApprovalBody({
     text,
     version: drawnHere?.version,
   });
+  const mayBeOld = [versionRead, ...documents.map(({ read }) => read)].some(
+    ({ kind }) => kind === "old" || kind === "failed"
+  );
   const textRead =
     held === null && shownVersion !== undefined
       ? versionTextQuery(shownId, shownVersion).queryKey
@@ -568,6 +571,7 @@ function ApprovalBody({
         }
         approvalHold={held?.words ?? null}
         approvalHoldQuiet={held?.quiet}
+        changesHold={mayBeOld ? DOCUMENT_MAY_BE_OLD : null}
         approvalState={
           <ApprovalLines
             afterDocument={approval.artifact_id}

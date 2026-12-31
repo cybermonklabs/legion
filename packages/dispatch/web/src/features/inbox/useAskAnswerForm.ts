@@ -178,6 +178,7 @@ export interface AskAnswerForm {
   readonly reasonFieldShownBefore: { current: boolean };
   readonly reasonRequired: boolean;
   readonly requiresReason: (label: string) => boolean;
+  readonly resendsChanges: boolean;
   readonly refusing: boolean;
   readonly selectRealOption: (label: string) => void;
   readonly selected: readonly string[];
@@ -918,6 +919,7 @@ export function useAskAnswerForm({
     keptRefusal !== null && keptRefusal.askId === ask.id
       ? answerFailure({ error: keptRefusal.error, method: undefined }, findingsChoice)
       : null;
+  const resend = mutation.error === null ? keptAnswerBody : mutation.variables?.input;
   const keptAnswer = mutation.kept;
   const answerMutation =
     keptAnswer === undefined
@@ -977,6 +979,7 @@ export function useAskAnswerForm({
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
+    resendsChanges: keptAnswerPick(resend)?.selected.some(requiresReason) === true,
     refusing,
     selectRealOption,
     clearChoice,

@@ -4987,6 +4987,9 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
   }
 });
 
+const MAY_BE_OLD =
+  "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.";
+
 const CHANGES_READS = [
   {
     key: ["artifact", "artifact-1", "version", 4],
@@ -5009,9 +5012,19 @@ function reasonOf(control: HTMLElement): string | undefined {
   return reason?.closest(".sr-only") === null ? (reason.textContent ?? "") : undefined;
 }
 
-test.each(CHANGES_READS)(
-  "the Inbox holds Request changes, the send of its written reason and the resend while $name can no longer be read, then sends",
-  async ({ key, recovered }) => {
+test.each(
+  CHANGES_READS.flatMap((read) => [
+    {
+      ...read,
+      broken: refusal,
+      how: "can no longer be read",
+      why: /can no longer be read|could not be loaded/,
+    },
+    { ...read, broken: noAnswer, how: "got no answer", why: MAY_BE_OLD },
+  ])
+)(
+  "the Inbox holds Request changes, the send of its written reason and the resend while $name $how, then sends",
+  async ({ broken, key, recovered, why }) => {
     await warmMarkdownRenderer();
     const user = userEvent.setup();
     const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
@@ -5021,32 +5034,38 @@ test.each(CHANGES_READS)(
       client,
       seed: seedAwaitingPair,
     });
+    const inSight = (words: RegExp | string) =>
+      within(heldFoot())
+        .queryAllByText(words)
+        .filter((reason) => reason.closest(".sr-only") === null);
     try {
       await screen.findByRole("region", { name: "Document version 4" });
       await approveOnceShown();
-      await readFor(client, key, () => Promise.reject(refusal()));
+      await readFor(client, key, () => Promise.reject(broken()));
       const changes = screen.getByRole("button", { name: "Request changes" });
       await user.click(changes);
       act(() => changes.focus());
       await user.keyboard("{Enter}");
       expect(reasonBox()).toBeNull();
       expect(changes).toHaveFocus();
-      expect(changes).toHaveAccessibleDescription(/can no longer be read|could not be loaded/);
+      expect(changes).toHaveAccessibleDescription(why);
+      expect(inSight(why)).not.toEqual([]);
 
       await readFor(client, key, async () => recovered());
-      await approveOnceShown();
+      await waitFor(() => expect(changes).not.toHaveAttribute("aria-disabled"));
       await user.click(changes);
       const box = await screen.findByRole("textbox", { name: "Reason (required)" });
       await user.type(box, CHANGES_REASON);
       for (const [sent, name] of [SEND_CHANGES, "Retry"].entries()) {
         const control = () => within(heldFoot()).getByRole("button", { name });
-        await readFor(client, key, () => Promise.reject(refusal()));
+        await readFor(client, key, () => Promise.reject(broken()));
         await user.click(control());
         act(() => box.focus());
         await user.keyboard("{Control>}{Enter}{/Control}");
         expect(answerAsk).toHaveBeenCalledTimes(sent);
         expect(box).toHaveValue(CHANGES_REASON);
-        expect(control()).toHaveAccessibleDescription(/can no longer be read|could not be loaded/);
+        expect(control()).toHaveAccessibleDescription(why);
+        expect(inSight(why)).not.toEqual([]);
 
         await readFor(client, key, async () => recovered());
         await waitFor(() => expect(control()).not.toHaveAttribute("aria-disabled"));
@@ -5068,7 +5087,7 @@ test.each(CHANGES_READS)(
 );
 
 test.each(CHANGES_READS)(
-  "guard: the Inbox sends a request for changes, which names the versions it answers, while $name got no answer",
+  "guard: the Inbox still sends Approve, and holds only Request changes, while $name got no answer",
   async ({ key }) => {
     await warmMarkdownRenderer();
     const user = userEvent.setup();
@@ -5083,18 +5102,14 @@ test.each(CHANGES_READS)(
       await screen.findByRole("region", { name: "Document version 4" });
       await approveOnceShown();
       await readFor(client, key, () => Promise.reject(noAnswer()));
-      await approveOnceShown();
-      await user.click(screen.getByRole("button", { name: "Request changes" }));
-      await user.type(
-        await screen.findByRole("textbox", { name: "Reason (required)" }),
-        CHANGES_REASON
-      );
-      await user.click(screen.getByRole("button", { name: SEND_CHANGES }));
+      const approve = await approveOnceShown();
+      expect(approve).not.toHaveAccessibleDescription(MAY_BE_OLD);
+      const changes = screen.getByRole("button", { name: "Request changes" });
+      expect(changes).toHaveAttribute("aria-disabled", "true");
+      expect(reasonOf(changes)).toBe(MAY_BE_OLD);
+      await user.click(approve);
       expect(answerAsk).toHaveBeenCalledTimes(1);
-      expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
-        expected_edited_at: "2026-10-02T09:00:00Z",
-        selected: ["Request changes"],
-      });
+      expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({ selected: ["Approve"] });
     } finally {
       act(() => writesOf(client).clear());
       view.unmount();
