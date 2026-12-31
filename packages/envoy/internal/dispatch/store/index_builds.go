@@ -37,7 +37,7 @@ const LargeTableBytes int64 = 64 << 20
 // end is cancelled and recorded as owed, with no retry and no failed run, and each later small
 // build of the run is recorded as owed at once; the background job builds each, and first drops
 // the INVALID index a cancelled build leaves.
-const SmallIndexBuildBudget = 30 * time.Second
+const SmallIndexBuildBudget = 28 * time.Second
 
 // indexBuildBudgetFloor is the least remainder of a run's small-build budget at which the step
 // sends a build: the statement_timeout it sets to the remainder also bounds the three statements
