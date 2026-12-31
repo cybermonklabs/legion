@@ -1,0 +1,14 @@
+# nats-session-path-member-sign-in-without-domains: the sign-in does not know the Workspace's domains, so it refuses a colleague without a row at Dispatch whose token says full.
+# package: ./cmd/cipherd/
+# must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -89,7 +89,7 @@
+ 	if client == nil {
+ 		return
+ 	}
+-	domains := cfg.WorkspaceDomains()
++	var domains []string
+ 	p.member = func(ctx context.Context, person string) (rights.Member, error) {
+ 		kind, err := client.MemberKind(ctx, person)
+ 		if err != nil {
