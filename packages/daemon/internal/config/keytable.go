@@ -402,7 +402,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "stalled_tree_notice_hours", Default: "`6`", RequiredBy: "no",
-			Description: "How many hours without movement a running tree waits before the daemon tells the controller; decimals allowed. An invalid value uses the default and logs a warning.",
+			Description: "How many hours without movement a running tree waits before the daemon tells the root's architect; decimals allowed. An invalid value uses the default and logs a warning.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
 				hours, err := readHours(value, key)
 				if err != nil {
