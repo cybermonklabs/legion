@@ -782,6 +782,10 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 				break
 			}
 			fmt.Fprintf(out, "%s store logger records left out: %d on the untouched schema, %d on the candidate-migrated schema\n", name, old.logged, next.logged)
+			if old.logged+next.logged > 0 {
+				problems = append(problems, fmt.Errorf("%s fails on both schemas with store logger records left out (%d on the untouched schema, %d on the candidate-migrated schema): "+
+					"the check refuses them until https://github.com/cybermonklabs/legion/pull/18250 compares them", name, old.logged, next.logged))
+			}
 			for _, line := range old.unplaced {
 				problems = append(problems, fmt.Errorf("%s has a line on the untouched schema that is neither its own output nor a store logger record: %q", name, line))
 			}
@@ -791,7 +795,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 			switch {
 			case !slices.Equal(untouchedPieces, candidatePieces):
 				problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, untouched, candidate))
-			case len(old.unplaced)+len(next.unplaced) == 0:
+			case len(old.unplaced)+len(next.unplaced)+old.logged+next.logged == 0:
 				fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, candidate)
 			}
 		case old.result == "pass" && next.result == "pass" && next.clone:
