@@ -15,14 +15,21 @@ import (
 )
 
 func TestTimelineRefreshKeepsFullBatchMemoryBounded(t *testing.T) {
+	caseStarted := time.Now()
 	store := seedTimelineVolume(t)
+	t.Logf("PROFILE: the store and the seed took %s", time.Since(caseStarted))
+	lightStarted := time.Now()
 	light, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), refreshPeakBound)
 	if err != nil {
 		t.Fatalf("the refresh's SELECT of the first batch before the load fixture: %v", err)
 	}
+	t.Logf("PROFILE: the light SELECT took %s", time.Since(lightStarted))
+	loadStarted := time.Now()
 	fillTimelineVolume(t, store.Client(telemetrytest.Admin), timelineRefreshLoad...)
+	t.Logf("PROFILE: the load fixture took %s", time.Since(loadStarted))
 	defer logMemoryAtFailure(t, store)
 	firstPeak := firstTimelineVolumeRefresh(t, store)
+	defer func() { t.Logf("PROFILE: the case took %s", time.Since(caseStarted)) }()
 	if firstPeak > refreshPeakBound {
 		t.Errorf("the first refresh used %d bytes at its peak, want at most %d", firstPeak, refreshPeakBound)
 	}
@@ -521,9 +528,11 @@ func seedTimelineVolume(t *testing.T) *telemetrytest.Store {
 	setupStarted := time.Now()
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	t.Logf("setting up the migrated store and reader took %s", time.Since(setupStarted))
+	holdsStarted := time.Now()
 	holdTimelineRefreshes(t, store)
 	needViews(t, store, timelineRefresh)
 	timelineIssues(t).send(store)
+	t.Logf("PROFILE: the holds and the bus fixture took %s", time.Since(holdsStarted))
 	admin := store.Client(telemetrytest.Admin)
 	if err := admin.Exec(t.Context(), `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload)
 SELECT 9900000 + number, 'issue.created', if(number = 0, 'P1', 'CH') AS p,
@@ -551,19 +560,24 @@ const volumeStoredRows = "SELECT count() FROM events.issue_timeline_rows FINAL"
 
 func firstTimelineVolumeRefresh(t *testing.T, store *telemetrytest.Store) (peak int) {
 	t.Helper()
+	checksStarted := time.Now()
 	if got := count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes"); got != volumeChangedIssues {
 		t.Fatalf("the fill changed %d distinct issues, want %d", got, volumeChangedIssues)
 	}
 	if got := count(t, store, volumeStoredRows); got != 0 {
 		t.Fatalf("the store holds %d timeline rows before the first refresh, want none", got)
 	}
+	waitStarted := time.Now()
 	testwait.Until(t, "the newest change past the refresh's 10-second margin", func() (string, bool) {
 		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
 		return got, got == "1"
 	})
+	t.Logf("PROFILE: the margin wait took %s (the checks before it %s)", time.Since(waitStarted), waitStarted.Sub(checksStarted))
 	t.Logf("the server's memory before the fill's refreshes: %s", storeMemory(t, store))
 	markRefreshReads(t, store)
+	refreshStarted := time.Now()
 	refreshTimeline(t, store)
+	t.Logf("PROFILE: the first refresh took %s", time.Since(refreshStarted))
 	stored := count(t, store, volumeStoredRows)
 	const batch = 250
 	if stale := staleIssues(t, store); stored != batch || stale != volumeChangedIssues-batch {
