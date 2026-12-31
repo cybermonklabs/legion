@@ -199,13 +199,17 @@ function showTheRow(
   row: HTMLElement,
   jump: HTMLElement | null
 ): boolean {
-  const foot = jump?.getBoundingClientRect().top ?? document.documentElement.clientHeight;
-  if (scroller !== null) {
-    const list = scroller.getBoundingClientRect();
-    scroller.scrollTop += rowMove(row, Math.max(0, list.top), Math.min(foot, list.bottom));
-    if (jump === null && scroller.scrollTop > AWAY_PX) return false;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const foot = jump?.getBoundingClientRect().top ?? document.documentElement.clientHeight;
+    if (scroller !== null) {
+      const list = scroller.getBoundingClientRect();
+      scroller.scrollTop += rowMove(row, Math.max(0, list.top), Math.min(foot, list.bottom));
+      if (jump === null && scroller.scrollTop > AWAY_PX) return false;
+    }
+    const moved = rowMove(row, 0, foot);
+    moveTheBox(null, moved);
+    if (moved === 0 || !footPassNow()) return true;
   }
-  moveTheBox(null, rowMove(row, 0, foot));
   return true;
 }
 
@@ -313,11 +317,13 @@ function useSingleView(
           ? null
           : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
       (row ?? listOf(box))?.focus({ preventScroll: true });
-      if (covered && row !== null && !showTheRow(scroller, row, jump.current)) {
+      if (!covered || row === null) return;
+      if (!showTheRow(scroller, row, jump.current)) {
         showing.current = row;
         setAway(true);
       }
-      return;
+      const frame = requestAnimationFrame(() => showTheRow(scroller, row, jump.current));
+      return () => cancelAnimationFrame(frame);
     }
     if (phone && placed.current !== record) {
       placed.current = record;

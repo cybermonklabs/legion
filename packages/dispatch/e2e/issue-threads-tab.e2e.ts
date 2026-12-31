@@ -612,6 +612,28 @@ async function seedMirrors(
   return { key: issue.key, newest: ids.reverse() };
 }
 
+async function seedMirrorsAndQuestion(): Promise<{
+  readonly key: string;
+  readonly threads: readonly { readonly id: string; readonly words: string }[];
+}> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const threads: { readonly id: string; readonly words: string }[] = [];
+  for (let index = 1; index <= 30; index += 1) {
+    if (index === 21) {
+      const words = `Replay mirror ${index} from its last checkpoint?`;
+      const ask = await createAsk(issue.key, { question: words }, asSession());
+      threads.unshift({ id: ask.id, words });
+    } else {
+      const words = `Mirror ${index} caught up after the restart.`;
+      const written = await createComment(issue.key, { body: words });
+      threads.unshift({ id: written.id, words });
+    }
+  }
+  return { key: issue.key, threads };
+}
+
 // SLOW(>=2s): it seeds 45 threads, three pages of the list.
 test("the Threads tab draws 20 threads at a time with a control that names no count while an older page is unread, and a press draws the next ones below without moving the rows on the screen", async ({
   browser,
@@ -1738,6 +1760,93 @@ test("on a phone Jump to latest covers no part of the row the back arrow of a th
         `${width} by ${height}, row ${place} of 30: ${JSON.stringify(at)}`
       ).toEqual({ taps: { "lower right": "the row", middle: "the row" }, whole: true });
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+async function inTheListsView(page: Page, threadId: string): Promise<string> {
+  return row(page, threadId).evaluate((element) => {
+    const at = element.getBoundingClientRect();
+    const list = element.closest("[data-issue-threads-scroller]")?.getBoundingClientRect();
+    const jump = document.querySelector("[data-issue-threads-jump]")?.getBoundingClientRect();
+    const client = document.documentElement.clientHeight;
+    const top = Math.max(0, list?.top ?? 0);
+    const bottom = Math.min(jump?.top ?? client, list?.bottom ?? client, client);
+    const place = `row ${Math.round(at.top)} to ${Math.round(at.bottom)}, list's view ${Math.round(top)} to ${Math.round(bottom)}`;
+    return at.top >= top - 0.5 && at.bottom <= bottom + 0.5 ? "whole" : place;
+  });
+}
+
+// SLOW(>=2s): it seeds 30 threads, one a question, and opens three by their address at two phone sizes.
+test("on a phone the back arrow of a thread its address opened leaves its row whole in the part of the list the window shows, below the list's head and above Jump to latest, at the iPhone 13's own window and held sideways @phone", async ({
+  browser,
+}) => {
+  const { key, threads } = await seedMirrorsAndQuestion();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height, place] of [
+      [390, 664, 15],
+      [390, 664, 16],
+      [844, 390, 18],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      const thread = threads[place - 1];
+      if (thread === undefined) throw new Error(`no thread ${place}`);
+      const at = await backFromAddress(page, key, thread.id, thread.words);
+      expect(
+        { seen: await inTheListsView(page, thread.id), taps: await underTheRow(page, thread.id) },
+        `${width} by ${height}, row ${place} of 30: ${JSON.stringify(at)}`
+      ).toEqual({ seen: "whole", taps: { "lower right": "the row", middle: "the row" } });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads, one a question, opens the 12th from its row and steps three times.
+test("on a phone the back arrow after three presses on Next leaves the row of the thread they led to whole above Jump to latest, also where the list has reached its end and the page moves @phone", async ({
+  browser,
+}) => {
+  const { key, threads } = await seedMirrorsAndQuestion();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const [twelfth, fifteenth] = [threads[11], threads[14]];
+    if (twelfth === undefined || fifteenth === undefined) throw new Error("no 12th or 15th thread");
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    await page.locator("[data-issue-threads-scroller]").evaluate((element, id) => {
+      const at = element.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+      if (at !== undefined) element.scrollTop += at.top - element.getBoundingClientRect().top - 24;
+    }, replyRowId(twelfth.id));
+    await settledScrollTop(page.locator("[data-issue-threads-scroller]"));
+    await expect(
+      inTheListsView(page, twelfth.id),
+      "the 12th row stands whole in the list before it is opened"
+    ).resolves.toBe("whole");
+    await row(page, twelfth.id).locator("time").first().click();
+    await expectAt(page, threadsAt(key, twelfth.id));
+    for (const thread of threads.slice(12, 15)) {
+      await page.getByRole("button", { name: "Next item" }).click();
+      await expectAt(page, threadsAt(key, thread.id));
+      await expect(pane(page).getByText(thread.words).first()).toBeVisible();
+    }
+    await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, fifteenth.id), "the 15th row takes the focus").toBeFocused();
+    await settledScrollTop(page.locator("[data-issue-threads-scroller]"));
+    await settledScrollTop(page);
+    await nextFrames(page);
+    expect(
+      {
+        seen: await inTheListsView(page, fifteenth.id),
+        taps: await underTheRow(page, fifteenth.id),
+      },
+      `the 15th row at page ${Math.round(await settledScrollTop(page))}`
+    ).toEqual({ seen: "whole", taps: { "lower right": "the row", middle: "the row" } });
   } finally {
     await alice.close();
   }
