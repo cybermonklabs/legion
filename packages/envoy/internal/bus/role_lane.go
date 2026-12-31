@@ -19,9 +19,8 @@ const (
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
 	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}
 	logger := parseConnectOptions(options).logger
-	client, err := openRoleLane(urls, RoleLaneQueue, handler, options)
+	client, err := openRoleLane(urls, RoleLaneQueue, handler, options, queues)
 	if err == nil {
-		client.coreQueues = queues
 		return client, RoleLaneQueue, nil
 	}
 	if !errors.Is(err, ErrSubscriptionRefused) {
@@ -32,14 +31,13 @@ func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, o
 		slog.String("refused_queue", RoleLaneQueue),
 		slog.String("queue", queue),
 		slog.String("error", err.Error()))
-	if client, err = openRoleLane(urls, queue, handler, options); err != nil {
+	if client, err = openRoleLane(urls, queue, handler, options, queues); err != nil {
 		return nil, "", err
 	}
-	client.coreQueues = queues
 	return client, queue, nil
 }
 
-func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options []ConnectOption) (*Client, error) {
+func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options []ConnectOption, queues []string) (*Client, error) {
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-role-lane")}, options...)...)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
@@ -55,6 +53,7 @@ func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options 
 			subject:      subject,
 			queue:        queue,
 			handler:      handler,
+			queues:       queues,
 			pendingMsgs:  RoleLanePendingMsgs,
 			pendingBytes: RoleLanePendingBytes,
 		})

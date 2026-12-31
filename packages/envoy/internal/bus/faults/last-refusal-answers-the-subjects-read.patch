@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -961,7 +961,7 @@
+@@ -965,7 +965,7 @@
  		}
  	}
  	after := conn.LastError()

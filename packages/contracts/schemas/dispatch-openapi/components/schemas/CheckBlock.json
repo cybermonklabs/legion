@@ -29,6 +29,7 @@
       "enum": [
         "no_pull_request_or_branch",
         "repository_unreadable",
+        "no_github_reader",
         "read_failed",
         "not_merged",
         "no_pull_request_on_branches"
