@@ -3661,6 +3661,29 @@ fn why_not(end: &End) -> String {
     why.to_string()
 }
 
+/// Somebody makes a link himself that a result had once, with the same text: nobody can tell it from the one that was left. With a slash
+/// at its end it is his, as the README says, and what is put back goes where it leads.
+#[test]
+fn a_link_that_somebody_makes_again_with_another_text_leads_on() {
+    for (to, is_his) in [("../keep", false), ("../keep/", true)] {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("keep")).unwrap();
+        let says = Says::new(&scratch);
+        says.drive(&[("a", "far/1"), ("b", "out/d/x")], &[]);
+        remove(&scratch.path("out/d"));
+        says.drive(&[("a", "out/d -> ../keep"), ("b", "far/2")], &[]);
+        says.drive(&[("a", "far/1"), ("b", "far/2")], &[]);
+        remove(&scratch.path("out/d"));
+        symlink(to, scratch.path("out/d")).unwrap();
+        let ends = says.drive(&[("a", "far/1"), ("b", "out/d/x")], &[]);
+        assert_eq!(words(&ends), format!("a kept, b {}", if is_his { "restored" } else { "failed" }), "{to}");
+        assert_eq!(scratch.path("keep/x").exists(), is_his, "{to}");
+        if !is_his {
+            assert!(why_not(&ends["b"]).contains("a result of a left it as out/d"), "{to}: {}", why_not(&ends["b"]));
+        }
+    }
+}
+
 #[test]
 fn nothing_is_put_back_through_a_link_that_a_result_left() {
     for (case, link, left, file) in [
