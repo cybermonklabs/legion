@@ -2473,6 +2473,8 @@ case $verb in
       # The issue whose repository a seed's copy loses, and the one loadgen would stage for, which is
       # the same unless FAKE_ATTRIBUTION_GIVEN or FAKE_ATTRIBUTION_STAGED (each may be empty) says so.
       *"update issues set repo = null"*) [ -z "${FAKE_ATTRIBUTION_GIVEN-LGA-1}" ] || echo "${FAKE_ATTRIBUTION_GIVEN-LGA-1}" ;;
+      # Whether the version pass owes nothing, and how many documents it owes.
+      *"from artifact_version_pass_owed"*) echo "${FAKE_VERSION_PASS-t|0}" ;;
       # How many events the copy holds since its trigger, with their row and with its commit time.
       *"count(pg_xact_commit_timestamp(c.xmin)) from events e"*) echo "${FAKE_EVENT_COMMITS-40 40 40}" ;;
       *"with recursive subjects as (select key from issues)"*) [ -z "${FAKE_ATTRIBUTION_STAGED-LGA-1}" ] || echo "${FAKE_ATTRIBUTION_STAGED-LGA-1}" ;;
@@ -4189,7 +4191,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_VERSION_PASS FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_LEDGER_LATER
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -10242,7 +10244,7 @@ seed_fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/
 
 part_tenfold_seed() {
 
-local envimg oldimg mix_args incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at created_at trigger_at heads_at given_at served_at asked_at trigger_all_at counted_at
+local envimg oldimg mix_args incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at created_at trigger_at heads_at given_at served_at asked_at trigger_all_at counted_at held_at released_at owes_at
 tenfold_seed_setup
 
 reset_fake
@@ -10311,6 +10313,13 @@ trigger_all_at=$(grep -n -m1 'create trigger loadtest_every_event_commit after i
 counted_at=$(grep -n -m1 'count(pg_xact_commit_timestamp(c.xmin)) from events e' "$fake/kubectl.log" | cut -d: -f1)
 { [ -n "$trigger_all_at" ] && [ -n "$counted_at" ] && ((mult_at < trigger_all_at && trigger_all_at < served_at && served_at < counted_at && counted_at < run_at)); } ||
   fail "tenfold --seed did not install the trigger on every event between the copy and Dispatch's start, and count its rows before the replay (kubectl.log: copy $mult_at, trigger $trigger_all_at, Dispatch $served_at, counted $counted_at, replay $run_at)"
+held_at=$(grep -n -m1 'set env deployment/dispatch .*DISPATCH_VERSION_PASS=off' "$fake/kubectl.log" | cut -d: -f1)
+released_at=$(grep -n -m1 'set env deployment/dispatch DISPATCH_VERSION_PASS-' "$fake/kubectl.log" | cut -d: -f1)
+owes_at=$(grep -n -m1 'from artifact_version_pass_owed' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$held_at" ] && [ -n "$released_at" ] && [ -n "$owes_at" ] &&
+  ((held_at < seedfin_at && mult_at < released_at && released_at < served_at && served_at < owes_at && owes_at < run_at)); } ||
+  fail "tenfold --seed did not hold the version pass until the multiply, release it before the copy's Dispatch, and wait for it before the replay (kubectl.log: held $held_at, multiply $mult_at, released $released_at, Dispatch $served_at, waited $owes_at, replay $run_at)"
+jq -e '.version_pass_held and (.dispatch_env | has("DISPATCH_VERSION_PASS") | not)' "$run_dir/state.json" >/dev/null || fail "state.json does not say that the copy's servers run the version pass"
 [ "$(jq -r .attribution_issue "$run_dir/state.json")" = LGA-1 ] || fail "state.json does not name the issue the staged pull requests credit"
 grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" || fail "tenfold --seed did not make database dispatch again from the seed"
 created_at=$(awk '/create database dispatch template dispatch_seed/ { print NR; exit }' "$fake/kubectl.log")
@@ -10362,15 +10371,16 @@ for held_case in "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull reque
   "time|FAKE_EVENT_COMMITS=40 40 0|and 0 a commit time" \
   "unwritten|FAKE_EVENT_COMMITS=0 0 0|of 0 events since the trigger's first" \
   "inbox|FAKE_HEALTHZ_OUTBOX=\"outbox_inbox\":\"_INBOX\",\"outbox_one_at_a_time\":true,|has outbox_inbox _INBOX; dispatch-5d9c sends one at a time" \
-  "silent|FAKE_HEALTHZ_OUTBOX=|no pod runs an outbox that sends batches"; do
+  "silent|FAKE_HEALTHZ_OUTBOX=|no pod runs an outbox that sends batches" \
+  "packing|FAKE_VERSION_PASS=f~7|the version pass still owes 7 documents after 1s"; do
   IFS='|' read -r held_name held_env held_words <<<"$held_case"
-  export "${held_env?}"
-  run_cluster replay-mix "$held_name" "${held_args[@]}"
+  export "${held_env//\~/|}"
+  LOADTEST_VERSION_PASS_SECONDS=1 run_cluster replay-mix "$held_name" "${held_args[@]}"
   unset "${held_env%%=*}"
   { ((RC != 0)) && grep -qF -- "$held_words" "$tmp/out" && ! grep -q '^replay-mix-[a-z0-9]* ' "$fake/runner-starts"; } ||
     fail "a step on the held copy in case $held_name was not stopped before the load naming it (exit $RC): $(tail -n 5 "$tmp/out")"
 done
-pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, lacks an event's row or commit time, or has an outbox that sends no batches, stops before the load"
+pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, lacks an event's row or commit time, has an outbox that sends no batches, or still owes the version pass a document, stops before the load"
 run_cluster replay-mix ts2 "${held_args[@]}"
 { ((RC == 0)) && grep -q '^replay-mix-ts2 ' "$fake/runner-starts" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
   fail "a second step did not run on the held copy (exit $RC): $(tail -n 5 "$tmp/out")"

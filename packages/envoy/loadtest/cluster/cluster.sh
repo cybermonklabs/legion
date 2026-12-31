@@ -9760,6 +9760,7 @@ replay_mix_run() {
   fi
   [ "$name" != "$ROUND_TRIP_STEP" ] || shape_round_trip "$ROUND_TRIP_BEFORE_FILE" "before the measured load"
 
+  version_pass_check "replay-mix $name"
   [ -n "${OPT[background-multiple]:-}" ] || replay_background "$name" start
   replay_listing "$name"
   replay_bus_stream "$name" "$dir"
@@ -10699,7 +10700,9 @@ cmd_tenfold() {
   RUN_TAKEN=""
   trap tenfold_exit EXIT
   exit_on_signal
+  [ -z "$seed" ] || version_pass_hold
   up_run
+  [ -z "$VERSION_PASS_HELD" ] || state_set '.version_pass_held = true'
   if [ -n "$reuse" ]; then
     reuse_copy_run "$reuse"
   else

@@ -388,6 +388,40 @@ outbox_batches_check() {
   note "replay-mix $name: Dispatch's outbox sends batches, at a lane window of $window (outbox-healthz.json)"
 }
 
+VERSION_PASS_SQL="select not exists (select from artifact_version_pass_owed) and (select finished_at is not null from artifact_version_pass_sweep), (select count(*) from artifact_version_pass_owed)"
+VERSION_PASS_HELD=""
+
+# The copy multiplies no version that the server stored packed, so the servers of a seed run no version pass before the multiply.
+version_pass_hold() {
+  # shellcheck disable=SC2016 # $p is jq's variable
+  jq -e --argjson p "$PRODUCTION_ENV_JSON" '. + $p | has("DISPATCH_VERSION_PASS") | not' <<<"$DISPATCH_ENV_JSON" >/dev/null || return 0
+  DISPATCH_ENV_JSON=$(jq -c '.DISPATCH_VERSION_PASS = "off"' <<<"$DISPATCH_ENV_JSON") || die "$CMD: holding the version pass for the seed failed"
+  VERSION_PASS_HELD=yes
+}
+
+version_pass_release() {
+  local line
+  state_is '.version_pass_held // false' || return 0
+  while IFS= read -r line; do
+    kube set env "deployment/${line% *}" DISPATCH_VERSION_PASS- >/dev/null || die "copy: kubectl could not let the version pass of deployment ${line% *} run again"
+  done < <(dispatch_replicas)
+  state_set 'del(.dispatch_env.DISPATCH_VERSION_PASS)'
+  note "copy: the servers of the copy run the version pass, which was held while the seed was written and multiplied"
+}
+
+version_pass_check() {
+  local limit=${LOADTEST_VERSION_PASS_SECONDS:-1500} began=$EPOCHSECONDS finished owed
+  state_is '.version_pass_held // false' || return 0
+  while :; do
+    IFS='|' read -r finished owed <<<"$(psql_at dispatch "$VERSION_PASS_SQL")" || true
+    [ "$finished" != t ] || break
+    ((EPOCHSECONDS - began < limit)) ||
+      die "$1: the version pass still owes ${owed:-an unread number of} documents after ${limit}s, so it would work off the copy's versions inside the window; no load was started"
+    sleep 5
+  done
+  note "$1: the version pass owes nothing, after a wait of $((EPOCHSECONDS - began))s"
+}
+
 attribution_issue_give() {
   local kind issue
   kind=$(runner_exec cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') || die "copy: reading the kind of the copy's source from $COPY_DIR/copy.json failed"
@@ -417,6 +451,7 @@ github_fake_start() {
   copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
   attribution_issue_give
   every_event_commit_give
+  version_pass_release
   mkdir -p -- "$RUN_DIR/tmp"
   runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"
   repos=$(jq -r '[.heads[].repo] | unique | join(",")' "$heads") ||
