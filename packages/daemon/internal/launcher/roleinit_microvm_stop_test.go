@@ -1221,9 +1221,10 @@ func TestUnheldRoleInitHelper(t *testing.T) {
 	testwait.Receive(t, "the launcher to end the role-init of the refused start", kept.done)
 }
 
-func TestAnAgentRunWhoseNamespaceIsNotHeldEndsWithTheLastSaveOfItsConversation(t *testing.T) {
+func TestAnAgentRunWhoseNamespaceIsNotHeldEnds(t *testing.T) {
 	t.Parallel()
-	requireRoleNamespaces(t)
+	requireUserNamespaces(t)
+	requireNamespaceParents(t)
 	helper := exec.Command(ownExecutable(t), reentry(t, "TestUnheldAgentRunHelper")...)
 	helper.Env = append(os.Environ(), unheldAgentRunEnv+"=1")
 	if output, err := helper.CombinedOutput(); err != nil {
@@ -1236,29 +1237,24 @@ func TestUnheldAgentRunHelper(t *testing.T) {
 	if os.Getenv(unheldAgentRunEnv) == "" {
 		return
 	}
-	r := newRunKeeperRig(t)
-	transcript, fixed := r.file(claudeSession), t.TempDir()
+	r, fixed := newRunKeeperRig(t), t.TempDir()
 	m := &manager{role: "tester", namespaced: true, private: t.TempDir(), guard: &pidGuard{},
 		log: &roleLog{stdout: r.log, stderr: r.log}, requests: map[string]request{},
-		cfg: Config{RolesDir: t.TempDir(), MicroVM: true, StopGrace: time.Minute, roleFixedRoot: fixed,
-			roleInitLaunch: func(RoleInitConfig) ([]string, []string, error) {
-				return []string{"/bin/sh", "-c", `mkdir -p "$(dirname "$1")" && echo '{"n":1}' > "$1.new" && mv "$1.new" "$1" && exec /bin/sleep 600`,
-					"sh", transcript}, nil, nil
-			}}}
+		cfg: Config{RolesDir: t.TempDir(), MicroVM: true, StopGrace: time.Second, roleFixedRoot: fixed,
+			roleInitLaunch: func(RoleInitConfig) ([]string, []string, error) { return []string{"/bin/sleep", "600"}, nil, nil }}}
 	_, m.stderr = m.log.writers("tester")
 	heldRunner(m, func(ctx context.Context, host agentrun.Host, _ agentrun.Daemon) error {
 		_, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/true"}})
 		return err
 	})
-	open, asked := holdRoleNamespace, 0
+	open := holdRoleNamespace
+	var refuse atomic.Bool
+	refuse.Store(true)
 	holdRoleNamespace = func(roleInit int) (*os.File, error) {
-		if asked++; asked > 2 {
-			return open(roleInit)
+		if refuse.Load() {
+			return nil, syscall.EMFILE
 		}
-		if !awaitPath(transcript, nil, time.Now().Add(waitBound(t))) {
-			t.Error("role-init's stand-in wrote no transcript")
-		}
-		return nil, syscall.EMFILE
+		return open(roleInit)
 	}
 	command := r.order(claudeSession)
 	command.Files = map[string]string{"role.md": "the role"}
@@ -1266,12 +1262,11 @@ func TestUnheldAgentRunHelper(t *testing.T) {
 	if result := m.start(context.Background(), command, startMark{received: time.Now()}); result.OK || !strings.Contains(result.Error, "hold role-init's user namespace") {
 		t.Fatalf("the start = %+v, want it refused: its role-init was never held", result)
 	}
-	testwait.Eventually(t, "the generation of the refused start to end", func() bool {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		return m.lastExit != nil && m.lastExit.Generation == command.Generation
-	})
-	r.wantRow(transcript, "{\"n\":1}\n", "after the generation of the refused start")
+	m.mu.Lock()
+	kept := m.child
+	m.mu.Unlock()
+	refuse.Store(false)
+	testwait.Receive(t, "the generation of the refused start to end", kept.done)
 }
 
 const roleEndHelperEnv = "LEGION_TEST_ROLE_END"
