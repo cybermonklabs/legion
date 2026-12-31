@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
+--- a/packages/envoy/internal/fanout/look/judge.go
++++ b/packages/envoy/internal/fanout/look/judge.go
+@@ -176,11 +176,9 @@
+ 	look, owed := Look{Store: first}, max(mark.Seq, 1)
+ 	switch {
+ 	case mark.LogID != first.ID:
+-	case place.Verdict == Sign:
+-		look.Verdict = Sign
+ 	case first.First <= owed:
+ 		look.Verdict = NoLoss
+-	case place.Verdict != Uncounted && place.Store.At.After(first.At):
++	default:
+ 		look.Verdict, look.Unread = EndedByAge, Range{First: owed, Last: first.First - 1}
+ 	}
+ 	return look

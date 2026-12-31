@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -796,7 +796,7 @@
+ 	if err != nil {
+ 		return false, err
+ 	}
+-	return seq >= info.State.FirstSeq && !slices.Contains(info.State.Deleted, seq), nil
++	return seq >= info.State.FirstSeq, nil
+ }
+ 
+ // Close stops admission and waits for all queued copies, up to ctx's deadline.

@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -387,7 +387,11 @@
- 	r.endBatch()
- 	r.handle = nil
+@@ -403,7 +403,11 @@
+ 		return
+ 	}
  	conn := r.js.Conn()
 -	_ = conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+r.consumer), conn.NewInbox(), nil)
 +	for !conn.IsClosed() {

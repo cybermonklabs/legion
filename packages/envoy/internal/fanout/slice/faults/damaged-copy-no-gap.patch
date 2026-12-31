@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/own.go b/packages/envoy/internal/fanout/slice/own.go
+--- a/packages/envoy/internal/fanout/slice/own.go
++++ b/packages/envoy/internal/fanout/slice/own.go
+@@ -87,7 +87,6 @@
+ 	s.settling, s.tell = false, false
+ 	c.d.Writer.Recover(s.name, s.row.Copy, s.row.StoredAt, min(newest.Answer.Seq, s.row.Copy))
+ 	if verdict == look.Damaged {
+-		c.tellDamaged(s)
+ 	}
+ 	if c.short[s] {
+ 		delete(c.short, s)

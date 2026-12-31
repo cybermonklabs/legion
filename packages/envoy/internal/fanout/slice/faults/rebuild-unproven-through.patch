@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -198,6 +198,9 @@
+ 			return next, err
+ 		}
+ 	}
++	if missing {
++		next.Through = s.through
++	}
+ 	at, err := l.beforePlaces(ctx, s, look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String())
+ 	next.At = uint64(at.UnixMilli())
+ 	return next, err

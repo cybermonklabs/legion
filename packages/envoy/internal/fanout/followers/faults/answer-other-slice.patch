@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/followers/server.go b/packages/envoy/internal/fanout/followers/server.go
+--- a/packages/envoy/internal/fanout/followers/server.go
++++ b/packages/envoy/internal/fanout/followers/server.go
+@@ -78,7 +78,7 @@
+ }
+ 
+ func (s *Server) answerOf(slice int, question Question, sees map[string]bool) Answer {
+-	reading := s.memory.Read(slice, question.Topic)
++	reading := s.memory.Read(s.memory.Slices()[0], question.Topic)
+ 	list := s.memory.PrivateList()
+ 	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: list.doubt(s.now())}
+ 	answer := Answer{V: Version, Slice: slice, LogID: reading.LogID, LogSeq: reading.LogSeq, Followers: []string{}}

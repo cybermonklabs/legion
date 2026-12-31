@@ -23,8 +23,11 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "cause_test.go",
         "copywrite_live_test.go",
+        "ended_copy_live_test.go",
         "gap_floor_live_test.go",
+        "hold_live_test.go",
         "owners_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
@@ -34,9 +37,10 @@ go_test(
     deadline = 60,  # keep
     embed = [":copywrite"],
     gotags = ["natslive"],  # keep
-    shards = 3,  # keep
+    shards = 5,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/seededcases",
         "//packages/envoy/internal/fanout/unanswered",
@@ -44,6 +48,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -53,8 +58,11 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "cause_test.go",
         "copywrite_live_test.go",
+        "ended_copy_live_test.go",
         "gap_floor_live_test.go",
+        "hold_live_test.go",
         "owners_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
@@ -67,6 +75,7 @@ go_test(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/seededcases",
         "//packages/envoy/internal/fanout/unanswered",
@@ -74,16 +83,8 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
-)
-
-# keep
-exports_files(
-    [
-        "copywrite.go",
-        "faults/one-copy-in-flight.patch",
-    ],
-    visibility = ["//packages/envoy/internal/fanout/fanouttest/pace:__pkg__"],
 )
 
 # keep
@@ -101,12 +102,30 @@ _CONTROLS = [
     ("removal-floor-by-number", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 3 entries with each project's word once"),
     ("known-words-not-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 2 entries with each project's word once"),
     ("words-behind-a-gap-not-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 3 entries with each project's word once"),
-    ("held-before-the-end-is-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "a copy of a later stay stands in the mailbox; recovery is required"),
+    ("gap-held-before-the-end-is-read", "TestWhatEntriesOweStandsOnceForTheNextOwner", "a copy of a later stay stands in the mailbox; recovery is required"),
+    ("held-before-the-end-is-read", "TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt", "a copy of a later stay stands in the mailbox; recovery is required"),
     ("nothing-kept-without-an-answer", "TestWhatStandsIsKeptWithoutAnAnswerToo", "after 2 writes, want 10 and 11 once each after one"),
+    ("floor-proves-a-message", "TestAMissingMessageBelowALaterNumberIsHeldBack", "a message that stands nowhere:"),
+    ("word-by-floor", "TestAMissingWordBelowALaterNumberIsWritten", "the project_removed at 10:"),
+    ("word-below-a-message-not-read", "TestAWordThatStandsBelowALaterNumberIsNotWrittenAgain", "a word that stands, with 3 entries known:"),
     ("written-behind-another-owners-gap", "TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt", ", where it stood"),
     ("written-behind-a-later-stay", "TestACopyIsNotWrittenBehindALaterStay", "want nothing of the earlier stay behind the later one"),
+    ("another-log-asked-once", "TestAnotherLogsEntryIsAskedAboutUntilTheSessionIsKnownAnew", "want nothing of it behind the next owner's gap"),
+    ("written-behind-another-log", "TestOnlyTheSessionsProcessWritesBehindAnotherLog", "want nothing of the older log behind the other one"),
+    ("known-gap-not-read", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("gap-not-looked-for-behind-its-message", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("read-ends-at-an-earlier-word", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("read-ends-at-a-proof", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("own-word-counts-as-another-owners", "TestAnOwnersOwnWordStartsNoReadToTheEnd", "want the newest alone"),
     ("gap-told-twice", "TestAGapStandsOnceForTwoOwners", "want each copy and each gap once"),
+    ("known-entry-read-again", "TestAWriteThatIsTriedAgainKeepsNoEntryTwice", "the writer keeps 5 entries of a mailbox that held one"),
+    ("queue-not-looked-for", "TestKnownReadsForTheQueueOfAHeldSession", "want each queued copy once"),
+    ("unread-entry-counts-as-gone", "TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd", "want outcome 0"),
+    ("removed-entry-counts-as-held", "TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd", "want outcome 1"),
+    ("refusal-at-zero-tried-again", "TestARefusalAtZeroEndsTheCopyAndHoldsItsSession", "the copy whose mailbox the server cannot read has no result"),
     ("definite-refusal-tried-again", "TestADefiniteRefusalEndsTheCopyAndHoldsItsSession", "want its refusal"),
+    ("refused-does-not-hold", "TestFullStoreEndsTheCopyAndHoldsItsSession", "a later copy of the refused session went out before Known:"),
+    ("condition-as-the-one-before", "TestCopyAfterAnEndedOneNamesItAsTheOneBefore", "the copy after an ended one names 0 as the one before, want"),
 ]
 
 # keep

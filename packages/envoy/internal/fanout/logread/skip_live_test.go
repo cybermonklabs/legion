@@ -27,7 +27,7 @@ func plantConsumerSkip(t *testing.T, rig liveRig, r *Reader, from uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.handle, r.consumer = consumer, consumer.CachedInfo().Name
+	r.consumer = consumer.CachedInfo().Name
 	r.deliverySeq = 0
 }
 

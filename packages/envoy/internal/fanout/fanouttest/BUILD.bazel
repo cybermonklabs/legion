@@ -158,6 +158,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire/native",
@@ -238,8 +239,9 @@ go_control_run_test(
         test = ":fanouttest_control_test",
     )
     for fault, case, message in [
+        ("last-place-not-judged", "TestASliceWhoseLastPlaceIsNotStoredIsNotDone", "want done and no error only where the last place stands"),
         ("claim-not-looked-at", "TestAnOldOwnerWritesNoRowOverTheNewOwners", "the row that stands is \"own\"'s"),
-        ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the end of long ago is stored over the newer write"),
+        ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the place of long ago is stored over the newer write"),
         ("missing-answer-counts", "TestAWriteIsSentAgainForAsLongAsNoServerAnswers", "that no server answered 22 times:"),
     ]
 ]
@@ -397,6 +399,7 @@ control_run_inventory_test(
         ":control_gap_result_as_copy",
         ":control_held_up_loader_is_late_by_no_rule",
         ":control_last_copy_with_another_behind_it",
+        ":control_last_place_not_judged",
         ":control_late_storing_before_a_stop_is_not_counted",
         ":control_lead_lost_in_the_filling",
         ":control_mail_without_an_own_end_left_out",

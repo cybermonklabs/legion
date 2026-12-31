@@ -1,0 +1,103 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "look",
+    srcs = [
+        "ancestry.go",
+        "judge.go",
+        "leader.go",
+        "look.go",
+        "owed.go",
+        "store.go",
+        "tail.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/look",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "look_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "ancestry_test.go",
+        "judge_test.go",
+        "look_live_test.go",
+        "owed_test.go",
+        "tail_live_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":look"],
+    gotags = ["natslive"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+_CONTROLS = [
+    ("age-threshold-96h", "TestNumber/below-first-one-second-over-71-hours", "below-first-one-second-over-71-hours: the number shows \"sign\", want \"ended by age\""),
+    ("aged-mark-no-gap", "TestMark/ended", "ended: the mark shows \"no loss\" with {0 0} unread, want \"ended by age\" with {20 59}"),
+    ("aged-mark-without-look", "TestMark/sign-at-the-place", "sign-at-the-place: the mark shows \"ended by age\" with {20 59} unread, want \"sign\" with {0 0}"),
+    ("alarm-across-log-identities", "TestRow/new-log-identity-newer-passed", "new-log-identity-newer-passed: the row's state is {Lost:false Older:true}, want {Lost:false Older:false}"),
+    ("began-across-log-identities", "TestMissingRow/began-in-another-log", "began-in-another-log: the missing row counts as lost: false, want true"),
+    ("began-by-first-seq", "TestMissingRow/renewal-first-written-before-began", "renewal-first-written-before-began: the missing row counts as lost: false, want true"),
+    ("began-by-rests-on", "TestMissingRow/rests-on-one-before-began", "rests-on-one-before-began: the missing row counts as lost: false, want true"),
+    ("began-unreadable", "TestMissingRow/began-unreadable", "began-unreadable: the missing row counts as lost: false, want true"),
+    ("first-list-starts-at-zero", "TestLiveFirstRow/after-a-bucket-loss", "after a bucket loss the next copy names 0 as the one before it, want 3"),
+    ("newer-entry-as-row-lost", "TestRow/newer-passed", "newer-passed: the row's state is {Lost:true Older:true}, want {Lost:false Older:true}"),
+    ("no-age-exception", "TestNumber/below-first-at-100-hours", "below-first-at-100-hours: the number shows \"sign\", want \"ended by age\""),
+    ("no-place-is-first-start", "TestStart/place-lost", "place-lost: the slice starts at {Place:{Known:{LogID:stream.loss Seq:90"),
+    ("no-tail-look", "TestNumber/above-last", "above-last: the number shows \"above the last\", want \"sign\""),
+    ("older-row-no-age-check", "TestRow/at-71-hours", "at-71-hours: the row's state is {Lost:false Older:false}, want {Lost:true Older:false}"),
+    ("quiet-jump-as-age", "TestPlace/jump-in-a-quiet-log", "jump-in-a-quiet-log: the place shows \"ended by age\" with {21 59} unread, want \"sign\" with {0 0}"),
+    ("row-lost-on-new-log-id", "TestRow/new-log-identity", "new-log-identity: the row's state is {Lost:true Older:false}, want {Lost:false Older:false}"),
+    ("sign-on-first-read", "TestLiveLog/transient-answer-of-a-lagging-leader", "one answer of a leader that was behind counted: \"sign\", want \"no loss\""),
+    ("stood-still-lists-only", "TestHearsStoodStill/own-end", "own-end: the session hears of the ended range: false, want true"),
+]
+
+# keep
+[go_control_run_test(
+    name = "control_" + fault.replace("-", "_"),
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = test,
+    library = ":look",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":look_test",
+) for fault, test, message in _CONTROLS]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/look/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)

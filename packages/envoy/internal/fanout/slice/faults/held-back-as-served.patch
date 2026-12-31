@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -210,7 +210,10 @@
+ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
+ 	s.sent = nil
+ 	if r.Answer.Outcome == copywrite.HeldBack {
+-		s.heldBack = true
++		s.open = s.open[1:]
++		c.front.cannotLand(o.flight)
++		c.served(s, s.row.Copy, due{work: o.work, owed: o.owed})
++		c.send(s)
+ 		c.r.count.heldBack.Add(1)
+ 		slog.ErrorContext(c.ctx, "fanout: a message has no copy although a later number of its session stands, so the session and its slice's place wait",
+ 			"slice", c.cfg.Slice, "session", s.name, "log_seq", o.m.Seq, "entry", r.Answer.Seq)
