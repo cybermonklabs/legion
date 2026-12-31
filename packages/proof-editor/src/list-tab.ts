@@ -18,7 +18,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { listItemKeymap } from "@milkdown/preset-commonmark";
 import { liftListItem, sinkListItem, splitListItem } from "@milkdown/prose/schema-list";
 import { maxBlockNesting } from "./block-nesting";
-import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
+import { armListTabExit, armsListTabExit, isListTabExit } from "./list-tab-exit";
 import { taskFromBox } from "./outliner-actions";
 import { readThePage } from "./progressive-build";
 import { dispatchListKey, separateUndoStep } from "./shared-undo";
@@ -93,7 +93,6 @@ function moveSelectedItems(
   const command = outdent ? lift : sink;
   const tr = state.tr;
   let relocated: Mapping | undefined;
-  let inList = false;
 
   function appendSteps(move: Transaction): void {
     for (const step of move.steps) {
@@ -166,7 +165,6 @@ function moveSelectedItems(
       right,
       (item, pos, _parent, index) => {
         const touched = touchesParagraph(item, pos, from, to);
-        if (touched) inList = true;
         if ((outdent || index > 0) && touched && (outdent || subtreeFits(item, indent))) {
           if (first === -1) first = pos;
           last = pos;
@@ -212,7 +210,7 @@ function moveSelectedItems(
   }
 
   visitBlocks(state.doc, 0, 0);
-  if (!tr.docChanged) return inList ? tr : undefined;
+  if (!tr.docChanged) return undefined;
   if (relocated) tr.setSelection(selection.map(tr.doc, relocated));
   // ProseMirror shows the selection just moved by the reader, not the page's saved location.
   return tr.scrollIntoView();
@@ -228,7 +226,7 @@ function editorTakesKey(view: EditorView, event: KeyboardEvent): boolean {
   );
 }
 
-function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
+export function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
   return (
     event.key === "Tab" &&
     !event.altKey &&
@@ -316,14 +314,10 @@ export const listTabPlugin = $prose((ctx) => {
           return false;
         }
         const tr = moveSelectedItems(state, selection, commands, event.shiftKey);
-        if (!tr) return false;
-        if (!tr.docChanged) return true;
+        if (tr === undefined) return false;
         dispatchListKey(view, closeHistory(tr));
-        return true;
+        return view.state.doc !== state.doc;
       },
     },
-    view: (view) => ({
-      destroy: () => cancelListTabExit(view.dom),
-    }),
   });
 });
