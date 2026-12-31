@@ -638,13 +638,10 @@ func newReadmissionDaemon(t *testing.T, pool *store.Pool, records record.Store, 
 		repositories: repos, defaultBranches: branches, dispatch: board, dispatchProject: root.Project, projectID: "legion",
 		bootStore: trees, outbox: runner, log: logger, now: time.Now, life: life, installs: &installations{},
 		issueReconcileWake: make(chan struct{}, 1)}
-	queue, err := newTaskIssueQueue(d.worker, board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(d.worker, board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		d.mu.Lock()
 		d.read[snapshot.Issue]++
 		d.mu.Unlock()
-		if err := d.worker.recordEventPriorities(ctx, snapshot, hint, d.worker.dispatch.IssueEvent); err != nil {
-			return err
-		}
 		return d.worker.applyTaskSnapshot(ctx, snapshot, board, nil)
 	})
 	if err != nil {
