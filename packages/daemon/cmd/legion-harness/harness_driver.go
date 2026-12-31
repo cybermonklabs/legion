@@ -649,7 +649,8 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		return fmt.Errorf("register executor %s: %w", id, err)
 	}
 	logger.Info("legion-harness executor: serving", "id", id, "url", url, "incarnation", incarnation)
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	var unused unusedConns
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ConnState: unused.track}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	select {
@@ -657,6 +658,9 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		return err
 	case <-ctx.Done():
 	case <-ex.Lost():
+	}
+	if ctx.Err() == nil {
+		unused.close()
 	}
 	shut, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -668,6 +672,37 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		return err
 	}
 	return nil
+}
+
+type unusedConns struct {
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	closed bool
+}
+
+func (u *unusedConns) track(conn net.Conn, state http.ConnState) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	switch {
+	case state != http.StateNew:
+		delete(u.conns, conn)
+	case u.closed:
+		_ = conn.Close()
+	default:
+		if u.conns == nil {
+			u.conns = make(map[net.Conn]struct{})
+		}
+		u.conns[conn] = struct{}{}
+	}
+}
+
+func (u *unusedConns) close() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.closed = true
+	for conn := range u.conns {
+		_ = conn.Close()
+	}
 }
 
 func newHarnessMigrateCommand(stdout, stderr io.Writer) *cobra.Command {

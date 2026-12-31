@@ -204,8 +204,8 @@ begin build
 {
   [ -n "$listener_bin" ] || go -C "$envoy_dir" build -o "$work/bin/listener" ./cmd/listener
   [ -n "$dispatch_bin" ] || go -C "$envoy_dir" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch
-  go -C "$envoy_dir" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
-  go -C "$envoy_dir" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/build.log" 2>&1 || fail "a build failed; see $evidence/logs/build.log"
 listener_bin=${listener_bin:-$work/bin/listener}
 dispatch_bin=${dispatch_bin:-$work/bin/envoy-dispatch}
@@ -276,7 +276,7 @@ setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_WEB_DIST="$work/web-dist" \
   DISPATCH_APP_CLIENT_ID="$client_id" DISPATCH_APP_PEM_B64="$(cat "$work/app-key.pem")" \
   DISPATCH_GITHUB_API_BASE="$github_url" \
-  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url"
+  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
 setting_flags
@@ -430,14 +430,17 @@ dispatch_gone() { ! kill -0 "$dispatch_pid" 2>/dev/null; }
 
 stop_dispatch() {
   begin shutdown
-  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log
+  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log ended
   kill -TERM "$dispatch_pid" || fail "envoy-dispatch was gone before the end of the run; see $log"
   until_true "$shutdown_bound" "envoy-dispatch to exit after SIGTERM" dispatch_gone
   wait "$dispatch_pid" || status=$?
   dispatch_pid=""
   [ "$status" = 0 ] || fail "envoy-dispatch exited $status after SIGTERM; see $log"
-  grep -E 'msg="merge state hold ended".* reason=shutdown$' "$log" ||
+  read_entry_fields
+  ended=$(jq -Rr "$entry_fields"'. as $line | line_fields
+    | select(.message == "merge state hold ended" and .reason == "shutdown") | $line' "$log") && [ -n "$ended" ] ||
     fail "envoy-dispatch exited and logged no end of the merge-state reader's hold for the shutdown; see $log"
+  printf '%s\n' "$ended"
   ! grep -F 'merge state hold not released' "$log" || fail "the merge-state reader's hold was not released (above)"
   note "envoy-dispatch exited $((SECONDS - stopped))s after SIGTERM"
   pass

@@ -22,6 +22,7 @@ const (
 	CatchupStoreAccount   = "CATCHUP_STORE"
 	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
+	BrokerWakeAccount     = "BROKER_WAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
 	RoleClaimsAccount     = "ROLECLAIMS"
@@ -286,6 +287,20 @@ func (l Layout) GlobalSourceStores() []string {
 	return stores
 }
 
+// HolderAt is the account in which step declares stream: SourceGlobal at StepNone, and "" for a
+// stream that no step declares.
+func HolderAt(step Step, stream string) string {
+	table := stores()
+	i := slices.IndexFunc(table, func(st store) bool { return st.stream == stream })
+	switch {
+	case i < 0:
+		return ""
+	case step == StepNone:
+		return SourceGlobal
+	}
+	return table[i].holderAt(step)
+}
+
 // AccountWord is the word that names account in its operator user and its reply prefixes:
 // notifications for JETSTREAM, which holds the notification stream, and the account's name in
 // lower case for every other.
@@ -301,15 +316,24 @@ func OperatorUser(storeAccount string) string {
 	return natscred.OperatorUserPrefix + AccountWord(storeAccount)
 }
 
-// OperatorUsers are the operator users of every store account of every declared step.
-func OperatorUsers() []string {
-	var users []string
+// StoreAccountWords are the words (AccountWord) of every store account of every declared step.
+func StoreAccountWords() []string {
+	var words []string
 	for _, step := range []Step{StepFirstHold, StepContainment} {
 		for _, account := range storeAccountsOf(step) {
-			if user := OperatorUser(account); !slices.Contains(users, user) {
-				users = append(users, user)
+			if word := AccountWord(account); !slices.Contains(words, word) {
+				words = append(words, word)
 			}
 		}
+	}
+	return words
+}
+
+// OperatorUsers are the operator users of every store account of every declared step.
+func OperatorUsers() []string {
+	users := StoreAccountWords()
+	for i, word := range users {
+		users[i] = natscred.OperatorUserPrefix + word
 	}
 	return users
 }

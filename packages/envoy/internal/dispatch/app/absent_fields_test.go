@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package app_test
 
 import (
@@ -8,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -21,13 +23,13 @@ const absentFieldsFixture = "../asof/testdata/absent-fields.json"
 // by route, each pointer the route's past-time answer can name in Dispatch-As-Of-Absent, sorted.
 // The file is the bytes this test writes. A change to a route's list, or a hand edit of the file,
 // is red here until the file is written again:
-// `go -C packages/envoy test -count=1 -run '^TestTheAbsentFieldsFixtureIsTheDeclarations$' ./internal/dispatch/app -update`.
+// `go -C packages/envoy test -tags testhooks -count=1 -run '^TestTheAbsentFieldsFixtureIsTheDeclarations$' ./internal/dispatch/app -update`.
 func TestTheAbsentFieldsFixtureIsTheDeclarations(t *testing.T) {
 	t.Parallel()
-	const rewrite = "go -C packages/envoy test -count=1 -run '^TestTheAbsentFieldsFixtureIsTheDeclarations$' ./internal/dispatch/app -update"
+	const rewrite = "go -C packages/envoy test -tags testhooks -count=1 -run '^TestTheAbsentFieldsFixtureIsTheDeclarations$' ./internal/dispatch/app -update"
 	server := apptest.New(t, apptest.WithoutTestHooks())
 	pointers := map[string][]string{}
-	named := map[api.RouteRef]bool{}
+	named := map[core.RouteRef]bool{}
 	for _, route := range server.Composed {
 		fields := route.Policy().AbsentFields
 		if fields == nil || named[route.Ref()] {

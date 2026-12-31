@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
 
@@ -331,10 +332,8 @@ func issueReadNotServed(err error) bool {
 
 func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {
 	owner, name, _ := strings.Cut(repo, "/")
-	var response struct {
-		Installed bool `json:"installed"`
-	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/github/app-installation/"+url.PathEscape(owner)+"/"+url.PathEscape(name), nil, &response); err != nil {
+	var response githubwire.AppInstallationResponse
+	if err := c.request(ctx, http.MethodGet, "/api/v2/repositories/"+url.PathEscape(owner)+"/"+url.PathEscape(name)+"/app-installation", nil, &response); err != nil {
 		return false, err
 	}
 	return response.Installed, nil
@@ -1240,13 +1239,7 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 }
 
 func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, err error) {
-	withTimeout := context.WithTimeout
-	if c.requestClock != nil {
-		if clk := c.requestClock(method, path); clk != nil {
-			withTimeout = clk.WithTimeout
-		}
-	}
-	bounded, cancel := withTimeout(ctx, c.timeout)
+	bounded, cancel := c.bounded(ctx, method, path)
 	defer cancel()
 	var unreadBodyStatus int
 	if method == http.MethodGet {
@@ -1275,38 +1268,19 @@ func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, m
 			return nil, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
 		}
 	}
-	route := c.baseURL + path
-	request, err := http.NewRequestWithContext(bounded, method, route, bytes.NewReader(encoded))
+	response, err := c.open(bounded, client, method, path, key, encoded, headers)
 	if err != nil {
-		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
-	}
-	for name, values := range headers {
-		request.Header[name] = values
-	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", c.userAgent)
-	request.Header.Set(DaemonContractHeader, c.contract)
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	if key != "" {
-		request.Header.Set(IdempotencyKeyHeader, key)
-	}
-
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+		return nil, err
 	}
 	defer response.Body.Close()
-	echoed := key != "" && response.Header.Get(IdempotencyKeyHeader) == key
-	replayed := strings.TrimSpace(response.Header.Get(IdempotencyReplayedHeader)) == "?1"
+	echoed, replayed := keyedHeaders(response, key)
 	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
 		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
 	}
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
 		unreadBodyStatus = response.StatusCode
-		return nil, fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+		return nil, c.unreadAnswer(method, path, err)
 	}
 	if response.StatusCode/100 != 2 {
 		refusal := dispatchError(response.StatusCode, response.Status, payload)
@@ -1317,6 +1291,49 @@ func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, m
 		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
 	}
 	return payload, nil
+}
+
+func (c *HTTPClient) bounded(ctx context.Context, method, path string) (context.Context, context.CancelFunc) {
+	if c.requestClock != nil {
+		if clk := c.requestClock(method, path); clk != nil {
+			return clk.WithTimeout(ctx, c.timeout)
+		}
+	}
+	return context.WithTimeout(ctx, c.timeout)
+}
+
+func (c *HTTPClient) open(ctx context.Context, client *http.Client, method, path, key string, encoded []byte, headers http.Header) (*http.Response, error) {
+	route := c.baseURL + path
+	request, err := http.NewRequestWithContext(ctx, method, route, bytes.NewReader(encoded))
+	if err != nil {
+		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
+	}
+	for name, values := range headers {
+		request.Header[name] = values
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", c.userAgent)
+	request.Header.Set(DaemonContractHeader, c.contract)
+	if encoded != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if key != "" {
+		request.Header.Set(IdempotencyKeyHeader, key)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+	}
+	return response, nil
+}
+
+func (c *HTTPClient) unreadAnswer(method, path string, err error) error {
+	return fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, c.baseURL+path, err)))
+}
+
+func keyedHeaders(response *http.Response, key string) (echoed, replayed bool) {
+	return key != "" && response.Header.Get(IdempotencyKeyHeader) == key,
+		strings.TrimSpace(response.Header.Get(IdempotencyReplayedHeader)) == "?1"
 }
 
 var ErrStoredFile = errors.New("the answer is a stored file's bytes (Content-Disposition: attachment), not Dispatch's JSON")

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -24,9 +25,9 @@ var (
 	offered = Rules{Offer: Offered}
 )
 
-func fixture(t *testing.T) Store {
+func fixture(t *testing.T, params ...string) Store {
 	t.Helper()
-	dsn := storetest.URL(t)
+	dsn := storetest.URL(t, params...)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("the test database's URL does not parse")
@@ -725,6 +726,19 @@ func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
 	scan(t, s, &left, `select array_agg(session order by session) from session_paths`)
 	if want := []string{"example-live", "example-native"}; !reflect.DeepEqual(left, want) {
 		t.Fatalf("the sweep left %v, want %v", left, want)
+	}
+}
+
+func TestTheSweepDeletesNoMoreAtATimeThanItAsksFor(t *testing.T) {
+	s := fixture(t, storetest.SubqueryAgainForEachRow...)
+	exec(t, s, `insert into session_paths (session, path, link, set_at, used_at)
+		select 'ses_' || n, 'legacy', n::text, now(), now() - interval '34 days' from generate_series(1, 1500) n`)
+	deleted := storetest.CountDeletes(t, s.Pool, "session_paths")
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if each, want := deleted(), []int{1000, 500}; !reflect.DeepEqual(each, want) {
+		t.Fatalf("of 1500 paths that count as none the sweep deleted %v at a time, want %v", each, want)
 	}
 }
 

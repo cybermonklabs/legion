@@ -89,6 +89,18 @@ function report(
   };
 }
 
+export function useNearScreen(): readonly [near: boolean, ref: OnScreenRef] {
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+  const ref = useCallback(
+    (element: Element | null) =>
+      element === null || typeof IntersectionObserver === "undefined"
+        ? undefined
+        : watch(element, setNear),
+    []
+  );
+  return [near, ref];
+}
+
 export function useQueriesOnScreen(
   queryKeys: readonly QueryKey[]
 ): readonly [onScreen: boolean, ref: OnScreenRef] {
@@ -112,6 +124,7 @@ export function useQueriesOnScreen(
     [near]
   );
   const keysHash = hashKey(queryKeys);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `keysHash` stands in for `queryKeys`, which a caller may build anew on every render
   useEffect(() => report(queryClient, queryKeys, onScreen), [keysHash, onScreen, queryClient]);
   return [onScreen, ref];
 }

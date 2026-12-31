@@ -1,9 +1,11 @@
 kind: Added
 body: |-
   The NATS auth service cuts a connection at the hub within 10 seconds once its right has ended: when a
-  session's mail path changes, or when the operator ends a pod of a service or a Google service account's
+  session's mail path changes or gets a new link, or when the operator ends a pod of a service or a Google service account's
   tokens with the new route `POST /v1/nats/ends`. The hub then refuses each token of that pod, and each
-  token of that account that was made before. A move's `from_path_ended` is true as soon as the
+  token of that account that was made before. The broker's routes for the operator and for the move tool
+  refuse them too, as `service_ended`. While the ends cannot be read, these routes answer 503, and a
+  login of the operator lasts one minute at most. A move's `from_path_ended` is true as soon as the
   connections by the old path are cut.
   `BROKER_NATS_SERVER_NAMES` names every server of the hub. It and a `connection-cut` entry in
   `BROKER_NATS_SERVICES` belong together: the broker refuses to start with one of them alone, or with

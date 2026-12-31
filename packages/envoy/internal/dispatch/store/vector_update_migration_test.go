@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -181,12 +180,7 @@ func TestABaselineMovesAnOlderVectorItsLoginOwns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var newest pgmigrate.Migration
-	for _, migration := range migrations {
-		if migration.Baseline != nil {
-			newest = migration
-		}
-	}
+	newest := newestBaseline(t, migrations)
 	s := openEmptyTestStore(t)
 	requireSuperuser(t, s)
 	requireVectorTarget(t, s)
@@ -198,8 +192,12 @@ func TestABaselineMovesAnOlderVectorItsLoginOwns(t *testing.T) {
 		t.Fatalf("the server created vector %+v; want %s, its objects commented", created, vectorUpdateTarget)
 	}
 	recordVectorAt(t, s, "0.8.5")
+	runs := countBaselineRuns(s)
 	if err := s.MigrateThrough(ctx, newest.Version); err != nil {
 		t.Fatalf("migrate through %s: %v", newest.Name, err)
+	}
+	if *runs != 1 {
+		t.Fatalf("the migration through %s ran a baseline %d times, want once: without it this test shows only what the ordinary files do", newest.Name, *runs)
 	}
 	requireVectorRecorded(t, s)
 	if after := readVectorState(t, s); after != created {

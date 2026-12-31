@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslevel",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -34,6 +35,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslevel",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",

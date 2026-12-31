@@ -24,45 +24,35 @@ func AskEventsAtCut(ids, cut string) string {
 // open ask stamps the row's answer or resolution with the current time, so no ask was open later
 // than its closed row's stamp. The margin is for a time from a server whose clock runs behind the
 // database's, which dates the events. A closed row with no stamp is a candidate at every cut after
-// its creation. scope is a condition on the ask a, its issue i and its document ar that names only
-// their keys, the ask's author, the owner's project and the document's session, each of which the
-// shadows take from the row, so it answers of the row what it answers at the cut. The issue and the
-// document are looked up by key for each ask (offset 0 keeps the planner from joining the tables): a
-// hash of a whole table grows with every document and issue, asked about or not, and past the
-// memory a hash may take it is written to disk.
+// its creation. scope is a condition on the ask a, its issue i and its document ar that names of
+// the last two only i.project_key, ar.project_key and ar.session_id, and of the ask its keys and
+// its author, each of which the shadows take from the row, so it answers of the row what it answers
+// at the cut. The issue and the document are looked up by key for each ask (offset 0 keeps the
+// planner from joining the tables): a hash of a whole table grows with every document and issue,
+// asked about or not, and past the memory a hash may take it is written to disk.
 func OpenAskCandidates(cut, scope string) string {
 	return askCandidates(cut, scope) + `
 			and (a.state = 'open'
-				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + askCandidateMargin + `)`
+				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
 }
 
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
-// since to an hour after the cut (askCandidateMargin), and none where since is null. It is for a read that asks if there is one: the first that
-// existed at the cut answers it, so such a read builds one ask and not each of them.
+// since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read
+// that asks if there is one: the first that existed at the cut answers it, so such a read builds one
+// ask and not each of them.
 func AskCandidatesSince(cut, since, scope string) string {
 	return askCandidates(cut, scope) + `
 			and a.created_at >= ` + since
 }
 
-const askCandidateMargin = `interval '1 hour'`
+const rowClockMargin = `interval '1 hour'`
 
 func askCandidates(cut, scope string) string {
 	return `select a.id from public.asks a
 		left join lateral (select one.project_key from public.issues one where one.key = a.issue_key offset 0) i on true
 		left join lateral (select one.project_key, one.session_id from public.artifacts one where one.id = a.artifact_id offset 0) ar on true
 		where ` + scope + `
-			and a.created_at <= ` + cut + ` + ` + askCandidateMargin
-}
-
-// BlockAskCandidates selects, by the rows as they are now, the id of each ask whose block can have
-// stood at a past time in one of the documents that documents, a condition on the document d, names.
-// A read at the cut joins it to build those asks and no other, and tests what it built. An ask's row
-// names the document its block stands in now. A block moves only between documents of one issue, so
-// the select holds every ask of issue too, the key of the documents' issue, which matches none for
-// documents of no issue.
-func BlockAskCandidates(documents, issue string) string {
-	return `select a.id from public.asks a
-		where a.block_artifact_id = any(array(select d.id from public.artifacts d where ` + documents + `)) or a.issue_key = ` + issue
+			and a.created_at <= ` + cut + ` + ` + rowClockMargin
 }
 
 func ApprovalAsksNamingDocuments(ids string) string {
@@ -182,7 +172,9 @@ func asksShadow(cut string) string {
 		s.payload->>'asked_of_by' as asked_of_by,
 		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
 		null::text as node_kind,
-		null::text as node_address
+		null::text as node_address,
+		a.project_key,
+		a.turn as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
@@ -193,7 +185,8 @@ func asksShadow(cut string) string {
 
 func askFollowersShadow(cut string) string {
 	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
-		null::text as node_kind, null::text as node_address
+		null::text as node_kind, null::text as node_address,
+		current_keys.project_key
 	from public.asks a
 	cross join lateral (
 		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
@@ -219,6 +212,7 @@ func askFollowersShadow(cut string) string {
 		) v
 		group by v.session_id
 	) f
+	left join public.ask_followers current_keys on current_keys.ask_id = a.id and current_keys.session_id = f.session_id
 	where f.since is not null`
 }
 

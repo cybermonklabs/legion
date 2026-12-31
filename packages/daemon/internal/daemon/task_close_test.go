@@ -96,7 +96,7 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 			refused: -1, rows: []int{0, 1, 1}, status: "backlog"},
 		{name: "Backlog waits for the authored retro while the generated retro stays ready on replay",
 			snapshots: []func(*dispatch.WorkflowSnapshot){withRetros(false), withRetros(true), withRetros(true)},
-			refused: -1, rows: []int{0, 1, 1}, status: "backlog"},
+			refused:   -1, rows: []int{0, 1, 1}, status: "backlog"},
 		{name: "Backlog uses the selected result after custody ends", snapshots: []func(*dispatch.WorkflowSnapshot){released}, refused: -1, rows: []int{1}, status: "backlog"},
 		{name: "Backlog refuses ambiguous released results", snapshots: []func(*dispatch.WorkflowSnapshot){
 			func(s *dispatch.WorkflowSnapshot) {
@@ -139,7 +139,7 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",
 				projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
-			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 				return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 			})
 			if err != nil {

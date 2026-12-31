@@ -3,7 +3,7 @@ import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { nkeys } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
@@ -245,6 +245,24 @@ async function finishDiscoverySession(
   return { code, output };
 }
 
+interface ClosedConnection {
+  readonly tls_version?: string;
+}
+
+async function closedConnections(monitor: string, count: number): Promise<ClosedConnection[]> {
+  let listed: ClosedConnection[] = [];
+  try {
+    await until(`the server to list ${count} closed connections`, async () => {
+      const answer = await fetch(`${monitor}/connz?state=closed`);
+      listed = ((await answer.json()) as { connections: ClosedConnection[] }).connections;
+      return listed.length >= count;
+    });
+  } catch (error) {
+    throw new Error(`the server listed ${Bun.inspect(listed)}`, { cause: error });
+  }
+  return listed;
+}
+
 const HANDSHAKE_GUARD_MS = 15_000;
 const ROLL_GUARD_MS = 150_000;
 
@@ -406,10 +424,7 @@ describe("session NATS transports against nats-server", () => {
   test("a tls:// server that offers TLS without requiring it admits the client over TLS, again after a reconnect", async () => {
     const result = await probe(tlsUrl, { reconnect: true, limitMs: 4_000 });
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
-    const listed = await fetch(`${tlsMonitor}/connz?state=closed`);
-    const { connections } = (await listed.json()) as {
-      connections: { readonly tls_version?: string }[];
-    };
+    const connections = await closedConnections(tlsMonitor, 2);
     expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
   });
 

@@ -228,6 +228,16 @@ func (d *durableNames) opened(logical string) (done func()) {
 	}
 }
 
+func (d *durableNames) connection(physical string) *nats.Conn {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	open, ok := d.generations[physical]
+	if !ok {
+		return nil
+	}
+	return open.Conn()
+}
+
 func (d *durableNames) watch(context.Context) error { return nil }
 
 func (d *durableNames) close() {
@@ -263,7 +273,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 			return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 		}
 	}
-	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
+	if created {
 		d.toldOfGap(logical)
 	}
 	js, err := d.on(ctx, current)
@@ -292,7 +302,7 @@ func (d *durableNames) recordLastFloor(ctx context.Context, logical, current str
 }
 
 func (d *durableNames) info(ctx context.Context, logical string) (*jetstream.ConsumerInfo, error) {
-	sel, err := d.names.Select(ctx, logical, nil)
+	sel, err := d.names.Select(ctx, logical)
 	d.closeRetired(logical, sel.Record.Current, sel.Record.Retired)
 	switch {
 	case err != nil:
@@ -415,6 +425,18 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 	return config
 }
 
+func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	d.mu.Lock()
+	js, open := d.generations[physical]
+	d.mu.Unlock()
+	if !open {
+		return nil, fmt.Errorf("read consumer %s on: %w", physical, nats.ErrConnectionClosed)
+	}
+	consumer, err := js.Consumer(ctx, notificationStream, physical)
+	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
+	return consumer, err
+}
+
 type durableServer struct{ d *durableNames }
 
 func (s durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -438,4 +460,32 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 
 func (s durableServer) Delete(_ context.Context, name string) (bool, error) {
 	return false, fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
+}
+
+type freshNaming struct {
+	*durableNames
+	fixed *fixedNaming
+}
+
+func (f freshNaming) owner(name string) consumerNaming {
+	if slices.Contains(f.fixed.always, name) {
+		return f.fixed
+	}
+	return f.durableNames
+}
+
+func (f freshNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return f.owner(config.Durable).open(ctx, config)
+}
+
+func (f freshNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	return f.owner(name).info(ctx, name)
+}
+
+func (f freshNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	return f.owner(physical).again(ctx, physical)
+}
+
+func (f freshNaming) connection(physical string) *nats.Conn {
+	return f.owner(physical).connection(physical)
 }

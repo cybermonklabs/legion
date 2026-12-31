@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func TestEarlyFamilyCallout(t *testing.T) {
 	families := []string{
 		"notifications.envoy.mailbox.>", "notifications.envoy.agentinput.cut", "notifications.envoy.context.>",
-		"notifications.envoy.retire.>", "notifications.envoy.fanout.>", "notifications.envoy.authority.>",
+		"notifications.envoy.retire.>", "notifications.envoy.list.>", "notifications.envoy.fanout.>", "notifications.envoy.authority.>",
 		"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.r.*.*",
 		"notifications.envoy.catchup.witness", "notifications.envoy.catchup.visibility",
 		"notifications.envoy.control.>", "notifications.envoy.hold.barrier", "notifications.envoy.brokerwake.>",
@@ -35,10 +36,11 @@ func TestEarlyFamilyCallout(t *testing.T) {
 	_, userKey := testnats.User(t)
 	issue := func(t *testing.T, deps Deps, services []config.NATSService, req Request) []string {
 		t.Helper()
+		req.Received = now
 		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err)
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now, nil)
 		require.Nil(t, refused)
 		return deniedPublishes(user)
 	}
@@ -63,7 +65,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 					ServiceToken: serviceTokens(map[string]platformToken{
 						"listed": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 					}),
-				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed"})
+				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 				switch kind {
 				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
 					require.Subset(t, denied, families)
@@ -87,7 +89,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 		require.Empty(t, issue(t, Deps{Introspect: introspector(s)}, nil, s.request(t, "example-nonce")))
 		issuer, public := newIssuer(t)
 		token, _ := clickHouseJWT(t, issuer, now, now.Add(time.Hour))
-		require.Empty(t, issue(t, Deps{ClickHouseIssuer: public}, nil, Request{User: natscred.ClickHouseUser, Password: token}))
+		require.Empty(t, issue(t, Deps{ClickHouseIssuer: public}, nil, Request{User: natscred.ClickHouseUser, Password: token, Received: now}))
 	})
 }
 

@@ -134,6 +134,22 @@ export function toolResults(entries: SessionEntry[]): string[] {
   });
 }
 
+const ToolCommands = z.looseObject({
+  toolCommands: z.array(
+    z.looseObject({ tool: z.string(), mode: z.string(), args: z.unknown().optional() })
+  ),
+});
+
+export function toolCommands(message: SessionEntry["message"]): { name: string; args: unknown }[] {
+  if (message?.role !== "toolResult" || message.toolName !== "bash") return [];
+  const details = ToolCommands.safeParse(message.details);
+  return details.success
+    ? details.data.toolCommands
+        .filter(({ mode }) => mode === "execute")
+        .map(({ tool, args }) => ({ name: tool, args }))
+    : [];
+}
+
 export type ReachKind = "ran" | "wrote" | "assigned";
 
 export interface RanCall {

@@ -42,3 +42,8 @@ func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 	}
 	return info.Config, nil
 }
+
+// Subjects are the subjects the notification stream carries, as the listener provisions it.
+func Subjects() []string {
+	return bus.StreamCarriedSubjects()
+}

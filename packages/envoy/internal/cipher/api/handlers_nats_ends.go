@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -11,8 +12,8 @@ import (
 )
 
 // NATSEnds is what the route that ends a pod or an account needs beside NATSHold, whose operator is its one
-// caller. On is whether this broker cuts connections: where it does not, no sign-in reads the ends either,
-// so the route stores none. Account reads an account as a setting names it, with whether it is one that
+// caller. On is whether this broker cuts connections: where it does not, no sign-in and no route reads the
+// ends either, so the route stores none. Account reads an account as a setting names it, with whether it is one that
 // pods run as.
 type NATSEnds struct {
 	Store   ends.Store
@@ -47,6 +48,31 @@ var kubernetesUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{1
 
 // operatorActMessage and the fields beside it are what an operator's guide searches the log for.
 const operatorActMessage = "login: an operator's act was stored"
+
+const (
+	readCallerEnd      = "read whether the caller's pod or account has ended"
+	callerEndedMessage = "the operator has ended the pod that the caller's token names, or the tokens of its account up to this one: call from another pod, or with a token that was made since"
+)
+
+func (s *server) hasEnded(ctx context.Context, who identity.Caller) (bool, error) {
+	if !s.deps.NATSEnds.On {
+		return false, nil
+	}
+	return s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
+}
+
+func (s *server) admitOperator(w http.ResponseWriter, r *http.Request, who identity.Caller) (caller, bool) {
+	ended, err := s.hasEnded(r.Context(), who)
+	switch {
+	case err != nil:
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", readCallerEnd, err)
+	case ended:
+		writeHoldRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, nil)
+	default:
+		return caller{operator: who.Account.Address}, true
+	}
+	return caller{}, false
+}
 
 func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator string) {
 	var body natsEndBody

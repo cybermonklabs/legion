@@ -14,6 +14,7 @@ import "regexp"
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
+	SessionListPrefix        = "notifications.envoy.list."
 	RoleMailboxPrefix        = "notifications.envoy.mailbox.role."
 	MailboxFencePrefix       = "notifications.envoy.mailbox.fence."
 	SessionLivePrefix        = "envoy.live.session."
@@ -79,6 +80,10 @@ const (
 // SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
 const RoleMaxBytes = 3997
 
+// SessionListMaxBytes is the most bytes of one stored entry on a session's list subject
+// (SessionListPrefix). Generated from ENVOY_SESSION_LIST_MAX_BYTES.
+const SessionListMaxBytes = 81920
+
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
 // Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives
@@ -138,6 +143,34 @@ const inboxRoot = "_INBOX_envoy."
 // NatsSizeFieldMaxDigits: 4 + 1 + (35 + id) + 1 + (88 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 151 ≤
 // 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
 const RoleChainIdentityMaxBytes = 1972
+
+// The endpoints that the listener serves for Dispatch alone, each <service>_<verb> of its request
+// subject (DispatchEndpointSubject). Generated from ENVOY_DISPATCH_ENDPOINTS.
+const (
+	DispatchEndpointInterestsList      = "interests_list"
+	DispatchEndpointInterestsUnfollow  = "interests_unfollow"
+	DispatchEndpointSendsResolve       = "sends_resolve"
+	DispatchEndpointSessionsSuccessors = "sessions_successors"
+	DispatchEndpointSessionsRoles      = "sessions_roles"
+)
+
+// dispatchEndpoints is every endpoint, in ENVOY_DISPATCH_ENDPOINTS's order.
+var dispatchEndpoints = []string{DispatchEndpointInterestsList, DispatchEndpointInterestsUnfollow, DispatchEndpointSendsResolve, DispatchEndpointSessionsSuccessors, DispatchEndpointSessionsRoles}
+
+// dispatchEndpointPrefixes is each endpoint's request subject up to the identity. Generated from
+// dispatchEndpointPrefix.
+var dispatchEndpointPrefixes = map[string]string{
+	DispatchEndpointInterestsList:      "envoy.interests.v1.list.dispatch.",
+	DispatchEndpointInterestsUnfollow:  "envoy.interests.v1.unfollow.dispatch.",
+	DispatchEndpointSendsResolve:       "envoy.sends.v1.resolve.dispatch.",
+	DispatchEndpointSessionsSuccessors: "envoy.sessions.v1.successors.dispatch.",
+	DispatchEndpointSessionsRoles:      "envoy.sessions.v1.roles.dispatch.",
+}
+
+// DispatchIdentityMaxBytes is the most bytes a Dispatch's identity holds: the longest name JetStream
+// gives a consumer, since the identity is the machine id as its listener's durable spells it.
+// Generated from ENVOY_DISPATCH_IDENTITY_MAX_BYTES.
+const DispatchIdentityMaxBytes = 255
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

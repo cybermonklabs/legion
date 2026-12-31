@@ -13,10 +13,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type Process struct {
@@ -117,16 +118,23 @@ func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func field(line, key string) string { value, _ := horizontest.Field(line, key); return value }
+func field(line, key string) string {
+	parsed := dispatchlog.ServerLinesEitherForm(line + "\n")
+	if len(parsed) != 1 {
+		return ""
+	}
+	value, _ := parsed[0].Field(key)
+	return value
+}
+
 func lines(raw, message, table string) []string {
 	result := []string{}
-	for line := range strings.Lines(raw) {
-		if !strings.HasSuffix(line, "\n") {
+	for _, line := range dispatchlog.ServerLinesEitherForm(raw) {
+		if line.Message != message {
 			continue
 		}
-		line = strings.TrimSuffix(line, "\n")
-		if field(line, "msg") == message && (table == "" || field(line, "table") == table) {
-			result = append(result, line)
+		if value, _ := line.Field("table"); table == "" || value == table {
+			result = append(result, line.Raw)
 		}
 	}
 	return result
@@ -312,7 +320,9 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 			return err
 		}
 		defer holder.Rollback(ctx)
-		// Each statement spells its table, so the code rules read which table it writes.
+		if err = letSitIdle(ctx, holder); err != nil {
+			return err
+		}
 		for _, row := range []struct{ table, statement string }{
 			{"freeze_proof.first", `delete from freeze_proof.first where id = 1`},
 			{"freeze_proof.second", `delete from freeze_proof.second where id = 1`},
@@ -449,6 +459,9 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err = letSitIdle(ctx, tx); err != nil {
+		return err
+	}
 	var xmin string
 	if err = tx.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&xmin); err != nil {
 		return err
@@ -510,6 +523,11 @@ func (h Harness) quietHorizon(ctx context.Context, table string) error {
 	})
 }
 
+func letSitIdle(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`)
+	return err
+}
+
 func (h Harness) pinPage(ctx context.Context, table string) (func() error, error) {
 	conn, err := h.DB.Pool.Acquire(ctx)
 	if err != nil {
@@ -521,7 +539,10 @@ func (h Harness) pinPage(ctx context.Context, table string) (func() error, error
 		return nil, err
 	}
 	var page string
-	if _, err = tx.Exec(ctx, `declare pinned_page cursor for select ctid::text from `+table); err == nil {
+	if err = letSitIdle(ctx, tx); err == nil {
+		_, err = tx.Exec(ctx, `declare pinned_page cursor for select ctid::text from `+table)
+	}
+	if err == nil {
 		err = tx.QueryRow(ctx, `fetch 1 from pinned_page`).Scan(&page)
 	}
 	if err != nil {
@@ -675,8 +696,12 @@ func (h Harness) two(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	defer guard.Close(ctx)
-	if _, err = guard.Exec(ctx, `select pg_advisory_lock($1, 0)`, hnswfreeze.WorkNamespace); err != nil {
+	defer func() {
+		_ = guard.Close(ctx)
+		advisorystore.ReportClosed(guard)
+	}()
+	work := advisorystore.LockHNSWFreezeWork(advisorystore.Exclusive)
+	if _, err = work.Exec(ctx, guard); err != nil {
 		return err
 	}
 	tx, err := h.DB.Pool.Begin(ctx)
@@ -684,6 +709,9 @@ func (h Harness) two(ctx context.Context) (err error) {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err = letSitIdle(ctx, tx); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, `lock table freeze_proof.first in share update exclusive mode`); err != nil {
 		return err
 	}
@@ -697,7 +725,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, b.Stop()) }()
-	if _, err = guard.Exec(ctx, `select pg_advisory_unlock($1, 0)`, hnswfreeze.WorkNamespace); err != nil {
+	if _, err = work.Unlock().Try(ctx, guard); err != nil {
 		return err
 	}
 	if err = h.wait(ctx, "one vacuum queued on the fixture lock", func() (bool, error) {

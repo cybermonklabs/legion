@@ -23,7 +23,7 @@ go run ./loadtest/cmd/webhook-corpus -mix loadtest/cmd/webhook-corpus/mix/provis
 | `-seed` | required | The seed of the deliveries' order, their delivery ids and the padding's words. |
 | `-out` | required | The corpus's directory, new or empty. |
 | `-payloads` | `scripts/fixtures/github/recorded` | The scrubbed recorded GitHub payloads, `<event>-<action>.json` (`<event>.json` for the action `none`, such as `push.json`), each from octokit/webhooks' payload examples at `aa80c24a3f55354465b8b1438d33dd5602956d0d`, scrubbed by `scripts/scrub-github-fixture`. |
-| `-slack` | `scripts/fixtures/slack` | Slack's published callback, `event_callback.json`, the source of each Slack kind (`slackBodies` in `slack.go`): `message` uses it as published, and `mention` is derived from it in the corpus (The generated Slack mention, below). |
+| `-slack` | `scripts/fixtures/slack` | The directory of Slack's published callback, `event_callback.json`, the source of each Slack kind (`slackBodies` in `slack.go`): `message` uses it as published, and `mention` is derived from it in the corpus (The generated Slack mention, below). |
 | `-schemas` | `loadtest/cmd/webhook-corpus/schemas` | octokit/webhooks' JSON schemas at that commit that the derived payloads are checked against. |
 
 The same mix file, payloads, schemas and seed give the same bytes: two runs into two directories leave `diff -r` empty.
@@ -412,7 +412,11 @@ tar -xzf prom.tgz
 . "$SRC/scripts/e2e/lib/merge-base.sh"
 fetch_base_commit "$SRC" "$LISTENER_SHA"
 git -C "$SRC" worktree add -q "$W/listener-src" "$LISTENER_SHA"
-(cd "$W/listener-src/packages/envoy" && go build -o "$W/listener" ./cmd/listener && go build -o "$W/natsd" ./internal/testnats/cmd/natsd)
+(cd "$W/listener-src/packages/envoy" &&
+  stamp=() &&
+  { [ ! -x scripts/nats-server-stamp.sh ] || mapfile -t stamp < <(scripts/nats-server-stamp.sh); } &&
+  go build -o "$W/listener" ./cmd/listener &&
+  go build "${stamp[@]}" -o "$W/natsd" ./internal/testnats/cmd/natsd)
 
 # The bootstrap mix and its corpus, from the head under test.
 python3 - "$SRC/packages/envoy/loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json" "$W/bootstrap-mix.json" <<'PY'

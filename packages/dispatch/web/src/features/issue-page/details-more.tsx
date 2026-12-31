@@ -16,13 +16,14 @@ import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useDelayedFocus } from "../../components/reader-acts";
+import { ListMoreControl } from "../../components/ShowMore";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
-import { unsubscribeFailure } from "../issue/unsubscribe-words";
+import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { focusIsLoose, isPageMainFocus } from "../shell/roving";
@@ -179,10 +180,11 @@ const PeopleRows = memo(function PeopleRows({
               subscribers={subscribers.rows}
               unsubscribing={writing}
             />
-            {subscriberPages.more(
-              subscribers.rows.length,
-              (index) => subscribersRow.current?.querySelectorAll("li")[index]
-            )}
+            <ListMoreControl
+              more={subscriberPages.more(subscribers.rows.length, {
+                entry: (index) => subscribersRow.current?.querySelectorAll("li")[index],
+              })}
+            />
           </>
         ) : null}
         {subscribers.error ? (
@@ -202,7 +204,7 @@ const PeopleRows = memo(function PeopleRows({
             onRetry={() => {
               if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.retry();
             }}
-            refused={subscribers.unsubscribe.isPending}
+            refused={subscribers.unsubscribe.isPending ? UNSUBSCRIBE_SENDING : undefined}
             {...writeRetry}
           />
         )}

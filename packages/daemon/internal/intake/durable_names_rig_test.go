@@ -161,8 +161,29 @@ func consumerNames(t testing.TB, stream jetstream.Stream) []string {
 	return names
 }
 
+func wakeConsumerName(project string) string {
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
+}
+
+func keptConsumerName(project string) string {
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonKept)
+}
+
+func keptNoticeFilter(project string) string {
+	return keptNoticePrefix + project + ".>"
+}
+
+func changingNames(project string) []string {
+	return []string{dispatchConsumerName(project), wakeConsumerName(project), keptConsumerName(project)}
+}
+
+func ownWakeNames(project string) []string {
+	return []string{consumernames.DaemonConsumerName(project, consumernames.DaemonPrivateWake),
+		consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)}
+}
+
 func fixedNames(project string) []string {
-	return []string{dispatchConsumerName(project), WakeConsumerName(project), keptConsumerName(project)}
+	return append(changingNames(project), ownWakeNames(project)...)
 }
 
 func isFresh(logical, physical string) bool {
@@ -264,13 +285,13 @@ func (c *consumerCalls) noNameCreatedTwice(t testing.TB, project string) {
 	created := c.created(t)
 	seen := map[string]bool{}
 	for _, name := range created {
-		if seen[name] {
+		if seen[name] && !slices.Contains(ownWakeNames(project), name) {
 			t.Fatalf("%s was sent to the server's create twice: %v", name, created)
 		}
 		seen[name] = true
 	}
 	for _, name := range c.touched(t) {
-		if slices.Contains(fixedNames(project), name) {
+		if slices.Contains(changingNames(project), name) {
 			t.Fatalf("the fixed name %s was sent to the server: creates %v", name, created)
 		}
 	}

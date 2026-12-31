@@ -117,6 +117,8 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
+var listedRetiredIndexes = []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed"}
+
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
@@ -128,14 +130,14 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
 		}
 	}
+	want := slices.Clone(listedRetiredIndexes)
 	listed := RetiredIndexes()
-	if len(listed) == 0 {
-		t.Fatal("RetiredIndexes returned no names to test the caller's copy")
+	if !slices.Equal(listed, want) {
+		t.Fatalf("RetiredIndexes() = %q; want %q", listed, want)
 	}
-	before := slices.Clone(listed)
-	listed[0] += "_changed_by_caller"
-	if again := RetiredIndexes(); !slices.Equal(again, before) {
-		t.Fatalf("after its caller changed its copy, RetiredIndexes() = %q; want %q", again, before)
+	listed[0] = "public.embeddings_cosine_issue"
+	if again := RetiredIndexes(); !slices.Equal(again, want) || IndexRetired("public.embeddings_cosine_issue") {
+		t.Fatalf("after its caller changed the list it got, RetiredIndexes() = %q; want %q still", again, want)
 	}
 }
 
@@ -880,5 +882,165 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 	}
 	if !strings.Contains(deferred.Error(), "pid 4242 is idle in transaction") {
 		t.Errorf("the deferred retirement froze its message before the holders' diagnosis was filled:\n%s", deferred.Error())
+	}
+}
+
+// IndexRetired answers true for each meaning_vectors partition's graph of every kind,
+// <partition>_hnsw, schema-qualified, and for no graph of one kind of a partition, whose name holds
+// the partition's name too: a LIKE pattern on meaning_vectors_p_%_hnsw would take those as well.
+// RetiredIndexes still lists the fixed names alone, since a partition's name is the database's. A
+// store retires by the same answer, so it owes and declares no build of such a graph.
+func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_a123456789_hnsw"} {
+		if !IndexRetired(name) {
+			t.Errorf("IndexRetired(%q) = false; want true", name)
+		}
+	}
+	notRetired := []string{"meaning_vectors_p_labl_hnsw", "other.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew",
+		"public.meaning_vectors_default_hnsw", "public.meaning_vectors_p_hnsw", "public.meaning_vectors_p_1abl_hnsw", "public.meaning_vectors_p_a1234567890_hnsw"}
+	for _, kind := range MeaningGraphKinds {
+		notRetired = append(notRetired, "public."+MeaningGraphName("meaning_vectors_p_labl", kind.Key))
+	}
+	for _, name := range notRetired {
+		if IndexRetired(name) {
+			t.Errorf("IndexRetired(%q) = true; want false", name)
+		}
+	}
+	for name, want := range map[string]bool{"meaning_vectors_p_labl_hnsw": true, MeaningGraphName("meaning_vectors_p_labl", "issue"): false} {
+		if got := (&Store{}).retires(IndexName{Schema: "public", Index: name}); got != want {
+			t.Errorf("a store retires %s %t, want %t", name, got, want)
+		}
+	}
+	if listed := RetiredIndexes(); !slices.Equal(listed, listedRetiredIndexes) {
+		t.Fatalf("RetiredIndexes() = %q; want %q", listed, listedRetiredIndexes)
+	}
+}
+
+// RetireIndexes drops the graph of every kind that the release before built on each partition of
+// meaning_vectors, found through pg_inherits by its exact name, and a leftover of a concurrent
+// rebuild of it, and leaves the partition's graph of one kind standing. An index of that name on a
+// table that is no partition of meaning_vectors stays too. A second call finds nothing owed.
+func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *testing.T) {
+	t.Parallel()
+	store := openLabelTestStore(t)
+	ctx := context.Background()
+	if err := store.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const allKinds = "using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 48, ef_construction = 400)"
+	issueGraph := MeaningGraphName("meaning_vectors_p_labl", "issue")
+	for _, statement := range []string{
+		"create index meaning_vectors_p_labl_hnsw on public.meaning_vectors_p_labl " + allKinds,
+		"create index " + issueGraph + " on public.meaning_vectors_p_labl using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 16, ef_construction = 64) where kind = 'issue'",
+		"create table public.meaning_vectors_p_lone (embedding_prefix halfvec(1024))",
+		"create index meaning_vectors_p_lone_hnsw on public.meaning_vectors_p_lone " + allKinds,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	failUnderLockTimeout(t, store, "lock table meaning_vectors_p_labl in row exclusive mode",
+		"create index concurrently meaning_vectors_p_labl_hnsw_ccnew on public.meaning_vectors_p_labl "+allKinds)
+	standing := func(when string) []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `select c.relname::text from pg_class c join pg_am am on am.oid = c.relam
+			where c.relkind = 'i' and am.amname = 'hnsw' and c.relname like 'meaning\_vectors\_p\_%' order by c.relname`)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		return names
+	}
+	if got, want := standing("before the retirement"), []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_labl_hnsw_ccnew", issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
+		t.Fatalf("control: before the retirement the graphs are %q; want %q", got, want)
+	}
+	dropped, err := store.RetireIndexes(ctx)
+	want := append(withNarrowInboxIndexes(retiredGraph), "public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew")
+	if err != nil || !slices.Equal(dropped, want) {
+		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
+	}
+	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
+		t.Fatalf("after the retirement the graphs are %q; want %q", got, want)
+	}
+	if again, err := store.RetireIndexes(ctx); err != nil || len(again) != 0 {
+		t.Fatalf("a second RetireIndexes answered %q, %v; want nothing", again, err)
+	}
+}
+
+// A search build defers while the retirement holds its key, so it never waits for a retirement's
+// queued drop: H holds SHARE UPDATE EXCLUSIVE on embeddings, as a vacuum does, and RetireIndexes'
+// drop of embeddings_cosine queues behind it, holding its snapshot; BuildSearchIndexesOn's try of
+// IndexRetirementLockKey is not granted, so it answers ErrIndexBuildDeferred naming
+// IndexRetirementLockKey and leaves search_items_kind_written_at unbuilt, though that index's table
+// is search_items, and once H commits and the retirement has dropped the graph, the next call builds
+// it. The control is a search build that neither takes nor reads the retirement key: its last wait
+// waits for the queued drop's snapshot until its 2 s lock bound ends it with a LockTimeoutError.
+func TestASearchBuildDefersToARetirementsQueuedDrop(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openTestStore(t)
+	if _, err := store.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
+		t.Fatal(err)
+	}
+	requireRetiredGraphStands(t, store, "before the retirement")
+	commit := lockTable(t, store, "embeddings", "share update exclusive")
+	type answer struct {
+		dropped []string
+		err     error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		dropped, err := store.RetireIndexes(ctx)
+		answered <- answer{dropped, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the retirement's drop of embeddings_cosine to queue behind H", "RetireIndexes", answered, func() (struct{}, bool) {
+		var queued bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting+`)`).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	requireTheSearchBuildDefers(t, ctx, store, "IndexRetirementLockKey")
+	if err := commit(); err != nil {
+		t.Fatalf("commit H: %v", err)
+	}
+	if got, want := testwait.Receive(t, "the retirement's drop of embeddings_cosine", answered), withNarrowInboxIndexes(retiredGraph); got.err != nil || !slices.Equal(got.dropped, want) {
+		t.Fatalf("the retirement once H committed answered %q, %v; want %q", got.dropped, got.err, want)
+	}
+	requireTheSearchBuildBuilds(t, ctx, store)
+}
+
+// The retirement defers while a search build of a process of the release before this one holds its
+// key, which that build holds alone (a search build of this release also takes
+// IndexRetirementLockKey while it builds, and the retirement then finds its own key held), so it
+// queues no drop whose snapshot that build's last wait would wait for: that build's statement of
+// search_items_kind_written_at queues behind H's SHARE UPDATE EXCLUSIVE on search_items, holding
+// SearchIndexLockKey; RetireIndexes then answers ErrIndexRetirementDeferred naming
+// SearchIndexLockKey with nothing dropped and the graph as it was, and once H commits and that build
+// has ended, the next retirement drops the graph. The control is a retirement that reads no search
+// key, which drops the graph beside the queued search build.
+func TestRetireIndexesDefersWhileAnEarlierReleasesSearchBuildHoldsItsKey(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openTestStore(t)
+	if _, err := store.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
+		t.Fatal(err)
+	}
+	graph := requireRetiredGraphStands(t, store, "before the retirement")
+	finish := queueABuildUnderKey(t, ctx, store, SearchIndexLockKey, "search_items", searchIndexNamed(t, "search_items_kind_written_at").Statement)
+	dropped, err := store.RetireIndexes(ctx)
+	if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), "SearchIndexLockKey") || len(dropped) != 0 {
+		t.Fatalf("RetireIndexes beside the queued search build answered %q, %v; want nothing dropped and ErrIndexRetirementDeferred naming SearchIndexLockKey", dropped, err)
+	}
+	t.Logf("the deferral: %v", err)
+	if still := requireRetiredGraphStands(t, store, "after the deferred retirement"); still != graph {
+		t.Fatalf("after the deferred retirement the graph is %+v; want it as it was, %+v", still, graph)
+	}
+	finish()
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, withNarrowInboxIndexes(retiredGraph)) {
+		t.Fatalf("RetireIndexes once the search build ended answered %q, %v; want %q", dropped, err, withNarrowInboxIndexes(retiredGraph))
 	}
 }

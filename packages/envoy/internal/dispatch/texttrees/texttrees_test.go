@@ -317,7 +317,7 @@ func TestTwoFirstStoresLandWhileThePartitionKeyIsHeld(t *testing.T) {
 		t.Fatalf("hold the partition key: %v", err)
 	}
 	if err := store.EnsureTextTreePartition(ctx, database.Pool, version+1); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("control: making the partition of version %d while the key is held answered %v, want 55P03", version+1, err)
+		t.Fatalf("control: making the partition of version %d while the key is held answered %v, want %s", version+1, err, pgerrcode.LockNotAvailable)
 	}
 	table := texttrees.New(database.Pool)
 	texts := []string{"The *first* store of a fresh database.", "The *second* store, beside the first."}

@@ -1,4 +1,5 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -24,7 +25,7 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -71,7 +72,7 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
@@ -129,11 +130,11 @@ function refusalWords(
   kind: keyof typeof SEND_KIND_WORDS,
   method: WriteMethod
 ): string {
-  if (!(refusal instanceof SendStoppedError)) {
-    return `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  }
   const { made, what } = SEND_KIND_WORDS[kind];
-  return stoppedWriteNote(what, made, { method, stopped: refusal });
+  const note = stoppedWriteNote(what, made, { method, stopped: refusal });
+  if (refusal instanceof SendStoppedError) return note;
+  const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
+  return endedWithoutVerdict(refusal) ? `${refused}. ${note}` : refused;
 }
 
 type Outcome =
@@ -246,10 +247,9 @@ function SentOutcomes({
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
-      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-      <button className={`min-h-11 ${primaryButton}`} onClick={onDone} ref={doneRef} type="button">
+      <Button onClick={onDone} ref={doneRef} variant="primary">
         Done
-      </button>
+      </Button>
       <ul aria-label="Each recipient's outcome" className="space-y-2">
         {rows.map(({ outcome, sessionId }) => (
           <li
@@ -274,7 +274,7 @@ function SentOutcomes({
         <QueryError
           error={read.error}
           message={`Could not read where it went since: ${read.error instanceof Error ? read.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
-          onRetry={() => void read.refetch()}
+          onRetry={() => read.refetch()}
           retrying={read.isFetching}
         />
       )}
@@ -716,15 +716,9 @@ export function ComposeDialog({
                 />
               ) : null}
               <div className="flex justify-end">
-                {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-                <button
-                  aria-disabled={sending}
-                  className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}
-                  onClick={closeOrAsk}
-                  type="button"
-                >
+                <Button onClick={closeOrAsk} pending={sending}>
                   Cancel
-                </button>
+                </Button>
               </div>
             </div>
           )}

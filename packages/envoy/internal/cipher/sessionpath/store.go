@@ -132,12 +132,14 @@ func (n rowAndNewestChange) place() *int64 {
 	return &n.newest.Place
 }
 
+// selectRowAndNewestChange looks up each replaced session by its name: a plan that was kept for a join while the table was small reads every path.
 func (s Store) selectRowAndNewestChange() string {
 	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
 			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
-			case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
-				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + countsAtTheStart + `
+			case when p.session is null then (select stored.path from unnest($3::text[]) with ordinality as replaced (session, place)
+				cross join lateral (select p.path from ` + s.table("session_paths") + ` p where p.session = replaced.session and p.holder = $2
+					and ` + countsAtTheStart + ` limit 1) stored
 				order by replaced.place limit 1) end
 		from (select $1::text as session) asked
 		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + countsAtTheStart + `
@@ -411,11 +413,13 @@ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, 
 	return tag.RowsAffected() == 1, nil
 }
 
-// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It asks for
-// their age once more at the delete: a connection can renew its path while the delete waits for the row.
+// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It leaves a row
+// that another transaction has locked to a later sweep: a connection can be renewing its path, and a sweep
+// that waits for one row while it has others locked could hold up a batch of logins.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
-		where not `+counts+` order by p.used_at limit $1) and not `+counts)
+	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select p.session from `+s.table("session_paths")+` p
+		where not `+counts+` order by p.used_at limit $1 for update skip locked)
+		delete from `+s.table("session_paths")+` kept using over where kept.session = over.session`)
 	if err != nil {
 		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
 	}

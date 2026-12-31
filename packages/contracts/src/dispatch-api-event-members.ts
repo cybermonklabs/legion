@@ -66,6 +66,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "message.delivery": "no_text",
   "message.edited": "changes_text",
   "message.withdrawn": "no_text",
+  "node.changed": "no_text",
   "plan.recorded": "no_text",
   "priority.updated": "no_text",
   "project.access_changed": "no_text",

@@ -496,14 +496,39 @@ func TestTheChangedSessionsWaitNoLongerThanTheirLimit(t *testing.T) {
 	}
 }
 
-func TestTheSweepLeavesAPathThatWasUsedWhileItWaited(t *testing.T) {
+func TestTheSweepLeavesAPathThatIsJustBeingUsed(t *testing.T) {
 	s := fixture(t)
-	connect(t, s, "example-session", Legacy)
-	away(t, s, "example-session", "34 days")
-	if got := answersAfterAPathIsUsed(t, s, "example-session", "the sweep", func(mine Store) outcome {
-		return outcome{err: mine.Sweep(t.Context())}
-	}); got.err != nil {
-		t.Fatal(got.err)
+	for _, session := range []string{"example-session", "example-other"} {
+		connect(t, s, session, Legacy)
+		away(t, s, session, "34 days")
 	}
-	stored(t, s, "example-session", "legacy")
+	using, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = using.Rollback(context.Background()) }()
+	if _, err := using.Exec(t.Context(), `update session_paths set used_at = clock_timestamp() where session = 'example-session'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatalf("a sweep while a connection renews a path: %v, want it to wait for nothing", err)
+	}
+	if err := using.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireLeft := func(want, when string) {
+		t.Helper()
+		var left string
+		scan(t, s, &left, `select coalesce(string_agg(session, ' ' order by session), '') from session_paths`)
+		if left != want {
+			t.Fatalf("%s the paths of %q are left, want %q", when, left, want)
+		}
+	}
+	requireLeft("example-session", "after the sweep beside a connection that renewed one of two old paths")
+
+	away(t, s, "example-session", "34 days")
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireLeft("", "after the next sweep")
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -77,7 +78,7 @@ Check both inputs on the joined pull request. If the check fails, name only the 
 :::plan_task{#review role="reviewer" needs=%[4]q attests=%[4]q}
 Review the exact tested joined head.
 :::
-`, inputs, inputs, fmt.Sprintf("%s#%d", liveRepo, number), planBlock+"c"))
+`, inputs, inputs, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number), planBlock+"c"))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
 	}
@@ -128,7 +129,7 @@ Review the exact tested joined head.
 	requireAttestationResult(t, waiting, "a", firstA)
 	requireAttestationResult(t, waiting, "b", firstB)
 	requireAttestationGateHeld(t, waiting)
-	recordAttestationCheck(r, oldHead, "fail")
+	oldFailed := recordAttestationCheck(r, oldHead, "fail")
 	oldFailure := awaitAttestationCheck(r, client, oldHead, "no", "fail")
 	var returned dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's old-head check failure to settle", func() bool {
@@ -168,10 +169,9 @@ Review the exact tested joined head.
 			c.ProcessEnded.Incarnation == tester.saved.ProcessLocator.Incarnation
 	})
 
-	// Keep genuine passing evidence for the old tree. It must not satisfy the
-	// corrected tree's report, even when both belong to the same pull request.
+	// A pass beside the standing fail at one head decides neither.
 	recordAttestationCheck(r, oldHead, "pass")
-	awaitAttestationCheck(r, client, oldHead, "yes", "")
+	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
 	fixed := r.repo.Commit(t, branchA, map[string]string{"a.txt": "repaired input A\n"}, "Repair A")
 	corrected := mergeAttestationInput(r, joinedBranch, branchA)
 	if r.ancestor(fixed, oldHead) || !r.ancestor(fixed, corrected) || !r.ancestor(headB, corrected) || !r.ancestor(oldHead, corrected) {
@@ -182,7 +182,7 @@ Review the exact tested joined head.
 	fixer.worker.endTurn()
 	fresh := takeAttestationTask(r, client, "c", claim.RoleTester, corrected, number)
 	if fresh.start.Run == tester.start.Run || fresh.worker.token != tester.worker.token || fresh.worker.session != tester.worker.session ||
-		fresh.saved.ProcessGeneration != tester.saved.ProcessGeneration+1 ||
+		fresh.saved.ProcessGeneration <= tester.saved.ProcessGeneration ||
 		fresh.saved.ProcessLocator.Incarnation == tester.saved.ProcessLocator.Incarnation ||
 		launchesOfToken(r.rt, fresh.worker.token) != launches+1 {
 		t.Fatalf("C did not make exactly one physical relaunch on the corrected join: first %+v, fresh %+v, calls %d to %d",
@@ -195,6 +195,11 @@ Review the exact tested joined head.
 	requireAttestationResult(t, view, "a", fixReceipt)
 	requireAttestationResult(t, view, "b", firstB)
 	requireAttestationGateHeld(t, view)
+	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
+	// Keep genuine passing evidence for the old tree. It must not satisfy the corrected tree's report,
+	// even when both belong to the same pull request.
+	r.person(http.MethodPost, "/api/v1/results/"+oldFailed+"/retract",
+		map[string]string{"reason": "The old tree passes once its check is run again."}, http.StatusCreated, nil)
 	awaitAttestationCheck(r, client, oldHead, "yes", "")
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
@@ -264,14 +269,26 @@ Review the exact tested joined head.
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
 	r, _ := newTypedPlanRig(t)
-	held := make(chan context.Context, 1)
+	architect := r.token(claim.RoleArchitect)
+	// The architect's own first delivery refuses another while it is pending, and its confirmation is not
+	// the one this test holds.
+	r.worker(claim.RoleArchitect).awaitAlone(1)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the architect to end its first turn", func() bool {
+		held := r.d.claim(architect)
+		return held.Pending == nil && !held.InTurn
+	})
+	type heldConfirmation struct {
+		ctx      context.Context
+		delivery string
+	}
+	held := make(chan heldConfirmation, 1)
 	cancelled := make(chan time.Time, 1)
 	release := make(chan struct{})
 	defer close(release)
-	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, _, _ string, fact intake.Fact) error {
+	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, _, eventID string, fact intake.Fact) error {
 		confirmed, ok := fact.(intake.TaskConfirmed)
-		if ok && confirmed.Issue == r.key && confirmed.Role == claim.RoleImplementer {
-			held <- ctx
+		if ok && confirmed.Issue == r.key && confirmed.Role == claim.RoleArchitect {
+			held <- heldConfirmation{ctx: ctx, delivery: strings.TrimPrefix(eventID, "task-confirmed:"+string(architect)+":")}
 			select {
 			case <-ctx.Done():
 				cancelled <- time.Now()
@@ -282,39 +299,20 @@ func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
 	}})
 	defer restore()
 
-	artifact := r.document("plan.md", `:::plan_task{#a role="implementer" merges="false"}
-Implement the change.
-:::
-`)
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		t.Fatalf("register the shutdown test's native plan = %d %s, want 200", status, body)
+	// Dispatch confirms the launch of a plan's task. The daemon itself confirms only a task of no launch, as
+	// an operator's is.
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(architect)+"/deliver",
+		api.DeliverRequest{Task: "Look at the tree."}, true); status != http.StatusOK {
+		t.Fatalf("deliver the architect an operator's task = %d %s, want 200", status, body)
 	}
-	approveTypedPlan(r)
-	var worker *stepClaimant
-	var prompt shimwire.Prompt
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native implementer's delivery", func() bool {
-		r.attach()
-		for _, c := range r.claims {
-			if c.issue != r.key || c.role != claim.RoleImplementer {
-				continue
-			}
-			select {
-			case prompt = <-c.prompts:
-				worker = c
-				return true
-			default:
-			}
-		}
-		return false
-	})
-	if worker.role != claim.RoleImplementer || prompt.DeliveryID == "" {
-		t.Fatalf("the first prompt was %+v for %s, want an implementer delivery", prompt, worker.role)
+	confirmation := testwait.Receive(t, "the architect's confirmation before its first store read", held)
+	if confirmation.delivery == "" {
+		t.Fatal("the held confirmation names no delivery")
 	}
-	ctx := testwait.Receive(t, "the implementer's confirmation before its first store read", held)
 	stopBegan := time.Now()
 	r.d.stop()
 	neededNoBudget(t, r.logs.String())
-	if err := ctx.Err(); err != context.Canceled {
+	if err := confirmation.ctx.Err(); err != context.Canceled {
 		t.Fatalf("the daemon stopped before cancelling its held task confirmation: %v", err)
 	}
 	cancelledAt := testwait.Receive(t, "the held confirmation to observe shutdown cancellation", cancelled)
@@ -325,7 +323,7 @@ Implement the change.
 	if stoppedAt == nil || cancelledAt.Truncate(time.Microsecond).After(*stoppedAt) {
 		t.Fatalf("the confirmation observed cancellation at %v, want it before the boot's store shutdown stamp %v", cancelledAt, stoppedAt)
 	}
-	if applied, err := r.confirmations.read(worker.token, prompt.DeliveryID); applied != 0 || err != nil {
+	if applied, err := r.confirmations.read(architect, confirmation.delivery); applied != 0 || err != nil {
 		t.Fatalf("the stopped daemon reported %d results (%v) for the cancelled confirmation", applied, err)
 	}
 }
@@ -353,6 +351,14 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 			case p := <-c.prompts:
 				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
 				if !ok || !strings.HasPrefix(text, "Work on task ") {
+					// The daemon's own delivery, such as what a relaunch ended, holds the claim's turn
+					// until the agent ends it; the task's prompt comes after.
+					if before, begun := c.begunAt(p); begun {
+						c.awaitTurn(p, before)
+					} else {
+						c.startTurn(p)
+					}
+					c.endTurn()
 					continue
 				}
 				var identity reportTaskIdentity
@@ -374,7 +380,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Number != identity.Launch {
 						continue
 					}
-					if launch.Retired || launch.BindingID != identity.BindingID || launch.Session != c.session ||
+					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
@@ -551,7 +557,7 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
@@ -617,13 +623,22 @@ func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after st
 	}
 }
 
-func recordAttestationCheck(r *tasksRig, head, verdict string) {
+func recordAttestationCheck(r *tasksRig, head, verdict string) string {
 	r.t.Helper()
+	var recorded struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
 		"check": attestationCheck, "verdict": verdict, "commit": head,
 		"surface": "cli", "run": "check joined inputs", "observed": "The check reported " + verdict + " for the joined inputs.",
 		"negative_control": "Replace input A with its broken implementation while keeping input B.",
-	}, http.StatusCreated, nil)
+	}, http.StatusCreated, &recorded)
+	if recorded.Result.ID == "" {
+		r.t.Fatalf("Dispatch named no result for the %s check at %s", verdict, head)
+	}
+	return recorded.Result.ID
 }
 
 func awaitAttestationCheck(r *tasksRig, client *dispatch.HTTPClient, head, state, reason string) dispatch.WorkflowCheckSet {

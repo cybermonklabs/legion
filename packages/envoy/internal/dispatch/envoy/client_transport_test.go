@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerconn/listenerconntest"
 )
 
 func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
@@ -90,6 +91,16 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 }
 
+func TestTheListenerClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T) {
+	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
+		client := New(baseURL)
+		return client.httpClient, func(ctx context.Context) error {
+			_, err := client.Sessions(ctx)
+			return err
+		}
+	})
+}
+
 func TestAReadTheTransportEndsAtItsWindowNamesTheWindow(t *testing.T) {
 	const reads, window = 20, 20 * time.Millisecond
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,8 +162,8 @@ func TestAWrittenSendWhoseCallerEndedItIsNoWindowEnd(t *testing.T) {
 			base, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			parent := &cancelledOnItsNextCheck{Context: base, cancel: cancel}
-			client := New("http://listener.invalid", sendIdentity(t), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-				WithHTTPClient(&http.Client{Transport: parentCancellingTransport{parent: parent, beforeItsFail: row.beforeItsFail}}))
+			client := New("http://listener.invalid", sendIdentity(t), withLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+				withHTTPClient(&http.Client{Transport: parentCancellingTransport{parent: parent, beforeItsFail: row.beforeItsFail}}))
 			_, err := client.Send(parent, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
 			if err == nil || errors.Is(err, ErrReceiptTimeout) || errors.Is(err, ErrCallWindow) || !errors.Is(err, ErrUnreachable) {
 				t.Fatalf("a written send whose caller ended it = %v, want ErrUnreachable and neither ErrReceiptTimeout nor ErrCallWindow", err)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,24 @@ func readStoppedMergeRows(t *testing.T, pool *store.Pool, key string) stoppedMer
 	return rows
 }
 
+func serveQuietHistory(w http.ResponseWriter, r *http.Request, key string, revision int64) bool {
+	if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/"+key+"/events" {
+		return false
+	}
+	after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return true
+	}
+	page := []map[string]any{}
+	for seq := after + 1; seq <= revision; seq++ {
+		page = append(page, map[string]any{"id": seq, "issue_key": key, "seq": seq, "type": "comment.created"})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(page)
+	return true
+}
+
 // readDeliveredSnapshotOf has the task queue read Dispatch's snapshot of key as edit leaves it: by
 // default, its attempt delivered, its pull request merged into protected main and its check passed.
 // It is the read a pull_request.finalized asks for.
@@ -49,6 +68,9 @@ func readDeliveredSnapshotOf(t *testing.T, st *store.Store, records record.Store
 	t.Helper()
 	snapshot := deliveredSnapshot(key, edit)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveQuietHistory(w, r, key, snapshot.Revision) {
+			return
+		}
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/workflow" {
 			http.NotFound(w, r)
 			return
@@ -60,7 +82,7 @@ func readDeliveredSnapshotOf(t *testing.T, st *store.Store, records record.Store
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",
 		projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
@@ -102,7 +124,8 @@ func seedStoppedMergeIssue(t *testing.T, pool *store.Pool, records *record.Postg
 		return "in_progress"
 	}
 	applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "backlog", Title: key,
-		Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 2}, engine)
+		Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 2,
+		TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}}, engine)
 	if got := readIssue(t, pool, key); got.StoppedBy != key || record.InWorkflow(*got) {
 		t.Fatalf("premise: the person's backlog left %s stopped by %q, in the workflow %t; want it stopped by itself", key, got.StoppedBy, record.InWorkflow(*got))
 	}

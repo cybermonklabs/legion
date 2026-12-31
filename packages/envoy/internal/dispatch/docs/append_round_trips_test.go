@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,13 +51,29 @@ func (r *roundTripRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 
 func (r *roundTripRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
-	r.sawSQL(conn, data.SQL)
-	r.record(roundTrip{conn: conn, sql: []string{data.SQL}, prepare: true})
-	return ctx
+type preparedSQLKey struct{}
+
+func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return context.WithValue(ctx, preparedSQLKey{}, data.SQL)
 }
 
-func (r *roundTripRecorder) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
+// TracePrepareEnd records a prepare that went out as the round trip it is. The pool runs pgx's
+// default statement cache, which prepares a statement the connection has not seen before the trip
+// that runs it, and a lock wait prepares its statements under its lift before its pipeline
+// (advisorystore's lockwait.go), so a prepare inside a store under the room's lock is part of what
+// that store costs. pgx reports a prepare that sent nothing too: one of a statement the connection
+// already holds (TracePrepareEndData.AlreadyPrepared), and the lock wait's asking whether the
+// connection holds one, under a context that has ended, which pgconn answers before it sends
+// anything (pgconn.SafeToRetry). The query that triggers one is reported first
+// (TraceQueryStart), so the prepare is recorded after it.
+func (r *roundTripRecorder) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if data.AlreadyPrepared || pgconn.SafeToRetry(data.Err) {
+		return
+	}
+	sql, _ := ctx.Value(preparedSQLKey{}).(string)
+	r.sawSQL(conn, sql)
+	r.record(roundTrip{conn: conn, sql: []string{sql}, prepare: true})
+}
 
 func (r *roundTripRecorder) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	_, bounded := ctx.Deadline()
@@ -117,7 +135,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	var runs [][]roundTrip
 	trips := r.recorded()
 	for index, trip := range trips {
-		if trip.prepare || !trip.batch || !trip.names(room) || oneLineSQL(trip.sql[0]) != "begin" {
+		if trip.prepare || !trip.batch || !trip.names(room) || firstStatement(trip) != "begin" {
 			continue
 		}
 		run := []roundTrip{trip}
@@ -179,7 +197,7 @@ func roundTripLabels(trips []roundTrip) []string {
 }
 
 func roundTripLabel(trip roundTrip) string {
-	label := statementLabel(oneLineSQL(trip.sql[0]))
+	label := statementLabel(firstStatement(trip))
 	if trip.batch {
 		label = pipelineLabel(trip, label)
 	}
@@ -191,6 +209,15 @@ func roundTripLabel(trip roundTrip) string {
 
 func isCommit(sql string) bool {
 	return oneLineSQL(sql) == "commit"
+}
+
+func firstStatement(trip roundTrip) string {
+	for _, sql := range trip.sql {
+		if line := oneLineSQL(sql); !trip.batch || line != "select clock_timestamp()" {
+			return line
+		}
+	}
+	return ""
 }
 
 func isAppendInsert(sql string) bool {
@@ -273,6 +300,45 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("a warm keystroke's store made %d round trips:\n\t%s\nwant %d:\n\t%s",
 			len(got), strings.Join(got, "\n\t"), len(want), strings.Join(want, "\n\t"))
+	}
+}
+
+func TestAppendRoundTripsCountsEachStatementOfAnAppendOnAReplacedHistory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, artifactID, recorder := tracedRoomService(t)
+	head := storedHead(t, service.store, artifactID)
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
+	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+		t.Fatalf("hold the document's lock: %v", err)
+	}
+	before := service.RoomFigures()
+	recorder.reset()
+	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
+	storetest.WaitForLockWaiters(t, holder, 1)
+	foldHistoryPastRoom(t, holder, artifactID, head)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the document's lock: %v", err)
+	}
+	after := testwait.Until(t, "the append on the replaced history to be stored", func() (RoomFigures, bool) {
+		figures := service.RoomFigures()
+		return figures, figures.AppendBatches == before.AppendBatches+1 && figures.AppendRoundTrips > before.AppendRoundTrips
+	})
+	runs := recorder.roomLockRuns(artifactID)
+	if len(runs) != 1 {
+		t.Fatalf("the keystroke took the document's lock %d times, want once: %v", len(runs), runs)
+	}
+	sent := slices.DeleteFunc(runs[0], func(trip roundTrip) bool { return trip.prepare })
+	labels := roundTripLabels(sent)
+	if !slices.ContainsFunc(labels, func(label string) bool { return strings.Contains(label, readsStoredUpdates) }) {
+		t.Fatalf("the append read no stored update, so its history was not replaced:\n\t%s", strings.Join(labels, "\n\t"))
+	}
+	if counted := after.AppendRoundTrips - before.AppendRoundTrips; counted != uint64(len(sent)) {
+		t.Errorf("append_round_trips grew by %d for the append, want %d:\n\t%s", counted, len(sent), strings.Join(labels, "\n\t"))
 	}
 }
 

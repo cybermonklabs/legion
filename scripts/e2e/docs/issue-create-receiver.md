@@ -65,7 +65,7 @@ All person create probes use this consented credential, never the browser's comp
 Safe `whoami` reads record the browser, consented CLI, p0-only personal token, issue-pod and controller identities and scope sets.
 They must identify the same person, and the consented CLI credential must hold exactly `person` and `p0`.
 
-The same person's real OIDC browser session mints the personal tokens through `POST /api/v1/me/agent-tokens` on the older server.
+The same person's real OIDC browser session mints the personal tokens through `POST /api/v2/me/agent-tokens` on the older server.
 This is intentional: that API requires `person` and `approve`, whereas a consented CLI sign-in cannot hold `approve`.
 The API creates all five old writing-token scope sets: empty, `person`, `person` plus `approve`, `p0` alone, and all three old scopes.
 The p0-only token is the personal-token create probe.
@@ -115,8 +115,8 @@ Neither probe setup nor baseline execution grants `issue-create` to a personal t
 ## Controls
 
 Each patch under `scripts/e2e/testdata/issue-create-receiver-*.patch` changes one production decision in a private source copy.
-The `backfill` patch also sets the pin of migration `20261211035406` in the newest baseline to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
 The script restores that copy before applying the next patch.
+The `backfill` patch also sets the pin of migration `20261211035406` in each baseline that covers it to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
 Only `backfill`, `pod-name` and `unknown-off` have a build-graph test: a pull request that changes one of their patches, this driver or the code a patch applies to applies and builds that patch, with no run ([control patches](control-patches.md)).

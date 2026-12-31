@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -264,6 +266,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
+	publication := installSelectedClaimPublication(st, cfg.Project, plan.project, plan.clock.Now)
+	if cfg.DispatchURL == "" {
+		if err := store.Transact(boot, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return publication.records.DisableSelectedClaims(ctx, tx)
+		}); err != nil {
+			abandonStart()
+			return err
+		}
+	}
 	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project); err != nil {
 		abandonStart()
 		return err
@@ -310,6 +321,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if workflow != nil {
 		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
+		if cfg.RoleService {
+			if plan.roleService, err = notify.NewRoleService(cfg.Project, workflow.conn.Load); err != nil {
+				abandonStart()
+				return fmt.Errorf("role_service: %w", err)
+			}
+		}
 		hold.nameBoot(ctx, workflow.bootRecord)
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
@@ -333,6 +350,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
+		plan.provisionTask = workflow.provisionTask
 		plan.prepareReview = workflow.ensureReviewObjects
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.repositoryRoles = workflow.roleFiles.definedRoles
@@ -361,7 +379,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
-		publishClaimStates(st, workflow, runID)
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
 		plan.workerEvent = workflow.enqueueWorkerEvent
 		plan.workerEventsWith = workflow.writeWithWorkerEvents
@@ -422,10 +439,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var apps appauth.Source
 	claimApps := roleApps(planRole)
 	var pauses *projectPause
+	claims, err := st.LiveClaims(boot, plan.project)
+	if err != nil {
+		abandonStart()
+		return err
+	}
+	if err := prepareAgentRuns(boot, cfg, plan, st, claims, log); err != nil {
+		abandonStart()
+		return err
+	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
+		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
+			abandonStart()
+			return err
+		}
 	}
-	s, err = openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err = openSupervision(boot, cfg, log, *plan, st, claims, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		abandonStart()
 		return err
@@ -462,14 +492,22 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	s.reportCapabilities()
 	if workflow != nil {
-		workflow.admission.ReportCapabilities(s.reportCapabilities)
+		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
-			readinessAttempt(func(attempt context.Context) error {
-				return workflow.connect(attempt, cfg, plan.nats)
-			}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
+		repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
+		err := workflow.repairOpenChecks(repairing)
+		cancelRepairing()
+		if err == nil {
+			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+				readinessAttempt(func(attempt context.Context) error {
+					return workflow.connect(attempt, cfg, plan.nats)
+				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
+		}
+		if err == nil && plan.roleService != nil {
+			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
+		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {
 			lane, endLane := context.WithCancel(ctx)
@@ -482,8 +520,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if bound == 0 {
 				bound = admissionReconcileBound
 			}
-			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable))
+			err = workflow.admitAtBoot(probing, log, bound)
 		}
 		if writesMarks && err == nil {
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
@@ -512,11 +549,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		if err := decideAgentRuns(ctx, *plan, s.supervisor, workflow, st); err != nil {
+			abandonStart()
+			return err
+		}
+		if o.bootAgentRuns != nil {
+			o.bootAgentRuns(plan.agentRuns)
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
+		}
+		if o.workflowRecords != nil {
+			o.workflowRecords(workflow.records)
 		}
 	}
 
@@ -589,7 +636,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if workflow != nil {
 				log.Info("legion workflow boot stage", "stage", "api")
 			}
-			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, quota)
+			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, *plan, workflow, quota)
 			if err != nil {
 				s.halt(err)
 			}

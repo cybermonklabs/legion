@@ -36,7 +36,7 @@ func (s *Service) retireSettlementRoom(room string) {
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}
-		_, retireErr = s.srv.retireInstance(room, held, func() bool {
+		_, retireErr = s.srv.retireInstance(ctx, room, held, func() bool {
 			if reserved = s.reserveRetirement(room, held); reserved != nil && s.afterRetireReserved != nil {
 				s.afterRetireReserved(room)
 			}
@@ -90,12 +90,7 @@ func (s *Service) awaitRetirement(ctx context.Context, room string, retiring <-c
 	if s.awaitingRetirement != nil {
 		s.awaitingRetirement(room)
 	}
-	select {
-	case <-retiring:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.awaitEarlierWork(ctx, "the retirement of the document's room", retiring)
 }
 
 func (s *Service) takeUpSettlementRoom(_ context.Context, room string) {

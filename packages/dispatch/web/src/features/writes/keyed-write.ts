@@ -119,13 +119,12 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 
+export function isKeyOfAnotherRequest(error: unknown): boolean {
+  return error instanceof ApiError && error.code === IDEMPOTENCY_KEY_REUSED;
+}
+
 function refusedByItsHandler(ending: Error): boolean {
-  return (
-    ending instanceof ApiError &&
-    !ending.beforeKey &&
-    ending.code !== undefined &&
-    ending.code !== IDEMPOTENCY_KEY_REUSED
-  );
+  return ending instanceof ApiError && !ending.beforeKey && ending.code !== undefined;
 }
 
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
@@ -144,6 +143,10 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
   return (
     refusal instanceof SendStoppedError || (refusal instanceof Error && unseenBefore.has(refusal))
   );
+}
+
+export function mayStandUnderAnotherKey(refusal: Error): boolean {
+  return unseenBefore.get(refusal) === "elsewhere";
 }
 
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
@@ -168,7 +171,7 @@ export function retryNote(
   words?: RetryWords
 ): string {
   if (!keyed) return UNKEYED_RETRY_NOTE;
-  const elsewhere = unseenBefore.get(refusal) === "elsewhere";
+  const elsewhere = mayStandUnderAnotherKey(refusal);
   if (retriesUnderItsKey(refusal)) {
     return elsewhere ? (words?.perhaps ?? secondTimeNote(made)) : sameKeyRetryNote(made);
   }
@@ -349,6 +352,10 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
+        if (isKeyOfAnotherRequest(error)) {
+          unseen = "elsewhere";
+          leftOpen?.(unseen);
+        }
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
         }

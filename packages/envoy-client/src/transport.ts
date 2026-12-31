@@ -13,6 +13,7 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  type TranscriptSources,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -415,6 +416,7 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly registrationProof?: string;
   readonly plugin: { readonly name: string; readonly version: string };
+  readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
 };
@@ -499,6 +501,7 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
 export type RoleClaimRetryState = {
   conditioned: boolean;
   legacy: boolean;
+  unanswered?: true;
   previousSessionID?: string;
 };
 
@@ -735,6 +738,10 @@ export class EnvoyUnansweredError extends Error {
   override readonly name = "EnvoyUnansweredError";
 }
 
+export class EnvoyNoAnswerError extends Error {
+  override readonly name = "EnvoyNoAnswerError";
+}
+
 export function mayHaveReachedListener(error: unknown): boolean {
   if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
   return error instanceof EnvoyUnansweredError;
@@ -806,7 +813,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const retryDraw = config.retryDraw ?? Math.random;
 
   const credential = config.credential;
-  const sent = new SentTokens();
+  const sent = new SentTokens(5);
   const tokens = (): readonly string[] => sent.with(credential?.secret() ?? "");
 
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
@@ -869,6 +876,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ...init,
         headers,
         signal: deadline,
+        keepalive: false,
         redirect: "manual",
       });
     } catch (error) {
@@ -948,7 +956,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             init.method,
             url,
             outcome.reachedNothing,
-            unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
+            unanswered
+              ? EnvoyUnansweredError
+              : reachedNothingOnly
+                ? EnvoyUnreachedError
+                : EnvoyNoAnswerError
           );
         };
       } else if ("notSent" in outcome) {
@@ -1041,6 +1053,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.place === undefined ? {} : { tmux_place: input.place }),
     plugin: input.plugin.name,
     plugin_version: input.plugin.version,
+    transcript_sources: input.transcriptSources,
   });
 
   const removeTopics = async (
@@ -1270,7 +1283,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const deadline = performance.now() + 30_000;
           let wait = 250;
           let afterReached = false;
-          let afterUnanswered = conditioned;
+          let afterUnanswered = retryState.unanswered === true;
           for (;;) {
             let unanswered = false;
             let notSent = false;
@@ -1300,6 +1313,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             } catch (error) {
               afterReached ||= !(error instanceof EnvoyUnreachedError);
               afterUnanswered ||= unanswered;
+              if (unanswered) {
+                retryState.conditioned = true;
+                retryState.unanswered = true;
+              }
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
                 retryState.legacy = true;
                 retryState.conditioned = false;
@@ -1315,10 +1332,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
                 throw error;
               }
-              if (!conditioned && unanswered) {
-                conditioned = true;
-                retryState.conditioned = true;
-              }
+              conditioned ||= unanswered;
               const notWritten = error instanceof EnvoyApiError && error.notSent;
               if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
                 throw error;

@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -134,120 +136,6 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	}
 }
 
-func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
-	logged := &lockedBuffer{}
-	logger := slog.New(slog.NewTextHandler(logged, nil))
-	clk := clocktest.New(time.Unix(0, 0))
-	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	handler := HandlerOn("/probe", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/crossing" {
-			close(entered)
-			<-release
-		}
-		clk.Advance(37*time.Millisecond + 900*time.Microsecond)
-		w.WriteHeader(http.StatusNoContent)
-	}), clk, logger, nil)
-	handler = RecordRequestStart(handler)
-
-	opened := time.Now()
-	go func() {
-		defer close(done)
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
-	}()
-	<-entered
-	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
-	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
-	<-timer.C
-	close(release)
-	<-done
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/after", nil))
-	finished := time.Now()
-
-	lines := accesslogtest.Lines(logged.String())
-	if len(lines) != 2 {
-		t.Fatalf("want two completed requests, got %d:\n%s", len(lines), logged.String())
-	}
-	field := func(logLine, key string) string {
-		for attr := range strings.FieldsSeq(logLine) {
-			if value, ok := strings.CutPrefix(attr, key+"="); ok {
-				return value
-			}
-		}
-		return ""
-	}
-	timestamp := func(logLine, key string) time.Time {
-		value := field(logLine, key)
-		stamp, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			t.Errorf("%s: invalid %s timestamp %q: %v", field(logLine, "path"), key, value, err)
-		}
-		return stamp
-	}
-	t.Logf("window=[%s, %s)\n%s", opened.UTC().Format(time.RFC3339Nano), cutoff.UTC().Format(time.RFC3339Nano), logged.String())
-	for i, path := range []string{"/crossing", "/after"} {
-		logLine := lines[i]
-		if got := field(logLine, "path"); got != path {
-			t.Fatalf("request %d: got path %q, want %q", i, got, path)
-		}
-		if got := field(logLine, "elapsed_ms"); got != "37" {
-			t.Errorf("%s: elapsed_ms = %q, want 37 from the injected clock", path, got)
-		}
-		if completion := timestamp(logLine, "time"); !completion.After(cutoff) {
-			t.Errorf("%s: completion-only probe must put the request after the cutoff, got %s", path, completion)
-		}
-	}
-	for i, path := range []string{"/crossing", "/after"} {
-		start := timestamp(lines[i], "request_started_at")
-		if start.IsZero() {
-			continue
-		}
-		inWindow := !start.Before(opened) && start.Before(cutoff)
-		if start.Before(opened) || start.After(finished) || inWindow != (i == 0) {
-			t.Errorf("%s: request start %s gives in-window=%t, want %t within the real clock bounds", path, start, inWindow, i == 0)
-		}
-	}
-}
-
-func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
-	for _, path := range []struct {
-		name   string
-		route  string
-		status int
-		serve  http.Handler
-	}{
-		{"normal", "/probe", 204, HandlerFunc("/probe", func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNoContent)
-		}, nil)},
-		{"refused", RefusedRoute, 400, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusBadRequest)
-			}, nil)
-		})},
-	} {
-		t.Run(path.name, func(t *testing.T) {
-			for _, gate := range []struct {
-				name    string
-				enabled bool
-			}{{"on", true}, {"off", false}} {
-				t.Run(gate.name, func(t *testing.T) {
-					logged := capture(t)
-					handler := path.serve
-					if gate.enabled {
-						handler = RecordRequestStart(handler)
-					}
-					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", nil))
-					got := line(t, logged)
-					carries(t, got, "route="+path.route, fmt.Sprintf("status=%d", path.status))
-					t.Log(got)
-					if hasStart := accesslogtest.Field(got, "request_started_at") != ""; hasStart != gate.enabled {
-						t.Errorf("request_started_at present = %t, want %t", hasStart, gate.enabled)
-					}
-				})
-			}
-		})
-	}
-}
-
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -259,7 +147,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
+	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "credential=shared-token")
 }
 
 func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
@@ -278,15 +166,22 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 				timing.AddDatabase(1500*time.Microsecond, 2)
 				timing.AddPoolWait(1250 * time.Microsecond)
 				timing.AddRosterWait(750 * time.Microsecond)
+				timing.AddHorizonWait(250 * time.Microsecond)
+				timing.AddAccessCheck(500 * time.Microsecond)
 			})
 		}
 		adds.Wait()
 		TimingOf(Detached(r.Context())).AddDatabase(time.Second, 1)
+		TimingOf(Detached(r.Context())).AddAccessCheck(time.Second)
+		TimingOf(context.Background()).AddAccessCheck(time.Second)
 		TimingOf(context.Background()).AddRosterWait(time.Second)
+		TimingOf(context.Background()).AddHorizonWait(time.Second)
 	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-	if read, want := accesslogtest.Timings(t, line(t, logged)), [4]int64{12, 16, 10, 6}; read != want {
+	got := line(t, logged)
+	if read, want := accesslogtest.Timings(t, got), [4]int64{12, 16, 10, 6}; read != want {
 		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
+	carries(t, got, "horizon_wait_ms=2", "access_check_ms=4", "access_check_ns=4000000")
 }
 
 type unwrapping struct{ http.ResponseWriter }
@@ -343,30 +238,52 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
-func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+// A 57014 reads as the client's close on a request its client ended, as context.Canceled does,
+// whether it is the answer to the server's cancel of the statement (store's request-abort
+// handler), the statement's own statement_timeout ending it while that cancel is on its way, or
+// a server's wording in another language; on a live request no 57014 does. So does a statement
+// on a connection that handler closed (pgconn.ErrConnClosed), and only on a request its client
+// ended.
+func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
 	}
+	cancelAnswered := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})
+	timedOut := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
+	worded := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "Anweisung wird storniert auf Anfrage des Benutzers"})
+	retired := fmt.Errorf("roll the transaction back: %w", pgconn.ErrConnClosed)
 	for _, test := range []struct {
 		name   string
+		live   bool
 		err    error
 		closed bool
 	}{
-		{"the request's own cancel", fmt.Errorf("read the store: %w", context.Canceled), true},
-		{"a dependency's failure", errors.New("the store answered 500"), false},
+		{"the request's own cancel", false, fmt.Errorf("read the store: %w", context.Canceled), true},
+		{"a dependency's failure", false, errors.New("the store answered 500"), false},
+		{"the database's answer to the server's cancel of a request its client ended", false, cancelAnswered, true},
+		{"the same answer on a live request", true, cancelAnswered, false},
+		{"a statement's own timeout on a live request", true, timedOut, false},
+		{"a statement's own timeout on a request its client ended", false, timedOut, true},
+		{"a cancel's answer worded in another language on a request its client ended", false, worded, true},
+		{"a cancel's answer worded in another language on a live request", true, worded, false},
+		{"a statement on the connection the abort closed, on a request its client ended", false, retired, true},
+		{"a closed connection on a live request", true, retired, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logged, access := &lockedBuffer{}, capture(t)
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			ended, closeClient := context.WithCancel(context.Background())
-			closeClient()
+			request, closeClient := context.WithCancel(context.Background())
+			defer closeClient()
+			if !test.live {
+				closeClient()
+			}
 			closed, before, after, detached := false, false, false, false
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				before = MarkedClosedByClient(r.Context())
 				closed = ClosedByClient(w, test.err)
 				w.WriteHeader(http.StatusBadGateway)
 				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
-			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(request))
 			want, debug := "status=502", 0
 			if test.closed {
 				want, debug = "status=499", 1
@@ -382,6 +299,60 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
 				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
 			}
+		})
+	}
+}
+
+// The store's request-abort handler marks a request's line closed by its client from pgx's
+// context-watcher goroutine once the client has ended the request mid-statement, so the line
+// reads 499 even when the statement then ends with its result and the handler writes 200. A
+// cancel the handler makes on a live request, a context Detached masks and one that never ends
+// mark nothing.
+func TestMarkClientEndedMarksOnlyARequestItsClientEnded(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		live   bool
+		of     func(r *http.Request) context.Context
+		closed bool
+	}{
+		{"a statement's context of a request its client ended", false, func(r *http.Request) context.Context { return r.Context() }, true},
+		{"a handler's own cancel on a live request", true, func(r *http.Request) context.Context {
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			return ctx
+		}, false},
+		{"a context Detached masks on a request its client ended", false, func(r *http.Request) context.Context { return Detached(r.Context()) }, false},
+		{"a context that never ends, of a request its client ended", false, func(r *http.Request) context.Context { return context.WithoutCancel(r.Context()) }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := capture(t)
+			request, closeClient := context.WithCancel(context.Background())
+			defer closeClient()
+			if !test.live {
+				closeClient()
+			}
+			marked := false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.closed {
+					go MarkClientEnded(test.of(r))
+					testwait.Until(t, "the request's line to be marked by its context watcher", func() (bool, bool) {
+						closed := MarkedClosedByClient(r.Context())
+						return closed, closed
+					})
+				} else {
+					MarkClientEnded(test.of(r))
+				}
+				w.WriteHeader(http.StatusOK)
+				marked = MarkedClosedByClient(r.Context())
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(request))
+			want := "status=200"
+			if test.closed {
+				want = "status=499"
+			}
+			if marked != test.closed {
+				t.Errorf("MarkedClosedByClient after the mark = %v, want %v", marked, test.closed)
+			}
+			carries(t, line(t, logged), want)
 		})
 	}
 }
@@ -519,6 +490,108 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		reason, cause string
+		want          []string
+	}{
+		{"embedder_unavailable", "slots_busy", []string{"search_fallback=keyword", "search_degraded=embedder_unavailable", "search_embedder_unavailable=slots_busy"}},
+		{"embedder_unavailable", "embed_failed", []string{"search_fallback=keyword", "search_degraded=embedder_unavailable", "search_embedder_unavailable=embed_failed"}},
+		{"meaning_timeout", "", []string{"search_fallback=keyword", "search_degraded=meaning_timeout"}},
+		{"indexes_building", "", []string{"search_fallback=keyword", "search_degraded=indexes_building"}},
+		{"meaning_partial", "graph_missing", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=graph_missing"}},
+		{"meaning_partial", "graph_cold", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=graph_cold"}},
+		{"meaning_partial", "reach_failed", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=reach_failed"}},
+		{"meaning_partial", "graph_held", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=graph_held"}},
+		{"meaning_partial", "filter_budget", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=filter_budget"}},
+		{"", "", []string{"search_fallback=keyword"}},
+	} {
+		t.Run(row.reason+"/"+row.cause, func(t *testing.T) {
+			t.Parallel()
+			logged := &lockedBuffer{}
+			HandlerFuncOn("/api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+				NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
+				NoteSearchFallback(r.Context(), "keyword")
+				if row.reason != "" {
+					NoteSearchDegraded(r.Context(), "indexes_building", "replaced")
+					NoteSearchDegraded(r.Context(), row.reason, row.cause)
+				}
+				NoteSearchDegraded(Detached(r.Context()), "detached_reason", "detached_cause")
+			}, nil, slog.New(logging.NewCloudHandler(logged)), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, forbidden := range []string{"detached", "replaced"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("access-log line %q carries %q", got, forbidden)
+				}
+			}
+			switch {
+			case row.reason == "":
+				for _, field := range []string{`"search_degraded"`, `"search_meaning_partial"`, `"search_embedder_unavailable"`} {
+					if strings.Contains(got, field) {
+						t.Errorf("access-log line %q of a search that noted no reason carries %q", got, field)
+					}
+				}
+			case row.cause == "":
+				if field := `"search_` + row.reason + `"`; strings.Contains(got, field) {
+					t.Errorf("access-log line %q of a reason with no cause carries %q", got, field)
+				}
+			}
+		})
+	}
+}
+
+func TestAnIssueCreatesLineNamesEachSearchStepAndTheMarkOfOneThatDidNotRun(t *testing.T) {
+	t.Parallel()
+	logOf := func(handler http.HandlerFunc) string {
+		t.Helper()
+		logged := &lockedBuffer{}
+		HandlerFuncOn("/api/v1/issues", handler, nil, slog.New(logging.NewCloudHandler(logged)), nil).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil))
+		return line(t, logged)
+	}
+	gate, check, answer, embedding := 37, 120, 9, 412
+	ran := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRefused})
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
+			CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
+		NoteCreateSteps(Detached(r.Context()), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
+	})
+	carries(t, ran, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_answer_ms=9", "related_embed_ms=412")
+
+	unembedded := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer})
+	})
+	carries(t, unembedded, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_answer_ms=9")
+	if strings.Contains(unembedded, "related_embed_ms") {
+		t.Errorf("access-log line %q carries related_embed_ms for a check whose embedding never ran", unembedded)
+	}
+
+	unanswered := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, EmbedMS: &embedding})
+	})
+	carries(t, unanswered, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_embed_ms=412")
+	if strings.Contains(unanswered, "related_answer_ms") {
+		t.Errorf("access-log line %q carries related_answer_ms for a check that chose no answer", unanswered)
+	}
+
+	skipped := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
+	})
+	carries(t, skipped, "near_copy_step=external", "related_check_step=refused")
+	for _, forbidden := range []string{"near_copy_ms", "related_check_ms", "related_answer_ms", "related_embed_ms"} {
+		if strings.Contains(skipped, forbidden) {
+			t.Errorf("access-log line %q carries %q for a step that did not run", skipped, forbidden)
+		}
+	}
+
+	if none := logOf(func(http.ResponseWriter, *http.Request) {}); strings.Contains(none, "near_copy") || strings.Contains(none, "related_check") {
+		t.Errorf("access-log line %q carries a create's step that no handler noted", none)
+	}
+}
+
 func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -553,11 +626,11 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 				if strings.Contains(got, "read_shape") {
 					t.Fatalf("access-log line %q of a request nothing was noted on carries read_shape", got)
 				}
-				carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
+				carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "credential=shared-token")
 				return
 			}
 			last := row.shapes[len(row.shapes)-1]
-			carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "read_shape="+last, "credential=shared-token")
+			carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "read_shape="+last, "credential=shared-token")
 			if strings.Count(got, `"read_shape"`) != 1 {
 				t.Errorf("access-log line %q names read_shape other than once", got)
 			}
@@ -609,6 +682,14 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 				"dispatch_message_id=message-2", "message_source=" + contracts.DispatchLiveViewMessageSource},
 			requestID: true,
 			want:      "inbox_dismissed=3"},
+		{name: "a person's committed write after its client closed", kind: KindUser, status: http.StatusCreated,
+			note: func(ctx context.Context) {
+				NoteFilePickerUpload(ctx, "artifact-closed", 3)
+				NoteDirectMessage(ctx, "message-closed", true)
+			},
+			closed: true,
+			before: []string{"upload_source=" + contracts.DispatchFilePickerUploadSource, "artifact_id=artifact-closed", "artifact_version=3",
+				"dispatch_message_id=message-closed", "message_source=" + contracts.DispatchLiveViewMessageSource}},
 		{name: "a person's 204, the state and the page alone", kind: KindUser, status: http.StatusNoContent,
 			note: func(ctx context.Context) {
 				NoteInboxState(ctx, InboxStateInbox)
@@ -1061,6 +1142,69 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 	}
 }
 
+// The two issue lists of /api/v2 name the page of a continued list on their line:
+// continuation=later on a request whose query holds page_token, whatever else it holds, an empty
+// one or one beside continuation=true among them, and continuation=first on one whose query holds
+// no page_token and continuation=true. The field comes after every field the line carried before
+// it, on a request its handler answered and on one it refused alike, since the recorder reads the
+// query itself, as it reads query_keys. A query with continuation=false, or with neither key,
+// carries no field; so does a request to another route whose query holds either key; and no line
+// names the value of page_token.
+func TestTheRecorderWritesTheContinuationPage(t *testing.T) {
+	const token = "AWJ1c3QtYS10b2tlbi12YWx1ZS10aGF0LWxlYWtz"
+	for _, row := range []struct {
+		name, route, target string
+		status              int
+		want                string
+	}{
+		{name: "a first page", route: "/api/v2/issues", target: "/api/v2/issues?continuation=true&limit=2",
+			status: http.StatusOK, want: ContinuationFirst},
+		{name: "a first page of one project's list", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?limit=2&continuation=true", status: http.StatusOK, want: ContinuationFirst},
+		{name: "a first page refused for its offset", route: "/api/v2/issues", target: "/api/v2/issues?continuation=true&offset=5",
+			status: http.StatusBadRequest, want: ContinuationFirst},
+		{name: "a later page", route: "/api/v2/issues", target: "/api/v2/issues?limit=2&page_token=" + token,
+			status: http.StatusOK, want: ContinuationLater},
+		{name: "a later page of one project's list beside continuation=true", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?continuation=true&page_token=" + token, status: http.StatusOK, want: ContinuationLater},
+		{name: "a later page the decoder refused", route: "/api/v2/issues", target: "/api/v2/issues?offset=x&page_token=" + token,
+			status: http.StatusBadRequest, want: ContinuationLater},
+		{name: "a later page whose list expired", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?page_token=" + token, status: http.StatusGone, want: ContinuationLater},
+		{name: "an empty page_token", route: "/api/v2/issues", target: "/api/v2/issues?page_token=",
+			status: http.StatusBadRequest, want: ContinuationLater},
+		{name: "continuation=false beside an offset", route: "/api/v2/issues", target: "/api/v2/issues?continuation=false&offset=250",
+			status: http.StatusOK},
+		{name: "neither key", route: "/api/v2/projects/{key}/issues", target: "/api/v2/projects/P/issues?limit=2",
+			status: http.StatusOK},
+		{name: "no query", route: "/api/v2/issues", target: "/api/v2/issues", status: http.StatusOK},
+		{name: "another route's page_token", route: "/api/v1/issues", target: "/api/v1/issues?page_token=" + token,
+			status: http.StatusBadRequest},
+		{name: "another route's continuation=true", route: "/api/v2/asks", target: "/api/v2/asks?continuation=true",
+			status: http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			Handler(row.route, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.status)
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, row.target, nil))
+			got := line(t, logged)
+			page, carried := valueOf(got, "continuation")
+			if carried != (row.want != "") || page != row.want {
+				t.Fatalf("access-log line %q names continuation %q (carried %v), want %q (carried %v)", got, page, carried, row.want, row.want != "")
+			}
+			if read := accesslogtest.Members(got); carried && read[len(read)-1] != [2]string{"continuation", row.want} {
+				t.Errorf("access-log line %q does not end with continuation %s, after the fields it carried before", got, row.want)
+			}
+			carries(t, got, "status="+strconv.Itoa(row.status))
+			if strings.Contains(got, token) {
+				t.Errorf("access-log line %q carries the value of page_token", got)
+			}
+			accesslogtest.Timings(t, got)
+		})
+	}
+}
+
 var streamFields = []string{"stream_hold_start_ms", "stream_hold_ms", "stream_fetches", "first_byte_ms", "stream_end"}
 
 var streamStart = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
@@ -1286,7 +1430,17 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 				return abortingStream(fake, func(w http.ResponseWriter, r *http.Request, stream Stream) {
 					stream.Deadline(time.Now().Add(-time.Second))
 					cancel()
-					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || MarkedClosedByClient(r.Context()) {
+					watcher := make(chan bool, 1)
+					go func() {
+						ended := ClientEnded(r.Context())
+						MarkClientEnded(r.Context())
+						watcher <- ended
+					}()
+					if <-watcher {
+						t.Error("the statement watcher took the stream deadline for a client close")
+					}
+					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) ||
+						ClosedByClient(w, fmt.Errorf("fetch the next block: %w", pgconn.ErrConnClosed)) || MarkedClosedByClient(r.Context()) {
 						t.Error("a cancel after the stream's deadline was taken for its client's close")
 					}
 					stream.End(StreamEndDatabase)
@@ -1312,6 +1466,9 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
 					fake.Advance(5 * time.Millisecond)
 					cancel()
+					if !ClientEnded(r.Context()) {
+						t.Error("the statement watcher missed a client close before the stream deadline")
+					}
 					if !ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || !MarkedClosedByClient(r.Context()) {
 						t.Error("a cancel before the stream's deadline was not taken for its client's close")
 					}
@@ -1738,17 +1895,22 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"method", text}, {"route", text}, {"path", text}, {"caller_kind", text}, {"caller", text},
 		{"host", text}, {"address", text}, {"peer", text}, {"user_agent", text},
 		{"status", number}, {"elapsed_ms", number}, {"bytes", number}, {"db_ms", number},
-		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"github_calls", number},
+		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"horizon_wait_ms", number}, {"github_calls", number},
 		{"commit", text},
 	}
 	aborted := append(slices.Clip(every),
+		member{"access_check_ms", number}, member{"access_check_ns", number},
 		member{"read_shape", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
 		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
 		member{"search_key", text}, member{"search_shape", text}, member{"search_fallback", text},
+		member{"search_degraded", text}, member{"search_embedder_unavailable", text},
+		member{"near_copy_step", text}, member{"near_copy_ms", number},
+		member{"related_check_step", text}, member{"related_check_ms", number},
+		member{"related_answer_ms", number}, member{"related_embed_ms", number},
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
 		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
-		member{"aborted", truth}, member{"request_started_at", text},
+		member{"code", text}, member{"aborted", truth},
 	)
 	answered := append(slices.Clip(every),
 		member{"request_id", text}, member{"upload_source", text}, member{"artifact_id", text},
@@ -1761,9 +1923,10 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"stream_hold_start_ms", number}, member{"stream_hold_ms", number}, member{"stream_fetches", number},
 		member{"first_byte_ms", number}, member{"stream_end", text}, member{"aborted", truth},
 	)
+	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, memberOf)
+		listed := slices.Concat(every, aborted, answered, streamed, continued, memberOf)
 		for _, field := range lineFields(t) {
 			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
 				t.Errorf("no request of this test writes the line's field %q", field)
@@ -1812,21 +1975,27 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		request.Header.Set("Dispatch-Web-Build", "/assets/index-a.js")
 		func() {
 			defer func() { _ = recover() }()
-			RecordRequestStart(Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				Note(r.Context(), KindSharedToken, "")
 				Note(r.Context(), KindSession, "session-0123456789abcdef")
 				NoteDirectSend(r.Context(), "message-1", "envelope-1")
 				NoteDeliveryAccept(r.Context(), "message-1", time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), 12.5)
 				NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
 				NoteSearchFallback(r.Context(), "keyword")
+				NoteSearchDegraded(r.Context(), "embedder_unavailable", "slots_busy")
+				gate, check, answer, embedding := 37, 120, 9, 412
+				NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
+					CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
 				NoteReadShape(r.Context(), "exclude=artifacts")
 				NoteCIHeads(r.Context(), CIHeads{Whole: 1, NotWhole: 2, Unknown: 3, Failed: 4})
 				LogID(r.Context())
 				NoteCut(r.Context(), CutFromAsOf)
 				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
+				NoteRefusal(w, "NOT_FOUND")
+				TimingOf(r.Context()).AddAccessCheck(4 * time.Millisecond)
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)
-			}), nil)).ServeHTTP(httptest.NewRecorder(), request)
+			}), nil).ServeHTTP(httptest.NewRecorder(), request)
 		}()
 		check(t, line(t, logged), aborted)
 	})
@@ -1857,6 +2026,12 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			})
 		})
 		check(t, got, streamed)
+	})
+	t.Run("a later page of a continued list", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/api/v2/issues", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/issues?limit=2&page_token=x", nil))
+		check(t, line(t, logged), continued)
 	})
 	t.Run("a member that answered a server fault", func(t *testing.T) {
 		logged := capture(t)
@@ -1929,7 +2104,7 @@ func TestMembersReadsEitherFormOfTheLineInOrder(t *testing.T) {
 		{"method", "GET"}, {"route", "/api/v1/issues/{key}"}, {"path", "/api/v1/issues/ACME-1"},
 		{"caller_kind", "user"}, {"caller", "alice"}, {"host", "example.com"}, {"address", "192.0.2.1"},
 		{"peer", "192.0.2.1"}, {"user_agent", "members test/1"}, {"status", "418"}, {"bytes", "0"},
-		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"github_calls", "0"}, {"commit", ""},
+		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"horizon_wait_ms", "0"}, {"github_calls", "0"}, {"commit", ""},
 		{"search_key", "0123456789abcdef"}, {"search_shape", "keyword"},
 	}
 	for form, got := range map[string]string{"JSON": line(t, logged), "text": line(t, text)} {
@@ -2061,4 +2236,8 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Handler(route string, next http.Handler, shares *Shares) http.Handler {
+	return HandlerOn(route, next, nil, nil, shares)
 }

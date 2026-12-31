@@ -42,13 +42,13 @@ const RECIPE: Record<TableDensity, TableRecipe> = {
   comfortable: {
     body: "",
     cell: "px-4 py-3",
-    empty: `px-4 py-5 ${textMutedOnSurface}`,
+    empty: `px-4 py-4 ${textMutedOnSurface}`,
     head: `border-b ${surfaceMutedBg} ${borderDefault} ${textSecondaryOnSurface}`,
     headCell: "px-4 py-3 font-semibold",
     row: `border-b last:border-0 ${borderDefault}`,
     stickyHead: "sticky top-0",
     table: "w-full text-left text-sm",
-    wrapper: `relative overflow-x-auto rounded-xl border ${card}`,
+    wrapper: `relative overflow-x-auto rounded-lg border ${card}`,
   },
   compact: {
     body: textSecondaryOnSurface,
@@ -63,10 +63,10 @@ const RECIPE: Record<TableDensity, TableRecipe> = {
   },
   dense: {
     body: "",
-    cell: "px-1.5 py-1.5",
-    empty: `px-1.5 py-1.5 ${textMutedOnSurface}`,
+    cell: "px-1 py-1",
+    empty: `px-1 py-1 ${textMutedOnSurface}`,
     head: `border-b ${surfaceMutedBg} ${borderDefault} ${textSecondaryOnSurface}`,
-    headCell: "px-1.5 py-1.5 font-semibold whitespace-nowrap",
+    headCell: "px-1 py-1 font-semibold whitespace-nowrap",
     row: `border-b last:border-0 ${borderDefault}`,
     stickyHead: "sticky top-0",
     table: "w-full text-left text-xs",
@@ -81,7 +81,7 @@ const RECIPE: Record<TableDensity, TableRecipe> = {
     row: `h-11 border-b last:border-0 ${borderDefault}`,
     stickyHead: "sticky top-0",
     table: "w-full text-left text-sm",
-    wrapper: `relative overflow-x-auto rounded-xl border ${card}`,
+    wrapper: `relative overflow-x-auto rounded-lg border ${card}`,
   },
 };
 

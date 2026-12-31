@@ -6,12 +6,18 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestCloseAttemptAnswers(t *testing.T) {
@@ -197,7 +203,7 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 			stored := func() (rows string) {
 				if err := r.pool.QueryRow(r.ctx, `select format('attempts [%s], close events %s',
 					(select string_agg(to_jsonb(c)::text, ', ') from pull_request_closes c),
-					(select count(*) from events where type = $1))`, PullRequestClosedEventType).Scan(&rows); err != nil {
+					(select count(*) from events where type = $1))`, model.IssuePullRequestClosed.Type()).Scan(&rows); err != nil {
 					t.Errorf("read the close's rows: %v", err)
 				}
 				return rows
@@ -250,6 +256,86 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 			if !slices.Equal(writes, tc.writes) {
 				t.Errorf("the pass sent the pull request's writes %v, want %v", writes, tc.writes)
 			}
+		})
+	}
+}
+
+func TestACloseCommentThatWaitedNamesNoIssueWhoseProjectTurnedPrivate(t *testing.T) {
+	t.Parallel()
+	r := newRulesRig(t)
+	key := r.seedReason("done", testRepo)
+	minted, turned := false, false
+	turn := sync.OnceFunc(func() {
+		tag, err := r.pool.Exec(r.ctx, `update projects set visibility = 'private', owner = 'alex' where key = 'ACME'`)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Errorf("make the project private: %v, %v", tag, err)
+		}
+		turned = true
+	})
+	r.github.beforeRequest = func(_, path, body string) {
+		if strings.HasSuffix(path, "/access_tokens") && strings.Contains(body, `"pull_requests":"write"`) {
+			minted = true
+		}
+	}
+	r.client = newRulesClient(t, r.github, githubapp.WithLimits(watchedLimits{ratelimit.New(r.pool), func() {
+		if minted {
+			turn()
+		}
+	}}))
+	r.pass()
+	if !turned {
+		t.Fatal("control: the pass read no rate limit before the comment")
+	}
+	r.assertPull(1, key, false)
+	r.pass()
+	r.assertPull(1, key, true)
+	r.assertCloseComment(1, unnamedComment)
+}
+
+type failedRead struct {
+	sql  string
+	at   int32
+	seen atomic.Int32
+}
+
+func (f *failedRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, f.sql) || f.seen.Add(1) != f.at {
+		return ctx
+	}
+	ended, end := context.WithCancel(ctx)
+	end()
+	return ended
+}
+
+func (*failedRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAReadThatFailsLeavesTheCloseCommentUnsent(t *testing.T) {
+	t.Parallel()
+	const project, repository = "p.visibility = 'private'", "from merge_window_repositories where repo = $1"
+	for _, tc := range []struct {
+		name, visibility, sql string
+		at                    int32
+		comment               string
+	}{
+		{"the project, before the comment is written", "public", project, 1, doneComment},
+		{"the project, before the comment is sent", "public", project, 2, doneComment},
+		{"the repository of a private project's issue", "private", repository, 1, unnamedComment},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRulesRig(t)
+			key := r.seedReason("done", testRepo)
+			r.exec(`update projects set visibility = $1, owner = 'alex' where key = 'ACME'`, tc.visibility)
+			pool, fault := r.pool, &failedRead{sql: tc.sql, at: tc.at}
+			r.pool = storetest.Traced(t, pool, fault, nil)
+			if err := r.closePass(); err == nil || fault.seen.Load() != tc.at {
+				t.Errorf("the pass whose read %d of these failed read %d and answered %v, want an error", tc.at, fault.seen.Load(), err)
+			}
+			r.assertPull(1, key, false)
+			r.pool = pool
+			r.pass()
+			r.assertPull(1, key, true)
+			r.assertCloseComment(1, tc.comment)
 		})
 	}
 }

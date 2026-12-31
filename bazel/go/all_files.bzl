@@ -11,7 +11,6 @@ load("//bazel/go:gofmt.bzl", "daemon_source_checks")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
-load("//packages/envoy/internal/lint/testsleep:defs.bzl", SLEEP_LIST = "LIST")
 load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
 
@@ -71,12 +70,6 @@ def all_files(include_sleep_rule = True, exclude = []):
             visibility = ["//visibility:public"],
         )
         _vet_package_inputs()
-    if not native.existing_rule("go_sleeps"):
-        native.filegroup(
-            name = "go_sleeps",
-            srcs = native.glob([SLEEP_LIST], allow_empty = True),
-            visibility = ["//visibility:public"],
-        )
     if not native.existing_rule("architecture_files"):
         native.filegroup(
             name = "architecture_files",

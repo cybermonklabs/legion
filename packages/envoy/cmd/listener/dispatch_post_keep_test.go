@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -71,15 +69,7 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	role := legionclaim.RoleToken("infra", "INFRA-301", "planner")
 	control := legionclaim.RoleToken("infra", "INFRA-302", "planner")
 
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), d.client.Conn, 1); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, d.client)
 	issuer := newClusterIssuer(t)
 	routes := http.NewServeMux()
 	routes.Handle("/v1/messages/publish", publishHandler(d, listenerRigLogger(t, "listener")))
@@ -658,7 +648,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 					t.Fatalf("the walk after the copy's hour: %v\n%s", err, harness.logs.String())
 				}
 				if sender == "session" {
-					says := "No session held the role in the hour that Envoy kept the message."
+					says := hourExpiryExplained
 					if tc.forwarded {
 						says = "The message may have reached that session."
 					}

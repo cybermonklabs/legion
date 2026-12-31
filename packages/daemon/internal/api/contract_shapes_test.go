@@ -361,7 +361,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	for i, reason := range heldWords {
 		held = append(held, HeldIssue{Issue: keys[i%len(keys)], Reason: reason})
 	}
-	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
+	settings := apifixture.LoadSettings(t, apifixture.SettingsFile+sandboxSettingsBlock)
 	settings.DispatchTokenBroker = true
 	both := AppInstallationsView{Implement: true, Review: true}
 	live := make([]LiveRepositoryView, 0, len(cacheWords))
@@ -1103,11 +1103,11 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerState, path: "issues.*.architectStalls.*"}: architectStallsNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "architectStalls"}:      architectStallsNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "architectStalls.*"}:    architectStallsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims"}:            strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*"}:          strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.issue"}:    strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.role"}:     strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.state"}:    strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims"}:             strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*"}:           strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.issue"}:     strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.role"}:      strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.state"}:     strandedClaimsNoLongerWritten,
 }
 
 func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {

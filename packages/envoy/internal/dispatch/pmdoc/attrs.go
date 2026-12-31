@@ -74,9 +74,11 @@ type CodeBlockAttrs struct {
 	Language Attr[string] `attr:"language"`
 }
 type ImageAttrs struct {
-	Src   Attr[string] `attr:"src"`
-	Alt   Attr[string] `attr:"alt"`
-	Title Attr[string] `attr:"title"`
+	Src       Attr[string] `attr:"src"`
+	Alt       Attr[string] `attr:"alt"`
+	Title     Attr[string] `attr:"title"`
+	Link      Attr[string] `attr:"link"`
+	LinkTitle Attr[string] `attr:"linkTitle"`
 }
 type HardbreakAttrs struct {
 	IsInline Attr[bool] `attr:"isInline"`
@@ -189,7 +191,8 @@ func coreAttrsWeight(value any) int64 {
 	case CodeBlockAttrs:
 		return int64(unsafe.Sizeof(core)) + int64(len(core.Language.Value()))
 	case ImageAttrs:
-		return int64(unsafe.Sizeof(core)) + int64(len(core.Src.Value())+len(core.Alt.Value())+len(core.Title.Value()))
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Src.Value())+len(core.Alt.Value())+len(core.Title.Value())+
+			len(core.Link.Value())+len(core.LinkTitle.Value()))
 	case HardbreakAttrs:
 		return int64(unsafe.Sizeof(core))
 	case HTMLAttrs:
@@ -306,7 +309,8 @@ func (a CodeBlockAttrs) equal(other CoreAttrs) bool {
 }
 func (a ImageAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[ImageAttrs](other)
-	return ok && equalAttr(a.Src, b.Src) && equalAttr(a.Alt, b.Alt) && equalAttr(a.Title, b.Title)
+	return ok && equalAttr(a.Src, b.Src) && equalAttr(a.Alt, b.Alt) && equalAttr(a.Title, b.Title) &&
+		equalAttr(a.Link, b.Link) && equalAttr(a.LinkTitle, b.LinkTitle)
 }
 func (a HardbreakAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[HardbreakAttrs](other)
@@ -366,7 +370,6 @@ func (a SuggestionMarkAttrs) equalMark(other CoreMarkAttrs) bool {
 type attrDecl struct {
 	name          string
 	editorDefault any
-	hasDefault    bool
 	omit          bool
 	liveNone      any
 }
@@ -434,9 +437,11 @@ func coreWidths(v any) ([]float64, bool) {
 	return nil, false
 }
 
-func def(name string, value any, omit bool) attrDecl {
-	return attrDecl{name: name, editorDefault: value, hasDefault: true, omit: omit}
+func def(name string, editorDefault any) attrDecl {
+	return attrDecl{name: name, editorDefault: editorDefault, omit: true}
 }
+
+func always(name string) attrDecl { return attrDecl{name: name} }
 
 func (d attrDecl) live(none string) attrDecl {
 	d.liveNone = none
@@ -468,14 +473,14 @@ type attrVisit struct {
 	carried      carriedAttrs
 	entries      []attrEntry
 	object       map[string]any
-	decls        []attrDecl
+	byName       map[string]struct{}
 	change       func(string) string
 }
 
 func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(any) (T, bool)) {
 	switch v.action {
 	case registerAttrs:
-		v.decls = append(v.decls, decl)
+		v.byName[decl.name] = struct{}{}
 	case decodeAttrs:
 		raw, ok := v.raw[decl.name]
 		if !ok {
@@ -605,111 +610,109 @@ func putAttr(out *map[string]any, name string, value any) {
 }
 
 func headingFields(a HeadingAttrs, v attrVisit) (HeadingAttrs, attrVisit) {
-	visitAttr(&v, def("id", "", true), &a.ID, valueAs[string])
-	visitAttr(&v, def("level", 1.0, true), &a.Level, coreHeadingLevel)
+	visitAttr(&v, def("id", ""), &a.ID, valueAs[string])
+	visitAttr(&v, def("level", 1.0), &a.Level, coreHeadingLevel)
 	return a, v
 }
 
 func codeBlockFields(a CodeBlockAttrs, v attrVisit) (CodeBlockAttrs, attrVisit) {
-	visitAttr(&v, def("language", "", true).live(""), &a.Language, valueAs[string])
+	visitAttr(&v, def("language", "").live(""), &a.Language, valueAs[string])
 	return a, v
 }
 
 func imageFields(a ImageAttrs, v attrVisit) (ImageAttrs, attrVisit) {
-	visitAttr(&v, def("src", "", true), &a.Src, valueAs[string])
-	visitAttr(&v, def("alt", "", true), &a.Alt, valueAs[string])
-	visitAttr(&v, def("title", "", true).live(""), &a.Title, valueAs[string])
+	visitAttr(&v, def("src", ""), &a.Src, valueAs[string])
+	visitAttr(&v, def("alt", ""), &a.Alt, valueAs[string])
+	visitAttr(&v, def("title", "").live(""), &a.Title, valueAs[string])
+	visitAttr(&v, def("link", nil), &a.Link, valueAs[string])
+	visitAttr(&v, def("linkTitle", nil), &a.LinkTitle, valueAs[string])
 	return a, v
 }
 
 func hardbreakFields(a HardbreakAttrs, v attrVisit) (HardbreakAttrs, attrVisit) {
-	visitAttr(&v, def("isInline", false, true), &a.IsInline, valueAs[bool])
+	visitAttr(&v, def("isInline", false), &a.IsInline, valueAs[bool])
 	return a, v
 }
 
 func htmlFields(a HTMLAttrs, v attrVisit) (HTMLAttrs, attrVisit) {
-	visitAttr(&v, def("value", "", true), &a.Value, valueAs[string])
+	visitAttr(&v, def("value", ""), &a.Value, valueAs[string])
 	return a, v
 }
 
 func bulletListFields(a BulletListAttrs, v attrVisit) (BulletListAttrs, attrVisit) {
-	visitAttr(&v, def("spread", false, true), &a.Spread, valueAs[bool])
+	visitAttr(&v, def("spread", false), &a.Spread, valueAs[bool])
 	return a, v
 }
 
 func orderedListFields(a OrderedListAttrs, v attrVisit) (OrderedListAttrs, attrVisit) {
-	visitAttr(&v, def("order", 1.0, true), &a.Order, coreListOrder)
-	visitAttr(&v, def("spread", false, true), &a.Spread, valueAs[bool])
+	visitAttr(&v, def("order", 1.0), &a.Order, coreListOrder)
+	visitAttr(&v, def("spread", false), &a.Spread, valueAs[bool])
 	return a, v
 }
 
 func listItemFields(a ListItemAttrs, v attrVisit) (ListItemAttrs, attrVisit) {
-	visitAttr(&v, def("label", "•", true), &a.Label, valueAs[string])
-	visitAttr(&v, def("listType", "bullet", true), &a.ListType, valueAs[string])
-	visitAttr(&v, def("checked", nil, true), &a.Checked, valueAs[bool])
-	visitAttr(&v, def("spread", true, false), &a.Spread, valueAs[bool])
+	visitAttr(&v, def("label", "•"), &a.Label, valueAs[string])
+	visitAttr(&v, def("listType", "bullet"), &a.ListType, valueAs[string])
+	visitAttr(&v, def("checked", nil), &a.Checked, valueAs[bool])
+	visitAttr(&v, always("spread"), &a.Spread, valueAs[bool])
 	return a, v
 }
 
 func tableCellFields(a TableCellAttrs, v attrVisit) (TableCellAttrs, attrVisit) {
-	visitAttr(&v, def("colspan", 1.0, true), &a.Colspan, coreNumber)
-	visitAttr(&v, def("rowspan", 1.0, true), &a.Rowspan, coreNumber)
-	visitAttr(&v, def("colwidth", nil, true), &a.Colwidth, coreWidths)
-	visitAttr(&v, def("alignment", "none", false).live("none"), &a.Alignment, valueAs[string])
+	visitAttr(&v, def("colspan", 1.0), &a.Colspan, coreNumber)
+	visitAttr(&v, def("rowspan", 1.0), &a.Rowspan, coreNumber)
+	visitAttr(&v, def("colwidth", nil), &a.Colwidth, coreWidths)
+	visitAttr(&v, always("alignment").live("none"), &a.Alignment, valueAs[string])
 	return a, v
 }
 
 func footnoteFields(a FootnoteAttrs, v attrVisit) (FootnoteAttrs, attrVisit) {
-	visitAttr(&v, def("label", "", true), &a.Label, valueAs[string])
+	visitAttr(&v, def("label", ""), &a.Label, valueAs[string])
 	return a, v
 }
 
 func linkFields(a LinkAttrs, v attrVisit) (LinkAttrs, attrVisit) {
-	visitAttr(&v, attrDecl{name: "href"}, &a.Href, valueAs[string])
-	visitAttr(&v, def("title", nil, true), &a.Title, valueAs[string])
+	visitAttr(&v, always("href"), &a.Href, valueAs[string])
+	visitAttr(&v, def("title", nil), &a.Title, valueAs[string])
 	return a, v
 }
 
 func strongFields(a StrongAttrs, v attrVisit) (StrongAttrs, attrVisit) {
-	visitAttr(&v, def("marker", "*", false), &a.Marker, valueAs[string])
+	visitAttr(&v, always("marker"), &a.Marker, valueAs[string])
 	return a, v
 }
 
 func emphasisFields(a EmphasisAttrs, v attrVisit) (EmphasisAttrs, attrVisit) {
-	visitAttr(&v, def("marker", "*", false), &a.Marker, valueAs[string])
+	visitAttr(&v, always("marker"), &a.Marker, valueAs[string])
 	return a, v
 }
 
 func suggestionFields(a SuggestionMarkAttrs, v attrVisit) (SuggestionMarkAttrs, attrVisit) {
-	visitAttr(&v, def("id", nil, false), &a.ID, valueAs[string])
-	visitAttr(&v, def("kind", "replace", false), &a.Kind, valueAs[string])
-	visitAttr(&v, def("by", "unknown", false), &a.By, valueAs[string])
-	visitAttr(&v, def("content", nil, false), &a.Content, valueAs[string])
-	visitAttr(&v, def("status", nil, false), &a.Status, valueAs[string])
-	visitAttr(&v, def("createdAt", nil, false), &a.CreatedAt, valueAs[string])
-	visitAttr(&v, def("runId", nil, false), &a.RunID, valueAs[string])
-	visitAttr(&v, def("focusAreaId", nil, false), &a.FocusAreaID, valueAs[string])
-	visitAttr(&v, def("focusAreaName", nil, false), &a.FocusAreaName, valueAs[string])
-	visitAttr(&v, def("agentId", nil, false), &a.AgentID, valueAs[string])
-	visitAttr(&v, def("proposalId", nil, false), &a.ProposalID, valueAs[string])
-	visitAttr(&v, def("provisional", nil, false), &a.Provisional, valueAs[bool])
-	visitAttr(&v, def("orchestrator", nil, false), &a.Orchestrator, valueAs[bool])
-	visitAttr(&v, def("debugAutoFixedQuotes", nil, false), &a.DebugAutoFixedQuotes, valueAs[bool])
-	visitAttr(&v, def("debugAutoFixedQuotesReason", nil, false), &a.DebugAutoFixedQuotesReason, valueAs[string])
+	visitAttr(&v, always("id"), &a.ID, valueAs[string])
+	visitAttr(&v, always("kind"), &a.Kind, valueAs[string])
+	visitAttr(&v, always("by"), &a.By, valueAs[string])
+	visitAttr(&v, always("content"), &a.Content, valueAs[string])
+	visitAttr(&v, always("status"), &a.Status, valueAs[string])
+	visitAttr(&v, always("createdAt"), &a.CreatedAt, valueAs[string])
+	visitAttr(&v, always("runId"), &a.RunID, valueAs[string])
+	visitAttr(&v, always("focusAreaId"), &a.FocusAreaID, valueAs[string])
+	visitAttr(&v, always("focusAreaName"), &a.FocusAreaName, valueAs[string])
+	visitAttr(&v, always("agentId"), &a.AgentID, valueAs[string])
+	visitAttr(&v, always("proposalId"), &a.ProposalID, valueAs[string])
+	visitAttr(&v, always("provisional"), &a.Provisional, valueAs[bool])
+	visitAttr(&v, always("orchestrator"), &a.Orchestrator, valueAs[bool])
+	visitAttr(&v, always("debugAutoFixedQuotes"), &a.DebugAutoFixedQuotes, valueAs[bool])
+	visitAttr(&v, always("debugAutoFixedQuotesReason"), &a.DebugAutoFixedQuotesReason, valueAs[string])
 	return a, v
 }
 
-func recordMarkFields(by string) func(RecordMarkAttrs, attrVisit) (RecordMarkAttrs, attrVisit) {
-	byDecl := def("by", by, false)
-	return func(a RecordMarkAttrs, v attrVisit) (RecordMarkAttrs, attrVisit) {
-		visitAttr(&v, def("id", nil, false), &a.ID, valueAs[string])
-		visitAttr(&v, byDecl, &a.By, valueAs[string])
-		return a, v
-	}
+func recordMarkFields(a RecordMarkAttrs, v attrVisit) (RecordMarkAttrs, attrVisit) {
+	visitAttr(&v, always("id"), &a.ID, valueAs[string])
+	visitAttr(&v, always("by"), &a.By, valueAs[string])
+	return a, v
 }
 
 type attrCodec[I any] struct {
-	decls   []attrDecl
 	byName  map[string]struct{}
 	visit   func(I, attrVisit) (I, attrVisit)
 	accepts func(I) bool
@@ -717,13 +720,10 @@ type attrCodec[I any] struct {
 
 func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) attrCodec[I] {
 	var zero C
-	_, registered := fields(zero, attrVisit{action: registerAttrs})
-	byName := make(map[string]struct{}, len(registered.decls))
-	for _, d := range registered.decls {
-		byName[d.name] = struct{}{}
-	}
+	byName := make(map[string]struct{})
+	fields(zero, attrVisit{action: registerAttrs, byName: byName})
 	return attrCodec[I]{
-		decls: registered.decls, byName: byName,
+		byName: byName,
 		visit: func(value I, v attrVisit) (I, attrVisit) {
 			out, v := fields(attrsOf[C](value), v)
 			if v.action == decodeAttrs || v.action == fillAttrs || v.action == rewriteAttrs && v.found {
@@ -800,7 +800,7 @@ func markCodec[C CoreMarkAttrs](fields func(C, attrVisit) (C, attrVisit)) attrCo
 var (
 	tableCellCodec = nodeCodec(tableCellFields)
 	footnoteCodec  = nodeCodec(footnoteFields)
-	recordCodec    = markCodec(recordMarkFields("unknown"))
+	recordCodec    = markCodec(recordMarkFields)
 )
 
 var nodeAttrCodecs = map[string]attrCodec[CoreAttrs]{
@@ -814,7 +814,7 @@ var nodeAttrCodecs = map[string]attrCodec[CoreAttrs]{
 var markAttrCodecs = map[string]attrCodec[CoreMarkAttrs]{
 	"link": markCodec(linkFields), "strong": markCodec(strongFields), "emphasis": markCodec(emphasisFields),
 	"proofComment": recordCodec, "proofFlagged": recordCodec, "proofApproved": recordCodec, "dispatchAsk": recordCodec,
-	"proofAuthored": markCodec(recordMarkFields("human:unknown")), "proofSuggestion": markCodec(suggestionFields),
+	"proofAuthored": recordCodec, "proofSuggestion": markCodec(suggestionFields),
 }
 
 func carry(dst *carriedAttrs, name string, value any, own bool) {

@@ -2,6 +2,7 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
+import { refusedFor } from "../../components/held-press";
 import { ModalForm } from "../shell/ModalForm";
 
 const NO_NAME = "Type a name first.";
@@ -22,6 +23,7 @@ export function EpicNameDialog({
   const nameRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initial);
   const trimmed = name.trim();
+  const refusal = trimmed === "" ? NO_NAME : undefined;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const { currentTarget, nativeEvent } = event;
@@ -40,12 +42,7 @@ export function EpicNameDialog({
       </Field>
       <div className="flex items-center justify-end gap-2 xl:any-pointer-coarse:pt-1">
         <Button onClick={onCancel}>Cancel</Button>
-        <Button
-          refused={trimmed === "" ? NO_NAME : undefined}
-          title={trimmed === "" ? NO_NAME : undefined}
-          type="submit"
-          variant="primary"
-        >
+        <Button {...refusedFor(refusal)} title={refusal} type="submit" variant="primary">
           {submitLabel}
         </Button>
       </div>

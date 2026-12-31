@@ -408,6 +408,17 @@ func TestParsePublicKeysRefusesAKeyListedTwice(t *testing.T) {
 	}
 }
 
+func TestAValueIsOneJSONValue(t *testing.T) {
+	if got, err := signedrecord.Canonical([]byte(`{"b":1, "a":2} ` + "\n")); err != nil || string(got) != `{"a":2,"b":1}` {
+		t.Errorf("Canonical of one value and blanks = %s (%v), want it read", got, err)
+	}
+	for _, tail := range []string{"]", "}", "} garbage", `] {"a":1}`, " \n]", "{}", "x"} {
+		if got, err := signedrecord.Canonical([]byte(`{"a":2}` + tail)); !errors.Is(err, signedrecord.ErrBadField) {
+			t.Errorf("Canonical of a value and the tail %q = %s (%v), want ErrBadField", tail, got, err)
+		}
+	}
+}
+
 func TestAValueThatIsNotJSONIsRefusedNamingNoPartOfIt(t *testing.T) {
 	_, err := signedrecord.Canonical([]byte(`{"a":Q7canary}`))
 	if !errors.Is(err, signedrecord.ErrBadField) {

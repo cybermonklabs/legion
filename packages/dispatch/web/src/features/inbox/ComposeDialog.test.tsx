@@ -662,6 +662,37 @@ test("a refused send gives Send back with its error", async () => {
   }
 });
 
+test("a broadcast refused after a try that got no answer says that it may have been delivered", async () => {
+  const user = userEvent.setup();
+  const answers = [
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }),
+    new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, true),
+  ];
+  const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
+    return Promise.reject(answers.shift());
+  });
+  const dialog = renderDialog();
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status, please.");
+    const send = screen.getByRole("button", { name: "Send to 2" });
+    act(() => send.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(2_000);
+    expect(createBroadcast).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/^Couldn't send/).textContent).toBe(
+      "Couldn't send — not yours. Dispatch has not confirmed your message: it may have been " +
+        "delivered. With a Retry, it can be delivered twice."
+    );
+  } finally {
+    realClock();
+    createBroadcast.mockRestore();
+    dialog.restore();
+  }
+});
+
 test("the focus goes to Done once a broadcast's answer lands", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<BroadcastCreated>();
@@ -727,6 +758,53 @@ test("the focus goes to Done once a broadcast's answer lands past the write dead
   }
 });
 
+test.each([
+  [1, "Cancel"],
+  [1, "the message box"],
+  [2, "Cancel"],
+  [2, "the message box"],
+] as const)(
+  "the focus goes to Done once a send to %i lands with the focus on %s",
+  async (count, from) => {
+    const user = userEvent.setup();
+    const word = "Status, please.";
+    const sessions = ["planner-session", "reviewer-session"].slice(0, count);
+    const one = Promise.withResolvers<Message>();
+    const many = Promise.withResolvers<BroadcastCreated>();
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(one.promise);
+    const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+    const createBroadcast = spyOn(api, "createBroadcast").mockReturnValue(many.promise);
+    const getBroadcast = spyOn(api, "getBroadcast").mockReturnValue(new Promise(() => {}));
+    const dialog = renderDialog();
+    try {
+      await pickRecipients(user, ["Planner", "Reviewer"].slice(0, count));
+      const boxName = count === 1 ? "Comment" : "Broadcast message";
+      await write(user, boxName, word);
+      await user.click(screen.getByRole("button", { name: count === 1 ? "Send" : "Send to 2" }));
+      await screen.findByRole("button", { name: "Sending…" });
+      const place =
+        from === "Cancel"
+          ? screen.getByRole("button", { name: from })
+          : screen.getByRole("textbox", { name: boxName });
+      await user.click(place);
+      expect(place).toHaveFocus();
+      await act(async () => {
+        one.resolve(message("planner-session", word, []));
+        many.resolve(broadcast(word, sessions, () => []));
+      });
+      await screen.findByRole("region", { name: "Where your message went" });
+      await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
+    } finally {
+      dialog.restore();
+      createAgentMessage.mockRestore();
+      getMessageThread.mockRestore();
+      createBroadcast.mockRestore();
+      getBroadcast.mockRestore();
+    }
+  }
+);
+
 test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", async (count) => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<never>();
@@ -748,6 +826,7 @@ test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", as
     if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
 
     await waitFor(() => expect(cancel).toHaveAttribute("aria-disabled", "true"));
+    expect(cancel).toHaveAttribute("aria-busy", "true");
     expect(cancel).not.toBeDisabled();
     const expectKeptOpen = () => {
       expect(pane).toBeVisible();
@@ -865,7 +944,7 @@ test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comm
       expect(send).toHaveBeenCalledTimes(1);
       const [request, bounds] = send.mock.calls[0] ?? [];
       expect(request?.path).toBe(
-        kind === "broadcast" ? "/api/v1/broadcasts" : "/api/v1/issues/CORE-1/comments"
+        kind === "broadcast" ? "/api/v2/broadcasts" : "/api/v1/issues/CORE-1/comments"
       );
       const client = reloadAfterSend(dialog);
       reload = render(

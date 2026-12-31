@@ -2947,6 +2947,31 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     }
   );
 
+  test("an exiting branch cannot change the library the continuing branch sources", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/relay-branch.sh",
+          text: `${bindRoot}
+if check_scenario; then
+  root="$root/absent-checkout"
+  exit 0
+fi
+. "$root/packages/fixture/relay-settings.sh"`,
+        },
+        { path: "packages/fixture/relay-settings.sh", text: "relay_setting() { :; }" },
+      ],
+      (tree) => {
+        const result = scanSources(tree, [join(tree, "scripts/e2e/relay-branch.sh")]);
+        expect(result.refused).toEqual([]);
+        expect(result.read.map((file) => relative(tree, file))).toEqual([
+          "scripts/e2e/relay-branch.sh",
+          "packages/fixture/relay-settings.sh",
+        ]);
+      }
+    );
+  });
+
   // The first direction: a library sourced by a path the scan resolves is read, so a start that
   // leaks inside it is named.
   test("a start in a sourced library of another package is scanned and named", () => {

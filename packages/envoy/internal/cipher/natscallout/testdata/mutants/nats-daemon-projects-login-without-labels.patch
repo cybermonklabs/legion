@@ -3,13 +3,13 @@
 # must fail: TestADaemonIsHeldToItsProjectsAtTheHub
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -562,6 +562,9 @@
- 		return Decision{}, err
+@@ -592,6 +592,9 @@
  	}
- 	decision.Owner, decision.Families, decision.Labels = ownerOf(*entry), familiesOf(entry.Kind), labels
+ 	decision := serviceDecision(*entry, req.User, grant, layout)
+ 	decision.Expires, decision.Labels = caller.Expiry, labels
 +	if entry.Kind == config.NATSDaemon {
 +		decision.Labels = nil
 +	}
- 	return decision, nil
+ 	return outsideTheHold(ctx, deps, decision)
  }
  

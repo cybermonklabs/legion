@@ -147,44 +147,23 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	t.Parallel()
 	service, id := newTestService(t)
-	actor := model.Actor{Kind: "session", ID: "seeding-session"}
-	released := false
+	var found *roomState
 	service.afterStateLookup = func(room string) {
-		if room != id || released {
+		if room != id || found != nil {
 			return
 		}
-		released = true
+		value, _ := service.rooms.Load(id)
+		found = value.(*roomState)
 		service.releaseIfUnused(room)
 	}
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seeding transaction: %v", err)
+	state := service.lockState(id)
+	defer service.unlockState(id, state)
+	if found == nil || !found.released {
+		t.Fatal("the state the lookup found was not released before the lookup locked it, so nothing here is tested")
 	}
-	defer tx.Rollback(ctx)
-	_, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	tree, err := pmdoc.ParseForWrite("", nil)
-	if err != nil {
-		t.Fatalf("parse the seed tree: %v", err)
-	}
-	ledger.seeded(id, renderedTree{tree: tree}, actor, true)
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the seeding transaction: %v", err)
-	}
-	if !released {
-		t.Fatal("the seed's credit looked the document's state up without the release in between")
-	}
-	value, held := service.rooms.Load(id)
-	if !held {
-		t.Fatal("the seed's author reached no state the service holds")
-	}
-	state := value.(*roomState)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.released || state.lastActor == nil || *state.lastActor != actor || !state.unsettled {
-		t.Fatalf("the document's state: released=%t lastActor=%v unsettled=%t, want the seed's author waiting for a settlement",
-			state.released, state.lastActor, state.unsettled)
+	if current, held := service.rooms.Load(id); state.released || !held || current != state {
+		t.Fatalf("the lookup answered a state with released=%t that the service holds=%t, want the one the service holds",
+			state.released, held && current == state)
 	}
 }
 
@@ -351,9 +330,8 @@ func perDocumentStateProblems(service *Service) []string {
 			states, detached, len(live)))
 	}
 	for name, registry := range map[string]*sync.Map{
-		"conditional edit gates": &service.conditionalGates,
-		"preloads":               &service.preloads,
-		"rebuilds":               &service.rebuilding,
+		"preloads": &service.preloads,
+		"rebuilds": &service.rebuilding,
 	} {
 		registry.Range(func(key, _ any) bool {
 			problems = append(problems, fmt.Sprintf("the service's %s keep document %s", name, key))

@@ -70,7 +70,7 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
 		return caller{}, false
 	}
-	return caller{operator: verified.Account.Address}, true
+	return s.admitOperator(w, r, verified)
 }
 
 func (h NATSHold) namesOperator(c identity.Caller) bool {
@@ -134,8 +134,8 @@ func holdRowAnswer(row natshold.Row) holdRow {
 // operator's client read it, and what was refused, with the hold row it was refused against.
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
-	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew, kubernetes_account,
-	// cut_off or issuer_unavailable.
+	// service_ended, no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew,
+	// kubernetes_account, cut_off or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
@@ -194,28 +194,12 @@ func (s *server) writeHoldConflict(w http.ResponseWriter, status int, code, mess
 	writeHoldRefusal(w, status, code, message, conflict)
 }
 
-func decodeHoldBody(w http.ResponseWriter, r *http.Request, v any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(v); err != nil {
-		return err
-	}
-	switch _, err := decoder.Token(); {
-	case err == nil:
-		return errors.New("body must contain one JSON value")
-	case !errors.Is(err, io.EOF):
-		return err
-	}
-	return nil
-}
-
 // readHoldBody decodes r's body into v as readJSON does, at most maxJSONBodyBytes (413
 // too_large), no field v does not declare and nothing after the value (400 bad_request),
 // answering in the hold routes' refusal, whose message names the field and the kind of failure
 // (holdBodyFault), never a value the body holds.
 func readHoldBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	err := decodeHoldBody(w, r, v)
+	err := decodeJSONBody(w, r, v)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:

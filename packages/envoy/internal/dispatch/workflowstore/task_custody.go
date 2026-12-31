@@ -197,7 +197,9 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 	var id string
 	if err := tx.QueryRow(ctx, `insert into workflow_task_attempts
 		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, previous_attempt, fix_check, failure_round)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9::text, '')::uuid, nullif($10, ''),
+		values ($1, $2, $3, $4, $5, $6, $7,
+			$8::jsonb || jsonb_build_object('team_seq', (select last_seq from issues where key = coalesce(nullif($8::jsonb->>'team_issue', ''), $1) and closed_at is null)),
+			nullif($9::text, '')::uuid, nullif($10, ''),
 			case when $11 then (
 				select id from workflow_task_failure_rounds
 				where issue_key = $1 and nullif($9::text, '')::uuid = any(failed) and finished_at is not null and merged_into is null
@@ -391,7 +393,13 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
-	return !a.Delivered && a.Decision != report.TaskWaiting
+	// A waiting decision settles only while its inputs stand (SettleReviewChecks), or as an
+	// unreleased member of an open failure round, which waits for it (FinishFailureRounds). Past
+	// both it can never settle, so it no longer holds the slot.
+	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
+	})
+	return !a.Delivered && (a.Decision != report.TaskWaiting || !w.InputsCurrent(a) && !member)
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {

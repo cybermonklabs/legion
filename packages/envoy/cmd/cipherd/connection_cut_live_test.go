@@ -61,6 +61,8 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
 			p, token := s.legacySession(t, "ses_linked_"+transport)
 			conn := s.in(t, p, url, token)
+			closed := make(chan time.Time, 1)
+			conn.SetClosedHandler(func(*nats.Conn) { closed <- time.Now() })
 			asked, linked := s.nextMove(), time.Now()
 			s.giveNewLink(t, s.brokers[0], p.name)
 			s.changePath(t, p.name, asked)
@@ -71,7 +73,9 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			if !conn.IsClosed() {
 				t.Error("the change says that the old path has ended while a connection from before the new link stands")
 			}
-			requireCutInTime(t, conn, linked, p.name)
+			if took := testwait.Receive(t, "the end of the connection by the old link", closed).Sub(linked); took > cutBound {
+				t.Errorf("the connection by the old link was cut %s after the new one, want %s at most", took, cutBound)
+			}
 		})
 	})
 	t.Run("an-ended-pod", func(t *testing.T) {
@@ -247,10 +251,9 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 		to, from           *mail
 		mailAgain          nativeMail
 
-		asked                    pathAsked
-		row                      int64
-		toAtTheEnd, fromAtTheEnd int64
-		closed                   time.Time
+		asked  pathAsked
+		row    int64
+		closed time.Time
 	}
 	var sessions []*held
 	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), besideHub.URL()}, "websocket": {stoppedHub.WebSocketURL(), besideHub.WebSocketURL()}} {
@@ -278,7 +281,6 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 	for _, session := range sessions {
 		session.asked = s.nextMove()
 		session.row = s.changePath(t, session.name, session.asked)
-		session.toAtTheEnd, session.fromAtTheEnd = session.to.sent.Load(), session.from.sent.Load()
 		rows = append(rows, session.row)
 		t.Logf("%s the old path of %s has ended, by row %d", clockOf(time.Now()), session.name, session.row)
 	}
@@ -357,12 +359,6 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 				t.Errorf("the sign-in of %s at %s by the token of its old path ended with %v, want the hub's refusal", session.name, hub.Name(), err)
 			}
 		}
-	}
-	awaitTime(t, sessions[len(sessions)-1].closed.Add(3*time.Second))
-	for _, session := range sessions {
-		to, from := session.to.heard.Load(), session.from.heard.Load()
-		t.Logf("of what was sent after its right ended, %s heard %d messages and %d of its own passed, all of them through what its server held as it stood still",
-			session.name, max(0, to-session.toAtTheEnd), max(0, from-session.fromAtTheEnd))
 	}
 }
 

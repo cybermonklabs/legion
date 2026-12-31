@@ -85,7 +85,8 @@ export interface BrokerToken {
   readonly listDiffers: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
    *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
-   *  release does, or one outside the form: such a token serves everything but a send to a role. */
+   *  release does, or one outside the form: such a token serves everything but a role send through
+   *  the role service. */
   readonly authority: TokenAnswer | null;
 }
 
@@ -102,7 +103,7 @@ export interface ProxyPlaceholder {
   readonly names: Readonly<Record<string, { readonly hosts: readonly string[] }>>;
 }
 export const RETRY_FIRST_WAIT_MS = 15_000;
-export const RETRY_MAX_WAIT_MS = 5 * 60_000;
+export const RETRY_MAX_WAIT_MS = 60_000;
 
 export const LIVE_RETRY_LEAST_MS = 1_000;
 

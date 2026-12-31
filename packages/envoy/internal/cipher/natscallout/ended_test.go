@@ -67,9 +67,17 @@ func TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut(
 			if row.caller == "cut" {
 				request.User = natscred.ConnectionCutUser
 			}
-			_, err := Decide(t.Context(), deps, services, request)
+			decision, err := Decide(t.Context(), deps, services, request)
 			if row.refused == "" {
 				require.NoError(t, err)
+				require.Equal(t, caller.Expiry, decision.Expires)
+				require.Equal(t, row.err != nil, decision.EndUnread)
+				require.Equal(t, row.caller != "operator", decision.Drawn)
+				if row.err != nil {
+					ends, live := loginEnd(now, now, decision, func() float64 { return 0 })
+					require.True(t, live)
+					require.Equal(t, now.Add(time.Minute), ends)
+				}
 			} else {
 				var refused *Refusal
 				require.ErrorAs(t, err, &refused)
