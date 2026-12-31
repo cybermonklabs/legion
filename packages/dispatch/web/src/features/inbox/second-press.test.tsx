@@ -207,6 +207,34 @@ test("a Retry after a press at its spot while the question was held waits a seco
   expect(sent).toEqual(["first", "first", "first"]);
 });
 
+test.each([
+  ["after a press at its spot", true, ["first"]],
+  ["with no press", false, ["first", "first"]],
+] as const)(
+  "a Retry %s while the question was held, then left held and came back free, waits its second only after the press",
+  async (_, pressed, atOnce) => {
+    const { hold, landing, sent, show } = onePlace();
+    await press("Answer first");
+    act(() => landing.get("first")?.());
+    hold(true);
+    await tick(300);
+    if (pressed) await press("Answer first");
+    await tick(300);
+    show(undefined);
+    hold(false);
+    await tick(10);
+    show("first");
+    await tick(300);
+    await press("Retry first");
+    expect(sent).toEqual([...atOnce]);
+    act(() => landing.get("first")?.());
+
+    await tick(1_050);
+    await press("Retry first");
+    expect(sent).toEqual([...atOnce, "first"]);
+  }
+);
+
 test("a Retry after a press beside it before its question was held works at once as the hold ends", async () => {
   const { hold, landing, sent } = onePlace();
   await press("Answer first");

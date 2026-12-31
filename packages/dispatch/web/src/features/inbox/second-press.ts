@@ -102,6 +102,7 @@ function useItemPresses(item: string, held = false) {
   const came = useRef<Seen>({ at: 0, by: undefined });
   const freed = useRef<Seen>({ at: 0, by: undefined });
   const heldFrom = useRef<Act | undefined>(undefined);
+  const heldBefore = useRef(false);
   const press = useMemo(() => {
     const presses = pressesIn(queryClient);
     const pressedSince = (mark: Act | undefined): boolean =>
@@ -154,7 +155,7 @@ function useItemPresses(item: string, held = false) {
         const { run, sent } = presses;
         if (sent?.item !== item) return;
         sent.at = performance.now();
-        sent.left = run?.acts[0];
+        sent.left = heldBefore.current ? heldFrom.current : run?.acts[0];
       },
       press: (action: PressAction, fn: () => void) => {
         if (isSecond(action)) return;
@@ -174,7 +175,6 @@ function useItemPresses(item: string, held = false) {
     press.came();
     return press.leave;
   }, [press]);
-  const heldBefore = useRef(false);
   useLayoutEffect(() => {
     if (!heldBefore.current && held) press.held();
     if (heldBefore.current && !held) press.freed();
