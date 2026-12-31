@@ -1,0 +1,15 @@
+# nats-store-writer-writes-its-barrier: only the copied stores keep the denies of their barrier keys, so the writer of another store can mark it as held.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -146,7 +146,7 @@
+ 	for _, row := range rows {
+ 		bucket, whole := strings.CutSuffix(strings.TrimPrefix(row.deny, kvSubjects), ".>")
+ 		if whole && strings.HasPrefix(row.deny, kvSubjects) && !strings.Contains(bucket, ".") && !slices.Contains(stores, bucket) {
+-			stores = append(stores, bucket)
++			continue
+ 		}
+ 	}
+ 	for _, bucket := range stores {

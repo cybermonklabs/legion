@@ -49,6 +49,7 @@ go_test(
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
         "//packages/envoy/natsversion",
         "@com_github_stretchr_testify//require",
     ],
