@@ -352,7 +352,7 @@ func relatedUnreadRowsOf(viewer, seen string) string {
      and ` + refs.StatusCommentAuthorSQL("s.author") + ` and ` + refs.ViewerHidesProjectsSQL(viewer) + `
      and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, seen) + `
      and ` + notHeld
-	picked := `cardinality(` + relatedTermPickedOf("tsvector_to_array(s.search)") + `) > 0`
+	picked := `s.search @@ (select string_agg(quote_literal(l.lexeme), ' | ')::tsquery from unnest($1::text[]) l (lexeme))`
 	return `unread as materialized (
   ` + status + `
      and s.search @@ (select h.query from hidden_keys h)
