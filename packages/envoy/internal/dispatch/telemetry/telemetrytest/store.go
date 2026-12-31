@@ -509,6 +509,13 @@ func (s *Store) StartServer(t testing.TB, name string) {
 	if !s.down[name] {
 		t.Fatalf("start the store's server %s again: it runs", name)
 	}
+	for _, server := range s.servers {
+		if server.Name != name && !s.down[server.Name] {
+			if err := telemetry.NewClient(server.URL, Admin).Exec(t.Context(), "SYSTEM STOP REPLICATED SENDS"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	serviceReplicaRequest(t, name, "start", "")
 	awaitServiceReplica(t, s.server(t, name))
 	delete(s.down, name)
