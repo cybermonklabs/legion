@@ -36,6 +36,18 @@ func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
 	}
 }
 
+func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
+	const command = "cat /etc/model-key"
+	file := kubernetesFile + claudeImplementer + "acp_roles: [implementer]\nmodel_key_command: " + command + "\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, file), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if !cfg.ACPRole(claim.RoleImplementer) || cfg.ModelKeyCommand != command {
+		t.Errorf("ACPRole(implementer) = %t with the command %q, want true with %q", cfg.ACPRole(claim.RoleImplementer), cfg.ModelKeyCommand, command)
+	}
+}
+
 func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 	for name, tc := range map[string]struct{ file, want string }{
 		"a role whose backend is not Claude Code": {
@@ -45,10 +57,6 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 		"a role beside the implementer": {
 			kubernetesFile + claudeImplementer + "acp_roles: [reviewer]\n",
 			"implementer",
-		},
-		"a model key that comes from a command": {
-			kubernetesFile + claudeImplementer + "acp_roles: [implementer]\nmodel_key_command: cat /etc/model-key\n",
-			"model_key_command",
 		},
 		"a name that is no issue role": {
 			kubernetesFile + claudeImplementer + "acp_roles: [cook]\n",
