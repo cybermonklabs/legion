@@ -320,12 +320,18 @@ func TestAShortTopicIsTheFullOne(t *testing.T) {
 	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
-	short := map[string]any{"topics": []string{"team.infra.all", team}}
-	var said struct{ Added, Already, Removed []string }
+	short := map[string]any{"topics": []string{"team.infra.all"}}
+	var said struct {
+		Added, Already, Removed []string
+		Refused                 []TopicRefusal
+	}
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", short, &said))
 	require.Equal(t, []string{team}, said.Added)
+	require.Empty(t, said.Refused)
 	p.publish(t, team, "for the team")
 	p.awaitWaiting(t, 1)
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{"team.infra.all", team}}, &said))
+	require.Equal(t, []string{team}, said.Already)
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/unsubscribe", short, &said))
 	require.Equal(t, []string{team}, said.Removed)
 	require.Equal(t, []string{contracts.AgentTopicPrefix + hubSession}, p.registered(t).Topics)
