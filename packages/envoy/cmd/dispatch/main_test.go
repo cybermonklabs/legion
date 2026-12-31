@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -1275,7 +1276,7 @@ func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (
 func requireGitHubReads(t *testing.T, when string, github json.RawMessage, want map[string]map[string]any) {
 	t.Helper()
 	var order []string
-	for _, read := range githubreads.Reads() {
+	for _, read := range githubreadstest.Reads() {
 		order = append(order, string(read))
 	}
 	if keys := jsonObjectKeys(t, github); !slices.Equal(keys, order) {
