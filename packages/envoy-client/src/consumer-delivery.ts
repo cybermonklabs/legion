@@ -1,3 +1,4 @@
+import { appendFileSync as appendProof } from "node:fs";
 import { topicForms } from "@legion/contracts";
 import { z } from "zod";
 import {
@@ -423,6 +424,18 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const failed = (entry: Entry, error: unknown) => {
     if (entry.settled) return;
+    const proofDir = process.env["LEGION_HOST_RECORDS_PROOF_DIR"];
+    if (proofDir !== undefined && proofDir !== "") {
+      const causes: string[] = [];
+      for (let each: unknown = error; each !== undefined && causes.length < 6; ) {
+        causes.push(String(each).slice(0, 400));
+        each = each instanceof Error ? each.cause : undefined;
+      }
+      appendProof(
+        `${proofDir}/failed-takes.jsonl`,
+        `${JSON.stringify({ at: Date.now(), pid: process.pid, seq: entry.frame.streamSeq, causes })}\n`
+      );
+    }
     if (error instanceof InvalidRecordError) {
       log(`frame ${entry.frame.streamSeq} fits no record, so it ends here`, error);
       settle(entry, "done");
