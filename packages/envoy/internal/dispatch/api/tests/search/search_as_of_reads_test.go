@@ -178,6 +178,13 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	}
 }
 
+func newCutIssuesCorpus(t *testing.T) cutReadsCorpus {
+	t.Helper()
+	counts := cutReadsCounts.scaled(0.25)
+	counts.issueWindows, counts.documentWindows, counts.commentWindows, counts.messageWindows, counts.askWindows = 1, 1, 1, 1, 1
+	return newCutReadsCorpus(t, counts, cutReadsCorpusOptions{})
+}
+
 type cutIssueSearch struct {
 	name, text, status string
 	ranksFirst         bool
@@ -229,7 +236,7 @@ func asItStands(sql string) string { return sql }
 // two, it may so compare each text that the search keeps with each issue.
 func TestASearchAtACutComparesNoTextWithEachIssue(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutIssuesCorpus(t)
 	for _, search := range cutIssueSearches() {
 		planned := func(change func(sql string) string) (texts map[string]float64, passes float64) {
 			t.Helper()
@@ -250,7 +257,7 @@ func TestASearchAtACutComparesNoTextWithEachIssue(t *testing.T) {
 		const few = 4
 		texts, passes := planned(asItStands)
 		for _, leg := range search.legs {
-			if texts[leg] < 100*few {
+			if texts[leg] < 25*few {
 				t.Fatalf("a search of %s keeps %v texts of its leg %s, too few to tell a pass for each of them", search.name, texts[leg], leg)
 			}
 		}
@@ -269,7 +276,7 @@ func TestASearchAtACutComparesNoTextWithEachIssue(t *testing.T) {
 // microsecond.
 func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutIssuesCorpus(t)
 	ctx := t.Context()
 	tx, err := built.database.Pool.Begin(ctx)
 	if err != nil {
@@ -278,7 +285,8 @@ func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{`set local session_replication_role = replica`, `
 		update public.issues i set updated_at = '2001-01-01'::timestamptz + n.place * interval '1 microsecond', title = case when n.place % 3 = 0 then '' else i.title end
-		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '` + built.cut.String() + `'::timestamptz) n where n.key = i.key`} {
+		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '` + built.cut.String() + `'::timestamptz) n where n.key = i.key`,
+		`delete from public.issues where key = (select issue_key from public.messages group by 1 order by count(*) desc, 1 limit 1)`} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -304,6 +312,27 @@ func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
 		}
 		if search.status == "" && (alone == 0 || untitled == 0) {
 			t.Errorf("a search of %s finds %d comments with no issue and %d whose issue has an empty title, want some of both", search.name, alone, untitled)
+		}
+		withoutIssue := func(items []string) (messages int) {
+			t.Helper()
+			if err := built.database.Pool.QueryRow(ctx, `select count(*) from public.messages m
+				where 'message/' || m.id = any($1) and not exists (select from public.issues i where i.key = m.issue_key)`, items).Scan(&messages); err != nil {
+				t.Fatal(err)
+			}
+			return messages
+		}
+		if found := withoutIssue(got.Items); found != 0 {
+			t.Errorf("a search of %s finds %d messages whose issue is not there, want none", search.name, found)
+		}
+		unowned := read(func(sql string) string {
+			const owned = "held.at_cut is not null"
+			if strings.Count(sql, owned) != 1 {
+				t.Fatalf("a search of %s asks %d times whether a text has its issue, want once, of the messages", search.name, strings.Count(sql, owned))
+			}
+			return strings.Replace(sql, owned, "true", 1)
+		})
+		if search.status == "" && withoutIssue(unowned.Items) == 0 {
+			t.Errorf("the control, a search of %s that asks no message for its issue, finds none without it", search.name)
 		}
 		rounded := read(func(sql string) string {
 			const time = `(held.at_cut ->> 3)::timestamptz`

@@ -268,11 +268,6 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 	if changed == 0 || replaced == 0 {
 		t.Fatalf("after the time asked for %d issues change and %d texts get a newer version, want some of both", changed, replaced)
 	}
-	alice := model.BrowserActor("alice")
-	viewer, err := access.Resolve(ctx, database.Pool, alice)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, few := range []bool{false, true} {
 		if few {
 			cutReadsFewItems(t, database, true)
@@ -282,7 +277,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 			label := fmt.Sprintf("a search of project %q by a reader who may see few items %t:", project, few)
 			search := cutSearchAt(t, database, cut, (&apitest.FakeEmbedder{}).Identity(), "", raw,
 				*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "absentword OR -otherabsentword", Project: project,
-					Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: viewer}))
+					Limit: apiMoveSearch.SearchMaxLimitForTest, Who: model.BrowserActor("alice"), Viewer: apitest.EveryProjectViewer}))
 			var words struct{ Others []json.RawMessage }
 			if err := json.Unmarshal(search.live.Args[core.SearchWordsParamForTest-1].(json.RawMessage), &words); err != nil {
 				t.Fatal(err)

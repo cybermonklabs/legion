@@ -69,9 +69,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 }
 
 const searchAsOfTextsOfProject = `
-             and (case when $2 = '' then true
-                       when v.kind = 'issue' then exists (select from public.issues named_issue where named_issue.key = v.id and named_issue.project_key = $2)
-                       else v.issue_key is null or v.project_key = $2 end)`
+             and ($2 = '' or v.issue_key is null or v.project_key = $2)`
 
 func searchAsOfProjectedStatusComments(cut string) string {
 	return `status_comment_versions as materialized (
