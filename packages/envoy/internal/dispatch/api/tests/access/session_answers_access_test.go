@@ -122,16 +122,20 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 
 func TestSessionAnswersGiveANonmemberNothingOfAPrivateProjectsSession(t *testing.T) {
 	t.Parallel()
-	for placed, seed := range map[string]string{
-		"by a recorded project":        `insert into session_projects (session_id, project_key) values ($1, 'ANS')`,
-		"by a project that it reached": `insert into session_reached_projects (session_id, project_key) values ($1, 'ANS')`,
-		"by the listener's list": `with person as (insert into session_owners (session_id, login) values ($1::text, 'alice'))
-			insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
-			jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array('ANS'))), now(), now() + interval '1 hour')`,
-		"by a credential that names the project": `insert into agent_sessions (id, target_project_keys) values ($1, '{ANS}')
-			on conflict (id) do update set target_project_keys = excluded.target_project_keys`,
-		"by the project of its first use": `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'ANS', true)
-			on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`,
+	const tie = `insert into session_owners (session_id, login) values ($1, 'alice')`
+	for placed, seeds := range map[string][]string{
+		"by a recorded project":        {`insert into session_projects (session_id, project_key) values ($1, 'ANS')`},
+		"by a project that it reached": {tie, `insert into session_reached_projects (session_id, project_key) values ($1, 'ANS')`},
+		"by the listener's list": {
+			tie,
+			`insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
+				jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array('ANS'))), now(), now() + interval '1 hour')`,
+			`delete from session_reached_projects where session_id = $1`,
+		},
+		"by a credential that names the project": {`insert into agent_sessions (id, target_project_keys) values ($1, '{ANS}')
+			on conflict (id) do update set target_project_keys = excluded.target_project_keys`},
+		"by the project of its first use": {`insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'ANS', true)
+			on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`},
 	} {
 		t.Run(placed, func(t *testing.T) {
 			t.Parallel()
@@ -144,7 +148,9 @@ func TestSessionAnswersGiveANonmemberNothingOfAPrivateProjectsSession(t *testing
 				map[string]any{"body": "Review the private transfer.", "delivery": "btw"}, "alice")
 			f.PublishOutbox(t)
 			makeAnswersProjectPrivate(t, f)
-			apitest.SeedExec(t, f.Database, "place the session "+placed, seed, apitest.AnswersSession)
+			for _, seed := range seeds {
+				apitest.SeedExec(t, f.Database, "place the session "+placed, seed, apitest.AnswersSession)
+			}
 			for login, want := range map[string]int{"alice": 1, "bob": 0} {
 				t.Run(login, func(t *testing.T) {
 					checkAnswerAccessReads(t, apitest.AnswersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
