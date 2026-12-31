@@ -1453,6 +1453,22 @@ func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
 // owedDocumentsLine is the sizing's count of the documents owed a block index.
 var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
 
+// withoutVersionForm takes away the table that gives a document version its form, and each function
+// that reads it with the triggers that call it.
+const withoutVersionForm = `
+	do $$
+	declare
+		reader record;
+	begin
+		for reader in
+			select p.oid::regprocedure as name from pg_proc p
+			 where p.pronamespace = 'public'::regnamespace and p.prosrc like '%artifact_version_forms%'
+		loop
+			execute format('drop function %s cascade', reader.name);
+		end loop;
+		drop table artifact_version_forms;
+	end $$`
+
 // The sizing reads a database that holds this release's tables and none of the columns and functions
 // that give a document version its form, where a statement written for that form fails on a column
 // that is not there. So the sizing reads the form from the catalogue (versions.ReadForm) and writes
@@ -1460,7 +1476,10 @@ var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_doc
 // text, and the dates of the backlog, which reads which versions hold document text.
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
-	before, head := storetest.OpenWithoutVersionForm(t), storetest.Open(t)
+	before, head := storetest.Open(t), storetest.Open(t)
+	if _, err := before.Pool.Exec(ctx, withoutVersionForm); err != nil {
+		t.Fatalf("take the version form away: %v", err)
+	}
 	for _, c := range []struct {
 		name     string
 		database *store.Store
