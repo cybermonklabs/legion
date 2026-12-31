@@ -597,7 +597,7 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
     const retry = page.waitForResponse(
       (candidate) =>
         candidate.request().method() === "POST" &&
-        candidate.url().endsWith(`/api/v1/comments/${parent.id}/deliveries`)
+        candidate.url().endsWith(`/api/v2/comments/${parent.id}/deliveries`)
     );
     await card.getByRole("button", { name: "Retry" }).click();
     expect((await retry).request().postDataJSON()).toEqual({

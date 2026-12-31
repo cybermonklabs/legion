@@ -167,7 +167,7 @@ async function withTree(
       store.nodes = store.nodes.map((node) => (node.id === id ? { ...node, text: words } : node));
       return { id };
     }
-    const editing = /^\/api\/v1\/comments\/([^/]+)$/u.exec(request.path);
+    const editing = /^\/api\/v2\/comments\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && editing !== null) {
       if (store.refuseReword !== undefined) throw store.refuseReword;
       const id = decodeURIComponent(editing[1] ?? "");

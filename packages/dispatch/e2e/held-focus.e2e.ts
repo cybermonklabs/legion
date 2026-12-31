@@ -727,7 +727,7 @@ test("Mention delivery Retry keeps keyboard focus while retrying", async ({ page
     "Mention delivery Retry",
     /Retrying/,
     "POST",
-    /\/api\/v1\/comments\/[^/]+\/deliveries$/
+    /\/api\/v2\/comments\/[^/]+\/deliveries$/
   );
 });
 

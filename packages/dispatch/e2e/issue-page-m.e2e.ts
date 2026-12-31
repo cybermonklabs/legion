@@ -803,10 +803,10 @@ async function drawFramesBeforeTimers(page: Page): Promise<void> {
   });
 }
 
-for (const [name, write] of [
-  ["Accept", "accept"],
-  ["Reject", "reject"],
-  ["Retry", "deliveries"],
+for (const [name, method, write] of [
+  ["Accept", "PUT", "state"],
+  ["Reject", "PUT", "state"],
+  ["Retry", "POST", "deliveries"],
 ] as const) {
   test(`${name} pressed by keyboard in the focused row's facts leaves the focus in Details once the button is gone`, async ({
     browser,
@@ -848,8 +848,8 @@ for (const [name, write] of [
       await expectQueriesSettled(page, traffic, () => expect(pressed).toHaveCount(1));
       const answer = await holdRequests(
         page,
-        "POST",
-        new RegExp(`/api/v1/comments/${comment.id}/${write}$`, "u")
+        method,
+        new RegExp(`/api/v2/comments/${comment.id}/${write}$`, "u")
       );
       await drawFramesBeforeTimers(page);
       try {

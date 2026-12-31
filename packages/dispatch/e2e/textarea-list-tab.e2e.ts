@@ -727,7 +727,7 @@ test("K1: an edit kept with leading spaces over a comment saved since as its wor
     extraHTTPHeaders: await userHeaders("alice"),
   });
   try {
-    const changed = await otherSession.patch(`/api/v1/comments/${world.anchored}`, {
+    const changed = await otherSession.patch(`/api/v2/comments/${world.anchored}`, {
       data: { body: "new" },
     });
     expect(changed.ok()).toBe(true);

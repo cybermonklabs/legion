@@ -839,7 +839,7 @@ test("a failed queued Conversation comment action keeps its thread and reply, cl
       resolveFirst = resolve;
     });
     let requests = 0;
-    await page.route("**/api/v1/comments/*/resolve", async (route) => {
+    await page.route("**/api/v2/comments/*/state", async (route) => {
       requests += 1;
       if (requests === 1) {
         await firstResponse;

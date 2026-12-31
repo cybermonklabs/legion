@@ -1807,7 +1807,7 @@ test("an Accept the reader stopped says nothing more once a new read shows the s
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([suggestion]);
   const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError("/api/v1/comments/comment-8/accept", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/comments/comment-8/state", new TypeError("Failed to fetch"))
   );
   const facts = drawCommentFacts(suggestion);
   try {
