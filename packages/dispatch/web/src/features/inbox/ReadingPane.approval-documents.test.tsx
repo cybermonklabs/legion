@@ -10,8 +10,9 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { keptBeforeReload } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
-import { ApiError, api, type MyInboxRead } from "../../api/client";
+import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type {
   Actor,
@@ -30,6 +31,8 @@ import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { writesOf } from "../writes/write-store";
 import { DOCUMENT_READ_FAILED } from "./ApprovalDocumentPicks";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -1382,6 +1385,54 @@ for (const press of ["Approve", "Send request for changes"] as const) {
     }
   });
 }
+
+test("Retry of a kept Approve that Dispatch refuses because the request changed reads the Inbox's list again, so the next one names the newer version", async () => {
+  const user = userEvent.setup();
+  const row = decided(specApproval());
+  const moved = requestAt(row, 5);
+  texts["artifact-1:5"] = versionText(5, SPEC_V4);
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ask: moved, ...moved.thread });
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue(inboxHolding(moved));
+  const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    label: "Approval of spec.md",
+    request: answerAskRequest(row.id, {
+      expected_edited_at: row.edited_at,
+      selected: ["Approve"],
+    }),
+    subject: `approval:${row.id}`,
+  });
+  window.sessionStorage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 })
+  );
+  answerAsk.mockRejectedValue(
+    new ApiError(409, { code: "ASK_EDITED", error: "the request changed" })
+  );
+  const { client, view } = renderApproval(row, undefined, PaneOfTheList);
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    act(() => writesOf(client).resume("alice"));
+    await user.click(await foot().findByRole("button", { name: "Retry" }));
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    const approve = foot().getByRole("button", { name: "Approve" });
+    await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+    await user.click(approve);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(3));
+    expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
+      row.edited_at,
+      row.edited_at,
+      MOVED_AT,
+    ]);
+  } finally {
+    view.unmount();
+    writesOf(client).clear();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getMyInbox.mockRestore();
+  }
+});
 
 test("a move of the request whose document and version reads fail keeps the drawn version under the failure, holds Approve, and Retry draws the named one", async () => {
   const user = userEvent.setup();
