@@ -24,6 +24,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.agentinput.cut":     {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":          {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":           {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
+		"notifications.envoy.list.>":             {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
 		"notifications.envoy.fanout.>":           {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
 		"notifications.envoy.authority.>":        {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
 		"notifications.envoy.deadletter.*.*":     {"notifications.envoy.deadletter.s.c"},
@@ -66,11 +67,11 @@ func TestEarlyFamilyServer(t *testing.T) {
 	listener := func(grant natsgrant.Permissions) natsgrant.Permissions {
 		return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
 	}
-	add("Listener", listener(natsgrant.Listener(machine)))
-	add("ListenerHost", listener(natsgrant.ListenerHost(machine)))
-	add("WebhookListener", listener(natsgrant.WebhookListener(machine)))
-	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine)))
-	add("Dispatch", listener(natsgrant.Dispatch(machine)))
+	add("Listener", listener(natsgrant.Listener(machine, storeWords)))
+	add("ListenerHost", listener(natsgrant.ListenerHost(machine, storeWords)))
+	add("WebhookListener", listener(natsgrant.WebhookListener(machine, storeWords)))
+	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine, storeWords)))
+	add("Dispatch", listener(natsgrant.Dispatch(machine, storeWords)))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
 	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
@@ -128,6 +129,21 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, row := range earlyFamilyRows() {
 		for _, subject := range subjects[row.deny] {
 			publish(writer, writerErrs, "writer", subject)
+		}
+	}
+
+	for _, name := range []string{"Host", "ListenerHost", "WebhookListenerHost"} {
+		conn, _ := intakeSeedConnection(t, server.URL(), seeds[name])
+		heard, err := conn.SubscribeSync("notifications.>")
+		require.NoError(t, err)
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+		for _, subject := range []string{"notifications.envoy.list.s", "notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
+			require.NoError(t, writer.Publish(subject, []byte(name)))
+		}
+		for _, subject := range []string{"notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
+			message, err := heard.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err, "%s hears %s", name, subject)
+			require.Equal(t, subject, message.Subject, "what %s hears", name)
 		}
 	}
 

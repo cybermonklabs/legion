@@ -20,16 +20,16 @@ const productionGitHubLoopsFile = "testdata/production-github-loops.env"
 
 const approvalCheckFile = "testdata/infra-4843-approval-check.env"
 
-var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
+var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_APP_SLUG", "DISPATCH_GITHUB_API_BASE", "DISPATCH_REDELIVERY_HOOK", "DISPATCH_VERDICT_APP_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
 
 var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_WEB_ORIGIN":         "the GitHub account link's web origin: a person's link request reads it, no loop",
 	"DISPATCH_GITHUB_LINK_CALLBACK_URL":  "the GitHub account link's callback: a person's link request reads it, no loop",
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET": "the GitHub account link's client secret: a person's link request reads it, no loop",
 	"DISPATCH_DEV_SIGNIN":                "a loopback dev server's sign-in, refused beside production's sign-in",
-	gitHubReadProfileSetting:             "the broker-backed result comparison route alone uses this profile",
-	gitHubReadRepositorySetting:          "the broker-backed result comparison route alone reads this repository",
-	gitHubReadServiceSetting:             "the broker-backed result comparison route alone uses this service identity",
+	gitHubReadProfileSetting:             "the broker reader's profile, which the server refuses beside an App; production's loops run with one",
+	gitHubReadRepositorySetting:          "the broker reader's repository, which the server refuses beside an App; production's loops run with one",
+	gitHubReadServiceSetting:             "the broker reader's service identity, which the server refuses beside an App; production's loops run with one",
 }
 
 var testSuppliedSettings = map[string]string{
@@ -51,11 +51,11 @@ var testSuppliedSettings = map[string]string{
 // gitHubLoopGroupAnchors names: every row of those groups counts, so a row a later change adds to
 // one of them counts with no edit here. A row of any other group whose description names GitHub
 // counts too, so a loop whose settings come in a new group of their own fails the test until it is
-// named. A test-only row (DISPATCH_TEST_*), which the server refuses without DISPATCH_TEST_HOOKS=1,
-// never counts: the loops' intervals and first passes are set only by such rows, so production runs
-// each at its built-in pace. notGitHubLoopSettings names the counted rows no loop reads, and
-// testSuppliedSettings the ones the file leaves to the test; a name in either that the derivation
-// does not count fails the test, so neither list outlives its row.
+// named. A test-only row (DISPATCH_TEST_*), which only dispatchd-test takes, never counts: the
+// loops' intervals and first passes are set only by such rows, so production runs each at its
+// built-in pace. notGitHubLoopSettings names the counted rows no loop reads when the server has
+// an App, and testSuppliedSettings the ones the file leaves to the test; a name in either that the
+// derivation does not count fails the test, so neither list outlives its row.
 //
 // The test fails naming the setting when productionGitHubLoopsFile leaves out a counted setting or
 // names a test-supplied one, when either file names a variable the table does not declare or a

@@ -12,6 +12,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).absolute().with_name('ci-package-parts.py')
 ROUTER = runpy.run_path(str(SCRIPT))
 LAYOUT = sorted(f'//packages/dispatch:e2e_layout_shard_{number}' for number in range(1, 25))
+DASHBOARD = sorted(f'//packages/dispatch:e2e_multiprocess_dashboard_{number}' for number in range(1, 29))
 WEB = '//packages/dispatch:browser_cover_operator_test'
 DISPATCH = '//packages/envoy/cmd/dispatch:dispatch_test'
 API = '//packages/envoy/internal/dispatch/api:api_test'
@@ -23,12 +24,65 @@ def selection(groups):
 
 
 class RoutingTest(unittest.TestCase):
+    def test_programs_shares_api_when_load_and_store_run_together(self):
+        load = '//packages/envoy/loadtest:cluster_test'
+        store = '//packages/envoy/internal/dispatch/store:store_test'
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        issue = '//packages/envoy/internal/dispatch/api/tests/issues:issues_test'
+        sibling = '//packages/envoy/internal/dispatch/apiclient:client_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(tools=['//:guard'], programs=[DISPATCH, issue, API],
+                          vets=[listener, vet], other=[sibling, store, load])
+        parts = ['tools', 'programs', 'vets', 'other']
+        labels = [DISPATCH, load, store, API, issue]
+        for missing in (DISPATCH, load, store):
+            with self.subTest(missing=missing):
+                groups = ROUTER['divide']([label for label in labels if label != missing], parts)
+                self.assertEqual([API, issue], groups['other'][-2:])
+        for missing in ('tools', 'vets'):
+            with self.subTest(missing=missing):
+                groups = ROUTER['divide'](labels, [part for part in parts if part != missing])
+                self.assertEqual([API, issue], groups['other'][-2:])
+        self.assertEqual([API, issue], ROUTER['divide'](labels, [*parts, 'api'])['api'])
+
+    def test_full_web_server_plan_shares_root_checks_with_vets(self):
+        parts = ['tools', 'api', 'other', 'programs', 'scripts', 'events', 'infra', 'vets', 'web', 'layout']
+        labels = ['//:guard', '//packages/daemon:unit', '//packages/envoy:go_vet_linux',
+                  '//packages/envoy/scripts:fixture', '//scripts:check']
+        groups = ROUTER['divide'](labels, parts)
+        self.assertEqual(sorted(labels), selection(groups))
+        self.assertEqual(['//:guard', '//packages/envoy:go_vet_linux', '//scripts:check'], groups['vets'])
+        self.assertEqual(['//packages/daemon:unit'], groups['tools'])
+        self.assertEqual(['//packages/envoy/scripts:fixture'], groups['scripts'])
+        smaller = ROUTER['divide'](labels, parts[:-1])
+        self.assertEqual(['//:guard', '//packages/daemon:unit', '//scripts:check'], smaller['tools'])
+
     def assert_parts(self, **expected):
         labels = selection(expected)
         packages = {label[2:].partition(':')[0] for label in labels}
         parts = ROUTER['plan'](packages)
         self.assertCountEqual(parts, expected.keys())
         self.assertEqual(ROUTER['divide'](labels, parts), expected)
+
+    def test_root_checks_with_plugins_client_and_bus(self):
+        self.assert_parts(plugins=['//packages/claude-envoy:unit', '//packages/envoy-client:unit',
+                                   '//packages/pi-envoy:unit'],
+                          other=['//:guard', '//packages/envoy/internal/bus:bus_test', '//scripts:unit'])
+        packages = {'', 'scripts', 'packages/claude-envoy', 'packages/pi-envoy', 'packages/envoy-client',
+                    'packages/envoy/internal/bus'}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+
+    def test_root_checks_with_daemon_and_cloud_infrastructure(self):
+        self.assert_parts(tools=['//:guard', '//packages/daemon/internal/daemon:daemon_test'],
+                          other=['//packages/envoy/infra/gcp:gcp_test'])
+        packages = {'', 'packages/daemon/internal/daemon', 'packages/envoy/infra/gcp'}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
 
     def test_mixed_web(self):
         self.assert_parts(
@@ -41,6 +95,22 @@ class RoutingTest(unittest.TestCase):
             other=['//packages/envoy/infrastructure:test', '//packages/envoy/scripts-old:test'],
         )
 
+    def test_web_and_scripts_share_the_tools_worker_load(self):
+        design = '//packages/design:consumer_browser_shard_5'
+        editor = '//packages/proof-editor:editor_test'
+        script = '//scripts:delivery_test'
+        library = '//scripts/e2e/lib:check'
+        model = '//tests/models:order_test'
+        root = '//:root_test'
+        smoke = '//packages/envoy/scripts:smoke_test'
+        self.assert_parts(layout=[design, LAYOUT[0], editor], web=[WEB], scripts=[smoke, library, script],
+                          tools=[root, '//packages/design-old:test', '//scripts-old:test', '//tests/models-old:test'],
+                          other=[model])
+        self.assert_parts(layout=[LAYOUT[0]], web=[WEB], tools=[root, design, editor, library, script, model],
+                          other=['//packages/envoy:test'])
+        self.assert_parts(layout=[LAYOUT[0]], web=[WEB], scripts=[smoke],
+                          tools=[root, design, editor, library, script, '//tests/models-old:test'], other=[])
+
     def test_server_and_infra_without_api_or_root_changes(self):
         self.assert_parts(infra=[WRITER], programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'],
                           other=['//packages/envoy/internal/bus:test'])
@@ -49,6 +119,22 @@ class RoutingTest(unittest.TestCase):
                           events=['//packages/envoy/internal/bus:test', '//packages/envoy/internal/dispatch/telemetry:test'],
                           other=['//packages/envoy/internal/busy:test', '//packages/envoy/internal/dispatch/telemetry2:test'])
 
+    def test_client_shares_load_and_store_tests_when_events_run_separately(self):
+        client = '//packages/envoy-client:build'
+        bus = '//packages/envoy/internal/bus:test'
+        shared = ['//packages/envoy/internal/dispatch/store/advisorystore:test',
+                  '//packages/envoy/internal/dispatch/store:test',
+                  '//packages/envoy/loadtest/browsertype:test', '//packages/envoy/loadtest:test']
+        others = ['//packages/envoy/internal/dispatch/storehouse:test', '//packages/envoy/loadtesting:test']
+        labels = [client, bus, *shared, *others]
+        groups = ROUTER['divide'](labels, ['client', 'events', 'other'])
+        self.assertEqual(sorted(labels), selection(groups))
+        self.assertEqual([client, *shared], groups['client'])
+        self.assertEqual([bus], groups['events'])
+        self.assertEqual(others, groups['other'])
+        for parts in (['client', 'other'], ['events', 'other']):
+            self.assertEqual(shared, ROUTER['divide'](shared, parts)['other'])
+
     def test_dispatch_and_api(self):
         self.assert_parts(programs=[DISPATCH], other=[API])
         self.assert_parts(programs=[DISPATCH], api=[API],
@@ -56,9 +142,185 @@ class RoutingTest(unittest.TestCase):
                                  '//packages/envoy/internal/dispatch/apiv2:test'])
         self.assert_parts(infra=[WRITER], other=[DISPATCH])
 
+    def test_dispatch_with_an_api_subpackage(self):
+        delivery = '//packages/envoy/internal/dispatch/api/tests/delivery:test'
+        sibling = '//packages/envoy/internal/dispatch/apiv2:test'
+        self.assert_parts(programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'], other=[delivery])
+        self.assert_parts(programs=[DISPATCH], api=[delivery],
+                          other=['//packages/envoy/internal/bus:test', sibling])
+        server = 'packages/envoy/cmd/dispatch'
+        self.assertEqual(ROUTER['plan']({server, 'packages/envoy/internal/dispatch/apiv2'}), [])
+        self.assertEqual(ROUTER['plan']({'packages/envoy/internal/dispatch/api/tests/delivery'}), [])
+
+    def test_api_subpackage_without_dispatch_keeps_the_existing_split(self):
+        self.assert_parts(scripts=['//packages/envoy/scripts:smoke_test'],
+                          other=['//packages/envoy/internal/dispatch/api/tests/delivery:envoy_gofmt_test',
+                                 '//packages/envoy:go_vet_linux'])
+
+    def test_dispatch_and_listener_share_work_with_existing_api_part(self):
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
+        sibling = '//packages/envoy/cmd/listener-tools:test'
+        bus = '//packages/envoy/internal/bus:test'
+        self.assert_parts(infra=[WRITER], programs=[DISPATCH, sibling], api=[listener, API],
+                          vets=['//packages/envoy:go_vet_linux'], other=[bus])
+        self.assert_parts(programs=[DISPATCH, listener], other=[API])
+        self.assert_parts(programs=['//packages/envoy/cmd/dispatch-seed:test', listener],
+                          api=[API], tools=['//:check'], scripts=['//packages/envoy/scripts:smoke_test'], other=[])
+
+    def test_listener_shares_vets_when_dispatch_has_no_api_part(self):
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        sibling = '//packages/envoy/cmd/listener-tools:test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(infra=[WRITER], programs=[DISPATCH, sibling], vets=[listener, vet], other=[])
+        self.assertEqual(ROUTER['divide'](['//packages/envoy/cmd/dispatch-seed:test', listener, vet],
+                                          ['programs', 'vets', 'other']),
+                         {'programs': ['//packages/envoy/cmd/dispatch-seed:test', listener], 'vets': [vet], 'other': []})
+
+    def test_listener_with_cipherd_dispatch_and_api(self):
+        cipherd = '//packages/envoy/cmd/cipherd:login_test'
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_kill_delivery_test'
+        delivery = '//packages/envoy/cmd/dispatch:event_store_delivery_test'
+        self.assert_parts(programs=[cipherd, delivery], api=[listener, API],
+                          vets=['//packages/envoy:go_vet_linux'], other=['//packages/envoy/internal/session:test'])
+        for sibling in (cipherd, delivery, listener):
+            labels = [label.replace(':', '-tools:') if label == sibling else label
+                      for label in (cipherd, delivery, listener, API)]
+            parts = ROUTER['plan']({label[2:].partition(':')[0] for label in labels})
+            self.assertNotIn('api', parts)
+
+    def test_listener_with_infrastructure_and_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        client = 'packages/envoy-client'
+        infra = 'packages/envoy/infra/gcp'
+        self.assert_parts(infra=[f'//{infra}:test', '//packages/envoy/infra:go_vet_live'],
+                          client=[f'//{client}:bun_test'], programs=[f'//{listener}:test'],
+                          other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
+        packages = {listener, client, infra}
+        for package in [listener, infra]:
+            with self.subTest(package=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+        self.assertEqual(ROUTER['plan']({listener + '-old', client, infra}), [])
+        self.assertEqual(ROUTER['plan']({listener, client, 'packages/envoy/infrastructure'}), [])
+        self.assertEqual(ROUTER['plan']({'', *packages}), ['infra', 'client', 'tools', 'programs', 'other'])
+
+    def test_dispatch_with_delivery_and_vets(self):
+        delivery = '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_4'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(programs=[DISPATCH], vets=[vet], other=[delivery])
+        packages = {label[2:].partition(':')[0] for label in (DISPATCH, delivery, vet)}
+        for package in packages:
+            with self.subTest(sibling=package + '-old'):
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+        listener = 'packages/envoy/cmd/listener'
+        self.assertNotIn('vets', ROUTER['plan'](packages | {listener}))
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/cmd/cipherd', 'packages/daemon'}),
+                         ['tools', 'other'])
+
+    def test_listener_with_infrastructure_without_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        infra = 'packages/envoy/infra/core'
+        self.assert_parts(infra=[f'//{infra}:test'], programs=[f'//{listener}:test'],
+                          other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
+        for packages in [{listener}, {infra}, {listener + '-old', infra},
+                         {listener, 'packages/envoy/infrastructure'}]:
+            with self.subTest(packages=packages):
+                self.assertEqual(ROUTER['plan'](packages), [])
+        self.assertEqual(ROUTER['plan']({'', listener, infra}), ROUTER['plan']({'', listener}))
+
+    def test_listener_with_both_plugins_and_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        client = 'packages/envoy-client'
+        claude = 'packages/claude-envoy'
+        pi = 'packages/pi-envoy'
+        self.assert_parts(client=[f'//{client}:bun_test'], programs=[f'//{listener}:test'],
+                          plugins=[f'//{claude}:relay', f'//{pi}:handbacks'],
+                          other=['//packages/envoy/internal/store:test', '//packages/envoy:go_vet_linux'])
+        packages = {listener, client, claude, pi}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
+    def test_both_commands_and_delivery_get_separate_workers(self):
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        delivery = '//packages/envoy/internal/dispatch/delivery:delivery_alone_test'
+        self.assert_parts(programs=[DISPATCH], api=[listener], other=[delivery])
+        packages = {label[2:].partition(':')[0] for label in (DISPATCH, listener, delivery)}
+        for package in packages:
+            with self.subTest(sibling=package + '-old'):
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+
+    def test_both_commands_and_load_tests_get_separate_workers(self):
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        load = '//packages/envoy/loadtest:cluster_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(programs=[DISPATCH], vets=[listener, vet], other=[load])
+        packages = {label[2:].partition(':')[0] for label in (DISPATCH, listener, load)}
+        for package in packages:
+            with self.subTest(sibling=package + '-old'):
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/internal/dispatch/delivery'}),
+                         ['programs', 'api', 'other'])
+
+    def test_listener_shares_tools_when_client_bus_and_api_change(self):
+        client = '//packages/envoy-client:client_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        sibling = '//packages/envoy/cmd/listener-old:test'
+        self.assert_parts(tools=[client, listener], other=[sibling, bus, API])
+        labels = [client, bus, API, listener]
+        for label in (client, bus, API):
+            with self.subTest(sibling=label):
+                changed = [value if value != label else value.replace(':', '-old:') for value in labels]
+                groups = ROUTER['divide'](changed, ['tools', 'other'])
+                self.assertIn(listener, groups['other'])
+        groups = ROUTER['divide'](labels, ['tools', 'programs', 'other'])
+        self.assertEqual(groups['programs'], [listener])
+
+    def test_listener_with_client_and_bus(self):
+        listener = 'packages/envoy/cmd/listener'
+        client = 'packages/envoy-client'
+        bus = 'packages/envoy/internal/bus'
+        self.assert_parts(tools=[f'//{client}:bun_test'],
+                          other=[f'//{listener}:test', f'//{bus}:test', '//packages/envoy:go_vet_linux'])
+        packages = {listener, client, bus}
+        self.assertEqual(ROUTER['plan'](packages | {''}), ROUTER['plan']({'', listener}))
+        self.assertEqual(ROUTER['plan'](packages | {'packages/dispatch'}), ['layout', 'web', 'client', 'other'])
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+
+    def test_listener_with_bus_and_delivery(self):
+        listener = 'packages/envoy/cmd/listener'
+        bus = 'packages/envoy/internal/bus'
+        delivery = 'packages/envoy/internal/dispatch/delivery'
+        self.assert_parts(programs=[f'//{listener}:listener_multiprocess_short_drop_test'],
+                          other=[f'//{bus}:test', f'//{delivery}:test'])
+        packages = {listener, bus, delivery}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch'}), ['programs', 'api', 'other'])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy-client'}), ['tools', 'other'])
+
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
-        self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
+        self.assert_parts(layout=LAYOUT, other=['//packages/dispatch/e2e:test', WEB])
+
+    def test_web_and_non_envoy_packages(self):
+        self.assert_parts(layout=LAYOUT, web=[WEB], other=['//packages/envoy-client:client_test'])
+        self.assert_parts(
+            layout=LAYOUT + DASHBOARD,
+            web=[WEB],
+            other=['//:ci_required_test', '//scripts:consumer_lag_judge_fixtures_part_6_test'],
+        )
+
+    def test_dashboard_shares_layout_but_not_the_previous_release_build(self):
+        remaining = sorted([WEB, '//packages/dispatch:e2e_multiprocess_two_builds_1_assets'])
+        layout = sorted(LAYOUT + DASHBOARD)
+        self.assert_parts(layout=layout, other=remaining)
+        self.assert_parts(layout=layout, web=remaining, other=[API])
 
     def test_scripts_and_both_plugins_with_both_go_modules(self):
         self.assert_parts(tools=['//scripts:control'],
@@ -69,6 +331,44 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(without=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
 
+    def test_root_and_listener_command(self):
+        listener = 'packages/envoy/cmd/listener'
+        root = '//:ci_required_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        command = f'//{listener}:listener_test'
+        self.assert_parts(tools=[root, '//packages/daemon:go_vet_darwin'],
+                          programs=['//packages/envoy/cmd/cipherd:test', command],
+                          other=['//packages/envoy/cmdline:test', bus])
+        self.assert_parts(tools=[root, '//packages/contracts:test'], programs=[command],
+                          other=['//packages/envoy/infra/core:test', bus])
+        self.assertEqual(ROUTER['plan']({listener}), [])
+        self.assertEqual(ROUTER['plan']({'', listener + '-old'}), [])
+        self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatch'}),
+                         ['tools', 'programs', 'other'])
+
+    def test_root_scripts_and_api_split_checks_from_server(self):
+        self.assert_parts(tools=['//:check', '//scripts:guard'], other=[API])
+        packages = {'', 'scripts', ROUTER['API']}
+        for missing in packages:
+            self.assertEqual([], ROUTER['plan'](packages - {missing}))
+
+    def test_root_and_dispatch_command(self):
+        self.assert_parts(tools=['//:ci_required_test', '//docs/site:typecheck'],
+                          programs=sorted([DISPATCH, '//packages/envoy/cmd/dispatch-seed:dispatch-seed_test']),
+                          other=sorted(['//packages/envoy:go_vet_linux',
+                                        '//packages/envoy/internal/dispatch/store:store_bm25_ranker_test']))
+        self.assertEqual(ROUTER['plan']({'', 'packages/envoy/cmd/dispatch-seed'}), [])
+
+    def test_envoy_scripts_bus_and_dispatch_command(self):
+        scripts = '//packages/envoy/scripts:smoke_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        self.assert_parts(scripts=[scripts], programs=[DISPATCH],
+                          other=[bus, '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_14'])
+        for sibling in (scripts, bus, DISPATCH):
+            packages = {label[2:].partition(':')[0] + ('-old' if label == sibling else '')
+                        for label in (scripts, bus, DISPATCH)}
+            self.assertNotIn('programs', ROUTER['plan'](packages))
+
     def test_scripts_and_dispatch_command(self):
         self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],
                           other=['//packages/envoy/internal/dispatch/store:store_test', '//packages/envoy:go_vet_linux'])
@@ -78,8 +378,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_dispatch_api_and_cross_platform_vets(self):
         self.assert_parts(layout=LAYOUT, web=[WEB], programs=[DISPATCH],
-                          vets=['//packages/envoy:code_rules_vet', '//packages/envoy:code_rules_vet_tag_sets',
-                                '//packages/envoy:go_vet_cipher_no_google', '//packages/envoy:go_vet_darwin',
+                          vets=['//packages/envoy:go_vet_cipher_no_google', '//packages/envoy:go_vet_darwin',
                                 '//packages/envoy:go_vet_linux'],
                           other=[API, '//packages/envoy:receiver_image_test'])
 
@@ -89,6 +388,15 @@ class RoutingTest(unittest.TestCase):
                           plugins=['//packages/claude-envoy:test', '//packages/contracts:test', '//packages/pi-envoy:test'],
                           other=['//packages/envoy/infra:go_vet_live'])
 
+    def test_cipherd_with_daemon(self):
+        cipherd = 'packages/envoy/cmd/cipherd'
+        daemon = 'packages/daemon/internal/api'
+        self.assert_parts(tools=['//:root_test', f'//{daemon}:test', '//packages/pi-legion:test'],
+                          other=[f'//{cipherd}:test', '//packages/envoy:go_vet_linux'])
+        self.assertEqual(ROUTER['plan']({cipherd, 'packages/daemon'}), ['tools', 'other'])
+        for packages in [{daemon}, {cipherd}, {cipherd, 'packages/daemon-old'}, {daemon, cipherd + '-old'}]:
+            self.assertEqual(ROUTER['plan'](packages), [])
+
     def test_small_jobs_stay_together(self):
         for packages in [set(), {'', 'scripts', 'packages/envoy-client'}, {'packages/envoy/infra'},
                          {'packages/envoy/cmd/dispatch'}, {'packages/envoy/internal/dispatch/api'},
@@ -96,6 +404,24 @@ class RoutingTest(unittest.TestCase):
                          {'packages/dispatch-old', 'packages/envoy/scripts-old'}]:
             with self.subTest(packages=packages):
                 self.assertEqual(ROUTER['plan'](packages), [])
+
+    def test_controls_of_the_listener_leave_every_other_test_in_its_part(self):
+        listener = '//packages/envoy/cmd/listener'
+        controls = [f'{listener}:control_double_refusal_count', f'{listener}:control_first_seen_tomorrow']
+        own = [f'{listener}:listener_observation_control_test', f'{listener}:listener_test']
+        audit = '//packages/daemon/internal/agentsession/auditcontrols:control_audit_wake'
+        sibling = '//packages/envoy/cmd/listener-tools:control_double_refusal_count'
+        vet = '//packages/envoy:go_vet_linux'
+        everything = dict(layout=[], web=[], scripts=[], infra=[], tools=[audit], programs=[DISPATCH, sibling],
+                          api=own, events=[], vets=[vet, '//scripts:control_runs'], other=[])
+        for rest in (everything,
+                     dict(tools=[audit, '//scripts:control_runs'], programs=[sibling, *own], other=[vet]),
+                     dict(layout=['//packages/design:test'], web=[], scripts=['//scripts:control_runs'], tools=[audit],
+                          other=sorted(['//tests/models:test', vet])),
+                     dict(other=sorted([audit, sibling, *own, vet]))):
+            with self.subTest(parts=list(rest)):
+                expected = rest | {'controls': controls}
+                self.assertEqual(ROUTER['divide'](selection(expected), list(expected)), expected)
 
     def test_rejects_duplicates_and_patterns(self):
         for labels, parts in [([WEB, WEB], ['other']), ([WEB], ['other', 'other']),
@@ -182,6 +508,53 @@ class PackagePartsCommandTest(unittest.TestCase):
             self.command('take', LEGION_PACKAGE_PART=name, BEP_DIR=str(folder))
             self.assertEqual(self.selected.read_text().splitlines(), labels)
         self.selected.write_text(self.selection)
+
+    def merge_change(self, main, change):
+        """Commit a main with the files `main` and the merge of a pull request that adds the files `change`."""
+        self.git('read-tree', '-u', '--reset', self.base)
+        commits = []
+        for paths in (main, change):
+            for path in paths:
+                file = self.repo / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            self.git('add', '.')
+            parents = [flag for parent in commits for flag in ('-p', parent)]
+            commits.append(self.git('commit-tree', self.git('write-tree'), *parents, '-m', 'files'))
+        self.git('update-ref', 'HEAD', commits[-1])
+        return commits
+
+    def test_a_change_of_a_listener_with_controls_plans_a_part_for_them(self):
+        listener, client, bus = 'packages/envoy/cmd/listener', 'packages/envoy-client', 'packages/envoy/internal/bus'
+        main = [f'{package}/BUILD.bazel' for package in (listener, client, bus, 'packages/envoy')]
+        control = f'{listener}/faults/double_refusal_count.patch'
+        controlled = [*main, control]
+        for name, held, changed, want in (
+            ('the listener has no control', main, [f'{listener}/1.go'], []),
+            ('the change adds the first control', main, [control], ['controls', 'other']),
+            ('the listener alone', controlled, [f'{listener}/2.go'], ['controls', 'other']),
+            ('with the client and the bus', controlled, [f'{listener}/3.go', f'{client}/3.ts', f'{bus}/3.go'],
+             ['tools', 'controls', 'other']),
+            ('with the root too', controlled, [f'{listener}/4.go', f'{client}/4.ts', f'{bus}/4.go', '4.md'],
+             ['tools', 'programs', 'controls', 'other']),
+            ('the client and the bus', controlled, [f'{client}/5.ts', f'{bus}/5.go'], []),
+            ('the web', controlled, ['packages/dispatch/6.ts'], ['layout', 'other']),
+        ):
+            with self.subTest(name):
+                plan = self.command('plan', *self.merge_change(held, changed))
+                self.assertEqual(json.loads(plan or '[]'), want)
+
+    def test_each_control_of_the_listener_runs_in_one_part(self):
+        listener = 'packages/envoy/cmd/listener'
+        base, merge = self.merge_change([f'{listener}/BUILD.bazel', f'{listener}/faults/one.patch', 'packages/envoy/BUILD.bazel'],
+                                        [f'{listener}/changed.go'])
+        controls = [f'//{listener}:control_first_seen_tomorrow', f'//{listener}:control_one']
+        rest = [f'//{listener}:listener_test', '//packages/envoy:go_vet_linux']
+        self.env.update(LEGION_BASE_SHA=base, TESTED_SHA=merge, LEGION_PACKAGE_PARTS='["controls","other"]')
+        groups = {'controls': controls, 'other': rest}
+        self.selection = ''.join(label + '\n' for label in selection(groups))
+        self.take_parts(groups)
+        self.assertEqual(self.command('check').splitlines(), ['bazel-bep-part-2-controls', 'bazel-bep-part-2-other'])
 
     def test_check_recovers_exact_nonempty_lists(self):
         self.take_parts(self.groups)

@@ -1086,6 +1086,11 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 				flushConn(t, "the core responder", owner.Connection())
 				return func(t *testing.T, client *Client) int {
 					reachedServer(t, client, owner)
+					done := make(chan struct{})
+					if err := owner.Connection().Barrier(func() { close(done) }); err != nil {
+						t.Fatalf("queue the core request observation barrier: %v", err)
+					}
+					testwait.Receive(t, "queued core request observations to finish", done)
 					return int(taken.Load())
 				}
 			},

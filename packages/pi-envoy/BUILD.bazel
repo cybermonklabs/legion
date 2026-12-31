@@ -21,7 +21,7 @@ _SRCS = glob(
 
 _PACK_DATA = _SRCS + [
     "README.md",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//scripts:bundled-dependencies.ts",
@@ -50,9 +50,21 @@ _ENVOY_HOST_SWITCHES = "envoy OMP extension every host switch against every esta
 
 _ENVOY_A_ROWS = "envoy OMP extension a (?!person.s direct message )"
 
+_HOST_RECORDS = [
+    "attempts",
+    "conformance",
+    "follows",
+    "repeats",
+    "saves",
+    "shell",
+    "stop-returns",
+    "stops",
+]
+
 _OMP = glob(["extensions/*-omp.test.ts"])
 
 _OMP_NATS = [
+    "extensions/ask-form-packed-omp.test.ts",
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
@@ -98,6 +110,8 @@ _OMP_PARTS = {
 }
 
 _LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
+
+_PACKED_OMP_TEST = "extensions/ask-form-packed-omp.test.ts"
 
 bun_output(
     name = "omp_test_cache",
@@ -155,6 +169,9 @@ bun_test(
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
+            "src/host-records-%s.test.ts" % part
+            for part in _HOST_RECORDS
+        ] + [
             _ENVOY,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
@@ -170,6 +187,41 @@ bun_test(
     ],
     tools = ["omp"],
 )
+
+[
+    bun_test(
+        name = "bun_test_host_records_" + part.replace("-", "_"),
+        size = "small",
+        srcs = ["src/host-records-%s.test.ts" % part],
+        bun_args = _TIMEOUT,
+        data = _TEST_DATA,
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["cpu:2"],
+    )
+    for part in _HOST_RECORDS
+    if part != "attempts"
+]
+
+[
+    bun_test(
+        name = "bun_test_host_records_attempts_" + name,
+        size = "small",
+        srcs = ["src/host-records-attempts.test.ts"],
+        bun_args = _TIMEOUT + [
+            "-t",
+            pattern,
+        ],
+        data = _TEST_DATA,
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["cpu:2"],
+    )
+    for name, pattern in [
+        ("concurrent", "'both come back at once'"),
+        ("ordered", "'^(?!.*both come back at once)'"),
+    ]
+]
 
 bun_test(
     name = "bun_test_envoy_host_switches",
@@ -234,7 +286,7 @@ bun_test(
     size = "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
-    data = _TEST_DATA + [":omp_test_cache"],
+    data = _TEST_DATA + [":omp_test_cache"] + (_PACKS + ["//scripts/e2e/lib:pack-plugin.sh"] if src == _PACKED_OMP_TEST else []),
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
         "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
@@ -246,7 +298,7 @@ bun_test(
         "cpu:2",
         "x86_64",
     ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
-    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
+    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []) + (["tar"] if src == _PACKED_OMP_TEST else []),
 ) for src in _OMP for part, rows in ([
     (
         "_" + name,

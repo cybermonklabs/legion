@@ -196,7 +196,7 @@ func keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInsid
 		return nil, standsInside
 	case isList(node), node.Type == "list_item" && kept[0].Type == "paragraph":
 		shell := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Children: kept}
-		shell.SetID(mintBlockID())
+		shell.SetID(MintBlockID())
 		return []*Node{shell}, standsInside
 	case node.Type == "list_item" && !slices.ContainsFunc(kept, func(block *Node) bool { return !isList(block) }):
 		var items []*Node
@@ -737,7 +737,7 @@ func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	if first > last {
 		return out
 	}
-	return AgreeWithReadBack(doc, out, first, last, false)
+	return AgreeWithReadBack(doc, out, first, last, false, nil)
 }
 
 type MoveDoesNotFitError struct {

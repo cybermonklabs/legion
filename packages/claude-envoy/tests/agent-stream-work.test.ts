@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -18,7 +18,9 @@ import {
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
+import { processStartedAt } from "../src/codex/codex-process-reads"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import {
   CLEARED,
@@ -29,6 +31,7 @@ import {
   watchRequest,
 } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
+import { rowWithoutToolFields } from "./codex-tool-fields"
 
 const FIXTURES = join(import.meta.dir, "fixtures")
 const temp = temporaryDirectories("live-view-work-")
@@ -321,6 +324,202 @@ test("a restarted Claude Code host lets go an end whose notice the old process n
   }
 })
 
+const WOKEN_AGENT = "af439b32268b713ea"
+const WOKEN = "claude/work-2.1.311-child-woken.jsonl"
+const WOKEN_OWN = `claude/work-2.1.311-child-woken/subagents/agent-${WOKEN_AGENT}.jsonl`
+
+async function wokenConfig(mainBefore: string, ownBefore: string) {
+  const second = fixture(WOKEN).findIndex((line) => line.includes(`"${mainBefore}"`))
+  const woke = fixture(WOKEN_OWN).findIndex((line) => line.includes(`"${ownBefore}"`))
+  const configDir = await claudeConfig(claudeRows((_line, index) => index < second, WOKEN))
+  const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+  await mkdir(children, { recursive: true })
+  const own = join(children, `agent-${WOKEN_AGENT}.jsonl`)
+  await writeFile(
+    own,
+    claudeRows((_line, index) => index < woke, WOKEN_OWN),
+  )
+  return { configDir, own, second, woke }
+}
+
+function kidStates(nats: FakeNats): string[] {
+  const seen: string[] = []
+  for (const frame of workFrames(nats, SESSION)) {
+    if (frame.kind !== "subagents") continue
+    const state = frame.subagents.find(({ title }) => title === "Kid")?.state ?? ""
+    if (state !== seen.at(-1)) seen.push(state)
+  }
+  return seen
+}
+
+test("a Claude Code host shows a subagent that its own background command wakes as running until its next notice", async () => {
+  const { configDir, own, second, woke } = await wokenConfig(
+    "2026-12-29T05:29:16.146Z",
+    "2026-12-29T05:29:14.090Z",
+  )
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the first end", () => kidStates(live.nats).at(-1) === "completed")
+    await appendFile(
+      own,
+      claudeRows((_line, index) => index >= woke, WOKEN_OWN),
+    )
+    await until("the wake", () => kidStates(live.nats).at(-1) === "running")
+    await appendFile(
+      join(configDir, "projects", "-workspace", `${SESSION}.jsonl`),
+      claudeRows((_line, index) => index >= second, WOKEN),
+    )
+    await until("the row leaving at the next prompt", () => kidStates(live.nats).length === 5)
+    expect(kidStates(live.nats)).toEqual(["", "completed", "running", "completed", ""])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host that starts after a subagent woke sends its list once, after it read the subagent's own transcript", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-29T05:40:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the read", () => kidStates(live.nats).length === 2)
+    expect(kidStates(live.nats)).toEqual(["", "incomplete"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host stops each subagent follower when it follows another session or stops", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:14.090Z")
+  const opened: string[] = []
+  const stopped: string[] = []
+  const live = running(undefined, SESSION, {
+    followChild: ({ path }) => {
+      opened.push(path)
+      return { stop: () => void stopped.push(path) }
+    },
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const path = join(
+    configDir,
+    "projects",
+    "-workspace",
+    SESSION,
+    "subagents",
+    `agent-${WOKEN_AGENT}.jsonl`,
+  )
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the follower of the listed subagent", () => opened.length === 1)
+    expect(opened).toEqual([path])
+    expect(stopped).toEqual([])
+    live.mod.moveSession(CLEARED)
+    await until("the follower's stop on the move", () => stopped.length === 1)
+    live.mod.moveSession(SESSION)
+    await until("the follower after the move back", () => opened.length === 2)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+  expect(stopped).toEqual([path, path])
+})
+
+const CHILD_TASKS = "claude/work-2.1.311-child-tasks.jsonl"
+const CHILD_TASKS_AGENT = "a4f1b70b257f4214a"
+const CHILD_TASKS_OWN = `claude/work-2.1.311-child-tasks/subagents/agent-${CHILD_TASKS_AGENT}`
+
+test.each([1, 600])(
+  "a Claude Code host that starts %i turns after a subagent changed the to-do list sends the list with that change, and no list without it",
+  async (turns) => {
+    const [, , first] = fixture(CHILD_TASKS)
+    const laterTurns = Array.from({ length: turns }, (_, index) =>
+      JSON.stringify({
+        ...JSON.parse(first ?? "{}"),
+        message: { content: "Go on.", role: "user" },
+        sessionId: SESSION,
+        timestamp: `2026-12-28T23:40:00.${String(index).padStart(3, "0")}Z`,
+        uuid: `next-turn-${index}`,
+      }),
+    ).join("\n")
+    const sessionRows = claudeRows((line) => !line.includes("toolu_msg_010_0"), CHILD_TASKS)
+    const configDir = await claudeConfig(`${sessionRows}${laterTurns}\n`)
+    const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+    await mkdir(children, { recursive: true })
+    await writeFile(
+      join(children, `agent-${CHILD_TASKS_AGENT}.jsonl`),
+      claudeRows(() => true, `${CHILD_TASKS_OWN}.jsonl`),
+    )
+    await writeFile(
+      join(children, `agent-${CHILD_TASKS_AGENT}.meta.json`),
+      readFileSync(join(FIXTURES, `${CHILD_TASKS_OWN}.meta.json`)),
+    )
+    const changed: AgentStreamPlanEntry[] = [
+      { content: "Read the notes", status: "completed" },
+      { content: "Count the lines", status: "pending" },
+      { content: "Write the summary", status: "pending" },
+    ]
+    const live = running(undefined, SESSION, {
+      now: () => Date.parse("2026-12-28T23:50:00.000Z"),
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await live.control(SESSION, watchRequest)
+      await until(
+        "the list with the subagent's changes",
+        () =>
+          JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(changed),
+      )
+      const lists = workFrames(live.nats, SESSION).flatMap((frame) =>
+        frame.kind === "plan" && frame.entries.length > 0 ? [frame.entries] : [],
+      )
+      expect(lists).toEqual([changed])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
+
+test("a Claude Code host that moves to another session while a subagent's first read is pending sends only the empty list", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
+  const releases: (() => void)[] = []
+  const live = running(undefined, SESSION, {
+    followChild: ({ hold }) => {
+      const release = hold()
+      releases.push(release)
+      return { stop: release }
+    },
+    followsSessionId: false,
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the pending first read of the listed subagent", () => releases.length === 1)
+    await new Promise(setImmediate)
+    live.mod.moveSession(CLEARED)
+    const lists = live
+      .frames(SESSION)
+      .flatMap((frame) =>
+        frame.kind === "subagents" ? [frame.subagents.map(({ state }) => state)] : [],
+      )
+    expect(lists.flat()).toEqual([])
+  } finally {
+    for (const release of releases) release()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 test("a Claude Code host that reads its transcript while a viewer watches sends each list once, as it stands after the read", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -347,8 +546,13 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
     expect(after.subagents?.map(({ id, state }) => [id, state])).toEqual([
       ["toolu_msg_007_1", "completed"],
     ])
-    expect(read.map(({ kind }) => kind)).toEqual(["plan", "subagents"])
+    expect(read.map(({ kind, kept }) => [kind, kept])).toEqual([
+      ["plan", true],
+      ["subagents", true],
+    ])
     expect(shown(read)).toEqual(after)
+    const empty = workFrames(live.nats, SESSION, -1, watched + 1)
+    expect(empty.map(({ kept }) => kept)).toEqual(empty.map(() => undefined))
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -414,15 +618,88 @@ test("a watched Claude Code fork states its sources before publishing the to-do 
   }
 })
 
+test("each Claude Code TaskCreate and TaskUpdate result of a recorded session carries its change to the list", async () => {
+  const configDir = await claudeConfig(claudeRows())
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.tasks")
+    const answer = (await until("the replay", () =>
+      live.answered("_INBOX.tasks"),
+    )) as AgentStreamReplay
+    const changes = answer.frames.flatMap((frame) =>
+      frame.kind === "tool-result" &&
+      (frame.result.toolName === "TaskCreate" || frame.result.toolName === "TaskUpdate")
+        ? [
+            [
+              frame.result.toolCallId,
+              frame.result.view?.kind === "plan" ? frame.result.view.changes : undefined,
+            ],
+          ]
+        : [],
+    )
+    expect(changes).toEqual([
+      ["toolu_msg_001_1", [{ content: "Write the summary", to: "pending" }]],
+      ["toolu_msg_002_1", [{ content: "Write the summary", from: "pending", to: "blocked" }]],
+      [
+        "toolu_msg_007_0",
+        [
+          { content: "Read the notes", from: "in_progress", to: "completed" },
+          { content: "Write the summary", from: "blocked", to: "pending" },
+        ],
+      ],
+      ["toolu_msg_015_0", [{ content: "Drop this one", from: "pending" }]],
+      ["toolu_msg_019_1", [{ content: "Write the summary", from: "pending", to: "in_progress" }]],
+      ["toolu_msg_020_1", [{ content: "Write the summary", from: "in_progress", to: "completed" }]],
+    ])
+    const listed = answer.frames.find(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "toolu_msg_009_0",
+    )
+    expect(listed?.kind === "tool-result" && listed.result.view).toMatchObject({ kind: "plan" })
+    expect(listed?.kind === "tool-result" && listed.result.view).not.toHaveProperty("changes")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 const CODEX_SESSION = "codex-work"
 
-async function codexRollout(lines: readonly string[]) {
+function childRollouts(dir: string): ReadonlyMap<string, readonly string[]> {
+  return new Map(
+    readdirSync(join(FIXTURES, "codex", dir)).map((name) => [
+      name.slice(0, -".jsonl".length),
+      fixture(`codex/${dir}/${name}`),
+    ]),
+  )
+}
+
+function childDay(codexHome: string | undefined): string {
+  return join(codexHome ?? "", "sessions", "2026", "12", "28")
+}
+
+function childPath(codexHome: string | undefined, id: string): string {
+  return join(childDay(codexHome), `rollout-2026-12-28T00-00-00-${id}.jsonl`)
+}
+
+async function codexRollout(
+  lines: readonly string[],
+  children?: ReadonlyMap<string, readonly string[]>,
+): Promise<{ codexHome?: string; inboxDirectory: string; path: string }> {
   const directory = temp()
   const path = join(directory, "rollout.jsonl")
   const inboxDirectory = join(directory, "inbox")
   await mkdir(inboxDirectory)
   await writeFile(path, `${lines.join("\n")}\n`)
-  return { inboxDirectory, path }
+  if (children === undefined) return { inboxDirectory, path }
+  const codexHome = join(directory, "home")
+  await mkdir(childDay(codexHome), { recursive: true })
+  for (const [id, body] of children)
+    await writeFile(childPath(codexHome, id), `${body.join("\n")}\n`)
+  return { codexHome, inboxDirectory, path }
 }
 
 test("a Codex session sends the work its rollout records, and both frames again after each replay", async () => {
@@ -584,14 +861,22 @@ async function codexRows(lines: readonly string[]): Promise<{ live: unknown[]; p
   }
 }
 
-test("a Codex rollout's subagent records draw no row, live or in a page", async () => {
+test("a Codex rollout's subagent records draw no row, live or in a page, and only end the call they name", async () => {
   const lines = fixture("codex/work-0.174.0-collaboration.jsonl")
   const record = /"type":"(CollabAgentToolCall|SubAgentActivity)"/
   expect(lines.filter((line) => record.test(line))).toHaveLength(3)
   const withRecords = await codexRows(lines)
   const withoutRecords = await codexRows(lines.filter((line) => !record.test(line)))
-  expect(withRecords.live).toEqual(withoutRecords.live)
-  expect(withRecords.paged).toEqual(withRecords.live)
+  expect(withRecords.live.map(rowWithoutToolFields)).toEqual(
+    withoutRecords.live.map(rowWithoutToolFields),
+  )
+  expect(withRecords.paged.map(rowWithoutToolFields)).toEqual(
+    withRecords.live.map(rowWithoutToolFields),
+  )
+  const ended = (rows: readonly unknown[]): unknown =>
+    rows.find((row) => (row as { toolCallId?: unknown }).toolCallId === "wait_1")
+  expect(ended(withRecords.live)).toMatchObject({ endedAt: 1_798_493_189_488 })
+  expect(ended(withoutRecords.live)).not.toHaveProperty("endedAt", 1_798_493_189_488)
 })
 
 test("a subagent record among a turn's opening rows changes no row", async () => {
@@ -722,7 +1007,7 @@ test("a Codex host that reads its rollout while a viewer watches sends each list
       ["checker_2_a", "completed"],
       ["checker_2_b", "completed"],
     ])
-    expect(read.map(({ kind }) => kind)).toEqual(["subagents"])
+    expect(read.map(({ kind, kept }) => [kind, kept])).toEqual([["subagents", true]])
     expect(shown(read).subagents).toEqual(after.subagents)
   } finally {
     follower.stop()
@@ -881,6 +1166,443 @@ test("a Codex host whose first read fails, stops or moves half-way sends the lis
       follower.stop()
       stream.stop()
       await nats.close()
+    }
+  }
+})
+
+function subagentRows(subagents: AgentStreamSubagentsFrame["subagents"] | undefined): string[] {
+  return (subagents ?? []).map(({ endedAt, state, title }) =>
+    [title, state, endedAt && new Date(endedAt).toISOString().slice(11, 23)]
+      .filter(Boolean)
+      .join(" "),
+  )
+}
+
+const RECORDED_CHILDREN = [
+  ["collaboration", ["notes_checker completed 21:26:29.484"]],
+  ["multi-agent-v1", ["Russell completed 21:28:18.919"]],
+  ["code-mode", ["code_child incomplete 21:29:21.586"]],
+  ["failed-child", []],
+  ["followup", ["notes_checker completed 23:28:56.383"]],
+  ["followup-code-mode", []],
+  ["idle-fail", ["notes_checker failed 01:58:20.424"], []],
+  ["interrupt", ["notes_checker incomplete 01:58:16.715"], []],
+  ["late", ["notes_checker completed 00:12:52.456"]],
+  ["multi-agent-v1-close", []],
+  ["multi-agent-v1-resume", ["Peirce completed 00:09:57.570"]],
+  ["multi-agent-v1-send-input", ["Carson completed 00:55:42.694"]],
+  ["many-turns", ["checker_2_a completed 00:25:23.416", "checker_2_b completed 00:25:23.582"]],
+] as const
+
+const RECORDED_SOURCES: TranscriptSources = { kind: "sessions", sessions: [CODEX_SESSION] }
+
+test("a recorded Codex session sends each list once after its read and each listed child's first read, live and after a restart", async () => {
+  for (const [name, live, restarted = live] of RECORDED_CHILDREN) {
+    for (const [now, expected] of [
+      [BEFORE_ROWS, live],
+      [Date.parse("2026-12-30T00:00:00.000Z"), restarted],
+    ] as const) {
+      const rollout = await codexRollout(
+        fixture(`codex/work-0.174.0-${name}.jsonl`),
+        childRollouts(`work-0.174.0-${name}`),
+      )
+      const opened: string[] = []
+      const firstReads: string[] = []
+      const nats = new FakeNats()
+      const stream = startCodexAgentStream({
+        connection: nats,
+        followChild: (id, options) => {
+          opened.push(id)
+          const hold = (): (() => void) => {
+            const release = options.hold()
+            return () => {
+              firstReads.push(id)
+              release()
+            }
+          }
+          return followCodexChild(id, { ...options, hold, pollMs: 20 })
+        },
+        now: () => now,
+        sessionId: CODEX_SESSION,
+        transcriptSources: () => RECORDED_SOURCES,
+      })
+      const watched = await watchedCodex(nats)
+      const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+      try {
+        await follower.read()
+        await until(`each listed child's first read in ${name}`, () =>
+          opened.every((id) => firstReads.includes(id)),
+        )
+        nats.emit(
+          agentStreamControlSubject(CODEX_SESSION),
+          JSON.stringify(replayRequest),
+          "_INBOX.read",
+        )
+        await until("the replay after the read", () => nats.repliesOn("_INBOX.read")[0])
+        const read = workBeforeReply(nats, CODEX_SESSION, "_INBOX.read", watched)
+        const kinds = read.map(({ kind }) => kind)
+        const rows = shown(read).subagents ?? []
+        expect([name, kinds.length]).toEqual([name, new Set(kinds).size])
+        expect([name, read.map((frame) => frame.transcriptSources)]).toEqual([
+          name,
+          read.map(() => RECORDED_SOURCES),
+        ])
+        expect([name, subagentRows(rows)]).toEqual([name, [...expected]])
+        expect([name, opened]).toEqual([name, rows.map(({ id }) => id)])
+      } finally {
+        follower.stop()
+        stream.stop()
+        await nats.close()
+      }
+    }
+  }
+})
+
+test("a Codex host follows a child's rollout while its row is listed, again when a second task brings the row back, and no more once it stops, follows another rollout or binds another session", async () => {
+  const CHILD = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
+  const lines = fixture("codex/work-0.174.0-followup.jsonl")
+  for (const how of ["stops", "follows another rollout", "binds another session"] as const) {
+    const rollout = await codexRollout(lines.slice(0, 28), new Map())
+    const opened: string[] = []
+    const open = new Set<string>()
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({
+      connection: nats,
+      followChild: (id) => {
+        opened.push(id)
+        open.add(id)
+        return { stop: () => void open.delete(id) }
+      },
+      now: () => BEFORE_ROWS,
+      sessionId: CODEX_SESSION,
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+    })
+    let follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+    try {
+      await follower.read()
+      expect([opened, [...open]]).toEqual([[CHILD], [CHILD]])
+      await appendFile(rollout.path, `${lines[28]}\n`)
+      await follower.read()
+      expect([opened, [...open]]).toEqual([[CHILD], []])
+      await appendFile(rollout.path, `${lines.slice(29, 33).join("\n")}\n`)
+      await follower.read()
+      expect([opened, [...open]]).toEqual([[CHILD, CHILD], [CHILD]])
+      if (how === "stops") stream.stop()
+      else if (how === "binds another session") stream.rebind(`${CODEX_SESSION}-moved`)
+      else {
+        follower.stop()
+        follower = followRollout({
+          ...(await codexRollout(["{}"], new Map())),
+          pollMs: 20,
+          stream,
+          warn: () => {},
+        })
+        await follower.read()
+      }
+      expect([how, [...open]]).toEqual([how, []])
+    } finally {
+      follower.stop()
+      stream.stop()
+      await nats.close()
+    }
+  }
+})
+
+test("a Codex child that fails while the main agent is idle shows failed when its own rollout records it, and the main agent's later notice keeps that end", async () => {
+  const CHILD = "01a2bf85-075d-7660-bcd5-a256594513b5"
+  const main = fixture("codex/work-0.174.0-idle-fail.jsonl")
+  const child = fixture(`codex/work-0.174.0-idle-fail/${CHILD}.jsonl`)
+  const rollout = await codexRollout(main.slice(0, 10), new Map([[CHILD, child.slice(0, 1)]]))
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    followChild: (id, options) => followCodexChild(id, { ...options, pollMs: 20 }),
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+    transcriptSources: () => RECORDED_SOURCES,
+  })
+  const watched = await watchedCodex(nats)
+  const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+  const states = (): string[][] =>
+    workFrames(nats, CODEX_SESSION, watched).flatMap((frame) =>
+      frame.kind === "subagents" ? [subagentRows(frame.subagents)] : [],
+    )
+  try {
+    await follower.read()
+    await until("the running child", () => states().length > 0)
+    expect(states()).toEqual([["notes_checker running"]])
+    await appendFile(childPath(rollout.codexHome, CHILD), `${child.slice(1).join("\n")}\n`)
+    await until("the child's own failure", () => states().length > 1)
+    await appendFile(rollout.path, `${main.slice(10).join("\n")}\n`)
+    await follower.read()
+    expect(states()).toEqual([["notes_checker running"], ["notes_checker failed 01:58:17.820"]])
+    expect(
+      workFrames(nats, CODEX_SESSION, watched)
+        .filter(({ kind }) => kind === "subagents")
+        .map((frame) => frame.transcriptSources),
+    ).toEqual([RECORDED_SOURCES, RECORDED_SOURCES])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
+test("a Codex child whose own rollout records a new turn and its clean end before the main agent records either shows running, then completed at its own end, and the main agent's later records keep that end", async () => {
+  const CHILD = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
+  const main = fixture("codex/work-0.174.0-followup.jsonl")
+  const child = fixture(`codex/work-0.174.0-followup/${CHILD}.jsonl`)
+  const rollout = await codexRollout(main.slice(0, 28), new Map([[CHILD, child.slice(0, 13)]]))
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    followChild: (id, options) => followCodexChild(id, { ...options, pollMs: 20 }),
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+    transcriptSources: () => RECORDED_SOURCES,
+  })
+  const watched = await watchedCodex(nats)
+  const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+  const states = (): string[][] =>
+    workFrames(nats, CODEX_SESSION, watched).flatMap((frame) =>
+      frame.kind === "subagents" ? [subagentRows(frame.subagents)] : [],
+    )
+  try {
+    await follower.read()
+    await until("the list after the first read", () => states().length > 0)
+    await appendFile(childPath(rollout.codexHome, CHILD), `${child[13]}\n`)
+    await until("the child's own start", () => states().length > 1)
+    await appendFile(childPath(rollout.codexHome, CHILD), `${child.slice(14).join("\n")}\n`)
+    await until("the child's own end", () => states().length > 2)
+    await appendFile(rollout.path, `${main.slice(28).join("\n")}\n`)
+    await follower.read()
+    expect(states()).toEqual([
+      ["notes_checker completed 23:28:54.835"],
+      ["notes_checker running"],
+      ["notes_checker completed 23:28:56.381"],
+    ])
+    expect(
+      workFrames(nats, CODEX_SESSION, watched)
+        .filter(({ kind }) => kind === "subagents")
+        .map((frame) => frame.transcriptSources),
+    ).toEqual([RECORDED_SOURCES, RECORDED_SOURCES, RECORDED_SOURCES])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
+function shifted(lines: readonly string[], by: number): string[] {
+  return lines.map((line) => {
+    const row = JSON.parse(line) as { timestamp: string; payload: Record<string, unknown> }
+    row.timestamp = new Date(Date.parse(row.timestamp) + by).toISOString()
+    for (const key of ["started_at_ms", "completed_at_ms"]) {
+      const value = row.payload[key]
+      if (typeof value === "number") row.payload[key] = value + by
+    }
+    return JSON.stringify(row)
+  })
+}
+
+test("a Codex host that starts after a subagent's records shows it running and follows it while the Codex process that holds it runs, incomplete when that process started after the records, and takes now when the start cannot be read", async () => {
+  const CHILD = "01a2bf85-075d-7660-bcd5-a256594513b5"
+  const main = fixture("codex/work-0.174.0-idle-fail.jsonl")
+  const child = fixture(`codex/work-0.174.0-idle-fail/${CHILD}.jsonl`)
+  const before = Date.now()
+  const codex = Bun.spawn(["cat"], { stdin: "pipe", stdout: "ignore" })
+  try {
+    const startedAt = processStartedAt(codex.pid, Date.now() + 60_000)
+    expect(startedAt).toBeGreaterThanOrEqual(before - 1_500)
+    expect(startedAt).toBeLessThanOrEqual(Date.now())
+    const living = startedAt + 1 - Date.parse(JSON.parse(main[0] ?? "{}").timestamp)
+    for (const [how, by, through, expected] of [
+      ["into its second turn, Codex still running", living, 11, "notes_checker running"],
+      ["in its first turn, Codex still running", living, 10, "notes_checker running"],
+      ["in its first turn, Codex started after", 0, 10, "notes_checker incomplete"],
+    ] as const) {
+      const rollout = await codexRollout(
+        shifted(main.slice(0, through), by),
+        new Map([[CHILD, shifted(child.slice(0, 1), by)]]),
+      )
+      const opened: string[] = []
+      const nats = new FakeNats()
+      const stream = startCodexAgentStream({
+        connection: nats,
+        followChild: (id, options) => {
+          opened.push(id)
+          return followCodexChild(id, { ...options, pollMs: 20 })
+        },
+        sessionId: CODEX_SESSION,
+        startedAt,
+        transcriptSources: () => RECORDED_SOURCES,
+      })
+      const watched = await watchedCodex(nats)
+      const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+      try {
+        await follower.read()
+        await until(
+          `the list after the first read, ${how}`,
+          () => shown(workFrames(nats, CODEX_SESSION, watched)).subagents?.length,
+        )
+        const rows = shown(workFrames(nats, CODEX_SESSION, watched)).subagents
+        expect([how, subagentRows(rows)]).toEqual([how, [expected]])
+        expect([how, opened]).toEqual([how, [CHILD]])
+      } finally {
+        follower.stop()
+        stream.stop()
+        await nats.close()
+      }
+    }
+  } finally {
+    codex.kill()
+    await codex.exited
+  }
+  expect(processStartedAt(codex.pid, BEFORE_ROWS)).toBe(BEFORE_ROWS)
+})
+
+test("a Codex host that starts after a subagent's records shows it incomplete when its own rollout gives no turn at the first read, and as that rollout says once it does", async () => {
+  const CHILD = "01a2bf85-075d-7660-bcd5-a256594513b5"
+  const main = fixture("codex/work-0.174.0-idle-fail.jsonl")
+  const child = fixture(`codex/work-0.174.0-idle-fail/${CHILD}.jsonl`)
+  const time = (line: string | undefined): number => Date.parse(JSON.parse(line ?? "{}").timestamp)
+  const codexStarted = time(main[0]) - 1_000
+  const before = time(main[0]) - 500
+  const after = time(main.at(-1)) + 60_000
+  const live = child.slice(0, 1)
+  const early = shifted(live, -1_000)
+  const incomplete = ["notes_checker incomplete"]
+  const ownRunning = ["notes_checker running"]
+  const ownFailed = ["notes_checker failed 01:58:17.820"]
+  const mainFailed = ["notes_checker failed 01:58:20.424"]
+  const cases: readonly {
+    readonly how: string
+    readonly own: readonly string[] | undefined
+    readonly refused?: boolean
+    readonly through?: readonly number[]
+    readonly hostStarted?: number
+    readonly steps?: readonly ("opens" | "main" | "turn")[]
+    readonly expected: string[][]
+  }[] = [
+    { how: "refused", own: live, refused: true, expected: [incomplete] },
+    { how: "missing", own: undefined, expected: [incomplete] },
+    { how: "empty", own: [], expected: [incomplete] },
+    { how: "live", own: live, expected: [ownRunning] },
+    { how: "ended", own: child, expected: [ownFailed] },
+    {
+      how: "refused, then opens on a live subagent",
+      own: live,
+      refused: true,
+      steps: ["opens"],
+      expected: [incomplete, ownRunning],
+    },
+    {
+      how: "refused, then opens on its end",
+      own: child,
+      refused: true,
+      steps: ["opens"],
+      expected: [incomplete, ownRunning, ownFailed],
+    },
+    { how: "live, only older than the main records", own: early, expected: [ownRunning] },
+    {
+      how: "refused, then opens on a live subagent whose records are older than the main ones",
+      own: early,
+      refused: true,
+      steps: ["opens"],
+      expected: [incomplete, ownRunning],
+    },
+    {
+      how: "refused, launched after the host started",
+      own: live,
+      refused: true,
+      hostStarted: before,
+      expected: [ownRunning],
+    },
+    {
+      how: "refused, with its end in the main rollout",
+      own: live,
+      refused: true,
+      through: [main.length],
+      expected: [mainFailed],
+    },
+    {
+      how: "refused, then its end in the main rollout, then opens",
+      own: live,
+      refused: true,
+      through: [10],
+      steps: ["main", "opens"],
+      expected: [incomplete, mainFailed],
+    },
+    {
+      how: "refused, then opens, then a new main turn",
+      own: live,
+      refused: true,
+      through: [11],
+      steps: ["opens", "turn"],
+      expected: [incomplete, ownRunning],
+    },
+  ]
+  for (const { how, own, refused, through, hostStarted, steps, expected } of cases) {
+    for (const lines of through ?? [10, 11]) {
+      const label = `${how}, main rollout through line ${lines}`
+      const rollout = await codexRollout(
+        main.slice(0, lines),
+        new Map(own === undefined ? [] : [[CHILD, own]]),
+      )
+      const ownPath = childPath(rollout.codexHome, CHILD)
+      let refusing = refused === true
+      let ownEvents = 0
+      const realOpen = fs.open
+      const opened = spyOn(fs, "open").mockImplementation(async (...args) => {
+        if (refusing && args[0] === ownPath) {
+          throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })
+        }
+        return realOpen(...args)
+      })
+      const nats = new FakeNats()
+      const stream = startCodexAgentStream({
+        connection: nats,
+        followChild: (id, options) =>
+          followCodexChild(id, {
+            ...options,
+            event: (event) => {
+              ownEvents += 1
+              options.event(event)
+            },
+            pollMs: 20,
+          }),
+        now: () => hostStarted ?? after,
+        sessionId: CODEX_SESSION,
+        startedAt: codexStarted,
+        transcriptSources: () => RECORDED_SOURCES,
+        warn: () => {},
+      })
+      const watched = await watchedCodex(nats)
+      const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+      const states = (): string[][] =>
+        workFrames(nats, CODEX_SESSION, watched).flatMap((frame) =>
+          frame.kind === "subagents" ? [subagentRows(frame.subagents)] : [],
+        )
+      try {
+        await follower.read()
+        await until(`the list after the first read, ${label}`, () => states().length > 0)
+        for (const step of steps ?? []) {
+          if (step === "opens") {
+            refusing = false
+            await until(`the subagent's own rollout, ${label}`, () => ownEvents > 0)
+            continue
+          }
+          const more = step === "main" ? main.slice(lines) : main.slice(10, 11)
+          await appendFile(rollout.path, `${more.join("\n")}\n`)
+          await follower.read()
+        }
+        expect([label, states()]).toEqual([label, expected])
+      } finally {
+        opened.mockRestore()
+        follower.stop()
+        stream.stop()
+        await nats.close()
+      }
     }
   }
 })
@@ -1198,6 +1920,69 @@ test("a Codex attach during an old held read clears published work and ignores t
     expect(nats.published).toHaveLength(beforeRelease)
   } finally {
     release.resolve()
+    opens.mockRestore()
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
+test("a late first read of an earlier Codex rollout does not send the next rollout's lists before its listed children's first reads", async () => {
+  const CHILD = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
+  const main = fixture("codex/work-0.174.0-followup.jsonl")
+  const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
+  const second = await codexRollout(main.slice(0, 28), new Map([[CHILD, []]]))
+  const gates = new Map([
+    [first.path, Promise.withResolvers<void>()],
+    [second.path, Promise.withResolvers<void>()],
+  ])
+  const firstClosed = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const file = await realOpen(...args)
+    const gate = typeof args[0] === "string" ? gates.get(args[0]) : undefined
+    if (gate === undefined || args[1] !== "r") return file
+    const read = file.read.bind(file)
+    const close = file.close.bind(file)
+    file.read = (async (...readArgs: unknown[]) => {
+      await gate.promise
+      return Reflect.apply(read, file, readArgs)
+    }) as typeof file.read
+    file.close = async () => {
+      await close()
+      if (args[0] === first.path) firstClosed.resolve()
+    }
+    return file
+  })
+  const childReads: (() => void)[] = []
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    followChild: (_id, options) => {
+      const release = options.hold()
+      childReads.push(release)
+      return { stop: release }
+    },
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+    transcriptSources: () => RECORDED_SOURCES,
+  })
+  const watched = await watchedCodex(nats)
+  const rows = (): string[] =>
+    subagentRows(shown(workFrames(nats, CODEX_SESSION, watched)).subagents)
+  let follower = followRollout({ ...first, pollMs: 20, stream, warn: () => {} })
+  try {
+    follower.stop()
+    follower = followRollout({ ...second, pollMs: 20, stream, warn: () => {} })
+    gates.get(first.path)?.resolve()
+    await settled("the earlier rollout's late first read", firstClosed.promise)
+    gates.get(second.path)?.resolve()
+    await follower.read()
+    expect([childReads.length, rows()]).toEqual([1, []])
+    for (const release of childReads) release()
+    expect(rows()).toEqual(["notes_checker completed 23:28:54.835"])
+  } finally {
+    for (const gate of gates.values()) gate.resolve()
     opens.mockRestore()
     follower.stop()
     stream.stop()

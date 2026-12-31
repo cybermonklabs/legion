@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,11 +18,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -41,8 +44,8 @@ func refusalSeries(reason string) string {
 	return deliveryRefusalsMetric + `{reason="` + reason + `"}`
 }
 
-func expirySeries(reason string) string {
-	return deliveryExpiriesMetric + `{reason="` + reason + `"}`
+func expirySeries[R ~string](reason R) string {
+	return deliveryExpiriesMetric + `{reason="` + string(reason) + `"}`
 }
 
 func owedSeries(state string) string {
@@ -166,15 +169,17 @@ func storeAs(t *testing.T, rig *relayRig, sessionID, prefix string) (contracts.E
 func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contracts.Envelope {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(sessionID)
-	var item contracts.Envelope
-	if err := json.Unmarshal(routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, ""), &item); err != nil {
-		t.Fatalf("decode the routed event: %v", err)
-	}
+	item := readdressed(t, "owner route: PRIV's issue event", sessionID)
 	item.EventID = prefix + id.New()
 	if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store PRIV's event on %s: %v", own, err)
 	}
 	return item
+}
+
+func ownerRouteFrame(t *testing.T, project, sessionID string) []byte {
+	t.Helper()
+	return marshalListenerEnvelope(t, readdressed(t, "owner route: "+project+"'s issue event", sessionID))
 }
 
 func answerByPrefix(frame relayedFrame) []string {
@@ -216,7 +221,7 @@ func viewOf(record *relayRecord) relayView {
 	}
 	slices.Sort(view.identities)
 	for _, done := range record.done {
-		view.done = append(view.done, *done...)
+		view.done = append(view.done, done.all...)
 	}
 	return view
 }
@@ -257,7 +262,7 @@ func (r *outcomeRig) awaitStarted(t *testing.T, sessionID string) relayView {
 	return r.awaitRelay(t, sessionID, "start its consumer", func(view relayView) bool { return view.started })
 }
 
-func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
+func (r *relayRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	t.Helper()
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	r.relays.framesMu.Lock()
@@ -531,6 +536,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
 	first := rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	unanswered, unansweredSeq := storeAs(t, rig.relayRig, sessionID, "manual-")
 	answered, answeredSeq := storeAs(t, rig.relayRig, sessionID, "manual-")
 	frames := standIn.receive(t, 2)
@@ -539,7 +545,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 		t.Fatalf("the messages are at %d and %d, want both above the first start's boundary %d", unansweredSeq, answeredSeq, first.boundary)
 	}
 	standIn.reply(frames[1], bus.RelayReplyReceived)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2})
 
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, rig.fake)
@@ -547,19 +553,19 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	copies := standIn.receive(t, 2)
-	requireFrames(t, copies, unanswered, answered)
-	for _, copied := range copies {
+	for _, item := range []contracts.Envelope{unanswered, answered} {
+		copied := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{copied}, item)
 		if got := copied.msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
 			t.Fatalf("the copy of %s after the recreation carries %s %q, want 1", copied.item.EventID, bus.RelayHeaderDelivered, got)
 		}
 		standIn.reply(copied, bus.RelayReplyReceived)
 		standIn.reply(copied, bus.RelayReplyDone)
 	}
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeSent): 4})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeSent): 5})
 	requireCounts(t, rig.met, outcomeCounts{
-		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 1, openReceiptsMetric: 0, openReceiptsTotalMetric: 0,
+		outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 1, openReceiptsMetric: 0, openReceiptsTotalMetric: 0,
 	})
 	if view, _ := rig.relayOf(sessionID); view.boundary < answeredSeq {
 		t.Fatalf("after the recreation the relay's boundary is %d, want it at or above %d", view.boundary, answeredSeq)
@@ -623,14 +629,15 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	frames := standIn.receive(t, 2)
-	requireFrames(t, frames, unanswered.item, late)
+	firstCopy := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{firstCopy}, unanswered.item)
 	if view, _ := rig.relayOf(sessionID); view.boundary < lateSeq {
 		t.Fatalf("after the recreation the relay's boundary is %d, want it raised to the stream's last sequence, at or above %d", view.boundary, lateSeq)
 	}
-	for _, frame := range frames {
-		standIn.reply(frame, bus.RelayReplyReceived)
-	}
+	standIn.reply(firstCopy, bus.RelayReplyReceived)
+	lateFrame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{lateFrame}, late)
+	standIn.reply(lateFrame, bus.RelayReplyReceived)
 	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 2})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0})
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
@@ -716,6 +723,7 @@ func returnRun(t *testing.T, c relayEndCase) {
 		t.Fatalf("delete the consumer of %s: %v", c.sessionID, err)
 	}
 	c.rig.fake.Set(deadline)
+	outlastMissingConsumer(t, c.rig.fake, deadline)
 	awaitEnded(t, run)
 }
 
@@ -1052,6 +1060,7 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	probed, probedSeq := storeAs(t, rig.relayRig, sessionID, "silent-")
 	probe := standIn.receive(t, 1)
 	requireFrames(t, probe, probed)
@@ -1069,8 +1078,8 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 
 	standIn.reply(unanswered, bus.RelayReplyReceived)
 	standIn.reply(unanswered, bus.RelayReplyDone)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, openReceiptsMetric: 0, awaitingReceiptMetric: 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, openReceiptsMetric: 0, awaitingReceiptMetric: 1})
 	awaitAckState(t, rig.consumers, sessionID, 2, probedSeq-1)
 }
 
@@ -1377,7 +1386,7 @@ func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 			moveElsewhere(t, o.rig, o.sessionID)
 			o.stopped(t)
 			o.rig.relays.owned.Store(false)
-			o.requireLookup(t, relayCancelBindingLost)
+			o.requireLookup(t, relayCancelTermEnded)
 			o.probeGoes()
 			o.requireAnswer(t, relayCancelNotOurs)
 		}},
@@ -1606,16 +1615,17 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	standIn.silent.Store(false)
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	frames := standIn.receive(t, 2)
-	requireFrames(t, frames, unanswered, outOfOrder)
+	again := standIn.receive(t, 1)
+	requireFrames(t, again, unanswered)
+	standIn.reply(again[0], bus.RelayReplyReceived)
+	requireFrames(t, standIn.receive(t, 1), outOfOrder)
 	view := rig.awaitRelay(t, sessionID, "drop the done ranges at or below the restart's floor", func(view relayView) bool {
 		return slices.Equal(view.done, []seqRange{{outOfOrderSeq, outOfOrderSeq}})
 	})
 	if !slices.Equal(view.identities, []uint64{unansweredSeq}) {
 		t.Fatalf("after the restart the relay holds unsettled messages %v, want %d alone", view.identities, unansweredSeq)
 	}
-	standIn.reply(frames[0], bus.RelayReplyReceived)
-	standIn.reply(frames[0], bus.RelayReplyDone)
+	standIn.reply(again[0], bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 1})
@@ -1876,6 +1886,128 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 	}
 }
 
+func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_floor_removed"
+		bound     = 2
+		rounds    = 5
+	)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
+	rig.relays.doneRangesBound = bound
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	streamID, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	var kept seqRanges
+	for round := range rounds {
+		item, sequence := storeAs(t, rig.relayRig, sessionID, "done-")
+		gone, removed := storeAs(t, rig.relayRig, sessionID, "open-")
+		if round < bound {
+			kept = append(kept, seqRange{sequence, sequence})
+		}
+		requireFrames(t, standIn.receive(t, 2), item, gone)
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(round + 1), outcomeSeries(outcomeReceived): float64(2 * (round + 1))})
+		rig.awaitRelay(t, sessionID, "count the send of the message to delete", func(view relayView) bool {
+			return slices.Equal(view.identities, []uint64{removed}) && view.sends == 1
+		})
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, removed, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("delete message %d: %v", removed, err)
+		}
+		rig.relays.presenceRemoved(streamID, removed)
+		run := rig.ownerOf(t, sessionID)
+		rig.relays.framesMu.Lock()
+		done := run.relay.done[streamID]
+		settled, answered := slices.Clone(done.all), slices.Clone(done.answered)
+		rig.relays.framesMu.Unlock()
+		if len(settled) > 1 {
+			t.Fatalf("UNKNOWN: after round %d the settled ranges are %v, want one", round+1, settled)
+		}
+		if !slices.Equal(answered, kept) {
+			t.Fatalf("after round %d the relay holds the answered ranges %v, want %v: the first %d and no later one", round+1, answered, kept, bound)
+		}
+	}
+}
+
+func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const bound, rounds = 2, 4
+	for _, row := range []struct {
+		name, sessionID string
+		settle          func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error
+		leavesBetween   bool
+		ranges          func(done *settledRanges) seqRanges
+	}{
+		{"answered from memory", "ses_floor_repeated", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
+			relays.repeatAnswered(run.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq})
+			return msg.Ack()
+		}, false, func(done *settledRanges) seqRanges { return done.answered }},
+		{"withheld between messages that left the stream", "ses_floor_withheld", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
+			relays.refuse(run, streamID, msg, "", withheldProjectNotHeld, relays.acknowledgeWithheld(run.sessionID, streamID, msg, withheldProjectNotHeld))
+			return nil
+		}, true, func(done *settledRanges) seqRanges { return done.withheld }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			rig := newOutcomeRigOnAStillBus(t, url, url)
+			rig.relays.doneRangesBound = bound
+			rig.register(t, row.sessionID)
+			run := &relayRun{sessionID: row.sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+			rig.relays.relayFor(row.sessionID, nil, run, relayStartRegistration)
+			start, pull, _ := rig.relays.restart(testwait.Context(t), run)
+			if pull == nil {
+				t.Fatal("the relay pulls no messages")
+			}
+			defer pull.Stop()
+			take := func(round int) bus.SessionMessage {
+				_, sequence := storeAs(t, rig.relayRig, row.sessionID, "open-")
+				msg, err := pull.Next(testwait.Context(t))
+				if err != nil || msg.StreamSeq != sequence {
+					t.Fatalf("round %d pulled message %d: %v, want %d", round, msg.StreamSeq, err, sequence)
+				}
+				return msg
+			}
+			var kept seqRanges
+			for round := range rounds {
+				var settled seqRange
+				for range 2 {
+					msg := take(round + 1)
+					if err := row.settle(rig.relays, run, start.StreamID, msg); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
+					settled = seqRange{msg.StreamSeq - 1, msg.StreamSeq}
+				}
+				if round < bound {
+					kept = append(kept, settled)
+				}
+				if row.leavesBetween {
+					msg := take(round + 1)
+					rig.relays.framesMu.Lock()
+					rig.relays.settleLocked(run.relay, rig.relays.identityLocked(run.relay, relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
+					rig.relays.framesMu.Unlock()
+					if err := msg.Ack(); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
+				} else {
+					rig.storeEvent(t, contracts.LegacyAgentSubject("ses_floor_unfollowed"))
+				}
+				rig.relays.framesMu.Lock()
+				ranges := slices.Clone(row.ranges(run.relay.settledOn(start.StreamID)))
+				rig.relays.framesMu.Unlock()
+				if !slices.Equal(ranges, kept) {
+					t.Fatalf("after round %d the relay holds the ranges %v, want %v: the first %d whole and no later one", round+1, ranges, kept, bound)
+				}
+			}
+		})
+	}
+}
+
 // A read the relay makes of its own consumer (readFloor) that the server answers only once the
 // consumer was made again, on a stream made again, offers nothing. The read began for the done
 // ranges of the old stream, and the consumer it finds is the one the relay's latest start left
@@ -1982,7 +2114,7 @@ func newFloorRig(created time.Time) *floorRig {
 }
 
 func (r *floorRig) start(created time.Time) {
-	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})
+	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})()
 }
 
 func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
@@ -1998,7 +2130,7 @@ func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	for _, reply := range replies {
-		r.relays.replyCountedLocked(frame.relay, frame.identity, reply, false, "")
+		r.relays.replyCountedLocked(frame.receiptOf(false), reply, false, "")
 	}
 }
 
@@ -2014,7 +2146,7 @@ func (r *floorRig) done(streamID string) []seqRange {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	if done := r.run.relay.done[streamID]; done != nil {
-		return slices.Clone(*done)
+		return slices.Clone(done.all)
 	}
 	return nil
 }
@@ -2041,7 +2173,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	rig := newFloorRig(created)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: floorStream, Created: true, LastSeq: 100, PriorDelivered: 90, CreatedAt: created,
-	})
+	})()
 	old := rig.frame(floorStream, 80)
 	acker := &countingAcker{}
 	old.acker = acker
@@ -2053,7 +2185,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	const nextStream = "stream-recreated"
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 2, CreatedAt: created.Add(time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 3)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0,
@@ -2070,7 +2202,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	}
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, LastSeq: 10, PriorDelivered: 4, CreatedAt: created.Add(time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 4, 80)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 3, handoverReceiptsMetric: 1,
@@ -2078,11 +2210,11 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	})
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 10, CreatedAt: created.Add(2 * time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 5)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 6, CreatedAt: created.Add(3 * time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 7, 11)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 4, handoverReceiptsMetric: 3,
@@ -2132,7 +2264,7 @@ func TestWhichStartsRaiseARelaysBoundary(t *testing.T) {
 				rig.frame(floorStream, 3)
 			}
 			row.start.StreamID, row.start.CreatedAt = floorStream, created
-			rig.relays.relayStarted(rig.run, row.start)
+			rig.relays.relayStarted(rig.run, row.start)()
 			rig.complete(floorStream, 3, 20, 21)
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): row.received, handoverReceiptsMetric: row.handedOver})
 			var raised []uint64
@@ -2332,10 +2464,11 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	first, _ := storeAs(t, rig.relayRig, sessionID, "manual-")
 	second, _ := storeAs(t, rig.relayRig, sessionID, "manual-")
 	requireFrames(t, standIn.receive(t, 2), first, second)
-	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2, outcomeSeries(outcomeSent): 2})
+	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2, outcomeSeries(outcomeSent): 3})
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, rig.fake)
 	deadline := rig.fake.Now().Add(relayPauseFirst)
@@ -2343,13 +2476,13 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	rig.fake.Set(deadline)
 	probe := standIn.receive(t, 1)
 	requireFrames(t, probe, first)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 3, outcomeSeries(outcomeRedelivered): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 4, outcomeSeries(outcomeRedelivered): 1})
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2})
 	standIn.reply(probe[0], bus.RelayReplyReceived)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1, openReceiptsMetric: 1})
 	copies := standIn.receive(t, 2)
 	requireFrames(t, copies, first, second)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 5, outcomeSeries(outcomeRedelivered): 3})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 6, outcomeSeries(outcomeRedelivered): 3})
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1})
 	standIn.reply(copies[1], bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, openReceiptsMetric: 1})
@@ -2584,11 +2717,12 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			privateRefusalRow(withheldPrivateProject)},
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
-		"refusal/" + withheldAnotherSessionForm: {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
-		"refusal/" + withheldSessionList:        {"the relay's verdict on a session's own list, which its filter still takes in (judgeFrame)", ownSubjectRefusalRow(withheldSessionList)},
-		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
-		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
-		"refusal/" + bus.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedMessageID)},
+		"refusal/" + withheldAnotherSessionForm:       {"the relay's verdict on a copy of another session's per-session form (judgeCheckedFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
+		"refusal/" + withheldSessionList:              {"the relay's verdict on a session's own list, which its filter still takes in (judgeCheckedFrame)", ownSubjectRefusalRow(withheldSessionList)},
+		"refusal/" + copyrules.ForgedTopic:            {"the relay's verdict on a frame whose topic or role mark names what its stored subject does not (relayNATS)", ownSubjectRefusalRow(copyrules.ForgedTopic)},
+		"refusal/" + copyrules.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedHeaderBlock)},
+		"refusal/" + copyrules.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedDirectGet)},
+		"refusal/" + copyrules.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(copyrules.LaneRefusedMessageID)},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
 			testwait.Receive(t, "the socket's refused frame", frames)
@@ -2596,11 +2730,11 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeNak): 0})
 		}},
 
-		"expiry/" + expiryKeptHour: {"a kept role copy dropped at its hour (keptRoleDroppedReport)", func(t *testing.T) {
+		"expiry/" + string(expiryKeptHour): {"a kept role copy dropped at its hour (keptRoleDroppedReport)", func(t *testing.T) {
 			met := keptHourRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expiryKeptHour): 1, outcomeSeries(outcomeExpired): 1})
 		}},
-		"expiry/" + expiryStreamRemoved: {"the presence observer's cycle (presenceObserver.cycle)", func(t *testing.T) {
+		"expiry/" + string(expiryStreamRemoved): {"the presence observer's cycle (presenceObserver.cycle)", func(t *testing.T) {
 			rig, _, frame := sentFrame(t)
 			if err := rig.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("purge the stream of the framed message %d: %v", frame.seq, err)
@@ -2610,7 +2744,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			observer.cycle(testwait.Context(t))
 			requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 1, outcomeSeries(outcomeExpired): 1})
 		}},
-		"expiry/" + expirySessionGone: {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
+		"expiry/" + string(expirySessionGone): {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
 			met := sessionGoneRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 2})
 		}},
@@ -2740,7 +2874,7 @@ func edgeRefusalRow(reason string) func(t *testing.T) {
 			subject = own
 			switch reason {
 			case withheldProjectNotHeld:
-				data = routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")
+				data = ownerRouteFrame(t, "PUB", sessionID)
 			case withheldDispatchProjectUnread:
 				data = []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-outcome", Source: "dispatch", Topic: own, DedupeKey: "dispatch-outcome",
 					Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"unplaced"}}`}))
@@ -2774,7 +2908,7 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		own := contracts.LegacyAgentSubject(sessionID)
 		data := []byte(`"for the session"`)
 		if reason == withheldPrivateProject {
-			data = routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")
+			data = ownerRouteFrame(t, "PRIV", sessionID)
 		}
 		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: data}); verdict.action != frameDrop || verdict.reason != reason {
 			t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
@@ -2798,22 +2932,25 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
 		subject, writer := brokerWakeOf(t, sessionID), writersID(t, native.BrokerWakeMessageID)
 		header := natsgo.Header{natsgo.MsgIdHdr: {writer}}
+		topic := contracts.LegacyAgentSubject(sessionID)
 		switch reason {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
 		case withheldSessionList:
-			subject, header = bus.ListTopicPrefix+sessionID, natsgo.Header{}
-			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+			subject, header = native.SessionListPrefix+sessionID, natsgo.Header{}
+			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
-		case bus.LaneRefusedHeaderBlock:
+		case copyrules.ForgedTopic:
+			subject, header, topic = contracts.AgentSubject("INFRA", sessionID), natsgo.Header{}, contracts.RoleTopicPrefix+"INFRA.reviewer"
+		case copyrules.LaneRefusedHeaderBlock:
 			header[natsgo.MsgIdHdr] = []string{writer, writersID(t, native.BrokerWakeMessageID)}
-		case bus.LaneRefusedDirectGet:
+		case copyrules.LaneRefusedDirectGet:
 			header.Set(natsgo.JSStream, bus.Stream)
-		case bus.LaneRefusedMessageID:
+		case copyrules.LaneRefusedMessageID:
 			header = natsgo.Header{natsgo.MsgIdHdr: {"publish." + id.New()}}
 		}
-		item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "outcome-refused-"+id.New())
+		item := listenerTestEnvelope(topic, "outcome-refused-"+id.New())
 		if _, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)}); err != nil {
 			t.Fatalf("store the refused message on %s: %v", subject, err)
 		}
@@ -2837,7 +2974,7 @@ func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := rig.harness.client.JS().Publish(own, routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")); err != nil {
+	if _, err := rig.harness.client.JS().Publish(own, ownerRouteFrame(t, "PUB", sessionID)); err != nil {
 		t.Fatalf("store PUB's frame: %v", err)
 	}
 	return rig, frames
@@ -2909,7 +3046,7 @@ func (g *loopGate) holdLoop(t *testing.T, relays *sessionRelays) {
 }
 
 func ownershipLines(rig *outcomeRig, relaying bool) int {
-	return len(linesIn(rig.harness.logs.String(), "session relays follow the durable binding", map[string]any{"relaying": relaying}))
+	return len(linesIn(rig.harness.logs.String(), "session relays follow the receive-term election", map[string]any{"relaying": relaying}))
 }
 
 // A loss and a gain of the binding that reach the relay loop before one drain still end each relay
@@ -3060,7 +3197,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 
 	publisher := connectPublisher(t, uri)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := publisher.JS().Publish(own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")); err != nil {
+	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "PRIV", sessionID)); err != nil {
 		t.Fatalf("store PRIV's frame: %v", err)
 	}
 	frame := client.next(20 * time.Second)
@@ -3071,7 +3208,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	client.pub(frame.Reply, bus.RelayReplyDone)
 	await(outcomeCounts{outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
 
-	if _, err := publisher.JS().Publish(own, routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "INFRA's comment")), own, "")); err != nil {
+	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "INFRA", sessionID)); err != nil {
 		t.Fatalf("store INFRA's frame: %v", err)
 	}
 	await(outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1, `envoy_edge_github_withheld_total{reason="project_not_held"}`: 1})
@@ -3080,4 +3217,208 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 		handoverReceiptsMetric: 0, openReceiptsMetric: 0,
 	})
 	client.none(time.Second, "the frame the socket withheld")
+}
+
+// Each outcome of deliveryOutcomeValues is counted by a method of deliveryOutcomes that writes the
+// outcome's line in the same call, with the delivery it counts: one case for each value, each the
+// one line of that outcome its method writes, its keys besides the stamp, and the count beside it.
+// A role's message names the role as its recipient; an outcome of many messages, or of none, names
+// the session and the number of messages. A value with no case fails, as does a case of no value.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestEachDeliveryOutcomeWritesOneLine(t *testing.T) {
+	const session, role = "ses_outcome_line", "outcome-line-role"
+	message := countedDelivery{streamSeq: 41, subject: contracts.LegacyAgentSubject(session), session: session, deliveryCount: 2}
+	roleMessage := message
+	roleMessage.role = role
+	kept := countedDelivery{streamSeq: 42, subject: "notifications.envoy.kept." + role, role: role}
+	one := func(seq uint64, family, kind, recipient, outcome string, count uint64) map[string]any {
+		return map[string]any{"stream_seq": float64(seq), "subject_family": family, "recipient_kind": kind, "recipient": recipient,
+			"outcome": outcome, "delivery_count": float64(count)}
+	}
+	sessionLine := func(outcome string) map[string]any { return one(41, "agent", "session", session, outcome, 2) }
+	roleLine := func(outcome string) map[string]any { return one(41, "agent", "role", role, outcome, 2) }
+	cases := map[string]struct {
+		count func(o *deliveryOutcomes)
+		want  []map[string]any
+	}{
+		outcomeSent:        {func(o *deliveryOutcomes) { o.sent(message, false) }, []map[string]any{sessionLine("sent")}},
+		outcomeRedelivered: {func(o *deliveryOutcomes) { o.sent(roleMessage, true) }, []map[string]any{roleLine("sent"), roleLine("redelivered")}},
+		outcomeReceived: {func(o *deliveryOutcomes) {
+			o.received(message, true)
+			o.received(message, false)
+		}, []map[string]any{sessionLine("received")}},
+		outcomeDone:    {func(o *deliveryOutcomes) { o.done(roleMessage) }, []map[string]any{roleLine("done")}},
+		outcomeNak:     {func(o *deliveryOutcomes) { o.nak(message) }, []map[string]any{sessionLine("nak")}},
+		outcomeRefused: {func(o *deliveryOutcomes) { o.refused(message, refusalTooLarge) }, []map[string]any{sessionLine("refused")}},
+		outcomeExpired: {func(o *deliveryOutcomes) {
+			o.expired(session, expirySessionGone, 3)
+			o.expired(session, expiryStreamRemoved, 0)
+			o.keptExpired(kept)
+		}, []map[string]any{
+			{"messages": float64(3), "recipient_kind": "session", "recipient": session, "outcome": "expired", "reason": "session_gone"},
+			{"stream_seq": float64(42), "subject_family": "envoy_kept", "recipient_kind": "role", "recipient": role, "outcome": "expired",
+				"reason": "kept_hour", "delivery_count": float64(0)},
+		}},
+		outcomeDeadLetter: {func(o *deliveryOutcomes) { o.deadLetter(kept) }, []map[string]any{one(42, "envoy_kept", "role", role, "dead_letter", 0)}},
+		outcomeGap: {func(o *deliveryOutcomes) { o.gap(session) }, []map[string]any{
+			{"messages": float64(1), "recipient_kind": "session", "recipient": session, "outcome": "gap"},
+		}},
+	}
+	for value := range cases {
+		if !slices.Contains(deliveryOutcomeValues, value) {
+			t.Errorf("the case %s is of no value of deliveryOutcomeValues", value)
+		}
+	}
+	for _, value := range deliveryOutcomeValues {
+		c, ok := cases[value]
+		if !ok {
+			t.Errorf("%s has no case", value)
+			continue
+		}
+		t.Run(value, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "outcome-lines", time.Hour)
+			met := metrics.New()
+			outcomes := newDeliveryOutcomes(met)
+			c.count(outcomes)
+			var got []map[string]any
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] != "envoy.delivery" {
+					continue
+				}
+				for _, key := range []string{"time", "severity", "message", "event", "program", "replica", "lifetime_id", "lifetime_start", "line"} {
+					delete(entry, key)
+				}
+				got = append(got, entry)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(c.want) {
+				t.Errorf("the %s lines are\n%v\nwant\n%v", value, got, c.want)
+			}
+			if counted := seriesValue(t, met, outcomeSeries(value)); counted == 0 {
+				t.Errorf("%s counted nothing beside its line", value)
+			}
+		})
+	}
+}
+
+// A reply's lines carry the delivery count of the copy the reply answers, the copy its token
+// names, whichever copy the relay framed last: copy 1's received, heard from its frame still live
+// once copy 2 went out, and copy 1's nak and done, heard through the token a forget kept
+// (forgottenLocked) once copy 2 went out, each name copy 1's count.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestALateReplyToAnEarlierCopyWritesThatCopysDeliveryCount(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "late-reply-lines", time.Hour)
+	rig := newFloorRig(presenceStart.Add(-time.Hour))
+	relays := rig.relays
+	relays.replyPrefix = "late.reply."
+	relays.frames = map[string]*relayFrame{}
+	const subject = "notifications.agent.ses_floor"
+	sent := func(seq, delivered uint64, token string) {
+		frame := &relayFrame{run: rig.run, streamID: floorStream, streamSeq: seq, subject: subject, delivered: delivered, relay: rig.run.relay}
+		relays.framesMu.Lock()
+		relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: subject, StreamSeq: seq, Delivered: delivered, StoredAt: presenceStoredAt(seq)})
+		relays.frames[token] = frame
+		relays.framesMu.Unlock()
+		relays.framePublished(frame)
+	}
+	forget := func(token string) {
+		relays.framesMu.Lock()
+		defer relays.framesMu.Unlock()
+		relays.forgottenLocked(token, relays.frames[token])
+		delete(relays.frames, token)
+	}
+	reply := func(token, word string) {
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + rig.run.sessionID + "." + token, Data: []byte(word)})
+	}
+	sent(7, 1, "live-1")
+	sent(7, 2, "live-2")
+	reply("live-1", bus.RelayReplyReceived)
+	sent(8, 1, "kept-1")
+	forget("kept-1")
+	sent(8, 2, "kept-2")
+	reply("kept-1", bus.RelayReplyNak)
+	reply("kept-1", bus.RelayReplyDone)
+
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] != "envoy.delivery" || entry["outcome"] == "sent" || entry["outcome"] == "redelivered" {
+			continue
+		}
+		got = append(got, fmt.Sprintf("%v %v at delivery %v", entry["stream_seq"], entry["outcome"], entry["delivery_count"]))
+	}
+	want := []string{"7 received at delivery 1", "8 nak at delivery 1", "8 received at delivery 1", "8 done at delivery 1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the replies to the first copies wrote %q, want %q", got, want)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestANakOfACompletedMessagesReplayNamesTheMessage(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "replay-nak-lines", time.Hour)
+	rig := newFloorRig(presenceStart.Add(-time.Hour))
+	relays := rig.relays
+	relays.replyPrefix = "replay.nak."
+	relays.logger = logging.NewWithWriter("test", io.Discard)
+	relays.frames = map[string]*relayFrame{}
+	const seq, subject = 9, "notifications.agent.ses_floor"
+	for index, reply := range []string{bus.RelayReplyDone, bus.RelayReplyNak, bus.RelayReplyDone} {
+		delivered := uint64(index + 1)
+		token := fmt.Sprintf("copy-%d", delivered)
+		frame := &relayFrame{run: rig.run, acker: &countingAcker{}, streamID: floorStream, streamSeq: seq, subject: subject, role: "reviewer", delivered: delivered, relay: rig.run.relay}
+		relays.framesMu.Lock()
+		relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: subject, StreamSeq: seq, Delivered: delivered, StoredAt: presenceStoredAt(seq)})
+		relays.frames[token] = frame
+		relays.framesMu.Unlock()
+		relays.framePublished(frame)
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + rig.run.sessionID + "." + token, Data: []byte(reply)})
+	}
+
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.delivery" && entry["outcome"] != "sent" && entry["outcome"] != "redelivered" {
+			got = append(got, fmt.Sprintf("%v of %v %v at delivery %v for %v %v", entry["outcome"], entry["subject_family"], entry["stream_seq"],
+				entry["delivery_count"], entry["recipient_kind"], entry["recipient"]))
+		}
+	}
+	want := []string{"received of agent 9 at delivery 1 for role reviewer", "done of agent 9 at delivery 1 for role reviewer",
+		"nak of agent 9 at delivery 2 for role reviewer"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the replies to a message's first copy and to its replays wrote %q, want %q", got, want)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
+	const sessionID = "ses_outcome_subject_line"
+	for _, row := range []struct{ name, subject, reason string }{
+		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), withheldAnotherSessionForm},
+		{"the session's list", native.SessionListPrefix + sessionID, withheldSessionList},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "refused-by-subject", time.Hour)
+			rig := startOutcomeRig(t)
+			startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
+			if row.reason == withheldSessionList {
+				addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+				rig.awaitStarted(t, sessionID)
+				filterOnLists(t, rig.sessionConsumerRig, sessionID, row.subject)
+			}
+			item := listenerTestEnvelope(contracts.RoleSubject("INFRA", "reviewer"), "refused-by-subject-"+id.New())
+			if _, err := rig.harness.client.JS().Publish(row.subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatalf("store the role message on %s: %v", row.subject, err)
+			}
+			awaitCounts(t, rig.met, outcomeCounts{refusalSeries(row.reason): 1})
+			var got []string
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.delivery" {
+					got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
+				}
+			}
+			if want := []string{"refused for session " + sessionID}; !slices.Equal(got, want) {
+				t.Errorf("the refused copy wrote %q, want %q", got, want)
+			}
+		})
+	}
 }
