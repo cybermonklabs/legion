@@ -54,8 +54,9 @@ export function madeCounts(rows: readonly PlanRow[]): {
   return {
     already,
     asked:
-      rows.filter((row) => row.state !== "waiting" && (row.state !== "skipped" || row.reason !== undefined))
-        .length - already,
+      rows.filter(
+        (row) => row.state !== "waiting" && (row.state !== "skipped" || row.reason !== undefined)
+      ).length - already,
     made: rows.filter(madeChange).length,
   };
 }
@@ -64,7 +65,9 @@ function madeWords(rows: readonly PlanRow[]): string {
   const { already, asked, made } = madeCounts(rows);
   const noun = asked === 1 ? "change" : "changes";
   const words = made === asked ? `Made ${made} ${noun}` : `Made ${made} of ${asked} ${noun}`;
-  return already === 0 ? words : `${words}. ${already} already ${already === 1 ? "was" : "were"} so`;
+  return already === 0
+    ? words
+    : `${words}. ${already} already ${already === 1 ? "was" : "were"} so`;
 }
 
 export function resultWords(plan: ChangePlan): string {
