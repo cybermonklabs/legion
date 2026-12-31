@@ -999,3 +999,41 @@ func TestARecordWhoseFileIsNotNewDoesNotFailTheCheck(t *testing.T) {
 		t.Errorf("check = %v, want a pass: the candidate holds the recorded file, which is not new", err)
 	}
 }
+
+// TestARecordDoesNotAcceptItsTriggerNameOnAnotherTable runs check on a recorded file whose only
+// trigger has the listed trigger's name on another table. The record does not list that trigger.
+func TestARecordDoesNotAcceptItsTriggerNameOnAnotherTable(t *testing.T) {
+	sql := "create table probe (claim_token text primary key references claims (token) on delete cascade);\n" +
+		"create trigger probe_fence after insert on probe_copy for each row execute function probe_fence();\n"
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
+	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	if want := "cannot classify migration statement: create trigger probe_fence after insert on probe_copy"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check = %v, want the refusal %q", err, want)
+	}
+}
+
+// TestARecordDoesNotAcceptAForeignKeyToAnotherColumnOfItsTable runs check on a recorded file whose
+// only foreign key references claims (issue). The record lists only a foreign key to claims (token).
+func TestARecordDoesNotAcceptAForeignKeyToAnotherColumnOfItsTable(t *testing.T) {
+	sql := "create table probe (claim_issue text references claims (issue));\n" +
+		"create trigger probe_fence after insert on probe for each row execute function probe_fence();\n"
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
+	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	if want := "public.probe adds a FOREIGN KEY referencing public.claims"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check = %v, want the refusal %q", err, want)
+	}
+}
+
+// TestARecordedPathThatIsASymlinkIsNotARegularFile gives listsRegularFile the git ls-tree entry of a
+// symbolic link (mode 120000) at the recorded path. The two regular-file modes are the controls.
+func TestARecordedPathThatIsASymlinkIsNotARegularFile(t *testing.T) {
+	t.Parallel()
+	for mode, want := range map[string]bool{"100644": true, "100755": true, "120000": false} {
+		listed := mode + " blob 1d3c6f2a8b0e4c5d6e7f8091a2b3c4d5e6f70819\t" + recordedProbe + "\x00"
+		if got := listsRegularFile(listed, recordedProbe); got != want {
+			t.Errorf("listsRegularFile(%q) = %v, want %v", listed, got, want)
+		}
+	}
+}
