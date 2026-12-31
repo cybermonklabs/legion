@@ -339,6 +339,45 @@ test("a callback-only replica claim cannot certify identical Check-in rows on an
   }
 });
 
+test("an inventory read back on another backend cannot certify identical Check-in rows", async () => {
+  const f = fixture();
+  const certified = {
+    ...f.sources,
+    checkinDispatchInventory: async (range: typeof cut) => f.publication(range),
+  };
+  try {
+    const prior = await f.refresh(cut, certified);
+    const before = f.saved();
+    f.committed.push(ready);
+    f.replicaRows.push(ready);
+    const { expected, serving } = f.publication(later);
+    expect(serving.inventory).toEqual(expected.inventory);
+    f.reads.length = 0;
+    const attempted = await Promise.allSettled([
+      f.refresh(later, {
+        ...certified,
+        async checkinDispatchInventory(range: typeof cut) {
+          const proof = f.publication(range);
+          return { ...proof, serving: { ...proof.serving, replica: "another-replica" } };
+        },
+      }),
+    ]);
+    const response = await f.get(iso(600));
+    expect(response.status).toBe(409);
+    expect(await failure(response)).toEqual({ status: 409, code: "observation_not_ready" });
+    expect(attempted[0]?.status).toBe("rejected");
+    expect(f.reads).toEqual([]);
+    expect(f.model.current()).toMatchObject({
+      id: prior.id,
+      observedAt: prior.observedAt,
+      publishedAt: prior.publishedAt,
+    });
+    expect(f.saved()).toEqual(before);
+  } finally {
+    await f.close();
+  }
+});
+
 test("the final Check-in replica check cannot reuse the initial transport proof", async () => {
   const f = fixture();
   const certified = {
