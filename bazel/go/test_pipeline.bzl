@@ -70,7 +70,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     run_env = {
         "SERVICE_TEST_INNER": "$(rlocationpath %s)" % src,
     }
-    run_data = merge_data([":" + inner], [src, "//bazel/go:service-test-run.sh"])
+    run_data = merge_data([":" + inner], [src, "//bazel/go:service-test-run-renamed.sh"])
     run_data = merge_data(run_data, data)
     env_inherit = public.get("env_inherit", [])
     if tools or images or race_memory_limit_kb != None:
@@ -80,14 +80,14 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         run_env.update(declared.env)
         run_env.update(capped.env)
         run_env.update(loaded.env)
-        run_env["SERVICE_TEST_TOOLS"] = "$(rlocationpath //bazel/tools:with-tools.sh)"
-        run_data = merge_data(run_data, declared.data + capped.data + loaded.data + ["//bazel/tools:with-tools.sh"])
+        run_env["SERVICE_TEST_TOOLS"] = "$(rlocationpath //bazel/tools:with-tools-renamed.sh)"
+        run_data = merge_data(run_data, declared.data + capped.data + loaded.data + ["//bazel/tools:with-tools-renamed.sh"])
         env = {key: value for key, value in env.items() if key not in run_env}
         env_inherit = list(env_inherit) + [key for key in loaded.env_inherit if key not in env_inherit]
         tags = list(tags) + loaded.tags
     sh_binary(
         name = name + "_run",
-        srcs = ["//bazel/go:service-test-run.sh"],
+        srcs = ["//bazel/go:service-test-run-renamed.sh"],
         data = run_data,
         env = run_env,
         tags = ["ci-service-inner"],

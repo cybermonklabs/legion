@@ -451,7 +451,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         tags = list(tags or []) + loaded.tags
     deadline_test(
         name = name,
-        src = "//bazel/tools:with-tools.sh",
+        src = "//bazel/tools:with-tools-renamed.sh",
         deadline = deadline,
         data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), loaded.data),
         env = test_env,

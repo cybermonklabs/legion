@@ -18,6 +18,7 @@ exports_files(
         "tools.MODULE.bazel",
         "test-docker.sh",
         "with-tools.sh",
+        "with-tools-renamed.sh",
         "zig-cc.sh",
     ],
     visibility = ["//visibility:public"],

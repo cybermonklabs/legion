@@ -249,7 +249,10 @@ go_sdk_command(
 )
 
 exports_files(
-    ["service-test-run.sh"],
+    [
+        "service-test-run.sh",
+        "service-test-run-renamed.sh",
+    ],
     visibility = ["//visibility:public"],
 )
 
