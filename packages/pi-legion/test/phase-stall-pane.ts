@@ -458,6 +458,7 @@ const NOTICE_BY_MS = 30_000;
 const SPAN_SLACK_MS = 1_000;
 
 export async function heldUntilNotice(notice: Promise<void>): Promise<void> {
+  if (notice) return;
   if (timeLeft() < NOTICE_BY_MS + SPAN_SLACK_MS) {
     return settled("the notice that releases the held reply", notice);
   }
