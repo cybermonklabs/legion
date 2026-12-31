@@ -22,7 +22,7 @@ async function configure(settings: { label: string; session: string }): Promise<
   try {
     await setNewIssueSettings(settings);
   } catch (error) {
-    if (!(error instanceof Error) || !error.message.includes("failed: 410")) {
+    if (!(error instanceof Error) || !/failed: (404|410)/.test(error.message)) {
       throw error;
     }
   }

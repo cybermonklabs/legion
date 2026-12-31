@@ -688,10 +688,10 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		writer := rig.writerSocket(t)
 		answers := watchAnswers(writer)
 		instance := rig.awaitLiveInstance(t, nil)
-		if err := rig.service.HoldRoomPersistenceUntilFlush(room, time.Hour); err != nil {
+		if err := rig.service.HoldRoomPersistence(room, time.Hour); err != nil {
 			t.Fatalf("hold the writer's append: %v", err)
 		}
-		testcleanup.Add(t, func() { rig.service.hooks.releaseFlushHold(room) })
+		testcleanup.Add(t, func() { rig.service.hooks.releasePersistenceHold(room) })
 
 		reached := make(chan struct{})
 		var once sync.Once
@@ -713,7 +713,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			t.Fatal("the settlement staged no document update")
 		}
 		rig.requireNotStored(t, heldEdit, "before the settlement commits")
-		rig.service.hooks.releaseFlushHold(room)
+		rig.service.hooks.releasePersistenceHold(room)
 		early := within(t, "the writer's append to wait behind the settlement or answer early", func() (bool, bool) {
 			if len(answers.statuses()) > 0 {
 				return true, true
