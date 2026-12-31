@@ -512,14 +512,14 @@ test("the per-frame rule passes a smooth draft and fails a shrink or a jump", ()
   expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
   expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
   expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
-  const boundaryTimes = [7_680, 7_692.3, 7_992.3, 8_292.3] as const;
-  const boundary = drawnSamples(0)
-    .slice(9, 9 + boundaryTimes.length)
-    .map((sample, index) => ({
-      ...sample,
-      t: boundaryTimes[index] ?? sample.t,
-      wording: index < 2 ? "shown" : "saved",
-    }));
+  const boundaryTimes = [7_680, 7_692.3, 7_992.3, 8_292.3, 8_309] as const;
+  const draft = drawnSamples(0);
+  const boundary = boundaryTimes.map((t, index) => {
+    const sample = draft[index + 9];
+    if (sample === undefined) throw new Error("missing a synthetic Rewrite frame");
+    return { ...sample, t, wording: index < 2 ? "shown" : "saved" };
+  });
+  expect(stationaryWindow(boundary.slice(0, -1), 2)).toEqual({ lo: 1, hi: 3 });
   expect(stationaryWindow(boundary, 2)).toEqual({ lo: 1, hi: 3 });
 });
 
