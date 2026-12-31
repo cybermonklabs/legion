@@ -812,8 +812,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A merger that the import converted from the older workflow takes no new place: the launch right after an ended one, also after a checkout mismatch, keeps the ended launch's workspace and place key, and takes only the pull request's present head.
   It moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report.
   At each of its launches that producer's pass must stand, and no newer attempt of that producer's task may be under way: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
-  While its task is open and its launch is live, a converted merger holds that producer's work as a generated merger does, so a required check that fails starts no separate fix of that work until the launch ends or the merger returns the work.
-  It reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
+  A converted merger holds that producer's work as a generated merger holds the work it merges: from its launch until the launch ends, a required check that fails starts no separate fix of that work, unless the merger returns the work.
+  The hold does not end when a release closes the merger's task, because the release closes the task before it stops the merger's worker, and that worker can still write to the branch.
+  The launch ends when Dispatch retires it or records its end, and a failure that the merger held starts its fix at that write, or at the Open of the merger's closed task.
+  A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
   A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import that holds its attempt, not by its id.
   At the imported launch's revision the daemon opens the imported worktree again.
   At any other head the daemon makes a merger in a worktree a copy of its own, since it opens an imported worktree only at the imported launch's place key and revision.

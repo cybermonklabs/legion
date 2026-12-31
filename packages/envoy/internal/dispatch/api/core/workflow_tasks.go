@@ -109,6 +109,40 @@ func TaskWriteError(err error) error {
 	}
 }
 
+// ReleaseMergerCI settles the CI of the work that the attempt run of issue merges after a write
+// ended the attempt's launch, when run is a generated merger or a merger that the import converted
+// from the older workflow: a required check that failed while the merger held that work starts its
+// fix (workflowstore.ReleaseMergerCI). It reads the workflow as callerProject's dependencies show
+// it, and it returns the event, by actor, of the task whose fix started.
+func (s *Server) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, issue, run, callerProject string, actor model.Actor) ([]model.Event, error) {
+	var key, role string
+	var imported bool
+	err := tx.QueryRow(ctx, `select a.task_key, coalesce(a.task->>'role', ''),
+		exists (select 1 from workflow_task_imports i where i.issue_key = a.issue_key)
+		    or exists (select 1 from workflow_task_import_continuations c where c.issue_key = a.issue_key and c.run_id = a.id)
+		from workflow_task_attempts a where a.issue_key = $1 and a.id = $2::uuid`,
+		issue, run).Scan(&key, &role, &imported)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && (role != "merger" || !imported) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	task, err := workflow.ReleaseMergerCI(ctx, tx, run)
+	if err != nil || task == "" {
+		return nil, err
+	}
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(IssueOwner(issue).Event(actor), actor, report.TaskChanged{Task: task}))
+	if err != nil {
+		return nil, err
+	}
+	return []model.Event{event}, nil
+}
+
 func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target RunReportTarget, number int64, teamIssue string) error {
 	var eligible bool
 	err := tx.QueryRow(ctx, `

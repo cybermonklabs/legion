@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A merger now holds the work it merges until its launch ends, also after a release closes its
+  task. A release closes the merger's task before it stops the merger's worker. In that window a
+  required check that failed started a new attempt of the producer's task while the merger's
+  worker could still write to the pull request's branch. This applies to a generated merger,
+  whose hold ended when its task closed, and to a merger that the import converted from the older
+  workflow. A failure held in that window starts its fix when the daemon retires the merger's
+  launch, records the launch's end, or opens the merger's task with the launch's end proof.
+time: 2026-12-31T20:23:25Z
+custom:
+  Issue: INFRA-4843
