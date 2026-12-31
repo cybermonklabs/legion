@@ -4,19 +4,25 @@ package access_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A route that judges the body before it looks for the row keeps a 400 for a missing row. A repeat to a hidden row has to
-// answer that same 400: a 404 in its place would say that the row exists.
+// answer that same 400: a 404 in its place would say that the row exists. A credential that names a project is refused
+// before the key is read, so only a person's rows have a kept answer.
 func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
@@ -40,6 +46,7 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 		caller        apitest.AskCaller
 		write         apitest.AskWrite
 		refused       bool
+		keeps         bool
 		status        int
 		issue, hidden string
 		control       string
@@ -62,9 +69,9 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 				refused := body == c.refused
 				issue := rig.Issue(t, apitest.PrivateTestProject, "A target of "+c.path, nil)
 				write := apitest.AskWrite{Route: c.method + " " + c.path, Path: c.path, Body: body, Replied: strings.Contains(c.path, "thread")}
-				made := sent{caller: caller, write: write, refused: refused, issue: issue, hidden: rig.OpenAsk(t, issue), control: rig.OpenAsk(t, issue)}
+				made := sent{caller: caller, write: write, refused: refused, keeps: caller.Name == person.Name, issue: issue, hidden: rig.OpenAsk(t, issue), control: rig.OpenAsk(t, issue)}
 				rig.Prepare(t, write, issue, made.control, apitest.ListedPerson)
-				if refused && c.judgesTheBodyFirst {
+				if made.keeps && refused && c.judgesTheBodyFirst {
 					made.status = http.StatusBadRequest
 				}
 				cases = append(cases, made)
@@ -92,7 +99,7 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 			if missing.Code < http.StatusBadRequest || c.status != 0 && missing.Code != c.status {
 				t.Errorf("%s, %s: a missing row answers %d %s, want its refusal, %d where the route judges the body first", name, turn, missing.Code, missing.Body.String(), c.status)
 			}
-			if turn == "repeated" && missing.Header().Get(contracts.IdempotencyReplayedHeader) == "" {
+			if c.keeps && turn == "repeated" && missing.Header().Get(contracts.IdempotencyReplayedHeader) == "" {
 				t.Errorf("%s: the repeat to a missing row got no kept answer, so it compares nothing", name)
 			}
 			if differences := apitest.AnswerDifferences(hidden, missing, private); len(differences) > 0 {
@@ -110,6 +117,82 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 	}
 }
 
+func keyedAskWrites() []apitest.AskWrite {
+	return slices.DeleteFunc(askWrites(), func(write apitest.AskWrite) bool {
+		return strings.HasPrefix(write.Route, "GET ") || !strings.Contains(write.Route, "{")
+	})
+}
+
+// The body of a repeat that arrives while the first request still runs is not kept, so no handler can answer that repeat.
+func TestARepeatByAnotherAgentOrWithoutItsBodyAnswersAsForAMissingAsk(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	callers, soon := rig.AskCallers(t), time.Now().Add(30*time.Second).UTC().Format(time.RFC3339)
+	person, agent := callers[0].Hidden, callers[1].Hidden
+	server := httptest.NewServer(rig.Handler)
+	testcleanup.Add(t, server.Close)
+	found := make(chan struct{}, 1)
+	*api.ServerRepeatFoundInFlightForTest(rig.Served) = func() { found <- struct{}{} }
+	type target struct {
+		issue, ask, key string
+		event           int64
+	}
+	whileTheFirstRuns := func(write apitest.AskWrite, to target) *httptest.ResponseRecorder {
+		t.Helper()
+		var status int
+		if err := rig.Database.Pool.QueryRow(t.Context(), `update request_keys k set status = null, leased_at = now()
+			from (select idempotency_key, status from request_keys) held
+			where k.idempotency_key = $1 and held.idempotency_key = $1 returning held.status`, to.key).Scan(&status); err != nil {
+			t.Fatalf("%s: put the first request back to running: %v", write.Name(), err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/", nil)
+		person(request)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(contracts.IdempotencyKeyHeader, to.key)
+		method, _, _ := strings.Cut(write.Route, " ")
+		fill := strings.NewReplacer("{id}", to.ask, "{ask}", to.ask, "{key}", to.issue, "{event}", fmt.Sprint(to.event), "{soon}", soon)
+		body := []byte(fill.Replace(write.Body))
+		repeat := apitest.SendPartOfBody(t, server.Listener.Addr().String(), method, fill.Replace(write.Path), request.Header, len(body), body[:1])
+		testwait.Receive(t, "the repeat to find its key in flight", found)
+		apitest.SeedExec(t, rig.Database, "the first request ends", `update request_keys set status = $2, leased_at = null where idempotency_key = $1`, to.key, status)
+		response, answer := repeat.Finish(body[1:])
+		response.Header.Del("Date")
+		response.Header.Del("Content-Length")
+		recorder := httptest.NewRecorder()
+		maps.Copy(recorder.Header(), response.Header)
+		recorder.WriteHeader(response.StatusCode)
+		recorder.Write(answer)
+		return recorder
+	}
+	writes := keyedAskWrites()
+	hidden := make([]target, len(writes))
+	for index, write := range writes {
+		issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
+		ask := rig.OpenAsk(t, issue)
+		hidden[index] = target{issue, ask, fmt.Sprintf("unseen-ask-%d", index), rig.Prepare(t, write, issue, ask, apitest.UnlistedPerson)}
+	}
+	rig.MakePrivate(t)
+	for index, write := range writes {
+		unseen := hidden[index]
+		missing := target{apitest.MissingIssue, apitest.MissingAsk, unseen.key + "-missing", unseen.event}
+		private := strings.NewReplacer(missing.key, unseen.key, missing.ask, unseen.ask, missing.issue, unseen.issue)
+		send := func(to target, by func(*http.Request)) *httptest.ResponseRecorder {
+			return rig.SendWrite(write, to.issue, to.ask, to.event, soon, by, to.key)
+		}
+		send(unseen, person)
+		send(missing, person)
+		if differences := apitest.AnswerDifferences(send(unseen, agent), send(missing, agent), private); len(differences) > 0 {
+			t.Errorf("%s, repeated by another agent of the person: the hidden ask %s", write.Name(), strings.Join(differences, "; "))
+		}
+		if write.Body == "" {
+			continue
+		}
+		if differences := apitest.AnswerDifferences(whileTheFirstRuns(write, unseen), whileTheFirstRuns(write, missing), private); len(differences) > 0 {
+			t.Errorf("%s, repeated while the first request runs: the hidden ask %s", write.Name(), strings.Join(differences, "; "))
+		}
+	}
+}
+
 func TestARepeatByWhoLostTheAskAnswersAsForAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
@@ -121,10 +204,7 @@ func TestARepeatByWhoLostTheAskAnswersAsForAMissingOne(t *testing.T) {
 		held            string
 	}
 	var cases []sent
-	for _, write := range askWrites() {
-		if strings.HasPrefix(write.Route, "GET ") || !strings.Contains(write.Route, "{") {
-			continue
-		}
+	for _, write := range keyedAskWrites() {
 		issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
 		ask := rig.OpenAsk(t, issue)
 		cases = append(cases, sent{write: write, issue: issue, ask: ask, key: fmt.Sprintf("lost-ask-%d", len(cases)),
