@@ -299,6 +299,8 @@ func (c *ownersCase) stands(i int) bool {
 	})
 }
 
+// store checks each write that the server takes. A removal that an earlier stay's entry shows already can be
+// stored once more for its own stay, and then in any place: its reader knows it by its id.
 func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error) {
 	i := c.index[msg.Header.Get(native.HeaderMessageID)+msg.Header.Get(native.HeaderChange)]
 	word := c.words[i]
@@ -307,7 +309,7 @@ func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error)
 		c.say("%s %s is refused", who, word.shown)
 		return ack, err
 	}
-	twice, newest := false, -1
+	stood, twice, newest := c.stands(i), false, -1
 	for _, e := range c.entries {
 		twice, newest = twice || e.word == i, max(newest, e.word)
 	}
@@ -320,7 +322,7 @@ func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error)
 		c.fail("a gap stands twice")
 	case twice:
 		c.fail("a word stands twice")
-	case newest > i:
+	case newest > i && !stood:
 		c.fail("a word is stored behind a later one")
 	}
 	for earlier := range i {
