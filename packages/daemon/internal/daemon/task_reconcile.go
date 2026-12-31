@@ -263,7 +263,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 		}
 	}
 	withFoldError := func(err error) error {
-		if foldErr == nil {
+		if foldErr == nil || err != nil {
 			return err
 		}
 		return errors.Join(err, foldErr)
