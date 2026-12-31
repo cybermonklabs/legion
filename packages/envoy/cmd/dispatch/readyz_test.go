@@ -312,14 +312,14 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 	waitReadyz(t, on, missing)
 
 	fillPID := migrateRead[int32](t, db, `select pid from pg_stat_activity where datname = current_database()
-		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, holder.Conn().PgConn().PID())
+		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, store.BackendPID(holder))
 	if err := runner.Cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	releaseProcessExit(t, runner, -1)
 	if !migrateRead[bool](t, db, `select not exists (select from pg_stat_activity where pid = $1
 		and datname = current_database() and $2::integer = any(pg_blocking_pids(pid)))
-		or pg_terminate_backend($1, 5000)`, fillPID, holder.Conn().PgConn().PID()) {
+		or pg_terminate_backend($1, 5000)`, fillPID, store.BackendPID(holder)) {
 		t.Fatal("the stopped migrate process still holds its uncommitted batch")
 	}
 	firstBatch()
@@ -344,7 +344,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 		default:
 		}
 		return migrateRead[bool](t, db, `select exists (select from pg_stat_activity where datname = current_database()
-			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, holder.Conn().PgConn().PID())
+			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, store.BackendPID(holder))
 	})
 	firstBatch()
 	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {

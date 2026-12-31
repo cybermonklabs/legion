@@ -134,6 +134,13 @@ func lockEach(owners ...Owner) func(context.Context, pgx.Tx) error {
 	}
 }
 
+func writeAndLockEach(owners ...Owner) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update issues set title = title where false`)
+		return errors.Join(err, lockEach(owners...)(ctx, tx))
+	}
+}
+
 func (p *turnProcess) start(ctx context.Context, what string, opening func(context.Context, pgx.Tx) error) <-chan turnWriteResult {
 	result := make(chan turnWriteResult, 1)
 	go func() {
@@ -593,8 +600,7 @@ func TestARequestBehindALockThatAllShareIsRefusedAtItsLimit(t *testing.T) {
 		}
 	}
 	committed := turnRequestContext(t)
-	first := process.begin(committed, "the first step of the committed request", issues[1])
-	requireTurnCommit(t, first)
+	requireTurnCommit(t, process.granted(process.start(committed, "the first step of the committed request", writeAndLockEach(issues[1])), "the first step of the committed request"))
 	release := holdOutside(t, database, issues[0])
 	stuck := process.start(committed, "the committed request", opening(issues[0]))
 	process.awaitCounts("the committed request in line", turnCounts{inLine: 1})
@@ -1058,6 +1064,26 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	process := newTurnProcess(t, database, "turn-commits", defaultTurnLimits)
+	begin := func(ctx context.Context, statement string) (pgx.Tx, error) {
+		tx, err := process.pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return nil, errors.Join(err, tx.Rollback(ctx))
+		}
+		return tx, nil
+	}
+	commits := func(statement string) func(context.Context) error {
+		return func(ctx context.Context) error {
+			tx, err := begin(ctx, statement)
+			if err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
+	}
+	const write = `update issues set title = title where false`
 	failedCommit := func(code, fails string) func(ctx context.Context) error {
 		return func(ctx context.Context) error {
 			tx, err := process.pool.Begin(ctx)
@@ -1082,17 +1108,17 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 		limited bool
 		run     func(ctx context.Context) error
 	}{
-		{"a read", true, func(ctx context.Context) error {
-			tx, err := process.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-			return errors.Join(err, tx.Commit(ctx))
-		}},
+		{"a commit that wrote nothing", true, commits(`select 1`)},
+		{"a commit of the request's own books", true, commits(`update request_keys set committed_at = committed_at where false`)},
 		{"a commit beside the request's change", true, func(ctx context.Context) error {
-			tx, err := process.pool.Begin(WithoutBeforeCommit(ctx))
-			return errors.Join(err, tx.Commit(ctx))
+			return commits(write)(AsideFromRequest(ctx))
 		}},
 		{"a rollback", true, func(ctx context.Context) error {
-			tx, err := process.pool.Begin(ctx)
-			return errors.Join(err, tx.Rollback(ctx))
+			tx, err := begin(ctx, write)
+			if err != nil {
+				return err
+			}
+			return tx.Rollback(ctx)
 		}},
 		{"a commit that the database refuses", true, func(ctx context.Context) error {
 			tx, err := process.pool.Begin(ctx)
@@ -1109,7 +1135,7 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			return nil
 		}},
 		{"a commit that is not sent, since its caller has left", true, func(ctx context.Context) error {
-			tx, err := process.pool.Begin(ctx)
+			tx, err := begin(ctx, write)
 			if err != nil {
 				return err
 			}
@@ -1142,10 +1168,7 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 		{"a commit that the code of a trigger refuses", true, failedCommit(pgerrcode.RaiseException, `raise exception 'refused';`)},
 		{"a commit that the database may have stored before its fault", false, failedCommit(pgerrcode.InternalError, `raise exception 'a fault' using errcode = 'internal_error';`)},
 		{"a commit whose session the database ended", false, failedCommit(pgerrcode.AdminShutdown, `perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(10);`)},
-		{"a commit", false, func(ctx context.Context) error {
-			tx, err := process.pool.Begin(ctx)
-			return errors.Join(err, tx.Commit(ctx))
-		}},
+		{"a commit", false, commits(write)},
 	} {
 		ctx := turnRequestContext(t)
 		if err := step.run(ctx); err != nil {
@@ -1155,7 +1178,7 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			t.Errorf("after %s the request's wait has a limit = %t, want %t", step.name, got, step.limited)
 		}
 	}
-	if turnRequestOf(WithoutBeforeCommit(turnRequestContext(t))).limited() {
+	if turnRequestOf(AsideFromRequest(turnRequestContext(t))).limited() {
 		t.Error("a write beside the request's change has the request's limit")
 	}
 }
@@ -1183,7 +1206,7 @@ func TestTheTurnMetricsServeTheLimitFromTheStartAndEachWaitByWriter(t *testing.T
 	release()
 	requireTurnCommit(t, process.granted(standing, "the writer of the server"))
 	request := turnRequestContext(t)
-	requireTurnCommit(t, process.begin(request, "a request", issues[0]))
+	requireTurnCommit(t, process.granted(process.start(request, "a request", writeAndLockEach(issues[0])), "a request"))
 	requireTurnCommit(t, process.begin(request, "the request once it has committed", issues[0]))
 	process.requireNobodyLeft()
 	require("envoy_dispatch_owner_turn_places_in_use", "envoy_dispatch_owner_turn_places_in_use 0")

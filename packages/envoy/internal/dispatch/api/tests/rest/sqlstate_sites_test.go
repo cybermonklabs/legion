@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,15 +27,14 @@ type refusedSavepointEnd struct {
 	ends int
 }
 
-func (tx *refusedSavepointEnd) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	if !strings.HasPrefix(sql, "rollback to savepoint ") {
-		return pgconn.CommandTag{}, nil
-	}
+func (tx *refusedSavepointEnd) Begin(context.Context) (pgx.Tx, error) { return tx, nil }
+
+func (tx *refusedSavepointEnd) RollbackAndRelease(context.Context) error {
 	tx.ends++
 	if tx.ends == 1 {
-		return pgconn.CommandTag{}, sqlstateSiteError(tx.code)
+		return sqlstateSiteError(tx.code)
 	}
-	return pgconn.CommandTag{}, nil
+	return nil
 }
 
 func TestReadOnSavepointEndsAgainOnlyAfterTheStatementsOwnBound(t *testing.T) {

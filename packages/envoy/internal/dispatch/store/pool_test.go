@@ -865,7 +865,7 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 		t.Fatalf("write the probe row: %v", err)
 	}
 	cancel()
-	err = Commit(ctx, tx)
+	err = tx.Commit(ctx)
 	if !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
 		t.Fatalf("Commit = %v (%T), want the cancellation with its original message", err, err)
 	}
@@ -881,7 +881,7 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 
 // A layer that installs its commit step inside another's keeps both: the step already on the
 // context runs first, an error from it ends the commit before the later step, and
-// WithoutBeforeCommit takes every step of the slot off.
+// AsideFromRequest takes every step off.
 func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -915,15 +915,15 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
 	}
 
-	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
-		t.Fatal("a step installed after WithoutBeforeCommit is missing")
+	if got := stepOf(WithBeforeCommit(AsideFromRequest(both), step("after", nil))); got == nil {
+		t.Fatal("a step installed after AsideFromRequest is missing")
 	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
-		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
+		t.Fatalf("after AsideFromRequest the steps ran %q, want the later step alone", ran)
 	}
 }
 
 // begin composes request-write steps, in installation order, before ordinary steps.
-// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+// AsideFromRequest removes both.
 func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -936,15 +936,11 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
-	if err := beforeCommitOf(ctx, false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
 		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
 	}
-	ran = nil
-	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx), false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
-		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
-	}
-	if beforeCommitOf(WithoutBeforeCommit(ctx), false) != nil {
-		t.Fatal("WithoutBeforeCommit left a composed step")
+	if beforeCommitOf(AsideFromRequest(ctx)) != nil {
+		t.Fatal("AsideFromRequest left a composed step")
 	}
 }
 
@@ -970,7 +966,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select 1`).Scan(&one); err != nil || one != 1 {
 			t.Errorf("the check could not use the pool before acquisition: %d, %v", one, err)
 		}
-		independent := WithoutBeforeCommit(ctx)
+		independent := AsideFromRequest(ctx)
 		tx, err := database.Pool.Begin(independent)
 		if err != nil {
 			t.Fatalf("the check could not resolve through independent work: %v", err)
@@ -993,7 +989,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 	if got := checks.Load(); got != 3 {
 		t.Fatalf("the three write entries made %d checks, want three", got)
 	}
-	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {BeginQuery: "begin isolation level repeatable read read only"}} {
+	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}} {
 		tx, err := database.Pool.BeginTx(ctx, options)
 		if err != nil {
 			t.Fatalf("open a read-only transaction: %v", err)
@@ -1009,7 +1005,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 		}
 		_ = tx.Rollback(ctx)
 	}
-	for _, independent := range []context.Context{t.Context(), WithoutRequestWriteCommit(ctx), WithoutBeforeCommit(ctx)} {
+	for _, independent := range []context.Context{t.Context(), AsideFromRequest(ctx)} {
 		tx, err := database.Pool.Begin(independent)
 		if err != nil {
 			t.Fatalf("open independent work: %v", err)
