@@ -234,6 +234,8 @@ var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
+var ServerReadEventsAheadForTest = (*Server).readEventsAhead
+
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 
 var SnapshotViewerOfForTest = SnapshotViewerOf

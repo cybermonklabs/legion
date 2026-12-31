@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest, half int) {
 	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
@@ -50,12 +50,30 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	for _, row := range testserver.AsOfEqualityRows {
 		rows[row.Route] = row
 	}
-	visits := apptest.VisitsOf(t, true, testserver.RowAnswersAsOf)
+	var answers []core.ApiRouteForTest
 	for _, route := range routes {
-		if !testserver.RowAnswersAsOf(route) {
+		if testserver.RowAnswersAsOf(route) {
+			answers = append(answers, route)
+		}
+	}
+	slices.SortFunc(answers, func(a, b core.ApiRouteForTest) int {
+		return strings.Compare(apptest.RouteName(a), apptest.RouteName(b))
+	})
+	otherHalf := map[string]bool{}
+	for index, route := range answers {
+		if index%2 != half {
+			otherHalf[apptest.RouteName(route)] = true
+		}
+	}
+	// A route that routes lost is in neither half, so both walks miss it by name.
+	visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
+		return testserver.RowAnswersAsOf(route) && !otherHalf[apptest.RouteName(route)]
+	})
+	for _, route := range answers {
+		name := apptest.RouteName(route)
+		if otherHalf[name] {
 			continue
 		}
-		name := apptest.RouteName(route)
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
