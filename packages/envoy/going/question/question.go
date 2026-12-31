@@ -75,7 +75,8 @@ type Read struct {
 // anything is shown. Looked holds the answers of that first decision from an earlier answer of
 // the same words in the same run, one that its Settle ended so that a plan came first: an answer
 // without Settle takes them and does not ask that decision again when they answer each of its
-// questions.
+// questions. PlanAsks is the question that the plan after the answer asks the person before it
+// can plan the change, when it asks one.
 type Request struct {
 	Words    string
 	Issue    string
@@ -89,6 +90,7 @@ type Request struct {
 	Level    string
 	Settle   *Settle
 	Looked   map[string]agentloop.Decision
+	PlanAsks string
 }
 
 // Settle is the judgment of what the words ask for, of a run that settles its own line. Its

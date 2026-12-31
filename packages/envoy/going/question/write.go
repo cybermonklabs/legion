@@ -103,6 +103,14 @@ func (a *answer) input(refusal, draft string) string {
 		b.WriteString(".\n")
 	}
 	fmt.Fprintf(&b, "Today is %s.\n", a.request.Now.UTC().Format("Monday 2 January 2006"))
+	switch {
+	case a.request.ThenPlan && a.request.PlanAsks != "":
+		fmt.Fprintf(&b, "The question also asks for a change to Dispatch's records. Below your answer, Dispatch asks the person this before it plans that change: %q. "+
+			"Never ask it again, and never say that you cannot make the change, that it is made or not made, or how to make it by hand.\n", a.request.PlanAsks)
+	case a.request.ThenPlan:
+		b.WriteString("The question also asks for a change to Dispatch's records. Dispatch shows its plan of that change below your answer. " +
+			"Never say that you cannot make the change, that it is made or not made, or how to make it by hand.\n")
+	}
 	if len(a.request.Earlier) > 0 {
 		b.WriteString("\nEarlier in this conversation, the oldest first:\n")
 		for _, turn := range a.request.Earlier {
