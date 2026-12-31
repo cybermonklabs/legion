@@ -25,6 +25,7 @@ type (
 	RequestOptions          = bus.RequestOptions
 	Keep                    = bus.Keep
 	KeptCopyExpiry          = bus.KeptCopyExpiry
+	KeptCopyIdentity        = bus.KeptCopyIdentity
 	KeptRoleCursor          = bus.KeptRoleCursor
 	KeptSearch              = bus.KeptSearch
 	StoredKeptRoleCursor    = bus.StoredKeptRoleCursor
