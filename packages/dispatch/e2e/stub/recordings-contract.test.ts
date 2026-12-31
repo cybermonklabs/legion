@@ -156,6 +156,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
+  "IssueTreeSupersededAnswer.text",
   "MeInboxAsk.question",
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
