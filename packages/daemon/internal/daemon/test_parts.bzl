@@ -48,6 +48,7 @@ _STATE_EVENT_WIRE = [
 ]
 
 _TASK_LAUNCH_ROLES = [
+    "TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect",
     "TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart",
 ]
 
