@@ -33,7 +33,8 @@ const (
 	limitByLabel = "what was deleted with an option stays deleted where the line of another option has its label"
 	pastedAfter  = " again "
 
-	limitByTwins  = "a comment in doubt between two texts with the old block id does not go back to the decided line that comes back"
+	limitByWord   = "a comment is orphaned where its word stands twice in its paragraph"
+	limitByTwins  = "a comment in doubt does not go back to the decided line that comes back while a copy holds the old block id"
 	limitByChange = "a comment whose own option was changed goes with the change, though a copy of its words stands elsewhere"
 	limitBySwap   = "what stands under two options that swap their labels in an upload goes with the label"
 	limitByEither = "what stands under a line with a new id, the label of one option and the description of another goes with either"
@@ -1613,22 +1614,37 @@ func (j *judgedChange) judgeCopiedComment(id string) {
 	for _, place := range j.decided.comments[id] {
 		changed, left := j.left.lines[place.line]
 		settled, stands := j.settled.lines[place.line]
-		back := stands && (!left || changed.text != settled.text && settled.text == j.decided.lines[place.line].text)
+		decided := j.decided.lines[place.line]
+		back := stands && (!left || changed.text != settled.text && settled.text == decided.text)
 		if place.line == "" {
 			back = j.left.copies[place.tag] == 0 && j.settled.copies[place.tag] == 1
+			decided.days = madeDay.FindAllString(j.decided.blocks[place.block].text, -1)
 		}
 		if !back || j.left.unread[place.ask] {
 			continue
 		}
 		j.reached["a comment in doubt whose decided line came back"]++
+		withTheOldID := j.left.ids[j.before[id].block]
+		if left {
+			withTheOldID--
+		}
 		switch {
 		case j.standsAt(id, place):
-		case j.left.ids[j.before[id].block] > 1:
+		case wordStandsTwice(decided.days[place.slot], decided, changed):
+			j.limits[limitByWord] = place.String()
+		case withTheOldID > 0:
 			j.limits[limitByTwins] = place.String()
 		default:
 			j.fault("comment lost: one in doubt stood on %s, which came back, and stands on %v", place, j.settled.comments[id])
 		}
 	}
+}
+
+func wordStandsTwice(word string, texts ...decidedLine) bool {
+	return slices.ContainsFunc(texts, func(text decidedLine) bool {
+		first := slices.Index(text.days, word)
+		return first >= 0 && slices.Contains(text.days[first+1:], word)
+	})
 }
 
 func (j *judgedChange) judgeRows() {
@@ -1664,8 +1680,8 @@ func (j *judgedChange) judgeLostComment(id string, place commentSpot, was, now d
 	switch {
 	case j.before[id].resolved:
 		j.limits["a resolved comment does not go back to its decided line"] = place.String()
-	case len(was.days) == 2 && was.days[0] == was.days[1] || now.days[0] == now.days[1]:
-		j.limits["a comment is orphaned where its word stands twice in its paragraph"] = place.String()
+	case wordStandsTwice(now.days[place.slot], was, now, j.left.lines[place.line]):
+		j.limits[limitByWord] = place.String()
 	case replaced:
 		j.limits["a comment is orphaned where an agent changed its word and the settlement put it back"] = place.String()
 	default:
