@@ -294,7 +294,10 @@ func (w *workflowRuntime) deferBehindPreviousTree(ctx context.Context, m *superv
 		return err
 	}
 	w.deferTaskLaunch(launch, revision, "another tree holds its issue's Sandbox", err)
-	return w.bootStore.ClearUnstartedTaskProcess(ctx, launch.Claim, m.View().Claim.Generation)
+	if err := w.bootStore.ClearUnstartedTaskProcess(ctx, launch, m.View().Claim.Generation); !errors.Is(err, store.ErrTaskCustodyChanged) {
+		return err
+	}
+	return nil
 }
 
 func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision int64, why string, reason error) {
