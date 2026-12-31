@@ -5,6 +5,6 @@ body: >-
   version read the issue's key. The kept answer of a repeated write leaves such a gate out too, and is not
   given back for a result whose check stands on an issue that the caller does not see. While a project is private, a
   kept refusal of a write to an issue, a document or an ask keeps its status and its code, and comes without its reason
-  to a caller who does not see every project, because the reason can name something hidden. The refusal of a broadcast
-  that reaches nobody, and `CHECK_AMBIGUOUS` for a result, answer `ANSWER_NOT_KEPT` there.
+  to a caller who does not see what the reason names. The refusal of a broadcast that reaches nobody, and
+  `CHECK_AMBIGUOUS` for a result of somebody who does not see the parent, answer `ANSWER_NOT_KEPT` there.
 time: 2026-12-31T04:40:00Z

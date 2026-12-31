@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,16 +110,10 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
-	if !mounted || !ViewerHidesRows(ctx) {
+	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
 		return body, nil
 	}
 	refused := status >= http.StatusBadRequest
-	if !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
-		if refused && status != http.StatusNotFound && (route.Sight == SightPath || route.Sight == SightProjectSettings) {
-			return withCodeAlone(ctx, q, body)
-		}
-		return body, nil
-	}
 	if refused {
 		var err error
 		if body, err = withoutWaitedIssueNotFound(ctx, q, body, kept); err != nil {
@@ -153,15 +148,20 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	}, kept: kept}.project(body, refused)
 }
 
-// Nobody can tell from the words of a kept refusal whether they name something that this caller doesn't see. A 404 keeps
-// its words: they name only what the request itself named, and a repeat for a row that the caller has lost has to read
-// like one for a row that doesn't exist.
-func withCodeAlone(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
-	viewer, _ := ViewerFrom(ctx)
-	misses, err := MissesProject(ctx, q, viewer)
+// projectKeptRefusal takes the reason of a kept refusal, and every other member beside its code, from a caller who
+// doesn't see what they name. A 404 keeps its words: they name only what the request itself named.
+func (s *Server) projectKeptRefusal(r *http.Request, status int, body []byte) ([]byte, error) {
+	ctx := r.Context()
+	route, mounted := MountedRoute(ctx)
+	if !mounted || status < http.StatusBadRequest || status == http.StatusNotFound || !ViewerHidesRows(ctx) ||
+		route.Sight != SightPath && route.Sight != SightProjectSettings ||
+		answersIssue(route.Shape) || refusesOverIssues(route.Shape, status) {
+		return body, nil
+	}
+	hidden, err := s.KeptRefusalNamesHidden(r, body)
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
-	} else if !misses {
+	} else if !hidden {
 		return body, nil
 	}
 	var refusal struct {
@@ -173,6 +173,42 @@ func withCodeAlone(ctx context.Context, q store.Queryer, body []byte) ([]byte, e
 	}
 	refusal.Error = keptRefusalText
 	return json.Marshal(refusal)
+}
+
+var (
+	projectKeyInText = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
+	uuidInText       = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
+)
+
+// KeptRefusalNamesHidden is whether a kept refusal names an issue or a project that the request's caller doesn't see,
+// or an item by an id that isn't the path's own: its words don't say where that item stands.
+func (s *Server) KeptRefusalNamesHidden(r *http.Request, body []byte) (bool, error) {
+	var members map[string]any
+	if err := json.Unmarshal(body, &members); err != nil {
+		return false, fmt.Errorf("decode the members of a kept refusal: %w", err)
+	}
+	delete(members, "code")
+	ctx, q := r.Context(), s.Deps.Store.Pool
+	var projects []string
+	for _, words := range textsIn(members) {
+		for _, id := range uuidInText.FindAllString(words, -1) {
+			if !strings.EqualFold(id, r.PathValue("id")) {
+				return true, nil
+			}
+		}
+		projects = append(projects, projectKeyInText.FindAllString(words, -1)...)
+	}
+	hidden, err := HiddenIssueKeys(ctx, q, issueKeysIn(members))
+	if err != nil || len(hidden) != 0 || len(projects) == 0 {
+		return len(hidden) != 0, err
+	}
+	viewer, _ := ViewerFrom(ctx)
+	var named bool
+	if err := q.QueryRow(ctx, `select exists (select from unnest($1::text[]) named (key) where `+
+		`not `+access.ProjectClause("named.key", "$2")+` and exists (select from projects p where p.key = named.key))`, projects, access.VisibilityArgument(viewer)).Scan(&named); err != nil {
+		return false, fmt.Errorf("read whether a kept refusal names a hidden project: %w", err)
+	}
+	return named, nil
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
@@ -402,19 +438,27 @@ var issueKeyInText = regexp.MustCompile(text.IssueKeyShape)
 
 func issueKeysIn(value any) []string {
 	var keys []string
+	for _, words := range textsIn(value) {
+		keys = append(keys, issueKeyInText.FindAllString(words, -1)...)
+	}
+	return keys
+}
+
+func textsIn(value any) []string {
+	var texts []string
 	switch value := value.(type) {
 	case string:
-		return issueKeyInText.FindAllString(value, -1)
+		return []string{value}
 	case []any:
 		for _, item := range value {
-			keys = append(keys, issueKeysIn(item)...)
+			texts = append(texts, textsIn(item)...)
 		}
 	case map[string]any:
 		for _, member := range value {
-			keys = append(keys, issueKeysIn(member)...)
+			texts = append(texts, textsIn(member)...)
 		}
 	}
-	return keys
+	return texts
 }
 
 func (details keptRefusalDetails) hidesIssue(hides func(string) bool) bool {

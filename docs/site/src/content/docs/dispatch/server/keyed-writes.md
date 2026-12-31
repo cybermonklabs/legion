@@ -26,8 +26,9 @@ Dispatch knows the first sender by its session or by its personal token.
 The repeat of a stopped command run reads the run anew.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
 It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
-Any other kept refusal of a write whose path names an item comes back whole only to a caller who sees every project.
-Everyone else gets its status and its code, and in place of the reason the advice to send the request under a new key, because the reason could name something that they don't see.
+Any other kept refusal of a write whose path names an item comes back whole to a caller who sees each issue and project that it names.
+Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
+A reason that names another item by its id alone goes too, because the id doesn't say in which project that item stands.
 A `404` keeps its reason, because it names only what the request itself named.
 `CHECK_AMBIGUOUS` answers `ANSWER_NOT_KEPT` instead, because the code alone tells that the issue's parent has the check too.
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.

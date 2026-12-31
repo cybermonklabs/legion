@@ -88,7 +88,7 @@ func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	for at, write := range writes {
 		if again := person.send(t, write.path, write.body, write.key); !isKeptAnswer(again, http.StatusConflict) || again.Body.String() != kept[at] {
-			t.Errorf("%s: the person, who sees every project, repeats: %d %s, want the kept refusal %s", write.path, again.Code, again.Body.String(), kept[at])
+			t.Errorf("%s: the person, who sees the parent, repeats: %d %s, want the kept refusal %s", write.path, again.Code, again.Body.String(), kept[at])
 		}
 		requireWithheld(t, other, write.path, write.body, write.key)
 	}
@@ -96,20 +96,34 @@ func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
 
 func TestAKeptRefusalOfAResultKeepsItsCodeAlone(t *testing.T) {
 	t.Parallel()
-	rig, _, child := openChildOfAHiddenParent(t)
+	rig, parent, child := openChildOfAHiddenParent(t)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
-	result := apitest.ResultBody("k9", "pass", apitest.HeadCommit, nil)
-	for _, path := range []string{"/api/v1/issues/" + child + "/results", "/api/v2/issues/" + child + "/results", "/api/v2/issues/" + child + "/results/dry-run"} {
+	noImage := map[string]any{"screenshots": []string{"dispatch://" + child + "/artifact/no-such-image"}}
+	for _, refusal := range []struct {
+		path        string
+		body        map[string]any
+		code        string
+		namesParent bool
+	}{
+		{"/api/v1/issues/" + child + "/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, noImage), "RESULT_INPUT", true},
+		{"/api/v2/issues/" + child + "/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, noImage), "RESULT_INPUT", true},
+		{"/api/v2/issues/" + child + "/result-carries", map[string]any{"check": "k1", "commit": apitest.HeadCommit,
+			"carried_from": strings.Repeat("2", 40), "reason": "Nothing that the check reads changed."}, "CARRY_SOURCE_NOT_IN_PULL_REQUEST", true},
+		{"/api/v2/issues/" + child + "/results", apitest.ResultBody("k9", "pass", apitest.HeadCommit, nil), "UNKNOWN_CHECK", false},
+	} {
 		key := uuid.NewString()
-		refused := person.send(t, path, result, key)
-		requireWritten(t, "a result of a check that nobody has", refused, http.StatusBadRequest)
-		if !strings.Contains(refused.Body.String(), "k9") {
-			t.Fatalf("%s: %s, want a reason that names the check", path, refused.Body.String())
+		refused := person.send(t, refusal.path, refusal.body, key)
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code < http.StatusBadRequest || code != refusal.code || strings.Contains(refused.Body.String(), parent) != refusal.namesParent {
+			t.Fatalf("%s: %d %s, want %s, naming the parent: %t", refusal.path, refused.Code, refused.Body.String(), refusal.code, refusal.namesParent)
 		}
-		again := other.send(t, path, result, key)
-		if code, _ := testserver.RefusalOf(t, again); !isKeptAnswer(again, http.StatusBadRequest) || code != "UNKNOWN_CHECK" || strings.Contains(again.Body.String(), "k9") {
-			t.Errorf("%s: %s repeats: %d %s, want the kept 400 UNKNOWN_CHECK without its reason", path, other.name, again.Code, again.Body.String())
+		if again := person.send(t, refusal.path, refusal.body, key); !isKeptAnswer(again, refused.Code) || again.Body.String() != refused.Body.String() {
+			t.Errorf("%s: the person, who sees the parent, repeats: %d %s, want the kept refusal %s", refusal.path, again.Code, again.Body.String(), refused.Body.String())
+		}
+		again := other.send(t, refusal.path, refusal.body, key)
+		whole := again.Body.String() == refused.Body.String()
+		if code, _ := testserver.RefusalOf(t, again); !isKeptAnswer(again, refused.Code) || code != refusal.code || whole == refusal.namesParent || strings.Contains(again.Body.String(), repeatsHidden) {
+			t.Errorf("%s: %s repeats: %d %s, want the kept %s, whole: %t", refusal.path, other.name, again.Code, again.Body.String(), refusal.code, !refusal.namesParent)
 		}
 	}
 }

@@ -225,21 +225,17 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	return nil
 }
 
-// A kept refusal keeps its code (core.ProjectKeptIssueKeys). CHECK_AMBIGUOUS alone tells that the check stands on the
+// A kept refusal keeps its code. CHECK_AMBIGUOUS alone tells that the check stands on the
 // issue's parent too: whoever doesn't see the parent has one such check, and a fresh result of it is taken.
 func (s *server) refuseTellingCode(r *http.Request, held core.HeldRequestKey) error {
 	var refusal struct {
 		Code string `json:"code"`
 	}
-	if json.Unmarshal(held.Response, &refusal) != nil || refusal.Code != apicode.CheckAmbiguous.Name() {
+	if !core.ViewerHidesRows(r.Context()) || json.Unmarshal(held.Response, &refusal) != nil || refusal.Code != apicode.CheckAmbiguous.Name() {
 		return nil
 	}
-	viewer, hides, err := s.viewerHidingRows(r, s.RequestReader(r))
-	if err != nil || !hides {
-		return err
-	}
-	misses, err := core.MissesProject(r.Context(), s.Deps.Store.Pool, viewer)
-	if misses {
+	hidden, err := s.KeptRefusalNamesHidden(r, held.Response)
+	if hidden {
 		return errKeptUnjudged
 	}
 	return err
