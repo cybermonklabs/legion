@@ -224,6 +224,7 @@ import {
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { claudeTimelineRow } from "./claude-transcript-events"
 import { claudeTranscriptSources } from "./claude-transcript-sources"
+import { commandStarters } from "./command-starters"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import type { HostFileSteps } from "./host-file-records"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
@@ -3815,11 +3816,13 @@ function installRecordRestore(
     recordsFailure = undefined
     outage.answered()
     if (vars.shuttingDown) return undefined
+    const knowsTakes = "open" in config && config.knowsTakes === true
     const active: ClaudeRecordRuntime = createClaudeRecordRuntime({
       binding,
       records: opened.records,
       opened: opened.view,
-      knowsTakes: "open" in config && config.knowsTakes === true,
+      knowsTakes,
+      ...(knowsTakes ? {} : { starters: commandStarters }),
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       refused: (answer, askedAt) => {
         const isOpen = vars.recorded === active

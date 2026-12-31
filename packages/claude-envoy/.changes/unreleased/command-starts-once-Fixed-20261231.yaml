@@ -2,6 +2,8 @@ kind: Fixed
 body: |-
   Two terminals that resume one Claude Code conversation right after a kill no longer both run a
   command that the killed session had taken: one runs it, and the other one never does.
+  While the first one runs it, the other one gives no answer. It says that the result is not known only
+  where the first one has ended without one.
 time: 2026-12-31T06:00:00Z
 custom:
   Issue: INFRA-8612

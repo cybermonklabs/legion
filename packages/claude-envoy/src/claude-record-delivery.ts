@@ -34,6 +34,7 @@ import {
   wordsKey,
 } from "@legion/envoy-client/host/identity"
 import {
+  type CommandStarters,
   createDeliveryCoordinator,
   createStoreHold,
   createStoreSilence,
@@ -173,6 +174,7 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly isLost?: (identity: HandledIdentity, signal: AbortSignal) => Promise<boolean>
   readonly opened?: RecordView
   readonly knowsTakes?: boolean
+  readonly starters?: CommandStarters
 }
 
 export interface ClaudeRecordRuntime {
@@ -478,7 +480,13 @@ export function createClaudeRecordRuntime(
     }
   }
 
-  const coordinator = createDeliveryCoordinator({ records, now, awaitRetry: outageWait, hold })
+  const coordinator = createDeliveryCoordinator({
+    records,
+    now,
+    awaitRetry: outageWait,
+    hold,
+    starters: options.starters,
+  })
   const inWork = new Map<HandledIdentity, AbortController>()
   const recording = new Map<HandledIdentity, Promise<RecordedOutcome>>()
   const answering = new Set<Promise<unknown>>()

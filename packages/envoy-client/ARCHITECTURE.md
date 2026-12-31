@@ -112,6 +112,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
   A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
   A command is decided where it starts (`begin`), by the id of its message alone: the look for an earlier start and the save of this one are one locked step of the store (`appendIf`), so once any copy has started, no other one runs, whatever words, mode, attempt or recipient it names.
+  A start can name the process that saved it, and the host says whether that process still works (`CommandStarters`): while it does, a copy ends with the host's error, and nothing is saved or told.
+  Once it does not, the records are read once more before the copy is recovered, since the result can have come just before the end.
   Before that, only a copy of the same attempt or key is kept from its start: a Retry with a key of its own is a message of its own, so the host asks Dispatch for it, and shows it as a card where Dispatch refuses.
   A Stop that took back one copy of an attempt holds for each other copy of it, so the person who reads "not run" is not wrong a moment later.
   A message stays open until its start is saved, and a Stop takes it back there (`takeBack`), whatever it waits for: a host keeps no list of its own that a message leaves earlier.
