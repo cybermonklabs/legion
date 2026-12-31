@@ -611,7 +611,10 @@ test("while an ask's thread mark is read, its question and replies are drawn and
     await expect(rowOf(page, first.id)).toHaveCount(1);
     await expect(rowOf(page, second.id)).toHaveCount(1);
     await expectLoadSettled(traffic);
-    expect(markReads, "the list's reads of thread marks").toEqual([]);
+    expect(
+      markReads,
+      "the reads of thread marks by the list and by the open ask with no reply"
+    ).toEqual([]);
 
     const pane = inboxPane(page);
     await selectRow(page, first.id);
