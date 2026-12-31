@@ -3098,6 +3098,12 @@ async function toldAtTheEnd(scenarios: Scenarios, messageId: string): Promise<{ 
     isWithdrawn: (message.deliveries as Json[]).some(({ withdrawn_at: at }) => at != null),
   };
 }
+/** The listener sends an event again that got no answer in time. The session answers the copy, and has time to show it. */
+async function comesOnceMore({ relay }: Scenarios, { delivery }: Sent): Promise<void> {
+  const copy = await relay.redeliver(delivery);
+  await orRefuse("The session gave the message's last copy no answer", () => relay.answers(copy).length > 0);
+  await Bun.sleep(QUIET_MS * 2);
+}
 const saysNotRun = (each: string): boolean => /did not run|not run|withdr[ae]w|taken back|took back/i.test(each);
 
 /** The build's own word on what a held host does next, and what it did since `start`. */
@@ -3237,9 +3243,7 @@ async function unsavedOnItsLine(
     const next = await typedOn(scenarios, host, "the-session-goes-on", words);
     await Bun.sleep(QUIET_MS);
     if (isStopped) {
-      // The listener sends an event again that got no answer in time.
-      await relay.redeliver(sent.delivery);
-      await Bun.sleep(QUIET_MS * 2);
+      await comesOnceMore(scenarios, sent);
     }
     const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
     const atTheEnd = await toldAtTheEnd(scenarios, sent.messageId!);
@@ -3396,9 +3400,7 @@ async function stoppedOnTheWayIn(
       .some((each) => holds(each, words) && each.at > Math.max(stoppedAt + stopAnsweredAfterMs, letGoAt) + SETTLE_MS);
     const next = await typedOn(scenarios, host, "the-session-goes-on", words);
     await Bun.sleep(QUIET_MS);
-    // The listener sends an event again that got no answer in time.
-    await relay.redeliver(sent.delivery);
-    await Bun.sleep(QUIET_MS * 2);
+    await comesOnceMore(scenarios, sent);
     const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
     const seen = {
       save,
@@ -3496,12 +3498,17 @@ async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<vo
     const killedAt = Date.now();
     model.release(call);
     await Bun.sleep(SETTLE_MS);
-    // Dispatch can refuse a message to a session without a server. Then the person knows it at once.
-    let notSent: string | null = null;
-    await relay.person(host.id, words.meanwhile, "steer").then(
-      ({ id }) => (ids.meanwhile = id),
-      (error: unknown) => (notSent = String(error).slice(0, 300))
-    );
+    // Dispatch can refuse a message to a session whose server is away. Then the person knows it at once.
+    const notSent: Partial<Record<keyof typeof words, string>> = {};
+    const posts = async (name: keyof typeof words): Promise<void> => {
+      await relay
+        .post(relay.rig.dispatch, `/api/v1/agents/${host.id}/messages`, { body: words[name], delivery: "steer" }, true)
+        .then(
+          ({ id }) => (ids[name] = id),
+          (error: unknown) => (notSent[name] = String(error).slice(0, 300))
+        );
+    };
+    await posts("meanwhile");
     await Bun.sleep(Math.max(0, killedAt + FIRST_SEARCH_MS - Date.now()));
     const cameByItself = serversOf(host).length > 0;
     const look = async (): Promise<Json> => {
@@ -3525,6 +3532,10 @@ async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<vo
       return seen;
     };
     const whileItWasAway = await look();
+    const gaveUp = {
+      wasRefused: unspaced(await host.file("output")).includes(IGNORED_REFUSAL),
+      isReplaced: model.requests.slice(asked).some(({ input }) => JSON.stringify(input.messages).includes(REPLACED)),
+    };
     await host.capture("no-server");
     await host.press("-l", "/mcp reconnect all");
     await Bun.sleep(1_000);
@@ -3533,13 +3544,13 @@ async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<vo
     const backAt = Date.now();
     const cameAfterMs: Json = {};
     const comes = async (name: keyof typeof words, since: number): Promise<void> => {
-      cameAfterMs[name] = (await soon(() => hasIt(words[name]), HEARS_MS)) ? Date.now() - since : null;
+      cameAfterMs[name] = (await soon(() => hasIt(words[name]), COMES_AGAIN_MS)) ? Date.now() - since : null;
     };
     await Promise.all([comes("waits", backAt), ...(ids.meanwhile === undefined ? [] : [comes("meanwhile", backAt)])]);
     await host.capture("the-server-is-back");
     const sentAt = Date.now();
-    ids.after = (await relay.person(host.id, words.after, "steer")).id;
-    await comes("after", sentAt);
+    await posts("after");
+    if (ids.after !== undefined) await comes("after", sentAt);
     await Bun.sleep(QUIET_MS * 2);
     await host.capture("after-the-third-message");
     const inTheSession = await look();
@@ -3552,7 +3563,7 @@ async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<vo
       cameByItself,
       notSent,
       awayMs: backAt - killedAt,
-      wasRefused: unspaced(await host.file("output")).includes(IGNORED_REFUSAL),
+      ...gaveUp,
       cameAfterMs,
       whileItWasAway,
       inTheSession,
@@ -3566,6 +3577,12 @@ async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<vo
     if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${JSON.stringify(seen)}`);
     for (const [name, each] of Object.entries(afterARestart) as [string, Json][])
       assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads "${name}" twice: ${JSON.stringify(seen)}`);
+    for (const at of [inTheSession, afterARestart])
+      for (const [name, each] of Object.entries(at) as [string, Json][])
+        assert(
+          !each.isRead || !(each.isWithdrawn || each.told.some(saysNotRun)),
+          `The person reads that "${name}" did not run, and the agent had it: ${JSON.stringify(seen)}`
+        );
     assert.deepEqual(lost(afterARestart), [], `A message is lost, also after a restart: ${JSON.stringify(seen)}`);
     assert.deepEqual(
       lost(inTheSession),
@@ -3577,6 +3594,9 @@ async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<vo
         (ms !== null && ms <= COMES_WITHIN_MS) || inTheSession[name].told.length > 0,
         `"${name}" took too long once the server was back: ${JSON.stringify(seen)}`
       );
+    assert(ids.after !== undefined, `The session takes no message after its server is back: ${JSON.stringify(seen)}`);
+    if (!gaveUp.wasRefused && !gaveUp.isReplaced)
+      throw new Refusal(`The plugin's first search for its server did not end: ${JSON.stringify(seen)}`);
   } finally {
     for (const each of [call, ...Object.values(words)]) model.release(each);
   }
