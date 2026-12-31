@@ -486,7 +486,10 @@ class Seen:
         elif not self._is_as_read(path, at):
             self.found_first[path] = None
             return
-        self.found_first[path] = _content_of(path)
+        # What it reads now is what the stage ran on only where the file is still as the stage read it
+        # while it is read: a look from before that read vouches for nothing in it.
+        is_as_read = (lambda now: self._is_as_read(path, now)) if is_read else None
+        self.found_first[path] = _content_of(path, is_as_read)
 
     def _is_as_read(self, path: str, at: os.stat_result) -> bool:
         """Whether the file is as the stage's first read found it: nobody wrote it since. Its rights
@@ -1045,10 +1048,13 @@ def _stamp(at: os.stat_result) -> tuple[int, int, int, int]:
     return at.st_ino, at.st_size, at.st_mtime_ns, at.st_ctime_ns
 
 
-def _content_of(path: str) -> str | None:
+def _content_of(
+    path: str, is_as_read: Callable[[os.stat_result], bool] | None = None
+) -> str | None:
     """The sha256 of what is in this file now, as the engine gives it of a file; None where it is no
     regular file, holds more than `_FOUND_AT_MOST` bytes, or can't be read. Nobody is told of this
-    read: it is the watch's own, inside a hook of Python."""
+    read: it is the watch's own, inside a hook of Python. With `is_as_read`, also None where the
+    file that it opened is not as the stage read it, or changed while it was read."""
     own = contextlib.nullcontext() if _held is None else _held.own_listing()
     try:
         with own, _hooks.quiet():
@@ -1057,9 +1063,13 @@ def _content_of(path: str) -> str | None:
                 at = posix.fstat(handle)
                 if not stat.S_ISREG(at.st_mode) or at.st_size > _FOUND_AT_MOST:
                     return None
+                if is_as_read is not None and not is_as_read(at):
+                    return None
                 digest = hashlib.sha256()
                 while chunk := posix.read(handle, 1 << 20):
                     digest.update(chunk)
+                if is_as_read is not None and _stamp(posix.fstat(handle)) != _stamp(at):
+                    return None
                 return digest.hexdigest()
             finally:
                 posix.close(handle)
