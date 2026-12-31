@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { useRef } from "react";
@@ -209,6 +209,31 @@ for (const { deleted, name } of [
     }
   });
 }
+
+test("the card takes the focus from a reply to the root when the root is deleted", async () => {
+  const user = userEvent.setup();
+  const reply = comment("reply-1", "The export ledger.", { reply_to: root.id });
+  const page = (rootComment: Comment) => <Margin landing={landingOn(reply, rootComment)} />;
+  const view = renderWithQueries(page(root), { wrapper: MemoryRouter });
+  try {
+    screen.getByRole("button", { name: "Resolve" }).focus();
+    act(() => screen.getByRole("button", { name: "Reply" }).click());
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(
+      field.closest("[data-thread-reply-editor]")?.getAttribute("data-thread-reply-editor")
+    ).toBe(root.id);
+    await user.type(field, "Then rename it.");
+    const card = field.closest("article");
+    expect(card).not.toBeNull();
+
+    view.rerender(page(deletedRoot));
+
+    expect(field).not.toBeInTheDocument();
+    expect(card).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("Reply answers the root once the post under a refused reply is deleted, and the refused words stay", async () => {
   const user = userEvent.setup();

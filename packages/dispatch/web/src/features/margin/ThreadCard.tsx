@@ -545,8 +545,8 @@ export function ThreadCard({
     const formerParentId = left.getAttribute("data-thread-reply-editor");
     const replaced = showsReplyComposer && formerParentId !== replyParent.id;
     if (!replaced && expandButton.current === null) return cardUnlessPressed(left);
-    const formerReply = thread.replies.find((post) => post.id === formerParentId);
-    return postDeletion(formerReply) === null ? undefined : cardUnlessPressed(left);
+    const former = [root, ...thread.replies].find((post) => post.id === formerParentId);
+    return postDeletion(former) === null ? undefined : cardUnlessPressed(left);
   });
   const failureLeft = useFocusHandOff(cardUnlessPressed);
   const closeReply = (byReader: boolean) => {
