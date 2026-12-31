@@ -48,7 +48,7 @@ type PlaceFinder struct {
 	text  *QuoteFinder
 	marks map[MarkRef][]MarkFound
 	named map[string]struct{}
-	spans map[string][]Range
+	spans map[string][]BlockSpan
 }
 
 // NewPlaceFinder reads the marks of rows in the document of text.

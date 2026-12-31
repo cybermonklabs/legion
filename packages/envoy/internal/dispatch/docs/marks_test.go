@@ -905,7 +905,7 @@ func TestTheSweepTakesTheMarkOfADecidedSuggestionOffTheWordsItComesBackOn(t *tes
 			}
 			decided := d.anchors[0]
 			var held []pmdoc.Mark
-			d.peerEdits(t, markOn(1, test.quote, &held))
+			d.peerEdits(t, keepMarksOf(1, test.quote, &held))
 			if test.before != nil {
 				d.peerEdits(t, test.before(&held))
 			}

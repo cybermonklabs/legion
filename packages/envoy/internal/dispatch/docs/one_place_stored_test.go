@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -253,7 +252,7 @@ func TestAPageTypesInAStoredDocumentWhileAnAgentsWriteIsOpen(t *testing.T) {
 	t.Parallel()
 	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
 	page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
-	if err := joinedCommit(t, stored.service, func(ctx context.Context, _ pgx.Tx) error {
+	if err := joinedWrite(stored.service, func(ctx context.Context) error {
 		if _, err := stored.service.ApplyOps(ctx, stored.artifactID, []model.EditOp{{Op: "replace", Find: "Other.", With: "Other, by an agent."}}, reuseAgent, nil); err != nil {
 			return err
 		}
