@@ -48,7 +48,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				subject["potentialMergeCommit"] = "not a commit object"
 			}
 			if kind == "newer_pending" {
-				if err := r.SweepGitHubReadiness(ctx); err != nil {
+				if err := r.sweepGitHubReadiness(ctx); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = jsonb_set(
@@ -58,7 +58,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				subject["mergeable"] = "MERGEABLE"
 				subject["potentialMergeCommit"] = readinessTestPull("MERGEABLE", "base")["potentialMergeCommit"]
 			}
-			err := r.SweepGitHubReadiness(ctx)
+			err := r.sweepGitHubReadiness(ctx)
 			wantComplete := kind != "stale_test_merge_wrong_head" && kind != "omitted_mergeability" &&
 				kind != "omitted_merge" && kind != "missing_parents" && kind != "malformed_merge"
 			if (err == nil) != wantComplete {
@@ -149,7 +149,7 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 					fake.pulls[0]["headRefOid"] = "new-head-2"
 				}
 			}
-			err := r.SweepGitHubReadiness(ctx)
+			err := r.sweepGitHubReadiness(ctx)
 			wantComplete := change == "close" || change == "close_and_open" || change == "merge_to_base" || change == "base_moves_before_retry"
 			if wantComplete && err != nil || !wantComplete && !errors.Is(err, errReadinessIncomplete) {
 				t.Errorf("sweep error = %v, want completion %t", err, wantComplete)
@@ -225,7 +225,7 @@ func TestGitHubReadinessCensusRejectsIncompleteMembership(t *testing.T) {
 						"pageInfo": page, "totalCount": total, "nodes": nodes}}}})
 				return true
 			}
-			if err := r.SweepGitHubReadiness(ctx); err == nil {
+			if err := r.sweepGitHubReadiness(ctx); err == nil {
 				t.Errorf("the census accepted %s membership", kind)
 			}
 			var complete bool

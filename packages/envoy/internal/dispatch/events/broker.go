@@ -23,7 +23,6 @@ import (
 type Broker struct {
 	stream    *Stream[model.Event]
 	committed atomic.Pointer[metrics.Counter]
-	delivery  atomic.Pointer[LiveDelivery]
 }
 
 const brokerBuffer = 64
@@ -277,18 +276,15 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
 		)`+ownerMetadata+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
-	`, args...).Query(func(rows pgx.Rows) error {
+	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
 		var rankRevision *int64
 		var unmet []string
 		var openedEventID *int64
-		if _, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
-			return struct{}{}, row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet, &openedEventID)
-		}); err != nil {
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet, &openedEventID); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
-		commitStamps.Add(rows.Conn(), appendedEvent{id: event.ID, delivery: b.Delivery()})
 		if ownerProject != nil {
 			event.Project = *ownerProject
 		}
@@ -811,18 +807,6 @@ func (b *Broker) Committed(committed ...model.Event) {
 			counter.Inc([2]string{"type", committedType(event.Type)})
 		}
 	}
-}
-
-// TimeDelivery has the broker's appends stamp their commits for delivery, which times each event's
-// way to a live socket and to the bus from its commit.
-func (b *Broker) TimeDelivery(delivery *LiveDelivery) { b.delivery.Store(delivery) }
-
-// Delivery is the timing TimeDelivery set, or nil, whose methods time nothing.
-func (b *Broker) Delivery() *LiveDelivery {
-	if b == nil {
-		return nil
-	}
-	return b.delivery.Load()
 }
 
 // Publish counts a committed event and fans it out to local subscribers.

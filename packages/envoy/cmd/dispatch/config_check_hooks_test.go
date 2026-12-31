@@ -18,8 +18,6 @@ func init() {
 }
 
 var testSettingConfigCheckCases = map[string]configCheckCase{
-	"DISPATCH_TEST_ROUTE_DELAY":                        {"invalid-secret", nil},
-	"DISPATCH_TEST_PLANT_ITEM":                         {"invalid-secret", nil},
 	"DISPATCH_TEST_BROKER_IAM_URL":                     {"https://user:secret@iam.example", nil},
 	"DISPATCH_TEST_SETTLE_DELAY":                       {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":           {"invalid-secret", nil},

@@ -629,15 +629,6 @@ func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error
 	return missingSearchIndexes(ctx, s.Pool, ranking)
 }
 
-// ReadMissingSearchIndexes is MissingSearchIndexes read on q, such as a load test's session.
-func ReadMissingSearchIndexes(ctx context.Context, q Queryer) (SearchIndexSet, error) {
-	ranking, err := ReadSearchRanking(ctx, q)
-	if err != nil {
-		return 0, err
-	}
-	return missingSearchIndexes(ctx, q, ranking)
-}
-
 func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking) (SearchIndexSet, error) {
 	var names []string
 	var missing SearchIndexSet

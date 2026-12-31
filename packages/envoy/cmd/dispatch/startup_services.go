@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -222,19 +221,6 @@ func (startup *startupState) configureRuntime() {
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
 	built.Metrics = met
-	database.Pool.ObserveAcquires(met)
-	liveDelivery := events.NewLiveDelivery(met, clock.Real())
-	broker.TimeDelivery(liveDelivery)
-	stamps, stopStamps := context.WithCancel(context.Background())
-	sender := &commitStampSender{pool: database.Pool}
-	var stamping sync.WaitGroup
-	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
-	stamping.Go(func() { liveDelivery.SendCommits(stamps, sender.send) })
-	stopCommitStamps := func() {
-		stopStamps()
-		stamping.Wait()
-		sender.close()
-	}
 	shares := accesslog.NewShares(met, clock.Real())
 	built.Shares = shares
 	api.RegisterGitHubCalls(met, gitHubCalls)
@@ -247,8 +233,6 @@ func (startup *startupState) configureRuntime() {
 	startup.gitHubConditional = gitHubConditional
 	startup.serving = make(chan struct{})
 	startup.built = built
-	startup.liveDelivery = liveDelivery
-	startup.stopCommitStamps = stopCommitStamps
 	startup.shares = shares
 }
 

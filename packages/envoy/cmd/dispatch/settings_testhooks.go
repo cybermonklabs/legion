@@ -40,18 +40,11 @@ type bootTestSettings struct {
 	OIDCGiveUp               clock.Deadline
 	CreateStaged             bool
 	DeliveryCommit           string
-	TestRouteHooks           core.TestRouteHooks
 	GoingFrozenSearch        *core.GoingFrozenSearch
 	RoomFaults               roombus.FaultSettings
 }
 
 var testSettingRows = []setting{
-	{Name: "DISPATCH_TEST_ROUTE_DELAY", Required: "no",
-		Description: "`<METHOD> <pattern>=<Go duration>`: every request of that route of the API table waits the duration before the route's handler runs, inside the time its request line and `envoy_dispatch_http_request_duration_seconds` record, for a load test that must see a slow route fail its judge. A positive Go duration and a route the table mounts, or the server refuses to start."},
-	{Name: "DISPATCH_TEST_PLANT_ITEM", Required: "no",
-		Description: "`<METHOD> <pattern>=<issue key>`: every 2xx JSON answer of that route of the API table holds one item more, the stored issue, as a member `planted` of an object answer or one element more of an array answer, whoever asked and whatever they may read, for a load test's access probe that must count it as a leak. A route the table mounts and an issue key, or the server refuses to start."},
-	{Name: backfillSpacingSetting, Default: "`1s`", Required: "no",
-		Description: "How far apart `envoy-dispatch ci-backfill` sends the calls of each installation, in place of the one second a deployment's run keeps; a positive Go duration, for a load test whose GitHub fake answers a larger rate limit while the backfill runs, and never a real deployment. The run's other bounds stay: each installation's calls in any 60 minutes stay within 40 % of the limit GitHub answers less its `--steady-hour` reading, and a call waits for the reset while the remaining count is at or under 60 % of the limit. A value other than `1s` is said in the line `ci-backfill: DISPATCH_TEST_CI_BACKFILL_SPACING: each installation's calls go at least <spacing> apart, in place of 1s` before the run reads anything. With a value that is no positive Go duration, the command exits 2 before it connects to anything."},
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for an older build, which mounts the hooks and takes those settings only with it, also where it has that tag. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +
 			" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
@@ -247,7 +240,6 @@ const searchFillTableLockTimeoutFloor = time.Millisecond
 
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot.SafeDeleteHooks = &safedeletehooks.Switches{}
-	boot.TestRouteHooks = testRouteHooks(env, problems)
 	boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER")
 	for _, setting := range []struct {
 		name   string

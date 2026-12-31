@@ -192,9 +192,6 @@ const (
 )
 
 var testSettingNames = []string{
-	"DISPATCH_TEST_ROUTE_DELAY",
-	"DISPATCH_TEST_PLANT_ITEM",
-	backfillSpacingSetting,
 	"DISPATCH_TEST_HOOKS",
 	"DISPATCH_TEST_EXTRA_LEASE_CALLER",
 	"DISPATCH_TEST_SETTLE_DELAY",

@@ -176,7 +176,6 @@ type DeliveryHub struct {
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
 	observe                 func(deliveryHubNote)
-	Series                  DeliveryHubSeries `json:"-" dispatch:"private"`
 
 	running duty.Work
 

@@ -29,7 +29,6 @@ type bootConfig struct {
 	NATSReplicas                  int
 	MachineID                     string
 	SettleDelay                   time.Duration
-	FinalMetricsLog               bool
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
 	MarkWait                      time.Duration

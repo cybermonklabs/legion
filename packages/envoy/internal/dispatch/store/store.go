@@ -273,10 +273,9 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	config.ConnConfig.Tracer = withCommitHooks(withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))))
+	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
-	config.ConnConfig.Tracer = namedPool(config.ConnConfig.Tracer, SharedPoolName, &acquireTimes{})
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

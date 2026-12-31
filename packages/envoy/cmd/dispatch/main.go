@@ -139,7 +139,6 @@ func runDispatch(startup *startupState) {
 	startup.prepareServices()
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
-	defer startup.stopCommitStamps()
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	if !startup.buildAppContext() {
 		return

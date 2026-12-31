@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/pmezard/go-difflib/difflib"
 )
@@ -75,39 +74,4 @@ func marshalDelta(ops []any) []byte {
 		panic(fmt.Sprintf("encode version delta: %v", err))
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-}
-
-func decodeDelta(delta string) ([]any, bool) {
-	var elements []json.RawMessage
-	if json.Unmarshal([]byte(delta), &elements) != nil || elements == nil {
-		return nil, false
-	}
-	ops := make([]any, len(elements))
-	for i, element := range elements {
-		var text string
-		if element[0] == '"' && json.Unmarshal(element, &text) == nil {
-			ops[i] = text
-		} else {
-			ops[i] = element
-		}
-	}
-	return ops, true
-}
-
-func mapDeltaInserts(ops []any, insert func(string) string) ([]any, bool, error) {
-	mapped := slices.Clone(ops)
-	changed := false
-	for i, op := range ops {
-		text, ok := op.(string)
-		if !ok {
-			continue
-		}
-		answer := insert(text)
-		if !utf8.ValidString(answer) {
-			return nil, false, fmt.Errorf("an insert was answered with text that is not valid UTF-8")
-		}
-		mapped[i] = answer
-		changed = changed || answer != text
-	}
-	return mapped, changed, nil
 }

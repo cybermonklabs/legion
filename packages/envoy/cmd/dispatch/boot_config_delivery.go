@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -249,6 +250,8 @@ func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
 	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
 }
 
+var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
+
 func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entry, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_GROUP_CANCELS"))
 	if raw == "" {
@@ -257,9 +260,27 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 	if natsDisabled {
 		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
-	cancels, err := mergecancel.ParseEntries(raw)
-	if err != nil {
-		return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: %w", err)
+	var cancels []mergecancel.Entry
+	seen := map[mergecancel.Entry]bool{}
+	for _, value := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(value)
+		owner, rest, _ := strings.Cut(entry, "/")
+		name, workflow, ok := strings.Cut(rest, "/")
+		if !ok {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: entry %q: must be owner/name/workflow file, such as acme/widgets/ci.yaml", entry)
+		}
+		repo := strings.ToLower(owner + "/" + name)
+		if err := conflicts.CheckRepo(repo); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: repository %q: %w", owner+"/"+name, err)
+		}
+		if !workflowFile.MatchString(workflow) {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: workflow %q of entry %q: must be a workflow's file name ending .yaml or .yml, with no directory", workflow, entry)
+		}
+		parsed := mergecancel.Entry{Repo: repo, Workflow: workflow}
+		if !seen[parsed] {
+			cancels = append(cancels, parsed)
+			seen[parsed] = true
+		}
 	}
 	return cancels, nil
 }

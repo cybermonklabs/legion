@@ -76,7 +76,6 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
-	built.TestHooks.Routes = boot.TestRouteHooks
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
@@ -97,10 +96,6 @@ func beforeDeliveryCommit(mode string) func(context.Context, string, string) err
 	default:
 		return nil
 	}
-}
-
-func readBackfillSpacing(env settingValues, spacing *time.Duration) error {
-	return testHookDuration(env, backfillSpacingSetting, spacing)
 }
 
 func recordRequestStarts(handler http.Handler) http.Handler {

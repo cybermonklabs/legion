@@ -119,11 +119,11 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	if _, err := in.route(ctx, nil, readinessDismissal(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
 		t.Fatalf("the stale aggregate restored the approval: %v", err)
 	}
 	fake.readinessReviewNode["state"] = "DISMISSED"
-	if err := r.SweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
 		t.Fatalf("an applied dismissal hid Bob's remaining approval and blocked coverage: %v", err)
 	}
 }
@@ -148,7 +148,7 @@ func TestADismissalWhoseEventNamesAnotherHeadIsHeld(t *testing.T) {
 			if held := readinessFenceDismissals(t, r); !slices.Contains(held, windowReadinessReviewRef{Node: "review-701", Commit: "approved-7"}) {
 				t.Fatalf("the fence holds dismissals %v, want Alice's", held)
 			}
-			if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+			if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
 				t.Fatalf("the held dismissal did not hold the aggregate: %v", err)
 			}
 		})
@@ -166,11 +166,11 @@ func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testin
 	if _, err := in.route(ctx, nil, readinessPolicy(t, "ci-new")); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
 		t.Fatalf("a GET started after delivery accepted the previous rules: %v", err)
 	}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
-	if err := r.SweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
 		t.Fatalf("a branch read reflecting the webhook did not restore the rules: %v", err)
 	}
 }
@@ -209,11 +209,11 @@ func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
 	if _, err := in.route(ctx, nil, &e); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
 		t.Fatalf("an older ruleset revision restored the rules: %v", err)
 	}
 	current.Store(true)
-	if err := r.SweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
 		t.Fatalf("the delivered ruleset revision did not restore the rules: %v", err)
 	}
 }
@@ -253,7 +253,7 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 			if _, err := in.route(ctx, nil, e); err != nil {
 				t.Fatal(err)
 			}
-			err := r.SweepGitHubReadiness(ctx)
+			err := r.sweepGitHubReadiness(ctx)
 			got := readGitHubReadinessTest(t, r)["rules"]
 			if !tc.applicable {
 				if err != nil || got == nil {
@@ -265,7 +265,7 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 				t.Fatalf("an applicable rule's missing App pin went unnoticed: %v (rules %v)", err, got)
 			}
 			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
-			if err := r.SweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
 				t.Fatalf("the witnessed App pin did not restore main's rules: %v", err)
 			}
 		})
@@ -300,7 +300,7 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
-			err := r.SweepGitHubReadiness(ctx)
+			err := r.sweepGitHubReadiness(ctx)
 			got := readGitHubReadinessTest(t, r)
 			if !errors.Is(err, errReadinessIncomplete) || got["rules"] == nil || got["head_checks"] != nil {
 				t.Fatalf("the verified policy accepted the old success instead of the queued run: rules=%v checks=%v err=%v",
@@ -386,11 +386,11 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	p["potentialMergeCommit"].(map[string]any)["oid"] = "test-merge-2"
 	fake.pulls[0] = p
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["merge_checks"] != nil {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["merge_checks"] != nil {
 		t.Fatalf("a test merge with the wrong parent cleared the mask: %v", err)
 	}
 	p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
-	if err := r.SweepGitHubReadiness(ctx); err != nil {
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
 		t.Fatalf("the prior merge's status prevented coverage of the validated replacement: %v", err)
 	}
 	got, _ := readGitHubReadinessTest(t, r)["merge_checks"].(map[string]any)
@@ -414,7 +414,7 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 			merge := p["potentialMergeCommit"].(map[string]any)
 			sha := strings.Repeat("8", 40)
 			if replacement {
-				if err := r.SweepGitHubReadiness(ctx); err != nil {
+				if err := r.sweepGitHubReadiness(ctx); err != nil {
 					t.Fatal(err)
 				}
 				p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
@@ -428,13 +428,13 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 			if _, err := in.route(ctx, nil, e); err != nil {
 				t.Fatal(err)
 			}
-			err := r.SweepGitHubReadiness(ctx)
+			err := r.sweepGitHubReadiness(ctx)
 			got := readGitHubReadinessTest(t, r)
 			if got["merge_checks"] != nil || !errors.Is(err, errReadinessIncomplete) {
 				t.Errorf("unobserved test merge exposed run 10 after queued run 20: %v (sweep %v)", got["merge_checks"], err)
 			}
 			merge["statusCheckRollup"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 20)
-			if err := r.SweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["merge_checks"] == nil {
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["merge_checks"] == nil {
 				t.Fatalf("a completed read of the witnessed run did not restore test merge checks: %v", err)
 			}
 		})
@@ -455,13 +455,13 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	}
 	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 	for range 2 {
-		err := r.SweepGitHubReadiness(t.Context())
+		err := r.sweepGitHubReadiness(t.Context())
 		if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil || !errors.Is(err, errReadinessIncomplete) {
 			t.Errorf("a later read exposed superseded successful run 10: %v (sweep %v)", got, err)
 		}
 	}
 	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 21)
-	if err := r.SweepGitHubReadiness(t.Context()); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+	if err := r.sweepGitHubReadiness(t.Context()); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
 		t.Fatalf("a newer run did not restore head checks: %v", err)
 	}
 }
@@ -492,25 +492,25 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 	deliver(701, "alice", "changes_requested", "2026-09-03T12:01:00Z")
 	deliver(702, "bob", "approved", "2026-09-03T12:02:00Z")
 	setOpinion(702, "bob", "2026-09-03T12:02:00Z")
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
 		t.Fatalf("Bob's approval let a stale APPROVED decision clear Alice's request: %v", err)
 	}
 	deliver(703, "alice", "approved", "2026-09-03T12:03:00Z")
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
 		t.Fatalf("Alice's approval delivery let a read that missed it clear the request: %v", err)
 	}
 	setOpinion(703, "alice", "2026-09-03T12:03:00Z")
-	if err := r.SweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
 		t.Fatalf("the read of Alice's replacement approval left the decision unread: %v", err)
 	}
 	setOpinion(702, "bob", "2026-09-03T12:02:00Z")
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
 		t.Fatalf("a subsequent replica missed Alice's replacement but restored approval: %v", err)
 	}
 	fake.readinessReviewNode = map[string]any{"id": "review-703", "state": "APPROVED",
 		"commit": map[string]any{"oid": "head-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7", "reviewDecision": "APPROVED",
 			"repository": map[string]any{"nameWithOwner": "acme/widgets"}}}
-	if err := r.SweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
 		t.Fatalf("the exact replacement proved the decision, but its absence from the review page still hid it: %v", err)
 	}
 }
@@ -557,7 +557,7 @@ func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 			}
 			fake.mu.Unlock()
 
-			err := r.SweepGitHubReadiness(ctx)
+			err := r.sweepGitHubReadiness(ctx)
 			got := readGitHubReadinessTest(t, r)
 			if got["head"] != "head-7" || got["review"] != tc.wantReview ||
 				(tc.wantReview == "" && !errors.Is(err, errReadinessIncomplete)) || (tc.wantReview != "" && err != nil) {
@@ -594,11 +594,11 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	merge := p["potentialMergeCommit"].(map[string]any)
 	merge["oid"] = "test-merge-2"
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
 		t.Fatalf("a stale test merge cleared the conflict invalidation: %v", err)
 	}
 	merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
-	err := r.SweepGitHubReadiness(ctx)
+	err := r.sweepGitHubReadiness(ctx)
 	got := readGitHubReadinessTest(t, r)
 	if err != nil || got["conflict"] != "MERGEABLE" || got["base"] != "base-2" {
 		t.Fatalf("reverse pushes pinned conflict away from GitHub's verified base: %v (sweep %v)", got, err)
@@ -743,7 +743,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if tc.alreadyObserved {
 				join()
 				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
-				if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
+				if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
 					t.Fatalf("a late delivery of the observed run did not prevent a stale read from restoring success: %v", err)
 				}
 				return
@@ -761,7 +761,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			} else {
 				merge["statusCheckRollup"] = newRun
 			}
-			if err := r.SweepGitHubReadiness(ctx); err != nil {
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
 				t.Fatalf("GitHub answered the pending new run but the sweep did not cover it: %v", err)
 			}
 			got, _ := readGitHubReadinessTest(t, r)[tc.field].(map[string]any)
@@ -853,7 +853,7 @@ func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *test
 		t.Fatal(err)
 	}
 	fake.readinessQueryTime = nil
-	if err := r.SweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
 		t.Fatalf("the verified rules did not mask the check result pending run 33: %v", err)
 	}
 	if err := r.pool.QueryRow(ctx, `select github_readiness_fence->'statuses'

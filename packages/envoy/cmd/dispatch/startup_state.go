@@ -117,8 +117,6 @@ type startupState struct {
 	githubRatePublications *metrics.Counter
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
-	liveDelivery           *events.LiveDelivery
-	stopCommitStamps       func()
 	shares                 *accesslog.Shares
 
 	gitHubConditional *githubapp.ConditionalReads

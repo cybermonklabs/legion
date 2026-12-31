@@ -644,6 +644,17 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Five
+// connections dial through it - the delivery hub's and the event stream relay's listeners, each
+// held only while something subscribes to them, the events outbox's listener, the process's shared
+// listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
+// background loops are registered, one connection for all of their channels) and the document
+// rooms' NOTIFY sender - and a sixth, the test hooks' (api/test_hooks_fanout.go), in dispatchd-test
+// alone, the build with -tags testhooks that production never runs. Each connection is hijacked as
+// soon as it is opened, so it leaves with its caller and the pool holds none between dials: what one
+// bounds is dials in flight, not connections held. A caller redialling while another dials waits
+// that dial out, which is what a loop that dials and then waits for notifications for the life of
+// the process can afford, and what the sender's first send after a failure can afford too.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
@@ -1149,8 +1160,7 @@ const registryPoolSize = 1
 func RegistryPoolSize() int32 { return registryPoolSize }
 
 // ListenerConnections counts the production listener rows for all roles: the shared hub,
-// room-sync sender, event relay, delivery hub, outbox LISTEN and the commit stamps' listener and
-// sender. The event relay and delivery
+// room-sync sender, event relay, delivery hub and outbox LISTEN. The event relay and delivery
 // hub hold their listeners only while subscribed, including while a live view is open.
 // The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
@@ -1830,7 +1840,6 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 		return nil, err
 	}
 	config := p.separateConfig(row.Default, row.Name, row.applicationName, nil)
-	config.ConnConfig.Tracer = unnamedPool(config.ConnConfig.Tracer)
 	p.refusePrepared(config, row.Name)
 	return config, nil
 }
@@ -1860,9 +1869,8 @@ func (p *Pool) applicationName(name string) string {
 // when it has one (applicationName), or keep the shared pool's name when it is empty, and send
 // settings in their startup message beside the shared pool's (sessionSettings). The copy keeps the
 // shared pool's tracer, so its connections give back a large statement's arguments on release too
-// (argumentReleaser), with the shared pool's acquire timer replaced by one of its own under name, so
-// its waits are this pool's and observed once (namedPool), and keeps any MaxConnIdleTime and
-// HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime).
+// (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
+// pool (WithMaxConnIdleTime).
 func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
 	config := p.ConfigNamed(name)
 	config.MaxConns = int32(size)
@@ -1960,24 +1968,14 @@ func (p *Pool) Reset() {
 	}
 }
 
-// Config returns a copy of the pool's configuration. Its tracer is the pool's but for the acquire
-// timer (unnamedPool): a pool another package opens from it - the server process registry's
-// (processes.Register), a test's - is none of this package's pools, and observes none of their
-// waits under this pool's name.
-func (p *Pool) Config() *pgxpool.Config {
-	config := p.pool.Config()
-	config.ConnConfig.Tracer = unnamedPool(config.ConnConfig.Tracer)
-	return config
-}
+// Config returns a copy of the pool's configuration.
+func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 
 // ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
-// sitting idle in a transaction (WithIdleSessionEnded), counts the cancels of its statements (StatementCancels) and
-// observes its waits for a connection (namedPool) under name.
+// sitting idle in a transaction (WithIdleSessionEnded), and counts the cancels of its statements (StatementCancels), under
+// name.
 func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
 	config := p.pool.Config()
-	if shared, ok := config.ConnConfig.Tracer.(*poolTracer); ok {
-		config.ConnConfig.Tracer = namedPool(shared, name, shared.timer.times)
-	}
 	if p.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
 	}

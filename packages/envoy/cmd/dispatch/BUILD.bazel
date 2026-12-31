@@ -1440,7 +1440,6 @@ go_binary(
     embed = [":dispatch_lib"],
     gotags = _TWOBUILD_GOTAGS,
     race = "off",
-    visibility = ["//packages/envoy/loadtest:__pkg__"],
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
 
@@ -1717,17 +1716,6 @@ exports_files(
     ],
 )
 
-# keep
-exports_files(
-    [
-        "mounted_paths.go",
-    ],
-    visibility = [
-        "//packages/envoy/loadtest:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_all_any_go_but_all_any_test_go_all_testdata_all",

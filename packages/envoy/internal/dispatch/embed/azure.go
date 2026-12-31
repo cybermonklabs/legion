@@ -177,9 +177,7 @@ func (c *AzureClient) Identity() string { return c.identity }
 // Limits reports Azure's batch limits and two thirds of the configured quota.
 func (c *AzureClient) Limits() Limits { return c.limits }
 
-// AzureEmbedRequest is the body AzureClient sends Azure's embeddings route, which the load test's
-// stub embedder reads.
-type AzureEmbedRequest struct {
+type azureEmbedRequest struct {
 	Model          string   `json:"model"`
 	Input          []string `json:"input"`
 	InputType      string   `json:"input_type"`
@@ -245,7 +243,7 @@ func (c *AzureClient) requestBody(texts []string, inputType InputType) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(AzureEmbedRequest{
+	body, err := json.Marshal(azureEmbedRequest{
 		Model:          c.deployment,
 		Input:          bounded,
 		InputType:      azureType,

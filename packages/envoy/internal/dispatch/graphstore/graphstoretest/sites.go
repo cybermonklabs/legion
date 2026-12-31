@@ -210,7 +210,7 @@ func StoreWriteCallSites() map[string]string {
 		"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-		"refs/comment_insert.go#InsertComment":                "refs#TestACommentsInsertTakesTheStoreLockOrder",
+		"going/eval/write.go#writeComment":                    "going/eval#TestTheSeededStoreHoldsTheSeed",
 		// The backfill command's five batches: the blocks, the block references and the comments
 		// written before the store existed, the role and page nodes of the roles the census holds to
 		// one (addressedRoles), and the session nodes of the sessions it holds to one
@@ -291,8 +291,7 @@ func StoreWriteCallSites() map[string]string {
 		// settlement that run it. Above the deferral bound the typed-node pass runs on its own
 		// (refs.DecisionIndexing.Queue), under the document's owner lock its caller holds, its tuples
 		// and cause waiting for the same event.
-		"refs/blocks.go#Queue":                     "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
-		"refs/decision_nodes.go#Queue":             "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-		"loadtest/copy_scrub.go#finishPrivateData": "graphstore#TestCopiedRunFramesTakeOnlyTheirFrameRows",
+		"refs/blocks.go#Queue":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+		"refs/decision_nodes.go#Queue": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 	}
 }
