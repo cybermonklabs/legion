@@ -676,7 +676,7 @@ func (t *Turn) Dismiss() {
 
 // ShowAnswer writes the row of an answer of the model: it has read each message before it.
 func (t *Turn) ShowAnswer() {
-	t.life.store.write(map[string]any{
+	t.live.store.write(map[string]any{
 		"type": "assistant", "uuid": uuid.NewString(),
 		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
 	})
