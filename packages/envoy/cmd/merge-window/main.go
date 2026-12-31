@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,7 +38,13 @@ func run() error {
 		}
 	}
 	addr := cmp.Or(os.Getenv("MERGE_WINDOW_LISTEN"), ":8780")
-	gitDir := cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window")
+	gitDir, err := filepath.Abs(cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window"))
+	if err != nil {
+		return errors.New("read MERGE_WINDOW_GIT_DIR: " + err.Error())
+	}
+	if strings.Contains(gitDir, ":") {
+		return errors.New("MERGE_WINDOW_GIT_DIR must name a directory whose absolute path holds no colon, where git splits a list of directories, got " + strconv.Quote(gitDir))
+	}
 	origin := cmp.Or(os.Getenv("MERGE_WINDOW_ORIGIN"), "https://github.com")
 	if parsed, err := url.Parse(origin); err == nil && parsed.Scheme == "http" {
 		if ip := net.ParseIP(parsed.Hostname()); parsed.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
