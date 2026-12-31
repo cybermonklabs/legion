@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -58,22 +59,20 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	}
 	const margin = 32
 	versioned := NewPgVersioned(database)
-	fill := maxUpdateItems - margin - loadDocument(t, versioned, document).Doc.StructCount()
-	if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-		FillItemsForTest(transaction, "stored", fill)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if folded, err := versioned.Compact(ctx, document, 1); err != nil || folded == 0 {
-		t.Fatalf("fold the stored history into one update: %d updates folded, error %v", folded, err)
-	}
+	seededHead, seeded := seedPlacementHistory(t, database, versioned, document, maxUpdateItems-margin)
 	loaded := loadDocument(t, versioned, document)
 	if count := loaded.Doc.StructCount(); count != maxUpdateItems-margin {
 		t.Fatalf("the stored document holds %d items, want %d", count, maxUpdateItems-margin)
 	}
 	if err := refuseUndecodable(loaded.Doc); err != nil {
 		t.Fatalf("the fixture is past the cap before any write: %v", err)
+	}
+	cold, err := contentOf(loaded.Doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seeded.differsFrom(cold); err != nil {
+		t.Fatalf("the single stored update changed its document: %v", err)
 	}
 	replaced := slices.Collect(maps.Keys(loaded.Doc.StateVector()))
 	prior, err := treeOf(loaded.Doc)
@@ -86,6 +85,9 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	history := historyCountOf(t, service, document)
+	if history.rows != 1 || history.head != seededHead {
+		t.Fatalf("the fixture holds history %+v, want one row at head %d", history, seededHead)
+	}
 	saved := savedVersionsOf(t, service, document)
 	storedRows := func() string {
 		t.Helper()
@@ -162,4 +164,43 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	if conditional && (strings.Contains(text, "| delete ") || !strings.Contains(text, "| retain ")) {
 		t.Fatalf("the rebuilt document reads %q, want the table's delete row gone and its retain row kept", text)
 	}
+}
+
+func seedPlacementHistory(t *testing.T, database *store.Store, versioned *PgVersioned, document string, items int) (int64, documentContent) {
+	t.Helper()
+	ctx := context.Background()
+	doc := loadDocument(t, versioned, document).Doc
+	fill := items - doc.StructCount()
+	doc.Transact(func(transaction *crdt.Transaction) {
+		FillItemsForTest(transaction, "stored", fill)
+	})
+	if !parksOrGuards(doc) {
+		crdt.RunGC(doc)
+	}
+	content, err := contentOf(doc)
+	if err != nil {
+		t.Fatalf("read the prepared history: %v", err)
+	}
+	update := crdt.EncodeStateAsUpdateV1(doc, nil)
+	doc.Destroy()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture history write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	head, err := versioned.AppendUpdateTx(withUnowedAppend(ctx), tx, document, update, true)
+	if err != nil {
+		t.Fatalf("store the prepared history: %v", err)
+	}
+	old, err := tx.Exec(ctx, `delete from doc_updates where artifact_id = $1 and version < $2`, document, head)
+	if err != nil || old.RowsAffected() == 0 {
+		t.Fatalf("replace the fixture's earlier rows: %d removed, error %v", old.RowsAffected(), err)
+	}
+	if _, err := tx.Exec(ctx, `delete from doc_compaction_owed where artifact_id = $1`, document); err != nil {
+		t.Fatalf("clear fixture compaction debt: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture history: %v", err)
+	}
+	return int64(head), content
 }
