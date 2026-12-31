@@ -10,13 +10,7 @@ import {
 } from "react";
 
 import type { AssembledTree } from "./assemble";
-import {
-  type LiftPlace,
-  type LinePlace,
-  type LinesPage,
-  type TreeLineStore,
-  treeLineStore,
-} from "./tree-line-store";
+import { type LiftPlace, type LinePlace, type LinesPage, treeLineStore } from "./tree-line-store";
 import { type Line, type LineKind, newLineKey, type StoredNode, unsaved } from "./tree-lines";
 
 export { type LiftPlace, type LinePlace, POST_PAUSE_MS } from "./tree-line-store";
@@ -36,15 +30,6 @@ export interface TreeLines {
   drop(keys: readonly string[]): void;
 }
 
-function useLineStore(login: string | undefined, issueKey: string): TreeLineStore {
-  const unkept = useRef<{ readonly issueKey: string; readonly store: TreeLineStore } | null>(null);
-  if (login !== undefined) return treeLineStore(login, issueKey);
-  if (unkept.current?.issueKey !== issueKey) {
-    unkept.current = { issueKey, store: treeLineStore(undefined, issueKey) };
-  }
-  return unkept.current.store;
-}
-
 export function useTreeLines({
   issueKey,
   login,
@@ -54,14 +39,14 @@ export function useTreeLines({
   onCreated,
 }: {
   readonly issueKey: string;
-  readonly login: string | undefined;
+  readonly login: string;
   readonly treeNow: RefObject<AssembledTree>;
   readonly readAt: number;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
 }): TreeLines {
   const client = useQueryClient();
-  const store = useLineStore(login, issueKey);
+  const store = treeLineStore(login, issueKey);
   const shown = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [live, setLive] = useState<string | null>(() => {
     const waiting = store

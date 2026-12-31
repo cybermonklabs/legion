@@ -191,6 +191,42 @@ test("tree-line-person: a row whose save got no answer is neither shown to nor s
   }
 });
 
+const HALF = "Ship it only";
+const WHOLE = `${HALF} if the gate holds.`;
+
+// SLOW(>=2s): two tabs of one browser on one issue, each a page load.
+test("tree-line-two-tabs: a row finished in the tab it was begun in is saved once, also when a second tab that shows it is left after that", async ({
+  browser,
+}) => {
+  await createProject({ key: "PLACE", name: "A log in order" });
+  const key = (await createIssue({ project: "PLACE", title: "Two tabs" })).key;
+  const top = `comment/${await comment(key, `dispatch://${key}`, "I want a log that keeps its order.")}`;
+  const written = async () =>
+    (await readNodes(key)).map((node) => node.text).filter((text) => text?.startsWith(HALF));
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await openRowAfter(page, top);
+    await page.keyboard.type(HALF);
+    const other = await context.newPage();
+    await other.goto(`/issues/${key}/conversation?conversation=tree`);
+    const field = treeOf(other).getByRole("textbox", { name: "Row words" });
+    await expect(field, "the second tab shows the row that was begun").toHaveValue(HALF);
+    await expect(field).toBeFocused();
+
+    await page.keyboard.type(WHOLE.slice(HALF.length));
+    await page.keyboard.press("Escape");
+    await expect.poll(written).toEqual([WHOLE]);
+    await rowOf(other, top).click();
+    await expect(treeOf(other)).toContainText(WHOLE);
+    await other.waitForTimeout(1_000);
+    expect(await written(), "the second tab sent the half it showed").toEqual([WHOLE]);
+  } finally {
+    await context.close();
+  }
+});
+
 test("tree-line-refused-edit: an edit of a saved row that the server refuses is sent once, and the row says so", async ({
   page,
 }) => {

@@ -120,8 +120,14 @@ export function sameWords(line: LineWords, written: LineWords): boolean {
 
 export function saysMore(line: LineWords, written: LineWords): boolean {
   const { negative = "", text } = line;
-  if (text.trim() === "") return false;
-  return text.trim() !== written.text.trim() || negative.trim() !== (written.negative ?? "").trim();
+  const otherNegative = negative.trim() !== (written.negative ?? "").trim();
+  if (text.trim() === "") return otherNegative && negative.trim() !== "";
+  return otherNegative || text.trim() !== written.text.trim();
+}
+
+export function holdsNoWords(line: Line): boolean {
+  if (line.text.trim() !== "" && !onlyAKind(line.text)) return false;
+  return line.kind !== "check" || (line.negative ?? "").trim() === "";
 }
 
 export function rowHolds(row: TreeRow, words: LineWords): boolean {

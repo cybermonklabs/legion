@@ -20,6 +20,7 @@ import {
   editLineRequest,
   type FrozenEdit,
   type FrozenWrite,
+  holdsNoWords,
   isLineKey,
   type Line,
   type LineKind,
@@ -87,7 +88,7 @@ export interface TreeLineStore {
 }
 
 interface HeldStore extends TreeLineStore {
-  readonly login: string | undefined;
+  readonly login: string;
   readonly ended: () => boolean;
   readonly end: () => void;
 }
@@ -131,10 +132,9 @@ function isPosted(stored: StoredNode): boolean {
 
 const NO_TREE = assembleTree([]);
 
-function createStore(login: string | undefined, issueKey: string): HeldStore {
-  const entry = login === undefined ? undefined : keptLinesEntry(login, issueKey);
+function createStore(login: string, issueKey: string): HeldStore {
+  const entry = keptLinesEntry(login, issueKey);
   const readKept = (fallback: string | null): string | null => {
-    if (entry === undefined) return null;
     try {
       return window.localStorage.getItem(entry);
     } catch {
@@ -188,7 +188,7 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
   };
 
   const sync = () => {
-    if (ended || entry === undefined) return;
+    if (ended) return;
     const raw = readKept(written);
     if (raw === written) return;
     if (raw === null) {
@@ -200,7 +200,6 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
   };
 
   const keep = (next: readonly Line[]) => {
-    if (entry === undefined) return;
     const raw = next.length === 0 ? null : JSON.stringify(next);
     try {
       if (raw === null) window.localStorage.removeItem(entry);
@@ -386,7 +385,26 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
     );
   };
 
+  const putBack = (key: string) => {
+    const line = lineOf(key);
+    if (line?.stored === undefined || line.text.trim() !== "") return;
+    const text = line.savedText ?? "";
+    const more = saysMore(line, { negative: line.savedNegative, text: "" });
+    patch(key, {
+      text,
+      ...(more
+        ? { refused: line.refused === undefined ? undefined : text }
+        : {
+            edit: undefined,
+            failed: undefined,
+            negative: line.savedNegative,
+            refused: undefined,
+          }),
+    });
+  };
+
   const goOn = (key: string, askedAgain: boolean) => {
+    if (!isLive(key)) putBack(key);
     const held = lineOf(key);
     if (held?.stored === undefined) return;
     const later = pages.size > 0 && unsaved(held) && (held.kind === "post" || !isLive(key));
@@ -546,7 +564,7 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === entry) sync();
   };
-  if (entry !== undefined) window.addEventListener("storage", onStorage);
+  window.addEventListener("storage", onStorage);
 
   return {
     attach,
@@ -560,20 +578,11 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
     ended: () => ended,
     leave: (key) => {
       window.clearTimeout(pauses.get(key));
+      sync();
+      putBack(key);
       const line = lineOf(key);
       if (line === undefined) return;
-      if (line.stored !== undefined && line.text.trim() === "") {
-        patch(key, {
-          edit: undefined,
-          failed: undefined,
-          negative: line.savedNegative,
-          refused: undefined,
-          text: line.savedText ?? "",
-        });
-        return;
-      }
-      const nothing = line.text.trim() === "" || onlyAKind(line.text);
-      if (nothing && line.stored === undefined && line.create === undefined) {
+      if (holdsNoWords(line) && line.stored === undefined && line.create === undefined) {
         remove(key);
         return;
       }
@@ -621,12 +630,7 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
 const stores = new Map<string, HeldStore>();
 const running = new Set<HeldStore>();
 
-export function treeLineStore(login: string | undefined, issueKey: string): TreeLineStore {
-  if (login === undefined) {
-    const store = createStore(undefined, issueKey);
-    running.add(store);
-    return store;
-  }
+export function treeLineStore(login: string, issueKey: string): TreeLineStore {
   const name = keptLinesEntry(login, issueKey);
   const held = stores.get(name);
   if (held !== undefined && !held.ended()) return held;

@@ -896,6 +896,33 @@ test("an answer to an edit that a second tab of the same person has since replac
   }
 });
 
+test("words begun in one tab and finished there are sent once, also when a second tab that shows them is left after it", async () => {
+  const { restore, sent } = server(() => Promise.resolve({ id: "c1" }));
+  try {
+    const first = open("alice");
+    let key = "";
+    act(() => {
+      key = first.view.result.current.open({ after: null, parent: null });
+    });
+    act(() => first.view.result.current.type(key, "Ship it only"));
+    forgetTreeLineStores();
+    const second = open("alice");
+    expect(second.view.result.current.live).toBe(key);
+    expect(wordsOf(second.view)).toEqual(["Ship it only"]);
+    rewrite(first.view, key, "Ship it only if the gate holds.");
+    await waitFor(() => expect(first.view.result.current.lines[0]?.stored?.id).toBe("c1"));
+
+    act(() => second.view.result.current.leave(key));
+    await rest(50);
+    expect(sent.map((each) => each.words)).toEqual(["Ship it only if the gate holds."]);
+    expect(wordsOf(second.view)).toEqual(["Ship it only if the gate holds."]);
+    first.view.unmount();
+    second.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
 for (const what of ["a new post", "an edit of a post"] as const) {
   test(`${what} whose send is out when the page is left and opened again is not sent again, and its one answer shows it saved on the page opened again`, async () => {
     const late = Promise.withResolvers<unknown>();
@@ -1572,6 +1599,106 @@ test("later words of a check that somebody changed since are refused, stay in it
     expect(ops[3]).toEqual([
       { node: "dispatch://check/k1", op: "text", revision: "77", text: "The last words." },
     ]);
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+for (const landing of ["KEY_COMMITTED", "its answer"] as const) {
+  test(`Fails-when words written while a new check is out, with its words emptied, are kept when the send ends with ${landing}`, async () => {
+    const out = Promise.withResolvers<void>();
+    const { ops, restore } = nodeServer([
+      async () => {
+        await out.promise;
+        if (landing === "KEY_COMMITTED") await committed();
+      },
+    ]);
+    try {
+      const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+      const key = writeCheck(alice.view);
+      act(() => alice.view.result.current.reopen(key));
+      act(() => alice.view.result.current.type(key, ""));
+      act(() => alice.view.result.current.setNegative(key, "It fails otherwise."));
+      act(() => alice.view.result.current.leave(key));
+      const reads = alice.reads.count;
+      out.resolve();
+      await waitFor(() => expect(alice.reads.count).toBeGreaterThan(reads));
+      await rest(50);
+      if (landing === "KEY_COMMITTED") {
+        for (let leaving = 0; leaving < 2; leaving += 1) {
+          expect(alice.view.result.current.lines[0]).toMatchObject({
+            failed: TREE_WORDS.notes.savedElsewhere,
+            negative: "It fails otherwise.",
+          });
+          act(() => alice.view.result.current.reopen(key));
+          act(() => alice.view.result.current.leave(key));
+        }
+        expect(ops).toHaveLength(1);
+      } else {
+        expect(alice.view.result.current.lines[0]).toMatchObject({
+          negative: "It fails otherwise.",
+          text: "The check.",
+        });
+        expect(ops.slice(1)).toEqual([
+          [
+            {
+              fields: { negative_control: "It fails otherwise." },
+              node: "dispatch://check/k1",
+              op: "set",
+              revision: "1",
+            },
+          ],
+        ]);
+      }
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+test("leaving a stored check with its words emptied puts them back and saves the Fails-when words written with it", async () => {
+  const { ops, restore } = nodeServer([]);
+  try {
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const key = writeCheck(alice.view);
+    await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe("k1"));
+    act(() => alice.view.result.current.reopen(key));
+    act(() => alice.view.result.current.setNegative(key, "It fails otherwise."));
+    rewrite(alice.view, key, "");
+    await waitFor(() => expect(ops).toHaveLength(2));
+    expect(ops[1]).toMatchObject([{ fields: { negative_control: "It fails otherwise." } }]);
+    expect(ops[1]).toHaveLength(1);
+    expect(alice.view.result.current.lines[0]).toMatchObject({
+      negative: "It fails otherwise.",
+      text: "The check.",
+    });
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("a new check that holds Fails-when words alone stays when it is left, and goes once both are empty", async () => {
+  const { ops, restore } = nodeServer([]);
+  try {
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    let key = "";
+    act(() => {
+      key = alice.view.result.current.open({ after: null, parent: "requirement/r1" }, "check");
+    });
+    act(() => alice.view.result.current.setNegative(key, "It fails so."));
+    act(() => alice.view.result.current.leave(key));
+    expect(alice.view.result.current.lines[0]).toMatchObject({
+      negative: "It fails so.",
+      text: "",
+    });
+    act(() => alice.view.result.current.reopen(key));
+    act(() => alice.view.result.current.setNegative(key, ""));
+    act(() => alice.view.result.current.leave(key));
+    expect(alice.view.result.current.lines).toEqual([]);
+    expect(ops).toHaveLength(0);
     alice.view.unmount();
   } finally {
     restore();

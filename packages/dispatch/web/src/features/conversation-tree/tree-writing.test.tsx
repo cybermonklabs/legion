@@ -1084,6 +1084,31 @@ test("a check line is not sent until it says how its run could fail: Enter at th
   });
 });
 
+test("a new check that holds Fails-when words alone keeps them through Backspace, Escape and a press elsewhere, and its closed row shows them", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
+    await user.keyboard("#check ");
+    const lineNow = () => document.querySelector<HTMLElement>("[data-tree-line]");
+    await waitFor(() => expect(lineNow()?.getAttribute("data-tree-kind")).toBe("check"));
+    const words = lineNow()?.querySelector("textarea");
+    const fails = lineNow()?.querySelector<HTMLTextAreaElement>("[data-tree-negative]");
+    if (words == null || fails == null) throw new Error("the check line holds one field only");
+    await user.type(fails, "A row is missing.");
+    await user.click(words);
+    await user.keyboard("{Backspace}");
+    expect(fails.isConnected, "Backspace in the empty words took the row away").toBe(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(lineNow()?.querySelector("textarea")).toBeNull());
+    expect(lineNow()?.textContent).toContain("A row is missing.");
+    expect(store.sent.length).toBe(0);
+  });
+});
+
 test("a refusal the tree shows gives the server's words without the op it counted", async () => {
   const store: Store = {
     held: undefined,
