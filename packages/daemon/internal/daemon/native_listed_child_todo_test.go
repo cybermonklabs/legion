@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -368,5 +369,49 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 				t.Errorf("the resumed %s still owes a read at %d", writeChild, owed)
 			}
 		})
+	}
+}
+
+func TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	closed := json.RawMessage(fmt.Sprintf(`{"id":2,"seq":2,"type":"issue.closed","issue_key":%q,"created_at":%q,"actor":{"kind":%q,"id":%q},`+
+		`"payload":{"key":%q,"parent":%q,"status":"done","closed_at":%q,"close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`,
+		writeChild, at.Format(time.RFC3339), daemon.Kind, daemon.ID, writeChild, writeRoot, at.Format(time.RFC3339)))
+	w, client, _ := writeBoard(t, record.DoneStatus, 2, []json.RawMessage{closed}, nil)
+	under := writeRoot
+	client.issues = map[string]dispatch.Issue{writeChild: {Key: writeChild, Project: "CAPTURE", Title: writeChild, Status: record.DoneStatus,
+		Rank: "B", Parent: &under, ResolvedRepo: "acme/widgets", LastSeq: 2}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Status: record.DoneStatus, Revision: 2,
+		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"},
+		People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: record.DoneStatus, IssueRevision: 2,
+			Changed: &dispatch.WorkflowPeopleSource{EventID: 2, Sequence: 2, At: at, Actor: daemon}}}}
+	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
+		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	life, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	queue.life, queue.lifecycleHandlers = life, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+	w.taskIssues, w.life = queue, life
+	for _, read := range []string{"the first read after the lost close", "a second read"} {
+		if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Revision: 2}); err != nil {
+			t.Fatalf("%s of %s: %v", read, writeChild, err)
+		}
+		got := readIssue(t, w.pool, writeChild)
+		applied, err := store.ReadOnly(t.Context(), w.pool, "count the applied close", func(ctx context.Context, tx pgx.Tx) (int, error) {
+			var n int
+			err := tx.QueryRow(ctx, `select count(*) from processed_events where source = 'dispatch'`).Scan(&n)
+			return n, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Phase != phase.Done || got.Status != record.DoneStatus || got.LastDispatchSeq != 2 || got.Generation != 2 || applied != 1 {
+			t.Fatalf("after %s %s stands at %s/%s, sequence %d, generation %d, its close applied %d times: want it closed once at its verified close (sequence 2)",
+				read, writeChild, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, applied)
+		}
 	}
 }
