@@ -63,6 +63,7 @@ go_test(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",

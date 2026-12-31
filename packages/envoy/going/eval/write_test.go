@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -487,6 +488,68 @@ func TestTheSeedPlacesEachSessionInTheProjectsItActedIn(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestEachPersonOfTheSeedSeesEverySessionThatActedInTheirProjects(t *testing.T) {
+	ctx := context.Background()
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.Open(t)
+	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
+		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
+	}
+	placed, err := pgx.CollectRows(must(database.Pool.Query(ctx, `select session_id, project_key from session_projects`)),
+		pgx.RowToStructByPos[struct{ Session, Project string }])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, len(seed.Sessions))
+	for index, session := range seed.Sessions {
+		ids[index] = session.ID
+	}
+	checked, hidden := 0, 0
+	for _, person := range seed.People {
+		var holds []string
+		for _, project := range seed.Projects {
+			if !project.Private() || project.Owner == person.Login || slices.Contains(project.Members, person.Login) {
+				holds = append(holds, project.Key)
+			}
+		}
+		viewer := model.Viewer{Person: person.Login, Open: true, Sees: holds, AnyPrivate: true}
+		listed, err := pgx.CollectRows(must(database.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))), pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		hidden += len(ids) - len(listed)
+		for _, pair := range placed {
+			if !slices.Contains(holds, pair.Project) {
+				continue
+			}
+			checked++
+			if !slices.Contains(listed, pair.Session) {
+				var in []string
+				for _, other := range placed {
+					if other.Session == pair.Session {
+						in = append(in, other.Project)
+					}
+				}
+				t.Errorf("session %s acted in %v and %s holds %s, but the roster hides the session from %s: a task that %s asks about it has no answer but \"no such session\"",
+					pair.Session, in, person.Login, pair.Project, person.Login, person.Login)
+			}
+		}
+	}
+	if checked == 0 || hidden == 0 {
+		t.Fatalf("checked %d pairs and the roster hid %d sessions from the people of the seed: the check cannot fail", checked, hidden)
+	}
+}
+
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
 }
 
 func actsIn(seed *Seed, session, project string) bool {
