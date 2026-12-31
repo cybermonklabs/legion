@@ -3,8 +3,8 @@
 # must fail: TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -255,7 +255,9 @@
- 	err := write(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer))
+@@ -261,7 +261,9 @@
+ 	err := write(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer), answer.counts[accesscount.Person(person)])
  	cancel()
  	c.mu.Lock()
 -	c.kept.settleLocked(person, answer, err)
