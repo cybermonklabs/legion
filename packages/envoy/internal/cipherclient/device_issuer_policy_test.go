@@ -1,0 +1,104 @@
+package cipherclient
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
+	t.Parallel()
+	const (
+		clientID     = "fixture-person-client"
+		clientSecret = "fixture-person-secret"
+		refreshToken = "fixture-refresh-token"
+		idToken      = "fixture-person-identity"
+	)
+	for _, tc := range []struct {
+		name         string
+		wantRefresh  int32
+		wantIdentity bool
+	}{
+		{name: "discovery redirect"},
+		{name: "refresh redirect", wantRefresh: 1},
+		{name: "HTTP token endpoint"},
+		{name: "issuer mismatch"},
+		{name: "matching HTTPS issuer and endpoint", wantRefresh: 1, wantIdentity: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var awayRequests, awayCredentials atomic.Int32
+			away := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				awayRequests.Add(1)
+				if r.ParseForm() == nil && (r.Form.Has("client_secret") || r.Form.Has("refresh_token") || r.Header.Get("Authorization") != "") {
+					awayCredentials.Add(1)
+				}
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			if tc.name == "HTTP token endpoint" {
+				away.Start()
+			} else {
+				away.StartTLS()
+			}
+			t.Cleanup(away.Close)
+
+			var discoveries, refreshes atomic.Int32
+			issuer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				origin := "https://" + r.Host
+				switch r.URL.Path {
+				case "/.well-known/openid-configuration":
+					discoveries.Add(1)
+					metadata := map[string]string{"issuer": origin, "token_endpoint": origin + "/token", "jwks_uri": origin + "/keys"}
+					switch tc.name {
+					case "discovery redirect":
+						http.Redirect(w, r, away.URL+r.URL.Path, http.StatusTemporaryRedirect)
+						return
+					case "HTTP token endpoint":
+						metadata["token_endpoint"] = away.URL + "/token"
+					case "issuer mismatch":
+						metadata["issuer"] = away.URL
+					}
+					_ = json.NewEncoder(w).Encode(metadata)
+				case "/token":
+					refreshes.Add(1)
+					if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("grant_type") != "refresh_token" ||
+						r.PostForm.Get("client_id") != clientID || r.PostForm.Get("client_secret") != clientSecret ||
+						r.PostForm.Get("refresh_token") != refreshToken {
+						t.Error("issuer did not receive the configured refresh grant")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if tc.name == "refresh redirect" {
+						http.Redirect(w, r, away.URL+r.URL.Path, http.StatusTemporaryRedirect)
+						return
+					}
+					_, _ = w.Write([]byte(`{"access_token":"fixture-access","token_type":"Bearer","id_token":"` + idToken + `"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(issuer.Close)
+			identity := &PersonIdentity{
+				Flow:         &DeviceFlow{Issuer: issuer.URL, ClientID: clientID, ClientSecret: clientSecret, HTTP: issuer.Client()},
+				RefreshToken: refreshToken,
+			}
+			token, kind, err := identity.Token(t.Context())
+			if tc.wantIdentity {
+				if err != nil || token != idToken {
+					t.Error("the client did not return the identity from the matching HTTPS issuer")
+				}
+			} else if err == nil || token != "" || kind != "" {
+				t.Error("the client did not refuse the issuer response")
+			}
+			if discoveries.Load() != 1 || refreshes.Load() != tc.wantRefresh {
+				t.Errorf("issuer got %d discovery requests and %d refresh grants; want 1 and %d", discoveries.Load(), refreshes.Load(), tc.wantRefresh)
+			}
+			if awayRequests.Load() != 0 || awayCredentials.Load() != 0 {
+				t.Errorf("other peer got %d requests, %d carrying credentials; want zero", awayRequests.Load(), awayCredentials.Load())
+			}
+		})
+	}
+}
