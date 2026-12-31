@@ -373,15 +373,6 @@ func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
 	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation); err != nil {
 		t.Fatalf("a repeat of the exact clear = %v, want the cleared launch answered again", err)
 	}
-	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set session = 'ses-imported' where binding_id = $1::uuid`, other.BindingID); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.ClearUnstartedTaskProcess(ctx, other, worker.Generation); err != nil {
-		t.Fatalf("clear a launch that an import recorded with its session: %v", err)
-	}
-	if imported, err := st.ReadTaskLaunch(ctx, other.TaskLaunch, other.TeamRun); err != nil || imported.ProcessGeneration != 0 || imported.Session != "ses-imported" {
-		t.Fatalf("the cleared launch with a session reads process generation %d and session %q, %v, want 0 and its session kept", imported.ProcessGeneration, imported.Session, err)
-	}
 }
 
 func TestUnstartedOutsideReleaseKeepsTheExactParkAndLaunch(t *testing.T) {

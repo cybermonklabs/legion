@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,19 +53,6 @@ type idleTaskRig struct {
 	conn     *fake.Conn
 	launch   store.SavedTaskLaunch
 	passes   chan error
-	idles    *atomic.Int64
-}
-
-// countIdleReports hands each durable state that sup reports on to w, and counts the idle ones.
-func countIdleReports(sup *supervisor, w *workflowRuntime) *atomic.Int64 {
-	idles := &atomic.Int64{}
-	sup.OnDurableState(func(c supervise.Claim, state supervise.ClaimState) {
-		if state == supervise.StateIdle {
-			idles.Add(1)
-		}
-		w.claimDurableState(c, state)
-	})
-	return idles
 }
 
 func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
@@ -130,14 +116,14 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 		t.Fatal(err)
 	}
 	queue.life, w.taskIssues = ctx, queue
-	idles := countIdleReports(r.sup, w)
+	r.sup.OnDurableState(w.claimDurableState)
 	runs.decide(st, func(claim.Token) (supervise.Claim, bool) { return machine.Claim(), true }, givesWork, &startTaskAuthority{eligible: true})
-	return &idleTaskRig{t: t, st: st, r: r, w: w, registry: registry, runs: runs, worker: worker, machine: machine, conn: conn, launch: launch, passes: passes, idles: idles}
+	return &idleTaskRig{t: t, st: st, r: r, w: w, registry: registry, runs: runs, worker: worker, machine: machine, conn: conn, launch: launch, passes: passes}
 }
 
-func (r *idleTaskRig) passWhileWorking(delivery string) {
+func (r *idleTaskRig) passWhileWorking() {
 	r.t.Helper()
-	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker, DeliveryID: delivery}); err != nil {
+	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker}); err != nil {
 		r.t.Fatal(err)
 	}
 	if !r.w.taskClaimObservation(r.machine.Claim(), supervise.StateReady) {
@@ -150,18 +136,6 @@ func (r *idleTaskRig) passWhileWorking(delivery string) {
 	if err != nil || row.Session != "" || row.ProcessGeneration != 0 {
 		r.t.Fatalf("working pass bound the launch: %+v, %v", row, err)
 	}
-}
-
-func (r *idleTaskRig) report(launch store.SavedTaskLaunch) {
-	client := r.w.dispatch.(*idleTaskDispatch)
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.snapshot.Attempts = append(client.snapshot.Attempts, dispatch.WorkflowAttempt{
-		ID: launch.Attempt, TaskKey: launch.Task, TeamRun: launch.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: launch.Task, Agent: "same-agent", Role: "implementer", Repository: "acme/widgets"},
-		Report: &report.Receipt{ID: "report-of-" + launch.Task, Issue: launch.Issue, Run: launch.Attempt, Launch: launch.Launch,
-			Session: launch.Session, Status: report.Accepted},
-	})
 }
 
 func (r *idleTaskRig) wantBoundAfterTurn() {
@@ -179,88 +153,17 @@ func (r *idleTaskRig) wantBoundAfterTurn() {
 func TestATaskMadeCurrentDuringAnAgentTurnBindsAtTheIdleObservation(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, true)
-	r.passWhileWorking("")
+	r.passWhileWorking()
 	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.worker}); err != nil {
 		t.Fatal(err)
 	}
 	r.wantBoundAfterTurn()
 }
 
-// TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded: an agent works on a task
-// that names its launch when its next task becomes current, and reports the task it works on. The turn
-// ends and the prompt's result comes, in either order, and nothing else happens on the issue. The claim
-// reports idle once, and the next task is bound to the agent.
-func TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name               string
-		agentRun, endFirst bool
-	}{
-		{"the turn ends, then its result", false, true},
-		{"the result comes first", false, false},
-		{"an agent run: the turn ends, then its result", true, true},
-		{"an agent run: the result comes first", true, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newIdleTaskRig(t, true)
-			if !row.agentRun {
-				r.registry.Forget(r.worker)
-			}
-			before, err := r.st.ReadTaskLaunch(t.Context(), claim.TaskLaunch{Issue: custodyTestIssue, Task: "previous", Attempt: "4be61017-a103-4c32-9f86-c7dc849da3fb", Launch: 1}, r.launch.TeamRun)
-			if err != nil {
-				t.Fatal(err)
-			}
-			handle := func(ev supervise.Event) {
-				t.Helper()
-				if err := r.machine.Handle(t.Context(), ev); err != nil {
-					t.Fatalf("%T: %v", ev, err)
-				}
-			}
-			named := before.TaskLaunch
-			handle(supervise.RequestDeliver{Claim: r.worker, ID: before.BindingID, Task: "Do the task before it.", TaskLaunch: &named, TaskLaunchProof: before.TaskLaunchProof})
-			r.passWhileWorking(before.BindingID)
-			if c := r.machine.Claim(); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != before.BindingID {
-				t.Fatalf("the agent is %s holding %+v, want it at work on the task before", c.State, c.Pending)
-			}
-			r.report(before)
-
-			ends := []supervise.Event{
-				supervise.StreamPromptResult{Claim: r.worker, DeliveryID: before.BindingID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted},
-				supervise.StreamTurnEnd{Claim: r.worker},
-			}
-			if row.endFirst {
-				ends[0], ends[1] = ends[1], ends[0]
-			}
-			for _, end := range ends {
-				handle(end)
-			}
-			if n := r.idles.Load(); n != 1 {
-				t.Fatalf("the end of the task reported the claim idle %d times, want once", n)
-			}
-
-			testwait.Eventually(t, "the next task to be bound to the idle agent", func() bool {
-				select {
-				case err := <-r.passes:
-					if err != nil {
-						t.Fatalf("the task pass of the idle agent: %v", err)
-					}
-				default:
-				}
-				next, err := r.st.ReadTaskLaunch(t.Context(), r.launch.TaskLaunch, r.launch.TeamRun)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return next.Session == r.machine.Claim().Session && next.ProcessGeneration == r.machine.Claim().Generation
-			})
-		})
-	}
-}
-
 func TestANewAgentTurnBeforeTheTaskPassBindsAtItsIdleObservation(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, false)
-	r.passWhileWorking("")
+	r.passWhileWorking()
 	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.worker}); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +173,7 @@ func TestANewAgentTurnBeforeTheTaskPassBindsAtItsIdleObservation(t *testing.T) {
 func TestStartTaskWaitsForItsReservedLaunchBeforeTheSessionBinds(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, false)
-	r.passWhileWorking("")
+	r.passWhileWorking()
 	c := r.machine.Claim()
 	answer := r.runs.StartTask(t.Context(), r.worker, "pod-1", shimwire.LauncherStartTask{ID: "reserved", Generation: c.Generation, Session: c.Session})
 	if answer.State != shimwire.StartTaskWait || answer.Reason == "" || answer.Launch != nil {
@@ -302,7 +205,7 @@ func TestStartTaskWaitsForItsReservedLaunchBeforeTheSessionBinds(t *testing.T) {
 func TestARestartThatFindsTheAgentTurnEndedBindsAtTheIdleObservation(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, false)
-	r.passWhileWorking("")
+	r.passWhileWorking()
 	r.r.sup.stop()
 	restarted := newIssueRig(t)
 	restarted.sup.store, restarted.sup.deps.Store = r.st, r.st

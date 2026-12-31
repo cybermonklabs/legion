@@ -1534,7 +1534,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
-	m.endUnreported = true
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
@@ -1551,6 +1550,9 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	}
 	if m.resultPending() {
 		return nil
+	}
+	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil || m.agentRun() {
+		m.report(m.current(), StateIdle)
 	}
 	return m.afterTurn(ctx)
 }
@@ -1729,9 +1731,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	var unsaved error
-	p := m.claim.Pending
-	repeated := p.Ran
-	if !repeated {
+	if p := m.claim.Pending; !p.Ran {
 		p.Ran = true
 		if unsaved = m.markDeliveryRan(ctx); unsaved != nil && m.refusal != nil {
 			return unsaved
@@ -1742,9 +1742,6 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	case m.claim.State == StateWorking:
 		err = m.sendPending(ctx)
 	default:
-		if !repeated {
-			m.endUnreported = true
-		}
 		if err = m.settle(ctx); err == nil {
 			err = m.afterTurn(ctx)
 		}

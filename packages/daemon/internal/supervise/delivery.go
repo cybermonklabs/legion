@@ -624,9 +624,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return nil
 	}
-	if m.waitsForProviderError(p.ID) {
-		return nil
-	}
 	if p.TaskLaunch != nil {
 		if _, awaiting := m.timers[TimerTurn]; awaiting {
 			return nil
@@ -656,6 +653,9 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
+		return nil
+	}
+	if m.waitsForProviderError(p.ID) {
 		return nil
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
@@ -998,7 +998,7 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	defer m.unlock()
 	p := m.claim.Pending
 	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
-		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || m.waitsForProviderError(id) || askerGone() ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
 		return AskedTask{}
 	}
@@ -1061,28 +1061,6 @@ func (m *Machine) dropTaskDelivery(ctx context.Context, launch claim.TaskLaunch,
 		settled && m.resultPending() {
 		return nil
 	}
-	return m.dropHeldTask(ctx)
-}
-
-// DropImportedTaskDelivery drops the pending delivery id where it names no task launch. The import of an
-// issue's tasks names a delivery's launch in the store alone, so a claim loaded before the import holds the
-// delivery without it, and DropTaskDelivery finds none. An agent that was sent the delivery keeps it until its
-// turn ends, so it is not told the same task a second time. The end of that turn then reports the claim idle,
-// since a retired delivery that names no launch otherwise tells the daemon nothing.
-func (m *Machine) DropImportedTaskDelivery(ctx context.Context, id string) error {
-	m.mu.Lock()
-	defer m.unlock()
-	if p := m.claim.Pending; p == nil || p.ID != id || p.TaskLaunch != nil {
-		return nil
-	}
-	if m.claim.State == StateWorking || m.resultPending() {
-		m.passedTask = id
-		return nil
-	}
-	return m.dropHeldTask(ctx)
-}
-
-func (m *Machine) dropHeldTask(ctx context.Context) error {
 	m.forgetSend()
 	m.forgetOutstanding()
 	m.asked = askedTask{}
@@ -1621,32 +1599,6 @@ func (m *Machine) confirmInDoubt(ctx context.Context, news []byte, event string)
 }
 
 func (m *Machine) settle(ctx context.Context) error {
-	if p := m.claim.Pending; m.endUnreported && p != nil && (p.TaskLaunch != nil || p.Relaunch() || p.ID == m.passedTask) {
-		m.endWakes = true
-	}
-	if err := m.retireEndedDelivery(ctx); err != nil {
-		return err
-	}
-	m.reportEnd()
-	return nil
-}
-
-func (m *Machine) reportEnd() {
-	if !m.endUnreported || m.claim.State != StateIdle || m.resultPending() || m.owedWrite != nil && m.owedWrite.retire != "" {
-		return
-	}
-	wakes := m.endWakes || m.agentRun()
-	if m.claim.Pending != nil && m.claim.Pending.TaskLaunch == nil && !m.agentRun() {
-		return
-	}
-	m.endUnreported, m.endWakes = false, false
-	if wakes {
-		m.publish()
-		m.report(m.current(), StateIdle)
-	}
-}
-
-func (m *Machine) retireEndedDelivery(ctx context.Context) error {
 	p := m.claim.Pending
 	if p == nil {
 		return nil
@@ -1684,6 +1636,10 @@ func (m *Machine) retireEndedDelivery(ctx context.Context) error {
 	}
 	if ended {
 		m.endRetires = ""
+	}
+	if p.Relaunch() && m.claim.State == StateIdle {
+		m.publish()
+		m.report(m.current(), StateIdle)
 	}
 	return nil
 }

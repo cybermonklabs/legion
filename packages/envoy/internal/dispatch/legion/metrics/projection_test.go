@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -220,8 +221,8 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 	}
 	_, url := testnats.Start(t)
 	urls := []string{url}
-	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	publisher, err := envoybustest.Connect(urls)
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	publisher, err := bus.Connect(urls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,16 +236,14 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	stop, err := legion.StartIntake(ctx, func(name string) (*envoybustest.Client, error) {
-		return envoybustest.Connect(urls, envoybustest.WithName(name))
-	}, actual.Pool, leases, nil, legion.StateReaders{})
+	stop, err := legion.StartIntake(ctx, func(name string) (*bus.Client, error) { return bus.Connect(urls, bus.WithName(name)) }, actual.Pool, leases, nil, legion.StateReaders{})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); stop() })
 	testwait.Eventually(t, "projection metric intake binds its durable", func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
 		return err == nil && info.PushBound
 	})
 	for _, commit := range fixture.Commits {
@@ -257,7 +256,7 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 				t.Fatal("producer message bypassed JetStream")
 			}
 			testwait.Eventually(t, "projection metric intake acknowledges the producer commit", func() bool {
-				info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
+				info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
 				return err == nil && info.AckFloor.Stream >= ack.Sequence && info.NumAckPending == 0 && info.NumPending == 0
 			})
 		}
