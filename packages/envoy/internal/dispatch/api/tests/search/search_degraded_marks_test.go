@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -130,9 +129,9 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 			api.ServerStoreSearchRecordForTest(served, t.Context(), trace)
 			api.ServerDetachedForTest(served).Wait()
 			record := searchRecordThroughAPI(t, handler, searchkit.SearchTraceIdForTest(trace))
-			if documentkit.Deref(record.Degraded) != row.reason || documentkit.Deref(record.DegradedCause) != row.cause {
+			if core.Deref(record.Degraded) != row.reason || core.Deref(record.DegradedCause) != row.cause {
 				t.Errorf("the record of %q holds degraded %q and degraded_cause %q, want %q and %q", row.name,
-					documentkit.Deref(record.Degraded), documentkit.Deref(record.DegradedCause), row.reason, row.cause)
+					core.Deref(record.Degraded), core.Deref(record.DegradedCause), row.reason, row.cause)
 			}
 			rise := int64(0)
 			if row.reason != "" && !row.vectorArms {
@@ -159,9 +158,9 @@ func TestADegradedPageLostToALaterReadIsNotCounted(t *testing.T) {
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := searchRecordThroughAPI(t, handler, oneSearchRecord(t, database, "words = $1", "lighthouse").ID)
-	if record.Status != searchkit.SearchOutcomeFailedForTest || documentkit.DerefForTest(record.Degraded) != "embedder_unavailable" || documentkit.DerefForTest(record.DegradedCause) != "no_embedder" {
+	if record.Status != searchkit.SearchOutcomeFailedForTest || core.DerefForTest(record.Degraded) != "embedder_unavailable" || core.DerefForTest(record.DegradedCause) != "no_embedder" {
 		t.Errorf("the lost search's record holds status %q, degraded %q and cause %q, want failed, embedder_unavailable and no_embedder",
-			record.Status, documentkit.DerefForTest(record.Degraded), documentkit.DerefForTest(record.DegradedCause))
+			record.Status, core.DerefForTest(record.Degraded), core.DerefForTest(record.DegradedCause))
 	}
 	requireSearchDegradedCountChange(t, registry, before, "embedder_unavailable", "no_embedder", 0)
 	if answered := apitest.SearchRequest(t, handler, "q=roster"); answered.Code != http.StatusOK {
@@ -316,11 +315,11 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				if got.err == nil || len(got.answer.Results) != 0 || got.answer.Total != 0 || got.answer.Degraded != "" {
 					t.Errorf("the abandoned search returned %+v, %v, want no answer", got.answer, got.err)
 				}
-				if documentkit.DerefForTest(record.FallbackReason) != "embed_cancelled" || record.Status != "canceled" || record.Total != nil || len(record.Results) != 0 {
+				if core.DerefForTest(record.FallbackReason) != "embed_cancelled" || record.Status != "canceled" || record.Total != nil || len(record.Results) != 0 {
 					t.Errorf("the abandoned search's record is %+v, want embed_cancelled, canceled and no result", record)
 				}
 				if record.Degraded != nil || record.DegradedCause != nil {
-					t.Errorf("the abandoned search recorded an answer's mark: %q/%q", documentkit.DerefForTest(record.Degraded), documentkit.DerefForTest(record.DegradedCause))
+					t.Errorf("the abandoned search recorded an answer's mark: %q/%q", core.DerefForTest(record.Degraded), core.DerefForTest(record.DegradedCause))
 				}
 				requireSearchDegradedCountChange(t, registry, before, row.reason, row.cause, 0)
 				return
@@ -328,8 +327,8 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			if got.err != nil || got.answer.Degraded != row.reason || len(got.answer.Results) == 0 {
 				t.Fatalf("the search returned %d results marked %q, %v; want results marked %q", len(got.answer.Results), got.answer.Degraded, got.err, row.reason)
 			}
-			if documentkit.DerefForTest(record.Degraded) != row.reason || documentkit.DerefForTest(record.DegradedCause) != row.cause || record.Status != "ok" {
-				t.Errorf("the record holds degraded %q, cause %q and status %q, want %q, %q and ok", documentkit.DerefForTest(record.Degraded), documentkit.DerefForTest(record.DegradedCause), record.Status, row.reason, row.cause)
+			if core.DerefForTest(record.Degraded) != row.reason || core.DerefForTest(record.DegradedCause) != row.cause || record.Status != "ok" {
+				t.Errorf("the record holds degraded %q, cause %q and status %q, want %q, %q and ok", core.DerefForTest(record.Degraded), core.DerefForTest(record.DegradedCause), record.Status, row.reason, row.cause)
 			}
 			rise := int64(1)
 			if row.reason == "" {

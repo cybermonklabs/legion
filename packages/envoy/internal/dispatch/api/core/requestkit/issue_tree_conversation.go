@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )

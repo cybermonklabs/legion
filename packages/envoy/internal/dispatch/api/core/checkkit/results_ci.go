@@ -43,11 +43,7 @@ const ciHeadReadConcurrency = 8
 
 const ciCheckRunPages = 100
 
-const ciResultRole = "ci"
-
 const ciResultActorKind = "github_app"
-
-const CiResultIDPrefix = "ci-run:"
 
 const CiObservedOutputRunes = cievidence.OutputRunes
 
@@ -1015,7 +1011,7 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 			fmt.Sprintf("CI run %s concluded %s at %s, and its job recorded its own result of %s there: the conclusion of the whole job decides no check its job records.",
 				run.Name, run.Conclusion, at, check.BlockID), words), nil
 	}
-	result := ciDerivedResult(check, head, CiResultIDPrefix+strconv.FormatInt(run.Id, 10), run.Name,
+	result := ciDerivedResult(check, head, core.CiResultIDPrefix+strconv.FormatInt(run.Id, 10), run.Name,
 		ciObserved(*run, CiObservedOutputRunes), proof.Verdict, run.App.Slug, run.CompletedAt)
 	return ciVerdict(check, name, head, proof.Verdict, run.Conclusion,
 		fmt.Sprintf("CI run %s concluded %s at %s.", run.Name, run.Conclusion, at), run.HtmlURL, result, words)
@@ -1055,7 +1051,7 @@ func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, run
 	if len(concluded) == 1 {
 		jobURL = concluded[0].HtmlURL
 	}
-	return ciDerivedResult(check, head, CiResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
+	return ciDerivedResult(check, head, core.CiResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
 		strings.Join(observed, "\n\n"), verdict, concluded[0].App.Slug, createdAt), jobURL
 }
 
@@ -1065,7 +1061,7 @@ func ciDerivedResult(check displaymodel.CheckBlock, head delivery.NewestHead, id
 		IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: check.Version, CheckSHA256: check.SHA256,
-		Role: ciResultRole, Surface: check.Surface, Run: run, Observed: observed,
+		Role: core.CiResultRole, Surface: check.Surface, Run: run, Observed: observed,
 		CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: verdict,
 		Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: appSlug},
 		CreatedAt: createdAt,

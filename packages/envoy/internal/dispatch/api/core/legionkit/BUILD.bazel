@@ -8,6 +8,7 @@ go_library(
         "design_gate_changes.go",
         "gate_task_workflow.go",
         "handoffs.go",
+        "issue_list_v2.go",
         "issue_role_holders.go",
         "qualified_need_fleet.go",
         "server_embedding.go",

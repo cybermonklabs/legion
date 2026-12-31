@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "documentkit",
@@ -55,6 +55,7 @@ go_library(
         "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/model",
@@ -68,5 +69,15 @@ go_library(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "documentkit_test",
+    srcs = ["new_artifact_bounds_test.go"],
+    embed = [":documentkit"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
     ],
 )

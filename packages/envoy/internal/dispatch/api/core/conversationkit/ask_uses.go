@@ -137,6 +137,16 @@ func (s askServer) Mention(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, 
 	return queuePersonMentions(ctx, tx, ledger, write, people, nil, named)
 }
 
+func (s askServer) KeepOpened(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
+	point := core.AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Actor: opened.Sent}
+	if key := opened.Ask.IssueKey; key != nil {
+		point.Issue = &core.PointIssue{Key: *key}
+	} else {
+		point.ArtifactID = opened.Ask.ArtifactID
+	}
+	return core.QueueRequestKeyRecovery(ctx, b, point)
+}
+
 func (s askServer) ReviewRequested(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor,
 ) ([]*model.Event, error) {

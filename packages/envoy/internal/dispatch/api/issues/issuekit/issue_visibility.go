@@ -2,8 +2,6 @@ package issuekit
 
 import (
 	"context"
-	"log/slog"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -17,60 +15,7 @@ func visibleIssueKeyColumn(key, viewerParam string) string {
 }
 
 func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
-	ProjectIssueKeys(ctx, q, []*[]string{&issue.UnmetBlockers}, &issue.Parent, &issue.PriorityFrom)
-}
-
-// projectIssueKeys is hideUnseenIssueKeys for a write's reply, which the write has already
-// committed: where the read of what the viewer sees fails, it drops every key of the lists and
-// clears every field.
-func ProjectIssueKeys(ctx context.Context, q store.Queryer, lists []*[]string, fields ...**string) {
-	err := HideUnseenIssueKeys(ctx, q, lists, fields...)
-	if err == nil {
-		return
-	}
-	slog.WarnContext(ctx, "dispatch: omit unverified issue relationships from a write reply", "route", core.RouteName(ctx), "error", err)
-	for _, list := range lists {
-		if *list != nil {
-			*list = []string{}
-		}
-	}
-	for _, field := range fields {
-		*field = nil
-	}
-}
-
-// hideUnseenIssueKeys drops from each list, and clears in each field, every issue key the
-// request's viewer does not see. A list it drops a key from is a new slice, in the same order.
-func HideUnseenIssueKeys(ctx context.Context, q store.Queryer, lists []*[]string, fields ...**string) error {
-	if !core.ViewerHidesRows(ctx) {
-		return nil
-	}
-	var keys []string
-	for _, list := range lists {
-		keys = append(keys, *list...)
-	}
-	for _, field := range fields {
-		if *field != nil {
-			keys = append(keys, **field)
-		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	hidden, err := core.HiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		return err
-	}
-	isHidden := func(key string) bool { return hidden[key] }
-	for _, list := range lists {
-		if slices.ContainsFunc(*list, isHidden) {
-			*list = slices.DeleteFunc(slices.Clone(*list), isHidden)
-		}
-	}
-	for _, field := range fields {
-		if *field != nil && hidden[**field] {
-			*field = nil
-		}
-	}
-	return nil
+	var projection core.IssueKeyProjection
+	projection.Issue(issue)
+	_ = projection.Apply(ctx, q, true)
 }

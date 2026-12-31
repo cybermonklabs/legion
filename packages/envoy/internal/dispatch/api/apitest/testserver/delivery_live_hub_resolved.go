@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -60,7 +59,7 @@ func (r *HubRig) HeardEventWithout(t *testing.T, event model.Event, member strin
 
 func (r *HubRig) awaitApplied(t *testing.T, since int, event model.Event) {
 	t.Helper()
-	r.WaitForEvent(t, since, fmt.Sprintf("the hub applying %s on %s (event %d)", event.Type, documentkit.DerefForTest(event.IssueKey), event.ID), func(note core.DeliveryHubNoteForTest) bool {
+	r.WaitForEvent(t, since, fmt.Sprintf("the hub applying %s on %s (event %d)", event.Type, core.DerefForTest(event.IssueKey), event.ID), func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == event.ID
 	})
 }

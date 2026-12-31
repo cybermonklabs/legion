@@ -123,7 +123,7 @@ type IssueWriteRead struct {
 	Assignee                      *string          `json:"-" dispatch:"private"`
 	AssigneeProvided              bool             `json:"-" dispatch:"private"`
 	Parent                        *string          `json:"-" dispatch:"private"`
-	ParentProvided                bool             `json:"-" dispatch:"private"`
+	ParentNamed, ParentProvided   bool             `json:"-" dispatch:"private"`
 	Components                    *ComponentsInput `json:"-" dispatch:"private"`
 	ComponentsProvided            bool             `json:"-" dispatch:"private"`
 	Repo, DueDate                 *string          `json:"-" dispatch:"private"`

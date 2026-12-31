@@ -17,7 +17,7 @@ const DefinitionDefinedForTest = DefinitionDefined
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
-const DuplicateTitleKeyPatternForTest = duplicateTitleKeyPattern
+var DuplicateTitleKeysForTest = duplicateTitleKeys
 
 var LensAddressForTest = LensAddress
 

@@ -173,7 +173,7 @@ func (c *crossProjectLegCase) requireLeg(t *testing.T, want crossProjectLegRecor
 //
 // The leg starts once the embedding answers, legStart after the check's start, so a time read
 // from the check's start would read legStart more. The leg's read is held where it holds its slot
-// (server.beforeCrossProjectRead) until the case lets it run on or fail. The leg that waits for
+// (server.BeforeCrossProjectReadForAPI) until the case lets it run on or fail. The leg that waits for
 // a slot waits behind a later question that asked for a place before it, as one edit's later
 // questions take places in the order they ask (TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot).
 //

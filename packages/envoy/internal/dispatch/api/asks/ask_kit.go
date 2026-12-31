@@ -64,6 +64,18 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Act
 	return k.ResolveRecordedActor(r, caller, human, supplied)
 }
 
+func (k AskKit) WriterOrPerson(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error) {
+	caller, human, ok := core.AdmittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, "", core.ErrNoAdmittedCaller
+	}
+	if human {
+		return caller.Recorded(), "", nil
+	}
+	actor, noted, err := k.ResolveSessionOfAnyLength(r, caller, supplied)
+	return actor.Recorded(), noted, err
+}
+
 func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) error {
 	caller, _, ok := core.AdmittedCallerOf(r)
 	if !ok {
@@ -116,7 +128,7 @@ func (k AskKit) Trees(ctx context.Context, wanted bool) *texttrees.Reader {
 func (k AskKit) Offer(r *http.Request, question string) (offered func(asks.Ask, time.Time) *displaymodel.Suggestions, end func()) {
 	embedding := searchkit.Of(k.Server).StartRelatedEmbedding(r.Context(), question)
 	return func(ask asks.Ask, committed time.Time) *displaymodel.Suggestions {
-		source := searchkit.SuggestionSource{Kind: "ask", AskID: ask.ID, Actor: ask.Author, IssueKey: documentkit.Deref(ask.IssueKey), ArtifactID: documentkit.Deref(ask.ArtifactID)}
+		source := searchkit.SuggestionSource{Kind: "ask", AskID: ask.ID, Actor: ask.Author, IssueKey: core.Deref(ask.IssueKey), ArtifactID: core.Deref(ask.ArtifactID)}
 		suggestions, _ := searchkit.Of(k.Server).RelatedCheckOf(r, searchkit.RelatedInput{
 			Text: ask.Question, Title: ask.Question, Source: source, Question: true, Record: true,
 			MeaningBy: searchkit.Of(k.Server).WriteMeaningDeadline(committed, 0), Embedding: embedding,
@@ -186,6 +198,34 @@ func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
 func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
+	}
+}
+
+func (s *Server) replayIssueAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if missing := s.askIssue(r).Missing; missing != nil {
+		if err := missing(r.Context()); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	s.AskRoutes().ReplayCreated(w, r, point.Opened(), searchkit.ReplayedSuggestions())
+}
+
+func (s *Server) replayDocumentAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if _, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.ReadsDeleted); ok {
+		s.AskRoutes().ReplayCreated(w, r, point.Opened(), searchkit.ReplayedSuggestions())
+	}
+}
+
+func (s *Server) replayIssueAskV2(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if s.RequireIssueV2(w, r, r.PathValue("key")) {
+		s.AskRoutes().ReplayCreatedV2(w, r, point.Opened(), searchkit.ReplayedSuggestions())
+	}
+}
+
+func (s *Server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if _, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.ReadsDeleted); ok {
+		s.AskRoutes().ReplayCreatedV2(w, r, point.Opened(), searchkit.ReplayedSuggestions())
 	}
 }
 

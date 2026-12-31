@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -136,7 +136,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		}
 		root := apitest.DecodeBody[model.Message](t, response)
 		if len(root.Deliveries) != 1 || root.Deliveries[0].Attempt != 1 ||
-			documentkit.DerefForTest(root.Deliveries[0].EnvelopeID) != "envelope-1" {
+			core.DerefForTest(root.Deliveries[0].EnvelopeID) != "envelope-1" {
 			t.Fatalf("the %s Send must return attempt 1 with the listener's envelope ID", apiVersion)
 		}
 
@@ -179,8 +179,9 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		} else if apiVersion == "v2" {
 			replayed := apitest.DecodeBody[conversations.AcceptedDeliveryForTest](t, repeat)
 			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
-				replayed.MessageID != root.ID || replayed.Body != body {
-				t.Errorf("the v2 no-op must return the original accepted attempt and body")
+				replayed.MessageID != root.ID || replayed.Body != body ||
+				!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeat).AlreadyAccepted {
+				t.Errorf("the v2 no-op must return the original accepted attempt and body, and say already_accepted")
 			}
 		}
 	}
@@ -220,8 +221,8 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 			replay := apitest.DecodeBody[model.Message](t, again)
 			if original.ID == "" || replay.ID != original.ID ||
 				len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
-				documentkit.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
-				documentkit.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
+				core.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
+				core.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
 				t.Fatal("the repeat must return the original message and listener envelope")
 			}
 			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)

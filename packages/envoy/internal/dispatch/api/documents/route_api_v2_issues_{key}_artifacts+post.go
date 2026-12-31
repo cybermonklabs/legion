@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay:             core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
 		RefusesClosedOwner: true,
 		Refusals: DocumentUploadRefusals(core.PlanDocumentWriteRefusals(documentkit.IssueMissingRefusal, documentkit.DocumentPreconditionRefusal, roleDocumentNameRefusal,
-			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal,
+			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal,
 			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}, core.RetiredDecisionsWrittenRefusal,
 			apicode.Refusal{Condition: apicode.UploadedIssueMissing, Code: apicode.NotFound}, core.IssueClosedRefusal)...),
 		RefusalForm: core.RefusalProblem,

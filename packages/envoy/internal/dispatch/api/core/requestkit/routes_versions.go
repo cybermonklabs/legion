@@ -32,7 +32,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm,
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
+		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	if declaration.Describe != nil {
@@ -61,7 +61,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 		row.Refusals = []apicode.Refusal{core.RefPrefixAmbiguousRefusal}
 	}
 	return core.ApiRoute{
-		RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
+		RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor,
 		HandlerKey: declaration.HandlerKey,
 	}
 }

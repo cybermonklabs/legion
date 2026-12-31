@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -64,7 +63,7 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 	if got := served.Header().Get("ETag"); got != files.SHA256(image) {
 		t.Errorf("ETag %q, want the bytes' sha256", got)
 	}
-	byID := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/versions/1", nil, "alice")
+	byID := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"/versions/1", nil, "alice")
 	if byID.Code != http.StatusOK || !bytes.Equal(byID.Body.Bytes(), image) {
 		t.Fatalf("serve by id: status=%d, %d body bytes", byID.Code, byID.Body.Len())
 	}
@@ -129,7 +128,7 @@ func TestEachAgentsConversationKeepsItsFilesApartFromAnothers(t *testing.T) {
 	const other = "01a1058e-f14f-7684-87eb-3dc885955552"
 	upload := func(session, name string, content []byte) apitest.Uploaded {
 		t.Helper()
-		response := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": name}, name, "image/png", content, "alice")
+		response := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+session+"/artifacts", map[string]string{"name": name}, name, "image/png", content, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("upload %s to %s: status=%d body=%s", name, session, response.Code, response.Body.String())
 		}
@@ -161,7 +160,7 @@ func TestConcurrentUploadsOfOneNameToAnAgentsConversationBecomeItsVersions(t *te
 	for index := range uploads {
 		go func() {
 			<-start
-			responses <- apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "image.png"}, "image.png", "image/png", []byte("paste "+strconv.Itoa(index)), "alice")
+			responses <- apitest.MultipartRequest(t, handler, "/api/v2/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "image.png"}, "image.png", "image/png", []byte("paste "+strconv.Itoa(index)), "alice")
 		}()
 	}
 	close(start)
@@ -186,7 +185,7 @@ func TestConcurrentUploadsOfOneNameToAnAgentsConversationBecomeItsVersions(t *te
 func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	base := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	base := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
 	before := apitest.DatabaseFingerprint(t, database)
 
 	for name, response := range map[string]*httptest.ResponseRecorder{
@@ -199,7 +198,7 @@ func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T)
 		}
 	}
 	for _, session := range []string{"a%2Fb", "a%3Fb", "a%23b", "a%20b", "a%09b"} {
-		upload := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", []byte("png"), "alice")
+		upload := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", []byte("png"), "alice")
 		if upload.Code != http.StatusBadRequest || apitest.ResponseCode(t, upload) != "INVALID_SESSION_ID" {
 			t.Errorf("upload to %s: status=%d body=%s, want 400 INVALID_SESSION_ID", session, upload.Code, upload.Body.String())
 		}
@@ -220,7 +219,7 @@ func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T)
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
 	for _, path := range []string{"/comments", "/asks"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+path, map[string]any{"body": "Nice", "question": "Nice?"}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+path, map[string]any{"body": "Nice", "question": "Nice?"}, "alice")
 		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "ARTIFACT_AGENT_OWNED" {
 			t.Errorf("POST %s on a session's file: status=%d body=%s, want 400 ARTIFACT_AGENT_OWNED", path, response.Code, response.Body.String())
 		}
@@ -237,13 +236,13 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	image := apitest.PngBytes("another session's conversation")
 
 	intruding := rig.Serve(caller.PresentingUpload(t,
-		"/api/v1/agents/"+anotherSession+"/artifacts", token, "shot.png", "image/png", image))
+		"/api/v2/agents/"+anotherSession+"/artifacts", token, "shot.png", "image/png", image))
 	if intruding.Code != http.StatusForbidden {
 		t.Fatalf("an upload into another session: status=%d body=%s, want 403", intruding.Code, intruding.Body.String())
 	}
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, intruding)
-	if refusal.Code != apicode.SessionScope.V1Name() {
-		t.Fatalf("refusal = %+v, want %s", refusal, apicode.SessionScope.V1Name())
+	if refusal.Code != apicode.SessionScope.Name() {
+		t.Fatalf("refusal = %+v, want %s", refusal, apicode.SessionScope.Name())
 	}
 	if strings.Contains(refusal.Error, apitest.BrokerTestSession) || !strings.Contains(refusal.Error, anotherSession) || !strings.Contains(refusal.Error, "/api/v1/whoami") {
 		t.Fatalf("refusal %q, want the addressed session %s and whoami, not the credential's session %s",
@@ -254,7 +253,7 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	}
 	who := apitest.DecodeBody[apitest.WhoamiAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
 	if who.Session == nil || *who.Session != apitest.BrokerTestSession {
-		t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", documentkit.DerefForTest(who.Session), apitest.BrokerTestSession)
+		t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", core.DerefForTest(who.Session), apitest.BrokerTestSession)
 	}
 	read := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet,
 		"/api/v1/agents/"+anotherSession+"/artifacts/shot-png", nil, "", ""), apitest.BrokerTestPerson))
@@ -263,7 +262,7 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	}
 
 	own := rig.Serve(caller.PresentingUpload(t,
-		"/api/v1/agents/"+apitest.BrokerTestSession+"/artifacts", token, "shot.png", "image/png", image))
+		"/api/v2/agents/"+apitest.BrokerTestSession+"/artifacts", token, "shot.png", "image/png", image))
 	if own.Code != http.StatusCreated {
 		t.Fatalf("an upload into its own conversation: status=%d body=%s, want 201", own.Code, own.Body.String())
 	}
@@ -389,7 +388,7 @@ func agentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T, mount string) 
 			Artifact model.Artifact `json:"artifact"`
 			Version  model.Version  `json:"version"`
 		}](t, response)
-		if made.Artifact.ID == "" || documentkit.DerefForTest(made.Artifact.SessionID) != sessionA || made.Artifact.IssueKey != nil ||
+		if made.Artifact.ID == "" || core.DerefForTest(made.Artifact.SessionID) != sessionA || made.Artifact.IssueKey != nil ||
 			made.Artifact.CreatedBy.Kind != actorKind || made.Artifact.CreatedBy.ID != actorID || made.Version.Number != 1 {
 			t.Fatalf("stored upload = %+v, want version 1 in %s by %s %s", made, sessionA, actorKind, actorID)
 		}

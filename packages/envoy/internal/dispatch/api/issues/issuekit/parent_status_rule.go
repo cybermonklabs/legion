@@ -173,7 +173,7 @@ func OpenBelow(key string, children map[string][]*plannedIssue) []core.ParentSta
 	return found
 }
 
-func ParentStatusConflictOf(ctx context.Context, q core.Queryer, plan IssueWritePlan, holds func(string) bool, caller string) (*core.ParentStatusConflict, error) {
+func ParentStatusConflictOf(ctx context.Context, q core.Queryer, plan IssueWritePlan, holds func(string) bool, caller core.ProjectTie) (*core.ParentStatusConflict, error) {
 	if holds == nil {
 		return nil, nil
 	}
@@ -253,7 +253,7 @@ func ParentStatusConflictOf(ctx context.Context, q core.Queryer, plan IssueWrite
 	return conflict, nil
 }
 
-func seenConflictIssues(ctx context.Context, issues []core.ParentStatusConflictIssue, caller string) []core.ParentStatusConflictIssue {
+func seenConflictIssues(ctx context.Context, issues []core.ParentStatusConflictIssue, caller core.ProjectTie) []core.ParentStatusConflictIssue {
 	projectOf := func(issue core.ParentStatusConflictIssue) (string, bool) { return issue.Project, issue.Private }
 	return seenByViewer(ctx, seenBy(ctx, caller, issues, projectOf), projectOf)
 }
@@ -269,16 +269,16 @@ func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (stri
 	})
 }
 
-func SeesAnswerProject(ctx context.Context, caller, project string, private bool) bool {
-	if caller != "" && !access.CredentialCovers(core.ListedCredential(ctx, caller), project, private) {
+func SeesAnswerProject(ctx context.Context, caller core.ProjectTie, project string, private bool) bool {
+	if caller.Tied() && !access.CredentialCovers(core.ListedCredential(ctx, caller), project, private) {
 		return false
 	}
 	viewer, held := core.ViewerFrom(ctx)
 	return !held || access.SeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
-func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {
-	if caller == "" {
+func seenBy[T any](ctx context.Context, caller core.ProjectTie, items []T, projectOf func(T) (string, bool)) []T {
+	if !caller.Tied() {
 		return items
 	}
 	credential := core.ListedCredential(ctx, caller)
@@ -326,7 +326,7 @@ type reopenedIssue struct {
 
 type reopenedIssues []reopenedIssue
 
-func (moved reopenedIssues) AppendEntries(ctx context.Context, entries []core.StatusChangeEntry, caller string, seqOf func(string) int) []core.StatusChangeEntry {
+func (moved reopenedIssues) AppendEntries(ctx context.Context, entries []core.StatusChangeEntry, caller core.ProjectTie, seqOf func(string) int) []core.StatusChangeEntry {
 	for _, move := range moved {
 		issue := move.issue
 		if !SeesAnswerProject(ctx, caller, issue.Project, move.private) {

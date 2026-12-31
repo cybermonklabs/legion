@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -539,7 +538,7 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	takerProject := core.LegionProjectOfForTest(taker.Issue.Key)
-	apitest.SeedExec(t, source.Database, "make the executing project private", `update projects set visibility = 'private' where key = $1`, takerProject)
+	makeSightProjectPrivate(t, source.RouteTour, takerProject)
 	outsider := testserver.OutageByItsDaemon(t, source.RouteTour, source.Project(t), nil).As
 	apitest.WantStatus(t, "verify the unrelated daemon cannot read the taking team's issue", taker.Call(t, http.MethodGet, "/workflow", outsider, nil), http.StatusNotFound)
 	const architectSession = "session-private-source-wake-architect"
@@ -561,12 +560,26 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 		t.Fatalf("worker did not produce a standing result: %+v", receipt)
 	}
 
+	const member, unlisted = "alice", "bob"
+	broker := testserver.NewBrokerCaller(t)
+	agent, daemon := apitest.LiveNamedToken(broker.Jkt), testserver.LiveDaemonTokenOf(broker.Jkt, takerProject)
+	agent.Projects, daemon.Person = []string{takerProject}, unlisted
+	tokenOf := func(name string) testserver.TourCaller { return testserver.TourCaller{Token: name, Broker: broker} }
+	source.BrokerSays("daemon-of-an-unlisted-person", daemon)
+	agent.Person = member
+	source.BrokerSays("agent-of-a-member", agent)
+	agent.Person = unlisted
+	source.BrokerSays("agent-of-an-unlisted-person", agent)
 	for _, reader := range []struct {
 		name        string
 		caller      testserver.TourCaller
 		teamVisible bool
 	}{
 		{"taking daemon", taker.Daemon, true}, {"source daemon", source.Daemon, true}, {"unrelated daemon", outsider, false},
+		{"taking daemon of an unlisted person", tokenOf("daemon-of-an-unlisted-person"), true},
+		{"a member's agent that names the taking project", tokenOf("agent-of-a-member"), true},
+		{"an unlisted person's agent that names the taking project", tokenOf("agent-of-an-unlisted-person"), false},
+		{"the unlisted person's sign-in", testserver.TourPerson(unlisted), false},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the original source and standing result", source.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK)
@@ -1279,7 +1292,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 		map[string]string{"name": noteName, "content": noteText}))
 	note := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "the private architect creates a document on the public source", upload, http.StatusCreated)).Artifact
 	if note.ID == "" || note.ID == document.ID || note.Name != noteName || note.Kind != "doc" ||
-		note.Project != sourceProject || documentkit.DerefForTest(note.IssueKey) != source.Issue.Key {
+		note.Project != sourceProject || core.DerefForTest(note.IssueKey) != source.Issue.Key {
 		t.Fatalf("the architect's upload did not create a separate document on %s: %+v", source.Issue.Key, note)
 	}
 	for _, repeat := range []bool{false, true} {
@@ -1448,13 +1461,13 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 			}
 			checkCreator := func(t *testing.T, got model.Artifact, id string, creator model.Actor) {
 				t.Helper()
-				if got.ID != id || got.Project != sourceProject || documentkit.DerefForTest(got.IssueKey) != source.Issue.Key {
+				if got.ID != id || got.Project != sourceProject || core.DerefForTest(got.IssueKey) != source.Issue.Key {
 					t.Fatalf("got artifact %s on %s/%s, want %s on %s/%s",
-						got.ID, got.Project, documentkit.DerefForTest(got.IssueKey), id, sourceProject, source.Issue.Key)
+						got.ID, got.Project, core.DerefForTest(got.IssueKey), id, sourceProject, source.Issue.Key)
 				}
 				if !reflect.DeepEqual(got.CreatedBy, creator) {
 					t.Errorf("artifact %s created_by = %+v (project %q), want %+v (project %q)",
-						id, got.CreatedBy, documentkit.DerefForTest(got.CreatedBy.Project), creator, documentkit.DerefForTest(creator.Project))
+						id, got.CreatedBy, core.DerefForTest(got.CreatedBy.Project), creator, core.DerefForTest(creator.Project))
 				}
 			}
 			checkPlanAuthors := func(t *testing.T, path string, versions []model.Version) {
@@ -1500,7 +1513,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 					}
 					got := apitest.DecodeBody[artifactAttributionRead](t, read(t, path))
 					checkCreator(t, got.Artifact, note.ID, wantNoteCreator)
-					if version == "v2" && !strings.Contains(documentkit.DerefForTest(got.Markdown), noteText) {
+					if version == "v2" && !strings.Contains(core.DerefForTest(got.Markdown), noteText) {
 						t.Errorf("%s lost the public document text %q", path, noteText)
 					}
 					path = prefix + "/artifacts/" + document.ID

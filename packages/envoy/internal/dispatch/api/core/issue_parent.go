@@ -5,6 +5,7 @@ import (
 
 	"fmt"
 
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,9 +64,9 @@ type dependencyKey struct {
 	private      bool
 }
 
-func (named dependencyKey) SeenBy(caller string, credential access.Credential, seen func(project string) bool) bool {
+func (named dependencyKey) SeenBy(caller ProjectTie, credential access.Credential, seen func(project string) bool) bool {
 	return seen(named.project) &&
-		(caller == "" || named.project != "" && access.CredentialCovers(credential, named.project, named.private))
+		(!caller.Tied() || named.project != "" && access.CredentialCovers(credential, named.project, named.private))
 }
 
 func ReadDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]dependencyKey, error) {
@@ -93,7 +94,22 @@ func ReadDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]depend
 	return named, nil
 }
 
-func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []string) (map[string]bool, error) {
+func VisibleBlockers(ctx context.Context, q Queryer, caller ProjectTie, keys []string) ([]string, error) {
+	if len(keys) == 0 || !ViewerHidesRows(ctx) {
+		return keys, nil
+	}
+	visible, err := IssuesVisibleTo(ctx, q, caller, keys)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !visible[key] }), nil
+}
+
+func ParentSeen(ctx context.Context, parent *string) bool {
+	return parent == nil || IssueKeySeen(ctx)(*parent)
+}
+
+func IssuesVisibleTo(ctx context.Context, q Queryer, caller ProjectTie, keys []string) (map[string]bool, error) {
 	named, err := ReadDependencyKeys(ctx, q, keys)
 	if err != nil {
 		return nil, err
@@ -152,6 +168,16 @@ type IssueNeedsChange struct {
 
 func (change IssueNeedsChange) Moved() bool {
 	return len(change.Added) > 0 || len(change.Removed) > 0
+}
+
+func RemoveBlockers(ctx context.Context, tx pgx.Tx, issue string, removed []string) error {
+	if len(removed) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
+	`, issue, removed)
+	return err
 }
 
 func StringPointersEqual(left, right *string) bool {

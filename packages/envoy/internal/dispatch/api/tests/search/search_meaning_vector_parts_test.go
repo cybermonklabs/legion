@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -546,7 +547,8 @@ func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 // TestTheQueueMarksASliceThatMoves holds the queue's choice for a slice whose project's copies are
 // partly outside meaning_vectors (store.MeaningReachMoving): each arm marks the search
 // graph_missing. The arm that reads an unwalkable slice exactly reads it at any size; the document
-// arm reads it only within its kind's exact bound.
+// arm reads it only within its kind's exact bound. A filter's items are listed first, and the slice is
+// read exactly where the list passes its bound; that marks nothing more.
 func TestTheQueueMarksASliceThatMoves(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -573,6 +575,27 @@ func TestTheQueueMarksASliceThatMoves(t *testing.T) {
 			t.Errorf("%s: the queue marked %q, want %s", row.name, got, searchkit.SearchCauseGraphMissing)
 		}
 	}
+	filtered := searchkit.SearchParameters{Clock: clocktest.New(time.Now())}
+	(*searchkit.SearchParametersAuthorForTest(&filtered)) = "alice"
+	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, filtered, (*searchkit.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+	searchkit.MeaningQueueBuildForTest(q, []searchkit.MeaningSliceForTest{*searchkit.NewMeaningSliceForTest(searchkit.MeaningSliceFieldsForTest{
+		Arm: searchkit.MeaningVectorIssueArmForTest, Project: "MOVE", Reach: store.MeaningReach{State: store.MeaningReachMoving, Copies: 1 << 20}})}, false)
+	requireQueue := func(when string, want ...string) {
+		t.Helper()
+		var kinds []string
+		for _, item := range searchkit.MeaningQueueSharedForTest(q) {
+			kinds = append(kinds, searchkit.MeaningItemMarkerForTest[searchkit.MeaningItemKindFieldForTest(item)])
+		}
+		slices.Sort(kinds)
+		if got := searchkit.MeaningQueueDegradedForTest(q); !slices.Equal(kinds, want) || !slices.Equal(got, []string{searchkit.SearchCauseGraphMissing}) {
+			t.Fatalf("a filtered issue slice, %s: the queue was given %q marked %q, want %q marked %s once", when, kinds, got, want, searchkit.SearchCauseGraphMissing)
+		}
+	}
+	requireQueue("as the search starts", "kept")
+	list := searchkit.MeaningQueueSharedForTest(q)[0]
+	(*searchkit.MeaningQueueRunningForTest(q))++
+	searchkit.MeaningQueueSettleForTest(q, t.Context(), searchkit.MeaningConn0ForTest, list, *searchkit.NewMeaningItemAnswerForTest(searchkit.MeaningItemAnswerFieldsForTest{Flag: true, Rows: "null"}), nil)
+	requireQueue("its list past the bound", "exact", "kept")
 }
 
 // TestTheReachReadsTheProjectsItsSearchReads holds the projects a search's reach reads

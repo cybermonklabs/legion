@@ -50,7 +50,7 @@ func parseIssueFold(input core.UpdateIssueInput, issue, status string) (*core.Is
 func authorizeChildFold(ctx context.Context, q core.Queryer, writer core.IssueWriter, step core.IssueWriteStep) (statusAuthorization, error) {
 	refusal := fmt.Sprintf("%s stays %s: folding a child needs the current parent's proven architect.", step.Key, step.StatusBefore)
 	if step.ParentBefore == nil || !core.ProvenFoldActor(writer) ||
-		(writer.CallerProject != "" && writer.CallerProject != step.Project) {
+		!writer.CallerProject.Allows(step.Project) {
 		return statusAuthorization{}, core.StatusWriteRefusal(refusal)
 	}
 	scope, err := core.ReadChildStatusScope(ctx, q, step.Key, step.ParentBefore, nil, writer.Credential.Session, true)

@@ -51,7 +51,7 @@ type IssueWriter struct {
 	Actor         model.Actor       `json:"-" dispatch:"private"`
 	Credential    *model.Credential `json:"-" dispatch:"private"`
 	Caller        model.Actor       `json:"-" dispatch:"private"`
-	CallerProject string            `json:"-" dispatch:"private"`
+	CallerProject ProjectTie        `json:"-" dispatch:"private"`
 }
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
@@ -79,7 +79,7 @@ func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (I
 }
 
 func (s *Server) IssueWriterAs(r *http.Request, caller, actor model.Actor) (IssueWriter, error) {
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		return IssueWriter{}, err
 	}

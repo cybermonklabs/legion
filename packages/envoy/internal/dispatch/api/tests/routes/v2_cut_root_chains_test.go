@@ -17,8 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -90,9 +89,9 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		t.Fatalf("read every project but HIDE: %v", err)
 	}
 	readers := []cutChainReader{
-		{"the reader who sees every project", apitest.CutChainWholeReader, apiissues.V2ReaderSeesEveryProjectForTest, func(apitest.StoredIssueMeta) bool { return true }},
-		{"the reader of SEEN and SIDE", apitest.CutChainSeenReader, apiissues.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project == "SEEN" || m.Project == "SIDE" }},
-		{"the reader of every project but HIDE", apitest.CutChainHiddenReader, apiissues.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project != "HIDE" }},
+		{"the reader who sees every project", apitest.CutChainWholeReader, issues.V2ReaderSeesEveryProjectForTest, func(apitest.StoredIssueMeta) bool { return true }},
+		{"the reader of SEEN and SIDE", apitest.CutChainSeenReader, issues.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project == "SEEN" || m.Project == "SIDE" }},
+		{"the reader of every project but HIDE", apitest.CutChainHiddenReader, issues.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project != "HIDE" }},
 	}
 	restrictedSees := map[string][]string{apitest.CutChainSeenReader: {"SEEN", "SIDE"}, apitest.CutChainHiddenReader: everyProjectButHide}
 	for _, reader := range readers {
@@ -136,7 +135,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 	}
 	sourceBy := func(reader cutChainReader, key string) string {
 		_, from := apitest.OracleReadablePriority(issues, key, reader.sees)
-		return documentkit.DerefForTest(from)
+		return core.DerefForTest(from)
 	}
 	for _, reader := range readers[1:] {
 		held := map[string]int{}
@@ -206,20 +205,20 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 						if len(want) == 0 {
 							t.Fatalf("%s as %s answers no issue by the oracle, so it proves nothing", target, reader.name)
 						}
-						sides := []core.PrioritySideForTest{apiissues.PrioritySideOfStatisticsForTest}
+						sides := []core.PrioritySideForTest{core.PrioritySideOfStatisticsForTest}
 						if phase.stored && read.Advances == "" {
-							sides = []core.PrioritySideForTest{apiissues.PrioritySideKeepForTest, apiissues.PrioritySideDropForTest}
+							sides = []core.PrioritySideForTest{core.PrioritySideKeepForTest, core.PrioritySideDropForTest}
 						}
 						for _, side := range sides {
 							(*api.ServerPrioritySideForTest(served)) = side
-							got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.stored, side == apiissues.PrioritySideDropForTest)
+							got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.stored, side == core.PrioritySideDropForTest)
 							answered[reader.login+" "+target] = got
 							if !slices.Equal(got, want) {
 								t.Errorf("%s as %s on side %d answered %d issues, want %d: missing %v, extra %v", target, reader.name, side, len(got), len(want),
 									cutChainLess(want, got), cutChainLess(got, want))
 							}
 						}
-						(*api.ServerPrioritySideForTest(served)) = apiissues.PrioritySideOfStatisticsForTest
+						(*api.ServerPrioritySideForTest(served)) = core.PrioritySideOfStatisticsForTest
 					}
 				}
 			}
@@ -280,7 +279,7 @@ func TestAStoredPriorityReadTestsTheSmallerSideOfTheStoredRows(t *testing.T) {
 			t.Fatalf("count the rows %s keeps: %v", read.Query, err)
 		}
 		share := float64(kept) / float64(rows)
-		if read.None && len(read.Levels) == apiissues.PriorityLevelsForTest {
+		if read.None && len(read.Levels) == issues.PriorityLevelsForTest {
 			wants[index] = true
 			continue
 		}
@@ -370,7 +369,7 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *testserver.Spee
 		if response.Code != http.StatusOK {
 			return response
 		}
-		summaries := apiissues.V2IssueListTextKeyNameForTest((*apiissues.NewV2IssueListTextKeyForTest(apiissues.V2IssueListTextKeyFieldsForTest{Filters: apiissues.V2IssueFilterSetForTest{Key: true}})))
+		summaries := issues.V2IssueListTextKeyNameForTest((*issues.NewV2IssueListTextKeyForTest(issues.V2IssueListTextKeyFieldsForTest{Filters: issues.V2IssueFilterSetForTest{Key: true}})))
 		var texts []string
 		for _, statement := range sent {
 			if name, ok := names[statement.Sql]; ok && name != summaries {

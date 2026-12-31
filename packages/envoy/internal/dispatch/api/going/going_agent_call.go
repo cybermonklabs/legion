@@ -24,10 +24,10 @@ import (
 
 func GoingAgentReadRoute(pattern string) bool {
 	switch pattern {
-	case "/api/v1/whoami", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
+	case "/api/v2/me", "/api/v2/limit-set", "/api/v2/priorities", "/api/v2/agents",
 		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
 		"/api/v2/projects/{key}/architecture",
-		"/api/v1/people", "/api/v2/projects", "/api/v2/projects/{key}/labels",
+		"/api/v2/users", "/api/v2/projects", "/api/v2/projects/{key}/labels",
 		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results":
 		return true
 	}
@@ -203,25 +203,35 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
-	answer := a.serveRead(ctx, caller, path)
-	if request.Tool == agentwire.ReadRoster {
-		answer, err := Of(a.S).goingRosterTold(ctx, caller.Actor, answer)
-		return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	answer, err := a.answerRead(ctx, caller, request.Tool, path)
+	return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+}
+
+func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCaller, tool, path string) (agentwire.CallAnswer, error) {
+	if tool != agentwire.ReadRoster {
+		return a.serveRead(ctx, caller, path), nil
 	}
-	return answer, nil
+	listed, answer, err := core.GoingPages(nil, func(row core.AgentResponse) string { return row.SessionID },
+		func(page url.Values) (agentwire.CallAnswer, error) {
+			return a.serveRead(ctx, caller, path+"?"+page.Encode()), nil
+		})
+	if err != nil || answer.Status != http.StatusOK || answer.Cut {
+		return answer, err
+	}
+	return Of(a.S).goingRosterTold(ctx, caller.Actor, listed, answer)
 }
 
 func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {
 	var path string
 	switch request.Tool {
 	case "dispatch_whoami":
-		path = "/api/v1/whoami"
+		path = "/api/v2/me"
 	case "dispatch_limits":
-		path = "/api/v1/limits"
+		path = "/api/v2/limit-set"
 	case "dispatch_priorities":
 		path = "/api/v2/priorities"
 	case agentwire.ReadRoster:
-		path = "/api/v1/agents"
+		path = "/api/v2/agents"
 	case agentwire.ReadProgress, agentwire.ReadArchitecture:
 		var args goingrun.Context
 		if len(request.Arguments) != 0 && json.Unmarshal(request.Arguments, &args) != nil {
@@ -260,8 +270,11 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller core.Resolved
 	if tool != agentwire.ReadRoster && checked[path] {
 		return nil
 	}
-	answer := a.serveRead(ctx, caller, path)
-	if err := ctx.Err(); err != nil {
+	answer, err := a.answerRead(ctx, caller, tool, path)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		return Of(a.S).GoingAgentFailed(agentwire.CallCall, err)
 	}
 	if answer.Status == 0 || answer.Status >= http.StatusInternalServerError {
@@ -271,10 +284,6 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller core.Resolved
 		return GoingAgentRefusal(apicode.AgentCallRefused, "a saved evidence source is no longer readable")
 	}
 	if tool == agentwire.ReadRoster {
-		answer, err := Of(a.S).goingRosterTold(ctx, caller.Actor, answer)
-		if err != nil {
-			return Of(a.S).GoingAgentFailed(agentwire.CallCall, err)
-		}
 		if answer.Cut || !sameGoingRoster(saved, answer.Body) {
 			return GoingAgentRefusal(apicode.AgentCallRefused, "the saved view of roster claims cannot be reused; read the current roster")
 		}

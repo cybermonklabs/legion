@@ -6,8 +6,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *Server) ServedDeclarations() []core.RegisteredDecl {
-	return s.Registries().SortedDeclarations()
+func (*Server) ServedDeclarations(declared []core.RegisteredDecl) []core.RegisteredDecl {
+	return declared
 }
 
-func TestHookRoutes(*core.Server, core.RouteDecl) []core.ApiRoute { return nil }
+func TestHookRoutes(_ core.RouteDecl, atV1 core.ApiRoute) []core.ApiRoute {
+	return []core.ApiRoute{atV1}
+}

@@ -494,6 +494,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a person at a browser", caller: person, refusal: apicode.ResultsScopeRequired},
 			{why: "a CI job's results token", caller: results, admitted: true},
 		}},
+		{"POST /api/v2/projects/{key}/spec-check-results", []callerCase{
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.ResultsScopeRequired},
+			{why: "a person at a browser", caller: person, refusal: apicode.ResultsScopeRequired},
+			{why: "a CI job's results token", caller: results, admitted: true},
+		}},
 		{"PUT /api/v1/asks/{id}/followers/{session_id}", []callerCase{
 			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, body: "{}", refusal: apicode.FollowerForbidden},
 			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", admitted: true},
@@ -645,7 +650,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 		}},
-		{"PUT /api/v1/projects/{key}/proven-sessions", []callerCase{
+		{"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}", []callerCase{
 			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
 			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
@@ -851,8 +856,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						if err := json.Unmarshal([]byte(c.body), &sent); err != nil {
 							t.Fatal(err)
 						}
-						if documentkit.ArtifactUploadPreparationErrForTest(preparedUpload) != nil || !bytes.Equal(received, []byte(documentkit.DerefForTest(sent.Content))) {
-							t.Fatalf("the prepared upload: content=%q error=%v, want content=%q", received, documentkit.ArtifactUploadPreparationErrForTest(preparedUpload), documentkit.DerefForTest(sent.Content))
+						if documentkit.ArtifactUploadPreparationErrForTest(preparedUpload) != nil || !bytes.Equal(received, []byte(core.DerefForTest(sent.Content))) {
+							t.Fatalf("the prepared upload: content=%q error=%v, want content=%q", received, documentkit.ArtifactUploadPreparationErrForTest(preparedUpload), core.DerefForTest(sent.Content))
 						}
 					} else if string(received) != c.body {
 						t.Fatalf("the layer behind the gate read %d bytes of the body, want the %d sent", len(received), len(c.body))

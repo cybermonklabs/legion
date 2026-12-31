@@ -3,6 +3,7 @@ package usecases
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -54,7 +55,7 @@ func (s *Server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
-		if apiform.CanonicalUUID(r.PathValue("room")) && !requestkit.Of(s.Server).RoomReadBy(r, reader.Actor) {
+		if apiform.CanonicalUUID(r.PathValue("room")) && !requestkit.Of(s.Server).RoomReadBy(w, r, reader.Actor) {
 			if !(&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
@@ -70,7 +71,9 @@ func (s *Server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 					if (&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 						return
 					}
-					s.Log().Error("dispatch: renew the document socket's reader before admission", "error", err)
+					if !accesslog.ClosedByClient(w, err) {
+						s.Log().Error("dispatch: renew the document socket's reader before admission", "error", err)
+					}
 					socket.RefuseHiddenDocument(w)
 					return
 				}

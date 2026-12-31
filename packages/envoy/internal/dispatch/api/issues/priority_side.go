@@ -11,18 +11,9 @@ import (
 
 const priorityLevels = 4
 
-const (
-	prioritySideOfStatistics core.PrioritySide = iota
-	prioritySideKeep
-	prioritySideDrop
-)
-
 func (s *Server) prioritySideDrops(ctx context.Context, levels []int16, none bool) bool {
-	switch s.PrioritySide {
-	case prioritySideKeep:
-		return false
-	case prioritySideDrop:
-		return true
+	if drops, fixed := s.Hooks.BeforePrioritySide(); fixed {
+		return drops
 	}
 	named := map[int16]bool{}
 	for _, level := range levels {

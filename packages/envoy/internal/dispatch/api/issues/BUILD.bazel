@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # keep
 exports_files(
@@ -18,7 +18,6 @@ go_library(
         "bridge_conversations_testhooks.go",
         "bridge_delivery_testhooks.go",
         "bridge_documents_testhooks.go",
-        "bridge_github_testhooks.go",
         "bridge_graph_testhooks.go",
         "bridge_issues_testhooks.go",
         "bridge_legion_testhooks.go",
@@ -63,6 +62,7 @@ go_library(
         "issue_list_route_status.go",
         "issue_list_stream.go",
         "issue_list_v2.go",
+        "issue_list_v2_testhooks.go",
         "issue_map.go",
         "issue_map_layout.go",
         "issue_page.go",
@@ -82,6 +82,7 @@ go_library(
         "issue_tree_branch.go",
         "issue_tree_children.go",
         "issue_tree_plan.go",
+        "issue_tree_text.go",
         "issue_visibility.go",
         "legion_issue.go",
         "list_answers.go",
@@ -189,24 +190,33 @@ go_library(
         "route_api_v2_issues_{key}_close+get.go",
         "route_api_v2_issues_{key}_close+post.go",
         "route_api_v2_issues_{key}_collaborators+get.go",
+        "route_api_v2_issues_{key}_constraints+get.go",
+        "route_api_v2_issues_{key}_constraints+post.go",
         "route_api_v2_issues_{key}_coverage+get.go",
         "route_api_v2_issues_{key}_decisions_{block_id}_state+put.go",
         "route_api_v2_issues_{key}_events+get.go",
         "route_api_v2_issues_{key}_handoffs+get.go",
         "route_api_v2_issues_{key}_handoffs+post.go",
+        "route_api_v2_issues_{key}_handoffs_bodies+get.go",
         "route_api_v2_issues_{key}_lenses+post.go",
         "route_api_v2_issues_{key}_map+get.go",
         "route_api_v2_issues_{key}_node-operations+post.go",
+        "route_api_v2_issues_{key}_nodes+get.go",
+        "route_api_v2_issues_{key}_nodes_{id}_findings+post.go",
+        "route_api_v2_issues_{key}_nodes_{id}_pointers+post.go",
+        "route_api_v2_issues_{key}_nodes_{id}_state+put.go",
         "route_api_v2_issues_{key}_notice-comments+post.go",
         "route_api_v2_issues_{key}_parent-approvals+post.go",
         "route_api_v2_issues_{key}_plans_{id}+put.go",
         "route_api_v2_issues_{key}_pull-request-attestations_{generation}_{task}_{attester}_{place}_{owner}_{repo}_{number}+put.go",
         "route_api_v2_issues_{key}_pull-requests+get.go",
+        "route_api_v2_issues_{key}_reference-summary+get.go",
         "route_api_v2_issues_{key}_references+get.go",
         "route_api_v2_issues_{key}_result-carries+post.go",
         "route_api_v2_issues_{key}_result-carries_dry-run+post.go",
         "route_api_v2_issues_{key}_results+post.go",
         "route_api_v2_issues_{key}_results_dry-run+post.go",
+        "route_api_v2_issues_{key}_risks+post.go",
         "route_api_v2_issues_{key}_role-holder-session-set+get.go",
         "route_api_v2_issues_{key}_role-holder-session-set+put.go",
         "route_api_v2_issues_{key}_role-holder-set+get.go",
@@ -267,6 +277,7 @@ go_library(
         "v2_issues.go",
         "v2_lenses.go",
         "v2_logs.go",
+        "v2_nodes.go",
         "v2_projects.go",
         "v2_refusals.go",
         "v2_role_holders.go",
@@ -348,4 +359,11 @@ go_library(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
+)
+
+go_test(
+    name = "issues_test",
+    srcs = ["server_stand_ins_test.go"],
+    embed = [":issues"],
+    deps = ["//packages/envoy/internal/dispatch/api/core"],
 )

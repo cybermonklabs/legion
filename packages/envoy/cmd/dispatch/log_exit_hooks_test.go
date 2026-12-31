@@ -27,7 +27,7 @@ import (
 
 const (
 	heldLinesMarkEvery = 100 * time.Millisecond
-	heldLinesGrace     = 4 * time.Second
+	heldLinesGrace     = 6 * time.Second
 	soonerKillGrace    = 2 * time.Second
 )
 

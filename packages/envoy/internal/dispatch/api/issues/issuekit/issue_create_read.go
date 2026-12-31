@@ -2,16 +2,18 @@ package issuekit
 
 import (
 	"context"
+
 	"errors"
-	"slices"
+
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -64,27 +66,11 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 	}
 	callerProject := caller.CallerProject
 	if core.ProjectKeyPattern.MatchString(input.Project) {
-		viewer, carried := core.ViewerFrom(ctx)
-		if !carried {
-			if viewer, err = access.Resolve(ctx, q, caller.Caller); err != nil {
-				return IssueCreate{}, err
-			}
-		}
-		if callerProject != "" {
-			private, found, err := core.ProjectVisibility(ctx, q, input.Project)
-			if err != nil {
-				return IssueCreate{}, err
-			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
-			if !found || !access.CredentialCovers(credential, input.Project, private) {
-				return IssueCreate{}, pgx.ErrNoRows
-			}
-		}
-		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
-			return IssueCreate{}, pgx.ErrNoRows
+		if err := core.RequireCreateProject(ctx, q, caller.Caller, callerProject, input.Project); err != nil {
+			return IssueCreate{}, err
 		}
 	}
-	if (callerProject != "" || core.ViewerHidesRows(ctx)) && (create.ParentKey != "" || len(create.Waits.Targets) > 0) {
+	if (callerProject.Tied() || core.ViewerHidesRows(ctx)) && (create.ParentKey != "" || len(create.Waits.Targets) > 0) {
 		if err := RefuseUnseenDependencies(ctx, q, callerProject, create.Waits, create.ParentKey); err != nil {
 			return IssueCreate{}, err
 		}

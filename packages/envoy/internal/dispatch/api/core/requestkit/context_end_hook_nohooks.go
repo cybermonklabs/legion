@@ -3,8 +3,7 @@
 package requestkit
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"net/http"
 )
 
-func (s *Server) RouteOwnHandler(route core.ApiRoute) http.HandlerFunc { return route.Handler }
+func (*Server) RouteOwnHandler(handler http.HandlerFunc) http.HandlerFunc { return handler }

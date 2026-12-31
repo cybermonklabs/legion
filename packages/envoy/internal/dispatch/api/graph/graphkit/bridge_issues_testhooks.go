@@ -2,6 +2,10 @@
 
 package graphkit
 
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -14,6 +18,12 @@ const DuplicateGateTimeoutForTest = duplicateGateTimeout
 const DuplicateMinTermsForTest = duplicateMinTerms
 
 const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
+
+func FootnotesCalledInForTest[K comparable](parse footnoteParse, texts map[K]DrawnText) map[K]core.BlockTreeSource {
+	return footnotesCalledIn(parse, texts)
+}
+
+var ReadFootnoteParseForTest = readFootnoteParse
 
 var NameTreeKindsForTest = nameTreeKinds
 

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -81,6 +82,7 @@ type ResultsView struct {
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
 	QueueWriters  bool   `json:"-" dispatch:"private"`
+	EveryResult   bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -154,6 +156,7 @@ func (s *Server) DiscoverIssueChecks(
 		checks[index].Results = results
 	}
 	var reader *ComparisonReader
+	compared := make([]comparison, len(checks))
 	if !atCut {
 		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
@@ -187,9 +190,14 @@ func (s *Server) DiscoverIssueChecks(
 		}
 		reader.HeadCI = headCI
 		for index := range checks {
-			if err := reader.Answer(ctx, &checks[index]); err != nil {
+			if compared[index], err = reader.Answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
 			}
+		}
+	}
+	if !view.EveryResult {
+		for index := range checks {
+			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
 	}
 	if view.Check != "" {
@@ -268,7 +276,7 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 			keep[check.CI.Result] = struct{}{}
 		} else if check.CI.Commit == "" {
 			if i := slices.IndexFunc(check.Results, func(result displaymodel.CheckResult) bool {
-				return strings.HasPrefix(result.ID, CiResultIDPrefix)
+				return strings.HasPrefix(result.ID, core.CiResultIDPrefix)
 			}); i >= 0 {
 				keep[check.Results[i].ID] = struct{}{}
 			}
@@ -459,7 +467,7 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 

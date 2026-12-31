@@ -43,6 +43,15 @@ func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 	return s.ViewerAt(r.Context(), caller)
 }
 
+// CredentialArgumentIn is access.CredentialArgument of the caller that the request of ctx admitted.
+func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
+	if !ok {
+		return nil, ErrNoAdmittedCaller
+	}
+	return access.CredentialArgument(caller)
+}
+
 func (s *Server) ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	return access.Resolve(asof.WithoutCut(ctx), s.Database(), caller)
 }
@@ -88,7 +97,7 @@ func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (mod
 	}
 	next := &LazyViewer{Caller: lazy.Caller, Viewer: read}
 	if listed := lazy.listed.Load(); listed != nil {
-		HoldListed(next, read, *listed)
+		HoldListed(next, lazy.Caller.Credential, read, *listed)
 	}
 	return withReadViewer(ctx, next), read, nil
 }

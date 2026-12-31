@@ -23,7 +23,7 @@ import (
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.BeforeTreeStore }
+func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.Hooks.BeforeTreeStore }
 
 var ServerCommentEventPayloadForTest = func(s *server, ctx context.Context, q core.Queryer, ledger *docs.Ledger, comment *model.Comment, artifactName string, thread conversationkit.CommentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
 	return conversationkit.Of(s.Server).CommentEventPayload(ctx, q, ledger, comment, artifactName, thread, changes)

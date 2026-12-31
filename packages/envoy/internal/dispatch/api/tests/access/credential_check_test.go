@@ -120,7 +120,7 @@ func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	id, secret := pair.Mint(t, map[string]any{"name": "a token checked past the bound", "scopes": []string{model.ScopePerson}})
 	opened := pair.B.Clock.Now()
 	client := pair.B.OpenLive(t, http.Header{"Authorization": {"Bearer " + secret}})
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 	}
 	lock, err := pair.Database.Pool.Begin(context.Background())
@@ -206,7 +206,7 @@ func TestADelayedLiveUpgradeNamesTheAdmittedScopesNotABackgroundCheck(t *testing
 	start := pair.B.Clock.Now()
 	upgrade := dialHeld(t, pair.B.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=/assets/index-held.js"), apitest.WithBearer(secret))
 	apitest.WaitUntil(t, "the admitted upgrade to wait on the build-registry gate", func() bool { return apitest.LockWaiters(t, pair.Database) > 0 })
-	if response := pair.A.Serve(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+id,
+	if response := pair.A.Serve(t, http.MethodPatch, "/api/v2/me/agent-tokens/"+id,
 		map[string]any{"scopes": []string{model.ScopePerson}}, pair.Cookie); response.Code != http.StatusOK {
 		t.Fatalf("edit the token's scopes: %d %s", response.Code, response.Body.String())
 	}
@@ -244,7 +244,7 @@ func TestADelayedLiveUpgradeNamesTheAdmittedScopesNotABackgroundCheck(t *testing
 		t.Errorf("the socket was admitted under %v, want person and approve", admitted.Caller.Credential.Scopes)
 	}
 	client := testserver.NewSocketClient(upgrade.conn).Read()
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the admitted token: %d %s", response.Code, response.Body.String())
 	}
 	pair.B.Cache.ForgetToken(id)
@@ -273,7 +273,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		if closed := client.CloseError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the live socket closed with %d %q at the first check after its caller's entry ended, want 1008", closed.Code, closed.Text)
 		}
-		response := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, presented)
+		response := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented)
 		if response.Code != http.StatusUnauthorized || (refusedCode != "" && apitest.ResponseCode(t, response) != refusedCode) {
 			t.Fatalf("a request on B after the close: status=%d body=%s, want 401 %s", response.Code, response.Body.String(), refusedCode)
 		}
@@ -297,7 +297,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		if err != nil || !strings.Contains(text, "written after the close") {
 			t.Fatalf("read the document after the close: text=%q err=%v, want the edit in the room", text, err)
 		}
-		if response := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, pair.Cookie); response.Code != http.StatusUnauthorized {
+		if response := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, pair.Cookie); response.Code != http.StatusUnauthorized {
 			t.Fatalf("a request on B after the close: status=%d body=%s, want 401", response.Code, response.Body.String())
 		}
 	}
@@ -306,7 +306,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	membershipEnds := func(t *testing.T, pair *testserver.CheckPair) { pair.EndSignInAsMembershipDoes(t) }
 	revokeToken := func(id *string) func(*testing.T, *testserver.CheckPair) {
 		return func(t *testing.T, pair *testserver.CheckPair) {
-			if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+*id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+			if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+*id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 			}
 		}
@@ -356,16 +356,16 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 			t.Fatalf("a read-only token's upgrade on B: status=%d body=%s (%v), want 403 READ_ONLY_TOKEN", response.StatusCode, body, err)
 		}
 		opened := pair.B.Clock.Now()
-		if read := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, presented); read.Code != http.StatusOK {
+		if read := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented); read.Code != http.StatusOK {
 			t.Fatalf("a read on B with the read-only token: status=%d body=%s, want 200", read.Code, read.Body.String())
 		}
 		revokeToken(&id)(t, pair)
 		pair.B.Clock.Set(opened.Add(identity.IdentityCacheTTL - time.Millisecond))
-		if read := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, presented); read.Code != http.StatusOK {
+		if read := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented); read.Code != http.StatusOK {
 			t.Fatalf("a read on B inside its entry after the revoke on A: status=%d body=%s, want 200 from the entry", read.Code, read.Body.String())
 		}
 		pair.B.Clock.Set(opened.Add(identity.IdentityCacheTTL))
-		if read := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, presented); read.Code != http.StatusUnauthorized || apitest.ResponseCode(t, read) != "TOKEN_REVOKED" {
+		if read := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented); read.Code != http.StatusUnauthorized || apitest.ResponseCode(t, read) != "TOKEN_REVOKED" {
 			t.Fatalf("a read on B once its entry ended: status=%d body=%s, want 401 TOKEN_REVOKED", read.Code, read.Body.String())
 		}
 	})
@@ -404,7 +404,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 			t.Fatalf("the broker token's live socket closed with %d %q, want 1008", closed.Code, closed.Text)
 		}
 		response := httptest.NewRecorder()
-		rig.Api.ServeHTTP(response, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		rig.Api.ServeHTTP(response, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		if response.Code != http.StatusUnauthorized || apitest.ResponseCode(t, response) != "BROKER_TOKEN_NOT_ACTIVE" {
 			t.Fatalf("a request after the close: status=%d body=%s, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, response.Body.String())
 		}
@@ -470,7 +470,7 @@ func strangerAtTheSocketsAddress(t *testing.T, rig *testserver.DocumentSocketTok
 	t.Helper()
 	stranger := testserver.NewBrokerCaller(t)
 	return func(token string) *httptest.ResponseRecorder {
-		request := stranger.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+		request := stranger.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
 		request.RemoteAddr = "127.0.0.1:40001"
 		response := httptest.NewRecorder()
 		rig.Api.ServeHTTP(response, request)
@@ -562,7 +562,7 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 
 	cacheClock.Fake.Set(keptEnd)
 	holdNext.Store(true)
-	request := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+	request := caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
 	request.RemoteAddr = "127.0.0.1:40001"
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -847,7 +847,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			return rig.Broker.Count() == asked
 		})
 		rec := httptest.NewRecorder()
-		rig.Api.ServeHTTP(rec, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		rig.Api.ServeHTTP(rec, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("the next request on the token: status=%d body=%s, want 200", rec.Code, rec.Body.String())
 		}
@@ -889,7 +889,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		whoamiDone := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			rec := httptest.NewRecorder()
-			rig.Api.ServeHTTP(rec, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+			rig.Api.ServeHTTP(rec, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 			whoamiDone <- rec
 		}()
 		testwait.Receive(t, "the other request's introspection to enter the slow broker stand-in", started)
@@ -1125,7 +1125,7 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	fake.Set(keptEnd)
 	testwait.Receive(t, "the socket check's introspection to enter the slow broker stand-in", started)
 
-	whoami := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+	whoami := caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
 	beforeReads := rig.VerifierClock.Reads.Load()
 	whoamiDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1380,7 +1380,7 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 		return dialHeld(t, pair.B.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), apitest.WithBearer(secret))
 	})
 	apitest.AwaitArmedAt(t, pair.B.Clock, "the upgrade's first check while its viewer read waits", opened.Add(check))
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 	}
 	next := opened.Add(identity.IdentityCacheTTL)
@@ -1510,7 +1510,7 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsBuildReadWaits(t *testing.T)
 		return dialHeld(t, pair.B.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"="+entry), apitest.WithBearer(secret))
 	})
 	apitest.AwaitArmedAt(t, pair.B.Clock, "the upgrade's first check while its build read waits", opened.Add(check))
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 	}
 	next := opened.Add(identity.IdentityCacheTTL)

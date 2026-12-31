@@ -39,9 +39,9 @@ import (
 // 503 SEARCH_TIMEOUT, naming the search's own bound (its statement bound and its fallback's), and
 // once it has answered the server's pool holds no connection for it, while the lock it waited on is
 // still held. The reads of its comment hits stand for the rest (openPageItems): they wait on a lock
-// that a connection outside the pool holds on comments, taken in beforeSearchAskStates once the
+// that a connection outside the pool holds on comments, taken in BeforeSearchAskStatesForAPI once the
 // search's statement has answered, since that statement reads comments too. The server's clock
-// stands still but for beforeSearchAskStates, which moves it past the search's deadline to 200 ms
+// stands still but for BeforeSearchAskStatesForAPI, which moves it past the search's deadline to 200 ms
 // before the reads' own bound, so they are sent with those 200 ms. A read sent with the whole
 // bound, or with none, still waits for the lock when the test stops waiting.
 func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {

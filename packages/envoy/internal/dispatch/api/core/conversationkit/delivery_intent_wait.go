@@ -14,16 +14,10 @@ import (
 
 const relayOutcomeBound = time.Second
 
-func (s *Server) runAfterDeliveryCommit(ctx context.Context, write core.DeliveryWrite) {
-	if s.AfterDeliveryCommit != nil {
-		s.AfterDeliveryCommit(ctx, write)
-	}
-}
-
 func (s *Server) AwaitRelayOutcome(
 	ctx context.Context, write core.DeliveryWrite, intents []string, read func(context.Context) (bool, error),
 ) {
-	s.runAfterDeliveryCommit(ctx, write)
+	s.Hooks.AfterDeliveryCommitForAPI(ctx, write)
 	if s.SettleNotices == nil || len(intents) == 0 || ctx.Err() != nil {
 		return
 	}

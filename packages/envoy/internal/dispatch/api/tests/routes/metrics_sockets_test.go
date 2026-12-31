@@ -13,8 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -50,7 +49,7 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 	rig.Dial(t, apitest.WithBearer("agent-token"))
 	sockets := func(kind string) int64 {
 		t.Helper()
-		read, _ := gaugeOf(t, registry, requestkit.SocketsGaugeForTest, `{kind="`+kind+`"}`)
+		read, _ := gaugeOf(t, registry, api.SocketsGaugeForTest, `{kind="`+kind+`"}`)
 		return read
 	}
 	testwait.Until(t, "one scrape reading 2 rooms, 2 document sockets and 1 live socket", func() (string, bool) {

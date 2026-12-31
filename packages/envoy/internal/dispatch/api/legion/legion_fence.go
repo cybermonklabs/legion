@@ -20,9 +20,7 @@ func WithFencedWrite(ctx context.Context, project string, epoch int64) context.C
 
 func (s *Server) FenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
-	if s.FenceMounted != nil {
-		s.FenceMounted(name)
-	}
+	s.Hooks.RunBeforeFenceMount(name)
 	if refuses := core.CallerKindFactsOf(route.Caller.Kind).FenceRefuses; refuses != nil {
 		return requestkit.Of(s.Server).RefusingGate(route, refuses, handler)
 	}
@@ -69,9 +67,7 @@ func (s *Server) FenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 		}
 		fenced := r.WithContext(WithFencedWrite(store.WithFenceStep(r.Context(),
 			legion.TransactionStep(project, epoch, judgedTransaction, s.FenceStepHooks)), project, epoch))
-		if s.AfterFenceCheck != nil {
-			s.AfterFenceCheck()
-		}
+		s.Hooks.RunAfterFenceCheck()
 		handler(w, fenced)
 	}
 }

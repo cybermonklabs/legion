@@ -244,6 +244,10 @@ func CloseJoinWait(hidden int) string {
 	}
 }
 
+// CheckDefectNoticeKeyPrefix begins the dedupe id of the notice that tells an issue's architect of a
+// check defect; the result's id completes it, so each defect is told once.
+const CheckDefectNoticeKeyPrefix = "check-defect:"
+
 func CloseChildReason(issue string, children []CloseReasonDetail, sees func(string) bool) (string, []string) {
 	named := []string{}
 	hidden := 0

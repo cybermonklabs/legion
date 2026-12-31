@@ -109,10 +109,6 @@ var CiRecordedSelectionInputForTest = CiRecordedSelectionInput
 
 const CiResultActorKindForTest = ciResultActorKind
 
-const CiResultIDPrefixForTest = CiResultIDPrefix
-
-const CiResultRoleForTest = ciResultRole
-
 const CiRunCompletedForTest = CiRunCompleted
 
 var CiSelectForTest = CiSelect

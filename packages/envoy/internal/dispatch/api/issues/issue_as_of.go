@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -21,7 +21,7 @@ import (
 // refuseListingFilterAtCut refuses a listing at a cut that sends a filter the records at the cut
 // cannot evaluate (apiform.RefuseAtCut): route_status reads the route roster now, and pinned
 func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
-	return issuekit.RefuseAtCut(w, r,
+	return core.RefuseAtCut(w, r,
 		apiform.RefuseAtCut(r, "route_status", "the route roster keeps no history, so a listing at a past time cannot filter by route_status"),
 		apiform.RefuseAtCut(r, "pinned", "the pins of a person keeps no history, so a listing at a past time cannot filter by pinned"))
 }

@@ -118,7 +118,14 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 	if err := words.Annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := checkkit.SubjectState(atSource, model.CheckBasis{Commit: from}, repo, false, checkkit.PassAndFailCommits(atSource), nil)
+	judge := func(at displaymodel.CheckBlock) model.PassStandsSubject {
+		return checkkit.SubjectState(at, model.CheckBasis{Commit: from}, repo, false, checkkit.PassAndFailCommits(at), nil)
+	}
+	state := judge(atSource)
+	if seen := core.SeenResults(ctx, atSource.Results); state.Answer == model.PassStandsYes && len(seen) < len(atSource.Results) {
+		atSource.Results = seen
+		state = judge(atSource)
+	}
 	if state.Answer != model.PassStandsYes {
 		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
@@ -144,7 +151,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 	if err != nil {
 		return nil, err
 	}
-	if !strings.EqualFold(repo, documentkit.Deref(ownRepo)) {
+	if !strings.EqualFold(repo, core.Deref(ownRepo)) {
 		return &repo, nil
 	}
 	return nil, nil

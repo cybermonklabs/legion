@@ -207,6 +207,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	if err != nil {
 		return nil, err
 	}
+	openResults, err := checkkit.OpenCheckDefectIDs(ctx, q, before.Key, checks, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	lateResults = append(lateResults, openResults...)
 	if defects := closeDefectRule(workflow, lateResults); len(defects) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects),
 			reason: fmt.Sprintf("%s stays open: its defects %s still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason.", before.Key, strings.Join(defects, ", "))})
@@ -381,6 +386,16 @@ func RetainedCheckDefectIDs(ctx context.Context, q core.Queryer, issue string, n
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// CheckDefectChecks reads the issue's checks as its verified close compares them, the checks that
+// OpenCheckDefectIDs judges from. A closed issue answers none.
+func (s *Server) CheckDefectChecks(ctx context.Context, issue string) ([]displaymodel.CheckBlock, error) {
+	read, err := s.ReadVerifiedCloseChecks(ctx, issue)
+	if err != nil || read == nil {
+		return nil, err
+	}
+	return read.checks, nil
+}
+
 func closeDefectRule(workflow *workflowstore.TaskWorkflow, resultReceipts []string) []string {
 	answered := func(receipt string) bool {
 		named := false
@@ -511,7 +526,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if inputs.Basis.Repo != "" {
 		repo = &inputs.Basis.Repo
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	reader := checkkit.NewComparisonReader(s.Server, checkkit.NoCommitNamed, true, map[string]core.RepositoryAnswer{issueKey: {Repo: repo, Answered: true}})
 	reader.ShareGitHubFacts(ctx)
 	if err := checkkit.SeedPreparedCheckWords(reader, projection, checks); err != nil {
@@ -523,7 +538,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		return nil, err
 	}
 	for i := range checks {
-		if err := reader.Answer(ctx, &checks[i]); err != nil {
+		if _, err := reader.Answer(ctx, &checks[i]); err != nil {
 			return nil, err
 		}
 	}

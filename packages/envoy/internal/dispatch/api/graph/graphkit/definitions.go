@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -346,7 +345,7 @@ func (s *Server) DefineSubject(ctx context.Context, input DefineInput, person st
 			}
 		}
 		return DefineSubject{
-			Subject: subject, Answers: "ask:" + askID, Project: documentkit.Deref(facts.Project), AskID: &askID, Original: original, Block: block, Version: input.Version,
+			Subject: subject, Answers: "ask:" + askID, Project: core.Deref(facts.Project), AskID: &askID, Original: original, Block: block, Version: input.Version,
 		}, nil
 	}
 	if _, err := uuid.Parse(document); err != nil {

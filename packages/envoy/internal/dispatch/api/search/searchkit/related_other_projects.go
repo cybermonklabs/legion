@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -32,10 +31,8 @@ func (s *Server) RelatedOtherProjects(
 	if leg != nil {
 		leg.reading.Store(true)
 	}
-	if s.BeforeCrossProjectRead != nil {
-		if err := s.BeforeCrossProjectRead(ctx); err != nil {
-			return nil, err
-		}
+	if err := s.Hooks.BeforeCrossProjectReadForAPI(ctx); err != nil {
+		return nil, err
 	}
 	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
 	tx, err := s.BeginMeaningScan(ctx)
@@ -159,21 +156,21 @@ func relatedOtherProjectsRead(ctx context.Context, tx pgx.Tx, statement string, 
 			result.Owner = model.SearchOwner{
 				Kind:    "issue",
 				Key:     *issueKey,
-				Title:   documentkit.Deref(issueTitle),
-				Status:  documentkit.Deref(issueStatus),
+				Title:   core.Deref(issueTitle),
+				Status:  core.Deref(issueStatus),
 				Project: rowProject,
 			}
 		} else {
 			result.Owner = model.SearchOwner{
 				Kind:       "document",
 				Project:    rowProject,
-				Slug:       documentkit.Deref(ownerSlug),
-				ArtifactID: documentkit.Deref(ownerArtifactID),
-				Name:       documentkit.Deref(ownerName),
+				Slug:       core.Deref(ownerSlug),
+				ArtifactID: core.Deref(ownerArtifactID),
+				Name:       core.Deref(ownerName),
 			}
 		}
 		if slug != nil {
-			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: documentkit.Deref(name)}
+			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: core.Deref(name)}
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, nil, "")
 		results = append(results, result)

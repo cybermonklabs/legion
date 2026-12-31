@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,6 +172,34 @@ func (rig *roleSendRig) retry(t *testing.T, post listenerwire.DispatchPost) {
 	testserver.AwaitIntentsSettled(t, rig.database, post.ID)
 }
 
+func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, named := range []struct{ role, topic string }{
+			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{"lead-reviewer", "notifications.role._.lead-reviewer"},
+		} {
+			t.Run(kind+", "+named.role, func(t *testing.T) {
+				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+named.role).Post
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Stored})
+				requireRelayed(t, rig.server, post.ID)
+				requests := rig.sender.requests()
+				if len(requests) != 1 {
+					t.Fatalf("the relay made %d sends, want 1: %+v", len(requests), requests)
+				}
+				request := requests[0]
+				if request.Envelope.Topic != named.topic {
+					t.Errorf("the relay sent the %s on %q, want %q", kind, request.Envelope.Topic, named.topic)
+				}
+				if request.Role != named.role || !slices.Equal(request.Projects, []string{"TEST"}) {
+					t.Errorf("the relay asked for role %q with projects %v, want role %q with the post's project TEST", request.Role, request.Projects, named.role)
+				}
+			})
+		}
+	}
+}
+
 func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
@@ -214,7 +241,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 			}
 			requireRelayed(t, relay, post.ID)
 			if intent := testserver.IntentOfPost(t, f.Database, post.ID); intent.State != row.state {
-				t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, documentkit.DerefForTest(intent.LastError), row.state)
+				t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, core.DerefForTest(intent.LastError), row.state)
 			}
 			if asked, sends := roles.requests(), len(listened.sendsOf("For the role."))-before; len(asked) != 0 || sends != row.sends {
 				t.Errorf("the role service was asked %+v and the listener took %d sends, want no ask and %d sends",
@@ -344,7 +371,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 						t.Errorf("the relay made %d sends, want %d", sends, len(row.answers))
 					}
 					intent := testserver.IntentOfPost(t, rig.database, post.ID)
-					if last := documentkit.DerefForTest(intent.LastError); last != want.failure+row.waits || (intent.State == model.IntentPending) != (want.state == model.DeliveryStatePending) {
+					if last := core.DerefForTest(intent.LastError); last != want.failure+row.waits || (intent.State == model.IntentPending) != (want.state == model.DeliveryStatePending) {
 						t.Errorf("the intent is %s with the error %q, want the error %q beside an attempt that is %s", intent.State, last, want.failure+row.waits, want.state)
 					}
 				})

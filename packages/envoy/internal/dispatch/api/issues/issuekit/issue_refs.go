@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"net/url"
+
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -24,11 +25,11 @@ func resolveIssueRefOn(ctx context.Context, q core.Queryer, ref string) (string,
 	if err != nil {
 		return "", err
 	}
-	return oneIssueRefKey(ref, keys)
+	return OneIssueRefKey(ref, keys)
 }
 
-// oneIssueRefKey applies the same missing and ambiguous reference rules to reads and imports.
-func oneIssueRefKey(ref string, keys []string) (string, error) {
+// OneIssueRefKey applies the same missing and ambiguous reference rules to reads and imports.
+func OneIssueRefKey(ref string, keys []string) (string, error) {
 	switch len(keys) {
 	case 0:
 		return "", pgx.ErrNoRows

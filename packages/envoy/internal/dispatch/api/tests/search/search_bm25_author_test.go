@@ -259,6 +259,23 @@ func TestAnAuthorsHiddenMatchesMoveNoReadAndNoScore(t *testing.T) {
 		controlPlan, func(tb testing.TB) { requireAuthorBody(tb, "the control", controlPlan, "comment", true) })
 }
 
+func indexesOfAuthors(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select c.relname from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = 'search_items'::regclass and pg_get_indexdef(i.indexrelid) like '%author%' order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(names, store.SearchAuthorIndex) {
+		t.Fatalf("the indexes of search_items that hold the author are %v, want %s among them", names, store.SearchAuthorIndex)
+	}
+	return names
+}
+
 func requireCountReads(tb testing.TB, name string, plan json.RawMessage, most float64) {
 	tb.Helper()
 	var rows float64
@@ -298,9 +315,11 @@ func TestAnAuthorsCountReadsTheAuthorsItemsAndNotEveryHit(t *testing.T) {
 	}
 	requireCountReads(t, "the count of bob's matches", explain(), theirs)
 
-	dropSearchIndex(t, database, store.SearchAuthorIndex)
+	for _, index := range indexesOfAuthors(t, database) {
+		dropSearchIndex(t, database, index)
+	}
 	control := explain()
-	explaintest.RequireControlFails(t, "the count without "+store.SearchAuthorIndex, "the control",
+	explaintest.RequireControlFails(t, "the count without an index that holds the author", "the control",
 		"a count that read bob's items from one that read every hit of the word",
 		control, func(tb testing.TB) { requireCountReads(tb, "the control", control, theirs) })
 }
@@ -376,6 +395,28 @@ func requireAuthorBitmapUnlikeControl(t *testing.T, name string, database *store
 	explaintest.RequireControlFails(t, name+" without what keeps it to bitmaps", "the control",
 		"a plan that meets the author's index with the words' from one that reads all of the author's items",
 		plan, func(tb testing.TB) { requireAuthorBitmap(tb, "the control", plan) })
+}
+
+func TestAnAuthorsCountInEveryFormAsksForTheAuthorAlone(t *testing.T) {
+	t.Parallel()
+	const asked = "s.author->>'id' = $"
+	cut := time.Now()
+	for set := range searchkit.SearchKindsForTest(len((*searchkit.SearchStatementsByKindsForTest))) {
+		for _, projects := range [][]string{nil, {"HARBOUR", "PILOT"}} {
+			for _, until := range []*time.Time{nil, &cut} {
+				parameters := authorSearch("lantern keeper", "bob")
+				(*searchkit.SearchParametersKindsForTest(&parameters)) = set
+				(*searchkit.SearchParametersProjectsForTest(&parameters)) = projects
+				(*searchkit.SearchParametersUntilForTest(&parameters)) = until
+				count := searchkit.SearchParametersBm25CountForTest(parameters)
+				filters, alone := strings.Count(count, asked), strings.Count(count, searchkit.SearchNobodysItemForTest)
+				if filters == 0 || alone != filters {
+					t.Errorf("set %d of kinds, projects %v, until a time %t: %d of the count's %d author filters ask for the author alone, want all of at least one; the others also pass a search with no author, so no index by author serves them",
+						set, projects, until != nil, alone, filters)
+				}
+			}
+		}
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -476,5 +517,8 @@ func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 		if !slices.Contains(changed(before, read()), name) {
 			t.Errorf("the count's settings leave %s as the read has it, so this test cannot see them kept", name)
 		}
+	}
+	if mode := read()["plan_cache_mode"]; mode != "force_custom_plan" {
+		t.Errorf("the count runs with plan_cache_mode %s, want force_custom_plan: a generic plan does not know the author", mode)
 	}
 }

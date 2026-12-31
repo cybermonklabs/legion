@@ -16,8 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -97,7 +96,7 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 					if row.tried {
 						want = "delivery may already have been delivered; the relay could not settle it within 24 hours of its write"
 					}
-					if err != nil || !outcome.Settled || stored.State != model.IntentFailed || documentkit.DerefForTest(stored.LastError) != want {
+					if err != nil || !outcome.Settled || stored.State != model.IntentFailed || core.DerefForTest(stored.LastError) != want {
 						t.Fatalf("past its bound the relay answered %+v (%v), storing %+v, want it ended with %q", outcome, err, stored, want)
 					}
 					comments := apitest.UndeliveredComments(t, rig.database)
@@ -416,7 +415,7 @@ func TestARoleTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				} else {
 					want := "not sent: the relay could not send it within " + strconv.Itoa(row.hours) + " hours of its write"
 					if err != nil || !outcome.Settled || outcome.State != model.IntentFailed ||
-						stored.State != model.IntentFailed || documentkit.DerefForTest(stored.LastError) != want {
+						stored.State != model.IntentFailed || core.DerefForTest(stored.LastError) != want {
 						t.Errorf("the unsent post answered %+v (%v), storing %+v, want it failed with %q", outcome, err, stored, want)
 					}
 					if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 1 || !strings.Contains(comments[0], "It was never tried") {

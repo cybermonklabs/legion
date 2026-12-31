@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -320,50 +321,45 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 	})
 }
 
-const armsStopWithin = 5 * searchkit.SearchClientConnectionCheckInterval
-
 // stop cancels each helper still running and returns only once each has ended: no item of a
 // search outlives it. The helper here is a goroutine the test starts by hand, which ends once its
-// context is cancelled and the test lets it go. A stop that does not cancel within armsStopWithin
-// fails the test rather than hanging it. The control is the same check of a stop that cancels and
-// does not wait, which returns before the helper ends.
+// context is cancelled and the test lets it go. The control is the same check of a stop that cancels
+// and does not wait, which returns before the helper ends.
 func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 	t.Parallel()
-	waits := func(stop func(*searchkit.MeaningQueueForTest)) (bool, error) {
-		q := &searchkit.MeaningQueueForTest{}
-		(*searchkit.MeaningQueueChangedForTest(q)) = sync.NewCond(searchkit.MeaningQueueMuForTest(q))
-		ctx, cancel := context.WithCancel(context.Background())
-		(*searchkit.MeaningQueueCancelsForTest(q)) = []context.CancelFunc{cancel}
-		cancelled, done := make(chan struct{}), make(chan struct{})
-		searchkit.MeaningQueueWaitForTest(q).Add(1)
-		go func() {
-			defer searchkit.MeaningQueueWaitForTest(q).Done()
-			<-ctx.Done()
-			close(cancelled)
-			<-done
-		}()
-		returned := make(chan struct{})
-		go func() { stop(q); close(returned) }()
-		select {
-		case <-cancelled:
-		case <-time.After(armsStopWithin):
-			cancel()
+	waits := func(stop func(*searchkit.MeaningQueueForTest)) (waited bool, err error) {
+		synctest.Test(t, func(t *testing.T) {
+			q := &searchkit.MeaningQueueForTest{}
+			(*searchkit.MeaningQueueChangedForTest(q)) = sync.NewCond(searchkit.MeaningQueueMuForTest(q))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			(*searchkit.MeaningQueueCancelsForTest(q)) = []context.CancelFunc{cancel}
+			done, returned := make(chan struct{}), make(chan struct{})
+			searchkit.MeaningQueueWaitForTest(q).Go(func() {
+				<-ctx.Done()
+				<-done
+			})
+			go func() { stop(q); close(returned) }()
+			synctest.Wait()
+			if ctx.Err() == nil {
+				close(done)
+				err = errors.New("stop did not cancel the helper")
+				return
+			}
+			select {
+			case <-returned:
+			default:
+				waited = true
+			}
 			close(done)
-			return false, fmt.Errorf("stop did not cancel the helper within %s", armsStopWithin)
-		}
-		select {
-		case <-returned:
-			close(done)
-			return false, nil
-		case <-time.After(100 * time.Millisecond):
-		}
-		close(done)
-		select {
-		case <-returned:
-			return true, nil
-		case <-time.After(armsStopWithin):
-			return true, errors.New("stop did not return once the helper ended")
-		}
+			synctest.Wait()
+			select {
+			case <-returned:
+			default:
+				err = errors.New("stop did not return once the helper ended")
+			}
+		})
+		return waited, err
 	}
 	if waited, err := waits(searchkit.MeaningQueueStopForTest); !waited || err != nil {
 		t.Errorf("stop waited for the helper %t (%v), want it to return only once the helper ended", waited, err)
@@ -403,8 +399,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	parameters := searchkit.SearchParameters{Text: "cold queue", Limit: searchkit.SearchDefaultLimit, Clock: fake, Viewer: apitest.EveryProjectViewer}
 	q := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorAskArmForTest, searchkit.MeaningVectorMessageArmForTest},
 		nil, fake.Now().Add(time.Minute), "", nil)
-	(*searchkit.MeaningQueueStartedForTest(q)) = fake.Now()
-	fake.Advance(time.Second + time.Nanosecond)
+	(*searchkit.MeaningQueueColdSpentForTest(q)) = searchkit.MeaningColdBudgetForTest
 	refusing := refusingMeaningConn{errors.New("the item was sent, want it dropped")}
 	var dropped [][2]string
 	for index := range 13 {

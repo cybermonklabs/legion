@@ -12,7 +12,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/asks/open",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightUntilPrivateForAPI,
+	Sight:       core.SightOpenOnlyForAPI,
 	Description: "Open asks in one scope, with counts: ?author_session= for one session's own, or ?project= for every open ask on a project's issues and documents; exactly one is required.",
 	Handler:     askRoute((*askroutes.Routes).ListOpen),
 	Successor:   core.SuccessorIs(http.MethodGet, "/asks?state=open"),

@@ -23,6 +23,8 @@ var DecodedV2ForTest = DecodedV2
 
 const DelegationResolveForTest = DelegationResolveForAPI
 
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
+
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
 
 var ErrTransactionPastBoundForTest = ErrTransactionPastBound
@@ -149,7 +151,9 @@ type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
 
-const UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE
+var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
+
+var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 var V2BodyArmForTest = V2BodyArm
 
@@ -164,10 +168,14 @@ func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v
 
 var ErrSweepCutoffForTest = ErrSweepCutoff
 
+var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
+
 type SettlementTxFieldsForTest struct {
 	Tx     pgx.Tx
 	Cutoff SweepCutoff
 }
+
+const SweepCutOffLineForTest = sweepCutOffLine
 
 var SweepPassErrorForTest = SweepPassError
 

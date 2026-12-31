@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -122,9 +121,9 @@ type dispatchSendRig struct {
 	dispatch http.Handler
 }
 
-func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput)) *dispatchSendRig {
+func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput), options ...listenerservertest.Option) *dispatchSendRig {
 	t.Helper()
-	server := listenerservertest.Start(t)
+	server := listenerservertest.Start(t, options...)
 	sends := &sendWatch{}
 	front := httptest.NewServer(sends.Wrap(t, server.URL))
 	testcleanup.Add(t, front.Close)
@@ -1302,7 +1301,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 			request, *request.DirectSend, body, message.ID, message.ID)
 	}
 	// encoding/json takes a key in any case and the listener does not, so the keys are compared.
-	payload := documentkit.DerefForTest(request.Payload)
+	payload := core.DerefForTest(request.Payload)
 	var frame, delivery map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &frame); err != nil {
 		t.Fatalf("decode the payload of Dispatch's Send %s: %v", payload, err)

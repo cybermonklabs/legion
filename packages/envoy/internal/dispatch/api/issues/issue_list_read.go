@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -36,7 +36,7 @@ func (s *Server) takeIssueListRead(ctx context.Context) (context.Context, *issue
 
 func (read *issueListRead) begin(ctx context.Context, queue func(batch *pgx.Batch)) error {
 	batch := &pgx.Batch{}
-	batch.BeginTx(issuekit.ReadOneSnapshot)
+	batch.BeginTx(legionkit.ReadOneSnapshot)
 	queue(batch)
 	results := read.conn.SendBatch(ctx, batch)
 	err := results.Close()

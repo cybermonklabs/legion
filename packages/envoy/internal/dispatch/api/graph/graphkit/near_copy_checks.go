@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -126,14 +125,14 @@ func (s *Server) WriteNearCopyCheck(ctx context.Context, q core.Queryer, row Nea
 	`, row.id).Scan(&outcome, &reason, &issue); err != nil {
 		return fmt.Errorf("near_copy_checks row %s took no write and could not be read back: %w", row.id, err)
 	}
-	if outcome != check.Outcome || documentkit.Deref(reason) != check.Reason || documentkit.Deref(issue) != row.Issue {
+	if outcome != check.Outcome || core.Deref(reason) != check.Reason || core.Deref(issue) != row.Issue {
 		return fmt.Errorf("near_copy_checks row %s already holds another answer (%s)", row.id, outcome)
 	}
 	return nil
 }
 
 func (s *Server) writeNearCopyCheckApart(ctx context.Context, row NearCopyCheckRow, check *NearCopyCheck) error {
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}

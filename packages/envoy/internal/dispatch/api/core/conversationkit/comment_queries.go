@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -35,6 +34,9 @@ type CommentListBasis struct {
 	CreatedAt             time.Time `json:"-" dispatch:"private"`
 	OwnerHeld             bool      `json:"-" dispatch:"private"`
 	Sight                 string    `json:"-" dispatch:"private"`
+	// generation is the comment lists' generation (CommentListCache.Forget) before the read of
+	// the basis, the read's first: a list built from a basis read before Forget is not kept.
+	generation uint64
 }
 
 func (b CommentListBasis) Keeps() bool {
@@ -69,7 +71,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner core.Owner) (Co
 	default:
 		return CommentListBasis{}, core.Errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	var basis CommentListBasis
+	basis := CommentListBasis{generation: s.CommentLists.GenerationNow()}
 	var createdAt *time.Time
 	if err := s.Deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.Watermark, &basis.RaisedBy, &basis.Epoch, &basis.Storage,
 		&basis.LastSeq, &createdAt, &basis.OwnerHeld); err != nil {
@@ -86,7 +88,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner core.Owner) (Co
 func (s *Server) CommentListETag(who model.Actor, owner core.Owner, artifactFilter string, basis CommentListBasis, trees bool, page *threadpage.Page) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
-		documentkit.Deref(owner.IssueKey), basis.CreatedAt.UnixMicro(), documentkit.Deref(owner.ArtifactID), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch,
+		core.Deref(owner.IssueKey), basis.CreatedAt.UnixMicro(), core.Deref(owner.ArtifactID), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch,
 		basis.Storage, basis.LastSeq)
 	core.WriteReader(hash, who)
 	if basis.Sight != "" {

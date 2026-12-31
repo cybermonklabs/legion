@@ -29,6 +29,9 @@ var RoutePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).openIssueAsk(arg0, arg1)
 	},
+	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
+		return core.ReplayKeptOrRecovered(apiMoveServer, (&Server{Server: apiMoveServer}).replayIssueAsk)
+	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/asks"),
 	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{

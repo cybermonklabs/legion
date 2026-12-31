@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
 	"slices"
 	"time"
@@ -27,10 +26,19 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	seen, args := "", []any{actor.ID}
+	if !access.SeesEveryRow(viewer) {
+		seen, args = ` and `+access.ProjectClause(access.KeyProjectSQL("issue_key"), "$2"), append(args, access.VisibilityArgument(viewer))
+	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		select issue_key, pinned, last_read_seq, dismissed, seq
-		from user_issue_state where login = $1 order by issue_key
-	`, actor.ID)
+		from user_issue_state where login = $1`+seen+` order by issue_key
+	`, args...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -341,7 +349,23 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
 }
 
+func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID string) error {
+	viewer, _ := core.ViewerFrom(ctx)
+	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
+		return nil
+	}
+	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
+	if err != nil || sees {
+		return err
+	}
+	return core.Errorf(apicode.SessionScope,
+		"this request's credential does not reach session %s; the person writes their mark on it at their own sign-in", sessionID)
+}
+
 func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, sessionID string, write userAgentStateWrite) (bool, error) {
+	if err := requireMarkableSession(ctx, tx, sessionID); err != nil {
+		return false, err
+	}
 	clearedBefore, readThrough, readReplies := write.clearedBefore, write.readThrough, write.readReplies
 	announce := clearedBefore != nil || readThrough != nil || write.pinned != nil
 	if clearedBefore != nil {
@@ -450,8 +474,11 @@ type UserAgentState struct {
 
 type UserAgentStates map[string]UserAgentState
 
-const userAgentStatesQuery = `
-	with recursive` + core.UnreadDirectRepliesCTE + `,
+var everyUserAgentStates, seenUserAgentStates = userAgentStatesQuery(""), userAgentStatesQuery("$4")
+
+func userAgentStatesQuery(viewer string) string {
+	return `
+	with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
 	),
@@ -467,9 +494,18 @@ const userAgentStatesQuery = `
 	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
 	order by 1
 `
+}
 
 func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string) (UserAgentStates, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, userAgentStatesQuery, core.UnreadDirectRepliesArgs(login, sessionID)...)
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	statement, args := everyUserAgentStates, core.UnreadDirectRepliesArgs(login, sessionID)
+	if !access.SeesEveryRow(viewer) {
+		statement, args = seenUserAgentStates, append(args, access.VisibilityArgument(viewer))
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -490,5 +526,5 @@ func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionI
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return s.LeaveOutUnseenReplies(ctx, states)
+	return s.LeaveOutUnseenAgents(ctx, states)
 }

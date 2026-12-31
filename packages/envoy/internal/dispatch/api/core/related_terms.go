@@ -22,6 +22,8 @@ type RelatedTermReader interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
 type RelatedTermCounts struct {
 	Items int            `json:"-" dispatch:"private"`
 	Df    map[string]int `json:"-" dispatch:"private"`

@@ -5,17 +5,15 @@ package requestkit
 import (
 	"context"
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
 
-func (s *Server) RouteOwnHandler(route core.ApiRoute) http.HandlerFunc {
+func (s *Server) RouteOwnHandler(handler http.HandlerFunc) http.HandlerFunc {
 	if s.Deps.TestHooks.Enabled {
-		return s.reportsContextEnd(route.Handler)
+		return s.reportsContextEnd(handler)
 	}
-	return route.Handler
+	return handler
 }
 
 func (s *Server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {

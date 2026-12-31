@@ -52,7 +52,7 @@ func (s *Server) JudgeDelegatedWrite(ctx context.Context, q core.Queryer, caller
 	default:
 		return requestkit.LayerJudgement{}, nil
 	}
-	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.Project, caller.Actor.ID, route, step.Path, body)
+	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.Project.Key(), caller.Actor.ID, route, step.Path, body)
 	switch {
 	case decodeErr != nil:
 		return requestkit.LayerJudgement{InputRefusal: decodeErr}, nil

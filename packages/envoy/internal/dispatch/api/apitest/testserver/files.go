@@ -11,8 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,7 +22,7 @@ func FileIssue(t *testing.T, handler http.Handler) string {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": "FILES", "title": "Issue", "spec": "# Files",
 	}, "alice")
 	if response.Code != http.StatusCreated {
@@ -50,6 +49,6 @@ func ReadIssueOwnerLockHolder(t *testing.T, database *store.Store, issue string)
 	if err != nil {
 		t.Fatalf("read the holder of issue %s's owner lock: %v", issue, err)
 	}
-	holder.State, holder.Query = documentkit.DerefForTest(state), documentkit.DerefForTest(query)
+	holder.State, holder.Query = core.DerefForTest(state), core.DerefForTest(query)
 	return &holder
 }

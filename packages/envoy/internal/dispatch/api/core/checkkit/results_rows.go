@@ -57,7 +57,7 @@ func loadObserved(ctx context.Context, q core.Queryer, checks []displaymodel.Che
 	recorded := map[string]*displaymodel.CheckResult{}
 	for index := range checks {
 		for i := range checks[index].Results {
-			if result := &checks[index].Results[i]; !strings.HasPrefix(result.ID, CiResultIDPrefix) {
+			if result := &checks[index].Results[i]; !strings.HasPrefix(result.ID, core.CiResultIDPrefix) {
 				recorded[result.ID] = result
 			}
 		}

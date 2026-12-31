@@ -15,8 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -439,7 +438,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		`, id, kind).Scan(&blockID); err != nil {
 			t.Fatalf("read the anchor of the %s of %s: %v", kind, id, err)
 		}
-		if got := documentkit.DerefForTest(blockID); got != want {
+		if got := core.DerefForTest(blockID); got != want {
 			t.Fatalf("the %s of %s carries the block id %q, want %q", kind, id, got, want)
 		}
 	}

@@ -9,8 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,9 +31,9 @@ func ReadSessionUse(t *testing.T, database *store.Store, session string) Session
 func WantSessionUse(t *testing.T, database *store.Store, session, project, placedBy, person string, projects ...string) {
 	t.Helper()
 	row := ReadSessionUse(t, database, session)
-	if documentkit.Deref(row.Project) != project || documentkit.Deref(row.PlacedBy) != placedBy || documentkit.Deref(row.Person) != person || !slices.Equal(row.Projects, projects) {
+	if core.Deref(row.Project) != project || core.Deref(row.PlacedBy) != placedBy || core.Deref(row.Person) != person || !slices.Equal(row.Projects, projects) {
 		t.Errorf("the session %s has the project %q, placed by %q, the only user %q and the projects %v; want %q, %q, %q and %v",
-			session, documentkit.Deref(row.Project), documentkit.Deref(row.PlacedBy), documentkit.Deref(row.Person), row.Projects, project, placedBy, person, projects)
+			session, core.Deref(row.Project), core.Deref(row.PlacedBy), core.Deref(row.Person), row.Projects, project, placedBy, person, projects)
 	}
 }
 

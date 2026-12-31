@@ -2,4 +2,4 @@
 
 package requestkit
 
-const misnamedAbsentPanics = false
+func beforeMisnamedAbsentReport(string, string) {}

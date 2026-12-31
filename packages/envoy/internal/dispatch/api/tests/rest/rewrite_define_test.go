@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -393,8 +392,8 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	}
 	testwait.Until(t, "the new run's rewrite, keeping the side question "+question+" already out", func() (string, bool) {
 		row := rig.RunRow(id)
-		return fmt.Sprintf("run %s, %s, side question %q", row.Run, row.State, documentkit.DerefForTest(row.QuestionMessage)),
-			row.Run != firstRun && row.State == model.RewriteRewritten && documentkit.DerefForTest(row.QuestionMessage) == question
+		return fmt.Sprintf("run %s, %s, side question %q", row.Run, row.State, core.DerefForTest(row.QuestionMessage)),
+			row.Run != firstRun && row.State == model.RewriteRewritten && core.DerefForTest(row.QuestionMessage) == question
 	})
 	secondRun := rig.RunRow(id).Run
 
@@ -517,9 +516,9 @@ func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
 	if asked := apitest.CountRows(t, rig.Database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 1 {
 		t.Fatalf("%d side question messages, want the first run's alone", asked)
 	}
-	if row := rig.RunRow(id); row.Run != thirdRun || documentkit.DerefForTest(row.QuestionMessage) != question {
+	if row := rig.RunRow(id); row.Run != thirdRun || core.DerefForTest(row.QuestionMessage) != question {
 		t.Fatalf("the ask's row is run %s naming the side question %q, want the third run %s naming %s",
-			row.Run, documentkit.DerefForTest(row.QuestionMessage), thirdRun, question)
+			row.Run, core.DerefForTest(row.QuestionMessage), thirdRun, question)
 	}
 }
 
@@ -549,9 +548,9 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", joining)
 	}
 	apitest.WaitForDatabaseLocks(t, reading, 1)
-	if started := rig.RunRow(id); started.Run == firstRun || documentkit.DerefForTest(started.QuestionMessage) != question {
+	if started := rig.RunRow(id); started.Run == firstRun || core.DerefForTest(started.QuestionMessage) != question {
 		t.Fatalf("the joining run's row as its start committed it is run %s naming the side question %q, want a new run naming %s",
-			started.Run, documentkit.DerefForTest(started.QuestionMessage), question)
+			started.Run, core.DerefForTest(started.QuestionMessage), question)
 	}
 	if err := reading.Rollback(ctx); err != nil {
 		t.Fatalf("release word_questions: %v", err)
@@ -1167,9 +1166,9 @@ func (s *pendingRewriteStore) AppendRoomFlush(ctx context.Context, room string, 
 	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-func (s *pendingRewriteStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, int, error) {
+func (s *pendingRewriteStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, []docs.BrowserUpdate, error) {
 	if s.refuse && len(updates) > 0 {
-		return 0, 0, docs.ErrIssueClosed
+		return 0, nil, docs.ErrIssueClosed
 	}
 	return s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
 }
@@ -1685,7 +1684,7 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := holder.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, id, answer); err != nil {
+	if _, err := holder.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, id, answer); err != nil {
 		t.Fatalf("answer the ask: %v", err)
 	}
 	if err := holder.Commit(ctx); err != nil {

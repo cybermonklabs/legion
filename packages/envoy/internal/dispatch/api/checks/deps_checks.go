@@ -16,4 +16,6 @@ type ChecksDepsInput struct {
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
 	DispatchChecks cievents.DispatchChecks
+	// ForwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS; see Deps.ForwardMergeManualResults.
+	ForwardMergeManualResults bool
 }

@@ -1,10 +1,10 @@
 package searchkit
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -1010,17 +1010,21 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		}
 		engine = read
 	}
-	matched, err := countAuthorFirst(ctx, tx, parameters, engine, deadline)
-	if err != nil {
-		return searchBM25Read{}, err
-	}
-	read, ran, err := readBM25As(ctx, tx, parameters, engine, matched)
+	read, ran, err := readBM25As(ctx, tx, parameters, engine, deadline)
 	if err != nil {
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, deadline); err != nil {
-			return read, err
+		if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+			return searchBM25Read{path: read.path}, err
+		}
+		wider, _, err := readBM25As(ctx, tx, parameters, broadened, deadline)
+		if err != nil {
+			return searchBM25Read{path: cmp.Or(wider.path, read.path)}, err
+		}
+		if len(wider.ids) > 0 {
+			read = wider
+			read.broadened = true
 		}
 	}
 	if _, err := tx.Exec(ctx, reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
@@ -1030,53 +1034,12 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 	return read, nil
 }
 
-const searchBM25BroadenedSavepoint = "search_broadened_read"
-
-const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
-
-func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParameters, broadened searchEngine, first searchBM25Read, deadline time.Time) (searchBM25Read, error) {
-	boundClock := parameters.boundClock()
-	left := deadline.Sub(boundClock.Now())
-	half := left / 2
-	bound := half
-	var matched *int64
-	if parameters.countsAuthorFirst() {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
-			return searchBM25Read{path: first.path}, err
-		}
-		counted, err := countAuthorFirst(ctx, tx, parameters, broadened, deadline)
-		if err != nil {
-			return searchBM25Read{path: first.path}, err
-		}
-		matched, bound = counted, min(half, deadline.Sub(boundClock.Now()))
-	}
-	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
-		return searchBM25Read{path: first.path}, err
-	}
-	read, _, err := readBM25As(ctx, tx, parameters, broadened, matched)
+func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (read searchBM25Read, ran bool, err error) {
+	matched, err := countAuthorFirst(ctx, tx, parameters, engine, deadline)
 	if err != nil {
-		if !SearchStatementEnded(err) || ctx.Err() != nil || bound < half {
-			return read, err
-		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
-			return searchBM25Read{path: first.path}, err
-		}
-		slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", SearchTraceOf(ctx).RecordID(),
-			"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.LogKey)
-		return first, nil
+		return searchBM25Read{}, false, err
 	}
-	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {
-		return searchBM25Read{path: read.path}, err
-	}
-	if len(read.ids) == 0 {
-		return first, nil
-	}
-	read.broadened = true
-	return read, nil
-}
-
-func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64) (read searchBM25Read, ran bool, err error) {
-	path, statement, names, err := parameters.candidateRead(ctx, tx, engine, matched)
+	path, statement, names, err := parameters.candidateRead(ctx, tx, engine, matched, deadline)
 	if err != nil {
 		return searchBM25Read{}, false, err
 	}
@@ -1096,12 +1059,12 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 	return answered, true, nil
 }
 
-func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine, matched *int64) (path, read string, names bool, err error) {
+func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine, matched *int64, deadline time.Time) (path, read string, names bool, err error) {
 	if p.builtin {
 		read, names = p.builtinRead()
 		return searchBuiltinPath, read, names, nil
 	}
-	ranked, err := searchBM25PathFor(ctx, tx, p, engine, matched)
+	ranked, err := searchBM25PathFor(ctx, tx, p, engine, matched, deadline)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -1140,7 +1103,7 @@ func (p SearchParameters) bm25Count() string {
 	return count
 }
 
-func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64) (searchBM25Path, error) {
+func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64, deadline time.Time) (searchBM25Path, error) {
 	switch {
 	case parameters.readsAuthorItems(matched):
 		return searchBM25Author, nil
@@ -1159,6 +1122,9 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	var share float64
 	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {
 		return 0, fmt.Errorf("read the share of search_items the search's projects hold: %w", err)
+	}
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+		return 0, err
 	}
 	if share >= searchBM25WideShare {
 		return searchBM25Wide, nil

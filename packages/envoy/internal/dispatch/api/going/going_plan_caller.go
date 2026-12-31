@@ -387,7 +387,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if code.IsZero() {
 		code = apicode.AgentCallFailed
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, GoingAnswerMessage(answer)), ContentType: "application/json"}
+	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, GoingAnswerMessage(code, answer)), ContentType: "application/json"}
 	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -403,7 +403,13 @@ var goingPassingCodes = map[apicode.Code]bool{
 	apicode.RouteChanged:    true,
 }
 
-func GoingAnswerMessage(answer agentwire.CallAnswer) string {
+func GoingAnswerMessage(code apicode.Code, answer agentwire.CallAnswer) string {
+	switch {
+	case slices.Contains(core.HolderRefusals, code):
+		return core.HeldByAnotherWords
+	case code == apicode.EnvoyUnavailable:
+		return goingRowRefusedWords
+	}
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {
 		return goingRowRefusedWords

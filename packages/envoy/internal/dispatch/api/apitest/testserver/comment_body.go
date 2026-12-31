@@ -17,8 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -88,5 +87,5 @@ func CommentBodyState(t *testing.T, handler http.Handler, database *store.Store,
 		}
 	}
 	return fmt.Sprintf("body %q edited at %q; blocks %s at revision %d; %d replaced bodies; %d comment.edited",
-		stored.Body, documentkit.DerefForTest(stored.EditedAt), layout, revision, replaced, edits)
+		stored.Body, core.DerefForTest(stored.EditedAt), layout, revision, replaced, edits)
 }

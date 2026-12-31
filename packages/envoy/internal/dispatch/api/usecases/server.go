@@ -154,7 +154,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
 			if resolved, ok := check.Context().Value(requestkit.LiveUpgradeResolvedKey{}).(chan struct{}); ok {
-				s.LiveChecksAwaitingUpgrade.Add(1)
+				s.Hooks.RunBeforeUpgradeWait()
 				select {
 				case <-ctx.Done():
 					return
@@ -220,7 +220,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 			readIsDue := func() {
 				readAt = s.Clock().Now().Add(requestkit.RoomReadInterval)
 				reads.ResetAt(readAt)
-				s.RoomReadsStarted.Add(1)
+				s.Hooks.RunAfterRoomReadStart()
 				// A mark of its own for the pool, since the checks go on beside it.
 				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
 			}
@@ -256,7 +256,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 					readIsDue()
 				case err := <-roomRead:
 					roomRead = nil
-					s.RoomReadsAnswered.Add(1)
+					s.Hooks.RunAfterRoomReadAnswer()
 					if err != nil {
 						closeFor(err)
 						return
@@ -279,7 +279,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 					}
 					// Counted once the check after it is armed, and before a refusal closes the
 					// socket, so a test that waits on the count reads where that check falls.
-					s.HeartbeatChecks.Add(1)
+					s.Hooks.RunAfterHeartbeatCheck()
 					if err != nil {
 						closeFor(err)
 						return

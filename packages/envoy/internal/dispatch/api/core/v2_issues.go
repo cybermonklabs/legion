@@ -3,6 +3,8 @@ package core
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -41,7 +43,7 @@ func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {
 		held.Version = &document.Version
 	}
 	if sent.Tasks != nil {
-		held.Tasks = make([]planTaskInput, len(stored.Tasks))
+		held.Tasks = make([]report.PlanTaskInput, len(stored.Tasks))
 		for index, task := range stored.Tasks {
 			held.Tasks[index] = planTaskInputOf(task)
 		}

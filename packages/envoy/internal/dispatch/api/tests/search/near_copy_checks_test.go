@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -98,9 +97,9 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 		}
 	}
 	for index, check := range page.Checks {
-		if check.ReadMS == nil || *check.ReadMS < 0 || documentkit.DerefForTest(check.ReadStage) != graphkit.NearCopyStageScoreForTest {
+		if check.ReadMS == nil || *check.ReadMS < 0 || core.DerefForTest(check.ReadStage) != graphkit.NearCopyStageScoreForTest {
 			t.Fatalf("row %d holds read_ms set %t, read_stage %q, want a read time and %q",
-				index, check.ReadMS != nil, documentkit.DerefForTest(check.ReadStage), graphkit.NearCopyStageScoreForTest)
+				index, check.ReadMS != nil, core.DerefForTest(check.ReadStage), graphkit.NearCopyStageScoreForTest)
 		}
 	}
 
@@ -113,7 +112,7 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 	}
 	if one := nearCopyCheckOf(t, handler, refused.ID); one.Spec == nil || *one.Spec != apitest.DuplicateSpecAstrolabe ||
 		one.ID != refused.ID || one.Outcome != graphkit.NearCopyRefusedForTest || one.ReadMS == nil ||
-		*one.ReadMS != *refused.ReadMS || documentkit.DerefForTest(one.ReadStage) != graphkit.NearCopyStageScoreForTest {
+		*one.ReadMS != *refused.ReadMS || core.DerefForTest(one.ReadStage) != graphkit.NearCopyStageScoreForTest {
 		t.Fatalf("refused row read by id = %+v, want it with the spec it refused and the page's read time and step", one)
 	}
 	if one := nearCopyCheckOf(t, handler, page.Checks[3].ID); one.Spec != nil || one.Issue == nil || *one.Issue != plain.Key {
@@ -198,7 +197,7 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 		!row.Force || row.Issue == nil || *row.Issue != unchecked.Key || len(row.Candidates) != 0 {
 		t.Fatalf("unchecked row = %+v", row)
 	}
-	if readMS, stage := row.ReadMS, documentkit.DerefForTest(row.ReadStage); readMS == nil || *readMS != int(bound.Milliseconds()) ||
+	if readMS, stage := row.ReadMS, core.DerefForTest(row.ReadStage); readMS == nil || *readMS != int(bound.Milliseconds()) ||
 		stage != graphkit.NearCopyStageConnectForTest {
 		t.Fatalf("unchecked row = %+v, want read_stage %q and read_ms %d", row, graphkit.NearCopyStageConnectForTest, bound.Milliseconds())
 	}
@@ -267,10 +266,10 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 		t.Fatalf("rows = %+v, want the one create's", page.Checks)
 	}
 	row := page.Checks[0]
-	if row.Outcome != graphkit.NearCopyNotMadeForTest || documentkit.DerefForTest(row.Reason) != graphkit.NearCopyNotMadeBoundForTest || documentkit.DerefForTest(row.Issue) != created.Key ||
-		documentkit.DerefForTest(row.ReadStage) != graphkit.NearCopyStageTermsForTest || row.ReadMS == nil {
+	if row.Outcome != graphkit.NearCopyNotMadeForTest || core.DerefForTest(row.Reason) != graphkit.NearCopyNotMadeBoundForTest || core.DerefForTest(row.Issue) != created.Key ||
+		core.DerefForTest(row.ReadStage) != graphkit.NearCopyStageTermsForTest || row.ReadMS == nil {
 		t.Fatalf("row = %+v (reason %q, read_stage %q, read_ms set %t), want %s not made, bound, at %q with a read time",
-			row, documentkit.DerefForTest(row.Reason), documentkit.DerefForTest(row.ReadStage), row.ReadMS != nil, created.Key, graphkit.NearCopyStageTermsForTest)
+			row, core.DerefForTest(row.Reason), core.DerefForTest(row.ReadStage), row.ReadMS != nil, created.Key, graphkit.NearCopyStageTermsForTest)
 	}
 }
 

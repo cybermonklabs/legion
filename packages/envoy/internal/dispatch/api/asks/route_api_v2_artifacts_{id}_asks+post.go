@@ -31,6 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
+		Replay:   core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayDocumentAskV2),
 		IDs:      documentkit.V2DocumentIDs(),
 		Refusals: AskOpenRefusals(core.ProjectDocumentRefusals()...),
 	}

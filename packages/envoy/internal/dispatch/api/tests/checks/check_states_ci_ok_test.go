@@ -50,7 +50,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 	reader := cievents.StoreReader{Queryer: database.Pool}
 	const repo = "acme/widgets"
 	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: checkkit.CiCaseAbsentForTest, proved: true}
-	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{checkkit.CiResultRoleForTest}, proved: true}
+	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{core.CiResultRoleForTest}, proved: true}
 	fail := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonFail, ciCase: "failure", proved: true}
 	at := func(d time.Duration) string { return contracts.CIOKEvidenceEnd.Add(d).Format(time.RFC3339) }
 	type run struct {
@@ -159,7 +159,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *
 	r := apitest.NewListenerCIRig(t)
 	const owner, repo = "acme", "widgets"
 	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: checkkit.CiCaseAbsentForTest, proved: true}
-	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{checkkit.CiResultRoleForTest}, proved: true}
+	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{core.CiResultRoleForTest}, proved: true}
 	fail := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonFail, ciCase: "failure", proved: true}
 	at := func(d time.Duration) string { return contracts.CIOKEvidenceEnd.Add(d).Format(time.RFC3339) }
 	type run struct {

@@ -3,6 +3,7 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -81,13 +82,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: requestkit.NodeOperationsInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: requestkit.NodeOperationsWritten{},
+			Status: http.StatusOK, Response: core.NodeOperationsWritten{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.NodeChangedBody{}},
 				{Status: http.StatusConflict, Body: core.RequirementHasChecksBody{}},
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Replay: core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayNodeOperations),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
@@ -151,14 +153,40 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	answer := core.NodeOperationsWritten{Nodes: make([]core.NodeOperationWritten, len(written))}
+	for index, node := range written {
+		answer.Nodes[index] = core.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
+	}
+	if err := core.BindRequestKeyRecovery(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.Publish(ctx, changed...)
-	answer := requestkit.NodeOperationsWritten{Nodes: make([]requestkit.NodeOperationWritten, len(written))}
-	for index, node := range written {
-		answer.Nodes[index] = requestkit.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
-	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) replayNodeOperations(w http.ResponseWriter, r *http.Request, point core.NodeOperationsRecovery, _ []byte) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	proving, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	var err error
+	if proving.Credential.Holds(model.ScopePerson) {
+		_, err = core.ActingPersonOf(r.Context(), s.Database(), proving, core.RequestSessionSent(r))
+	} else {
+		_, _, err = s.ResolveRecordedActor(r, proving, human, core.V2Body[requestkit.NodeOperationsInput](r).Actor)
+	}
+	if err != nil {
+		w.Header().Del(contracts.IdempotencyReplayedHeader)
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, point.Answer)
 }

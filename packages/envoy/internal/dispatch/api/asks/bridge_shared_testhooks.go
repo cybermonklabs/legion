@@ -35,5 +35,5 @@ type SuggestionScheduleForTest = suggestionSchedule
 func SuggestionScheduleMinGapForTest(v *suggestionSchedule) time.Duration { return v.minGap }
 
 func SuggestionScheduleWaitingForTest(v *suggestionSchedule) *func(at time.Time, ok bool) {
-	return &v.waiting
+	return &v.hooks.Waiting
 }

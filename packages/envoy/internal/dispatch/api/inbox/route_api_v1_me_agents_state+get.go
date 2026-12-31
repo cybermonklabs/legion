@@ -11,7 +11,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/me/agents/state",
 	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
 	Sight:       core.SightOpenOnlyForAPI,
-	Description: "The caller's per-agent conversation state: cleared_before, read_through, unread_replies (the session's replies to the caller's direct messages that the caller can read, newer than both and not read by id), and pinned_at (when the caller pinned the session, which puts it in their sidebar's Agents list).",
+	Description: "The caller's per-agent conversation state: cleared_before, read_through, unread_replies (the session's replies to the caller's direct messages newer than both and not read by id), and pinned_at (when the caller pinned the session, which puts it in their sidebar's Agents list). Where the caller does not read a session's conversation, unread_replies is 0, and an agent of a person gets no entry for it.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).getUserAgentState(arg0, arg1)
 	},

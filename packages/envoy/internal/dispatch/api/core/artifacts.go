@@ -33,6 +33,7 @@ const (
 	MaxArtifactBlobSize      = files.MaxObjectSize
 	MaxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
 
+	MaxNewArtifactNameBytes = 2692
 )
 
 type ArtifactTarget struct {
@@ -113,6 +114,13 @@ const MaxIntegerColumn = math.MaxInt32
 
 func FitsIntegerColumn[N int | int64](number N) bool {
 	return number <= MaxIntegerColumn
+}
+
+func Deref(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func ArtifactIssueKey(artifact model.Artifact) string {

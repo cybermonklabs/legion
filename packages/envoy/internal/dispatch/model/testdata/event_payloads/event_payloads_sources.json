@@ -1530,7 +1530,7 @@
           "symbol": "Version"
         },
         {
-          "path": "packages/envoy/internal/dispatch/api/asks/seed_events.go",
+          "path": "packages/envoy/internal/dispatch/api/seed_events.go",
           "symbol": "SeedArtifactCreatedPayload"
         }
       ]
@@ -1555,7 +1555,7 @@
           "symbol": "Version"
         },
         {
-          "path": "packages/envoy/internal/dispatch/api/asks/seed_events.go",
+          "path": "packages/envoy/internal/dispatch/api/seed_events.go",
           "symbol": "SeedArtifactCreatedPayload"
         }
       ]
@@ -1580,7 +1580,7 @@
           "symbol": "Version"
         },
         {
-          "path": "packages/envoy/internal/dispatch/api/asks/seed_events.go",
+          "path": "packages/envoy/internal/dispatch/api/seed_events.go",
           "symbol": "SeedArtifactCreatedPayload"
         }
       ],
@@ -1606,7 +1606,7 @@
           "symbol": "Version"
         },
         {
-          "path": "packages/envoy/internal/dispatch/api/asks/seed_events.go",
+          "path": "packages/envoy/internal/dispatch/api/seed_events.go",
           "symbol": "SeedArtifactCreatedPayload"
         }
       ]

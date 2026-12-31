@@ -17,12 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func pageJSON(t *testing.T, handler http.Handler, target, query string) apitest.ThreadPageJSON {
@@ -70,7 +70,7 @@ func checkThreadPage(t *testing.T, route string, page apitest.ThreadPageJSON, wa
 	} else {
 		last := want[len(want)-1]
 		if cursor := last.at + "," + last.id; page.Before == nil || *page.Before != cursor {
-			t.Fatalf("before = %q, want %q", documentkit.DerefForTest(page.Before), cursor)
+			t.Fatalf("before = %q, want %q", core.DerefForTest(page.Before), cursor)
 		}
 	}
 }
@@ -115,7 +115,7 @@ func fixtureTime(n int) time.Time {
 func timeFixtureEntry(t *testing.T, db *store.Store, table, id string, n int) string {
 	t.Helper()
 	at := fixtureTime(n)
-	apitest.LegionExec(t, db, "update "+table+" set created_at = $2 where id = $1", id, at)
+	facts.ExecItems(t, db.Pool, "update "+table+" set created_at = $2 where id = $1", id, at)
 	return at.Format(walkTimeLayout)
 }
 

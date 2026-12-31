@@ -29,13 +29,11 @@ import (
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AnswersDeliveriesForTest = answersDeliveries
+
 var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
-var MountedPolicyForTest = mountedPolicy
-
-var RouteFactsOfForTest = routeFactsOf
-
-func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
+func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.Hooks.BetweenPersonPageReads }
 
 var ServerBrokerReplayForTest = func(s *server, codes []apicode.Code, recover apicore.KeyedReplay) apicore.KeyedReplay {
 	return apiaccess2.Of(s.Server).BrokerReplay(codes, recover)
@@ -75,7 +73,7 @@ var ServerListSessionAnswersForTest = func(apiMoveServer *server, arg0 http.Resp
 }
 
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
-	return &v.LiveChecksAwaitingUpgrade
+	return &v.Hooks.LiveChecksAwaitingUpgrade
 }
 
 var ServerMountBrokerReplaysForTest = (*server).mountBrokerReplays

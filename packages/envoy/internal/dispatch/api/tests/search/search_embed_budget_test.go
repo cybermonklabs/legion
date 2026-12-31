@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -163,7 +162,7 @@ func requireByMeaning(t *testing.T, what string, answer displaymodel.SearchRespo
 	t.Helper()
 	if answer.Degraded != "" || len(answer.Results) == 0 || record.FallbackReason != nil || record.Embedder == nil {
 		t.Errorf("%s: the search answered %d hits degraded %q, its record's fallback %q and vector set %v, want its hits by meaning, unmarked",
-			what, len(answer.Results), answer.Degraded, documentkit.DerefForTest(record.FallbackReason), record.Embedder)
+			what, len(answer.Results), answer.Degraded, core.DerefForTest(record.FallbackReason), record.Embedder)
 	}
 }
 
@@ -173,9 +172,9 @@ func requireKeywordsForTheBudget(t *testing.T, what string, answer displaymodel.
 		t.Errorf("%s: the search answered %d hits degraded %q, want its keyword hits marked %q",
 			what, len(answer.Results), answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	if record.Shape != searchkit.SearchShapeKeywordDegradedForTest || documentkit.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest || record.Embedder != nil {
+	if record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest || record.Embedder != nil {
 		t.Errorf("%s: the record's shape is %q, fallback %q and vector set %v, want %q, %q and none",
-			what, record.Shape, documentkit.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeoutForTest)
+			what, record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeoutForTest)
 	}
 	if at := slices.Index(searchStepNames(record.Steps), searchkit.SearchStepEmbedWaitForTest); at < 0 || record.Steps[at].Outcome != core.SearchOutcomeTimedOutForTest {
 		t.Errorf("%s: the record's steps are %+v, want an embed_wait step that timed out", what, record.Steps)

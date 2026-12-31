@@ -8,13 +8,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -110,7 +110,7 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 	}
 	slices.Sort(counted)
 	return fmt.Sprintf("answer %q, record %q for %q, counters %v, steps %v",
-		got.answer.Degraded, documentkit.Deref(got.record.Degraded), documentkit.Deref(got.record.DegradedCause), counted, steps)
+		got.answer.Degraded, core.Deref(got.record.Degraded), core.Deref(got.record.DegradedCause), counted, steps)
 }
 
 type filteredMarks struct {
@@ -170,9 +170,20 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
-	untouched := newFilteredWorld(t)
-	untouched.takeAdded(t)
-	untouchedMarks := untouched.marksOfEach(t, filteredAuthor)
+	var untouchedOnce sync.Once
+	var untouchedMarks []filteredMarks
+	untouched := func(t *testing.T) []filteredMarks {
+		t.Helper()
+		untouchedOnce.Do(func() {
+			world := newFilteredWorld(t)
+			world.takeAdded(t)
+			untouchedMarks = world.marksOfEach(t, filteredAuthor)
+		})
+		if untouchedMarks == nil {
+			t.Fatal("the row that read the marks without the added rows failed, so this row has none to compare with")
+		}
+		return untouchedMarks
+	}
 	for _, row := range []struct {
 		name      string
 		add, twin func(t *testing.T, w *filteredWorld)
@@ -208,7 +219,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 			subject := newFilteredWorld(t)
 			row.add(t, subject)
 			subject.takeAdded(t)
-			without := untouchedMarks
+			var without []filteredMarks
 			if row.twin != nil || row.login != filteredAuthor {
 				twin := newFilteredWorld(t)
 				if row.twin != nil {
@@ -216,6 +227,8 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 				twin.takeAdded(t)
 				without = twin.marksOfEach(t, row.login)
+			} else {
+				without = untouched(t)
 			}
 			compared, marked, differed := 0, 0, 0
 			for _, want := range without {

@@ -40,9 +40,7 @@ func (s *Server) WithControllerAdmission(r *http.Request, admission *ControllerA
 		return r
 	}
 	ctx := store.WithBeforeRequestWriteCommit(r.Context(), recheckAdmittedController(*admission))
-	if s.AfterControllerAdmitted != nil {
-		s.AfterControllerAdmitted(ctx)
-	}
+	s.Hooks.RunAfterControllerAdmitted(ctx)
 	return r.WithContext(ctx)
 }
 

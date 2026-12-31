@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -250,7 +250,7 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						c.stores, numbers, storing, typeless, len(want), want, c.typeless)
 				}
 				c.number = numbers[newest]
-				c.markdown = documentkit.DerefForTest(markdowns[newest])
+				c.markdown = core.DerefForTest(markdowns[newest])
 			}
 			cut := apitest.DatabaseCut(t, database)
 
@@ -308,7 +308,7 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 					var both documentkit.ArtifactV2
 					what, answer = read(document + "?include=text,blocks")
 					answered(t, what, answer, &both)
-					if documentkit.DerefForTest(both.Markdown) != c.markdown || both.Markdown == nil || both.Blocks == nil || len(*both.Blocks) != len(*withBlocks.Blocks) {
+					if core.DerefForTest(both.Markdown) != c.markdown || both.Markdown == nil || both.Blocks == nil || len(*both.Blocks) != len(*withBlocks.Blocks) {
 						t.Errorf("%s answers %s, want the stored %q with its blocks", what, apitest.AbbreviateAnswer(answer.Body), c.markdown)
 					}
 					var listed []json.RawMessage

@@ -53,3 +53,9 @@ func (n *SettleNotices) Connected() {
 		}
 	}
 }
+
+type DeliveryWrite struct {
+	PostKind  string
+	PostID    string
+	IntentIDs []string
+}

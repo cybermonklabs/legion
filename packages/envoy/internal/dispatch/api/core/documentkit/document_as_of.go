@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -99,7 +100,7 @@ func (s *Server) artifactTextAtTheCut(ctx context.Context, artifactID, place str
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the text of document %s at the cut: %w", artifactID, err)
 	}
-	text.Token = Deref(token)
+	text.Token = core.Deref(token)
 	if !blocks {
 		return text, nil, nil
 	}

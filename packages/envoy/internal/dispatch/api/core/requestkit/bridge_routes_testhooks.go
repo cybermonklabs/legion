@@ -58,8 +58,6 @@ var ServeAtCutForTest = ServeAtCut
 
 var ShapelessRoutesForTest = ShapelessRoutes
 
-const SocketsGaugeForTest = socketsGauge
-
 var TakeFilePickerUploadForTest = TakeFilePickerUpload
 
 var TakeSuccessorValuesForTest = TakeSuccessorValues

@@ -22,10 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -766,7 +765,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				} else {
 					want := fmt.Sprintf("not sent: the relay could not send it within %d hours of its write", row.hours)
 					if err != nil || !outcome.Settled || outcome.State != model.IntentFailed ||
-						stored.State != model.IntentFailed || documentkit.DerefForTest(stored.LastError) != want {
+						stored.State != model.IntentFailed || core.DerefForTest(stored.LastError) != want {
 						t.Errorf("the unsent post answered %+v (%v), storing %+v, want it failed with %q", outcome, err, stored, want)
 					}
 				}
@@ -976,7 +975,7 @@ func TestAStaleFindingEndsOnlyAnAttemptThisBuildHolds(t *testing.T) {
 				return
 			}
 			attempt, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), rig.database.Pool, message, 1)
-			if err != nil || attempt.State != model.DeliveryStateFailed || documentkit.DerefForTest(attempt.Error) != conversations.ErrStaleFixFindingForTest.Error() {
+			if err != nil || attempt.State != model.DeliveryStateFailed || core.DerefForTest(attempt.Error) != conversations.ErrStaleFixFindingForTest.Error() {
 				t.Errorf("the stale finding's attempt reads %+v, %v; want it failed as stale", attempt, err)
 			}
 			if ended := testserver.IntentsOf(t, rig.database, message)[0]; ended.State != model.IntentRefused || ended.FirstTriedAt != nil {

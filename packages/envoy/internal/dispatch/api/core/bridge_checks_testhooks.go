@@ -31,7 +31,7 @@ type CheckStatesHooksFieldsForTest struct {
 }
 
 func CheckStatesHooksWaitingForTest(v *CheckStatesHooks) *func(at time.Time, ok bool) {
-	return &v.Waiting
+	return &v.Woken.Waiting
 }
 
 func CheckStatesScheduleMinGapForTest(v *CheckStatesSchedule) time.Duration { return v.MinGap }
@@ -50,6 +50,10 @@ type CiRecordReadFieldsForTest struct {
 	Number int
 	State  cistore.State
 }
+
+const CiResultIDPrefixForTest = CiResultIDPrefix
+
+const CiResultRoleForTest = CiResultRole
 
 type CiRunFieldsForTest struct {
 	Conclusion string
@@ -104,5 +108,3 @@ type SpecFormFieldsForTest struct {
 type SpecFormResultForTest = specFormResult
 
 var SpecFormResultRefusingForTest = specFormResult.refusing
-
-func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }

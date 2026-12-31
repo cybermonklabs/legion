@@ -1,13 +1,19 @@
 package core
 
 import (
+	"context"
+	"encoding/json"
+
 	"fmt"
+	"net/http"
+	"slices"
 
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,6 +32,63 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 	return "session " + actor.ID + " (" + title + ")"
 }
 
+// ClaimHolderFor is ClaimHolder in an answer to viewer, without the title of a session that the list of agents does not show them.
+func (s *Server) ClaimHolderFor(ctx context.Context, q Queryer, viewer model.Viewer, holder model.Actor, liveTitle string) string {
+	if holder.Kind == "session" && !s.seesHolder(ctx, q, viewer, holder.ID) {
+		holder.Origin, liveTitle = nil, ""
+	}
+	return ClaimHolder(holder, liveTitle)
+}
+
+// ClaimHolderInAnswer is ClaimHolderFor the caller of r, whose handler holds no transaction open.
+func (s *Server) ClaimHolderInAnswer(r *http.Request, holder model.Actor, liveTitle string) string {
+	if holder.Kind == "session" && !s.callerSeesHolder(r, holder.ID) {
+		holder.Origin, liveTitle = nil, ""
+	}
+	return ClaimHolder(holder, liveTitle)
+}
+
+func (s *Server) callerSeesHolder(r *http.Request, session string) bool {
+	r, viewer, resolved, err := s.RequestViewerOf(r)
+	if err != nil {
+		s.logUnjudgedHolder(r.Context(), err)
+		return false
+	}
+	return !resolved || s.seesHolder(r.Context(), s.Database(), viewer, session)
+}
+
+func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
+	seen, err := s.ProjectVisibleSessions(ctx, q, []string{session}, viewer)
+	if err != nil {
+		s.logUnjudgedHolder(ctx, err)
+	}
+	return seen[session]
+}
+
+func (s *Server) logUnjudgedHolder(ctx context.Context, err error) {
+	s.Log().WarnContext(ctx, "dispatch: the refusal of a claim leaves without its holder's title, since it could not be read whether its caller sees that agent",
+		append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+}
+
+var HolderRefusals = []apicode.Code{apicode.IssueClaimed, apicode.ClaimContended}
+
+func (s *Server) withoutHiddenHolder(r *http.Request, body []byte) ([]byte, error) {
+	var refused struct {
+		Code  string            `json:"code"`
+		Claim *model.IssueClaim `json:"claim"`
+	}
+	if json.Unmarshal(body, &refused) != nil || refused.Claim == nil || refused.Claim.Actor.Kind != "session" ||
+		!slices.ContainsFunc(HolderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }) ||
+		s.callerSeesHolder(r, refused.Claim.Actor.ID) {
+		return body, nil
+	}
+	body, err := replaceMember(body, "error", func([]byte) ([]byte, error) { return json.Marshal(keptRefusalText) })
+	if err != nil {
+		return nil, err
+	}
+	return apirefusal.RestatedProblem(body)
+}
+
 type ClaimConflict struct {
 	Claim      model.IssueClaim `json:"-" dispatch:"private"`
 	LiveTitle  string           `json:"-" dispatch:"private"`
@@ -36,6 +99,10 @@ type ClaimConflict struct {
 }
 
 func (c *ClaimConflict) Error() string {
+	return c.saidOf(ClaimHolder(c.Claim.Actor, c.LiveTitle))
+}
+
+func (c *ClaimConflict) saidOf(holder string) string {
 	at := c.Claim.At.UTC().Format(time.RFC3339)
 	alternative := "or any human can"
 	if c.Forcible {
@@ -43,25 +110,25 @@ func (c *ClaimConflict) Error() string {
 	}
 	if c.Claim.Actor.Kind != "session" {
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
-			ClaimHolder(c.Claim.Actor, ""), at, c.Claim.Actor.ID, alternative)
+			holder, at, c.Claim.Actor.ID, alternative)
 	}
 	switch {
 	case c.State == envoy.StateUnresponsive && c.LastSeen.IsZero():
 		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive, not gone; ask that session to release it, %s",
-			ClaimHolder(c.Claim.Actor, c.LiveTitle), at, alternative,
+			holder, at, alternative,
 		)
 	case c.State == envoy.StateUnresponsive:
 		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive since %s, not gone: it keeps the claim until %s; "+
 				"ask that session to release it, %s",
-			ClaimHolder(c.Claim.Actor, c.LiveTitle), at,
+			holder, at,
 			c.LastSeen.UTC().Format(time.RFC3339), c.TakeableAt.UTC().Format(time.RFC3339), alternative,
 		)
 	}
 	return fmt.Sprintf(
 		"%s claimed this issue at %s and is still running; ask that session to release it, %s",
-		ClaimHolder(c.Claim.Actor, c.LiveTitle), at, alternative,
+		holder, at, alternative,
 	)
 }
 

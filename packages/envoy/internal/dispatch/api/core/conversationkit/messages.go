@@ -109,12 +109,8 @@ func (s *Server) CreateStoredMessage(
 		return model.Message{}, nil, err
 	}
 	message := plan.Message
-	if message.Target != nil && s.BeforeDeliveryCommit != nil {
-		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
-			PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: plan.intents,
-		}); err != nil {
-			return model.Message{}, nil, err
-		}
+	if err := s.Hooks.BeforeMessageCommit(ctx, tx, message, plan.intents); err != nil {
+		return model.Message{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err
@@ -127,11 +123,11 @@ func (s *Server) CreateStoredMessage(
 		message.Deliveries = []model.MessageDelivery{plan.attempt}
 		write := core.DeliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: plan.intents}
 		if input.ReturnPending {
-			s.runAfterDeliveryCommit(ctx, write)
+			s.Hooks.AfterDeliveryCommitForAPI(ctx, write)
 			return message, plan.advice, nil
 		}
 		s.AwaitRelayOutcome(ctx, write, plan.intents, func(ctx context.Context) (bool, error) {
-			settled, err := LoadMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
+			settled, err := LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
 			if err != nil {
 				return false, err
 			}
@@ -149,6 +145,11 @@ func (s *Server) PrepareStoredMessage(
 	parent, err := LoadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
 	if err != nil {
 		return nil, err
+	}
+	if _, _, admitted := core.AdmittedCallerIn(ctx); admitted && issueKey == nil && parent.ID != "" {
+		if err := core.RefuseUnreadDirectMessage(ctx, tx, parent.ID, ErrReplyParentOutsideConversation); err != nil {
+			return nil, err
+		}
 	}
 	if err := WithdrawnMessageRefusal(parent.Deleted); err != nil {
 		return nil, err
@@ -281,7 +282,8 @@ func (s *Server) PrepareStoredMessage(
 				messageID, *input.SendRequestKey)
 		}
 		if marksAgentRead {
-			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)
+			statement, args := core.HeldStatement(ctx, ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead, login, actor.ID, nil, root)
+			b.Queue("mark the writer's Agent thread read", statement, args...)
 		}
 		if err := indexWrite(b); err != nil {
 			return err

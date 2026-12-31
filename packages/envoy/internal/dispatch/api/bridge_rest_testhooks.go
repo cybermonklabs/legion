@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apirequestkit "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -77,7 +78,10 @@ var ServerCallerPrincipalForTest = func(apiMoveServer *server, arg0 *apiMoveHttp
 }
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
-	return v.CallerProject
+	return func(r *http.Request) (string, bool, error) {
+		tie, err := v.CallerProject(r)
+		return tie.Key(), tie.Tied(), err
+	}
 }
 
 func ServerCallerSessionFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
@@ -89,15 +93,15 @@ var ServerClaimSideQuestionForTest = func(s *server, ctx context.Context, id str
 }
 
 var ServerGateApproveOnlyAskAnswerForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
-	return requestkit.Of(s.Server).GateApproveOnlyAskAnswer(route, next)
+	return apirequestkit.Of(s.Server).GateApproveOnlyAskAnswer(route, next)
 }
 
 var ServerGateApproveOnlyStatesForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
-	return requestkit.Of(s.Server).GateApproveOnlyStates(route, next)
+	return apirequestkit.Of(s.Server).GateApproveOnlyStates(route, next)
 }
 
 var ServerGateCredentialCreationStatesForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
-	return requestkit.Of(s.Server).GateCredentialCreationStates(route, next)
+	return apirequestkit.Of(s.Server).GateCredentialCreationStates(route, next)
 }
 
 var ServerGateDelegatedWriteForTest = func(s *server, route apicore.ApiRoute, decoder *usecases.V2Decoder, next apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -118,7 +122,7 @@ var ServerIssueEventBasisForTest = func(apiMoveServer *server, arg0 apiMoveConte
 	return (&apiissues.Server{Server: apiMoveServer.Server}).IssueEventBasis(arg0, arg1, arg2)
 }
 
-var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
 	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
 }
 
@@ -126,9 +130,9 @@ var ServerKeptRoleHolderForTest = func(apiMoveServer *server, arg0 apiMoveContex
 	return (&conversations.Server{Server: apiMoveServer.Server}).KeptRoleHolder(arg0, arg1)
 }
 
-var ServerKeyLeaseForTest = func(s *server) time.Duration { return requestkit.Of(s.Server).KeyLease() }
+var ServerKeyLeaseForTest = func(s *server) time.Duration { return apirequestkit.Of(s.Server).KeyLease() }
 
-var ServerLateBodyAskForTest = func(s *server, r *apihttp.Request) func() error { return requestkit.Of(s.Server).LateBodyAsk(r) }
+var ServerLateBodyAskForTest = func(s *server, r *apihttp.Request) func() error { return apirequestkit.Of(s.Server).LateBodyAsk(r) }
 
 var ServerLookUpRoleHolderReplyForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 *string, arg3 model.Actor, arg4 string) (conversations.RoleHolderReply, error) {
 	return (&conversations.Server{Server: apiMoveServer.Server}).LookUpRoleHolderReply(arg0, arg1, arg2, arg3, arg4)
@@ -155,7 +159,7 @@ var ServerRefuseStatusChangeKeyForTest = func(apiMoveServer *server, arg0 apiMov
 }
 
 var ServerRefusesSessionOtherThanProvedForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, method string, pattern string, addressed string) bool {
-	return requestkit.Of(s.Server).RefusesSessionOtherThanProved(w, r, method, pattern, addressed)
+	return apirequestkit.Of(s.Server).RefusesSessionOtherThanProved(w, r, method, pattern, addressed)
 }
 
 var ServerRequireCIAbsenceForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiissues.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
@@ -163,7 +167,7 @@ var ServerRequireCIAbsenceForTest = func(apiMoveServer *server, arg0 apiMoveCont
 }
 
 var ServerResolveIDPrefixesForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
-	return requestkit.Of(s.Server).ResolveIDPrefixes(route, handler)
+	return apirequestkit.Of(s.Server).ResolveIDPrefixes(route, handler)
 }
 
 var ServerResolverOfForTest = func(s *server, of apicore.ProjectPathForAPI) (apicore.ProjectResolver, bool) {
@@ -247,7 +251,7 @@ var ServerWriteTextRefusalForTest = func(s *server, w http.ResponseWriter, r *ht
 }
 
 var ServerWriteV2DecodeErrorForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, err error) {
-	requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
+	apirequestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
 }
 
 type TestHookFanoutFieldsForTest struct {
@@ -257,13 +261,8 @@ type TestHookFanoutFieldsForTest struct {
 	Waiting  map[string]*core.TestHookWait
 }
 
-var TestHookRoutesForTest = func(s *server, hook apicore.RouteDecl) []apicore.ApiRoute {
-	return requestkit.TestHookRoutes(func() *apicore.Server {
-		if s == nil {
-			return nil
-		}
-		return s.Server
-	}(), hook)
+func TestHookRoutesForTest(s *server, hook core.RouteDecl) []core.ApiRoute {
+	return requestkit.TestHookRoutes(hook, requestkit.V1Route(s.Server, hook))
 }
 
 var ValidateCLIMetadataForTest = validateCLIMetadata

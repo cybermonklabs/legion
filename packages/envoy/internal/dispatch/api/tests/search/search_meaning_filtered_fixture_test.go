@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -32,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -250,7 +250,7 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 	for _, document := range deletedDocuments {
 		apitest.MarkDeleted(t, database, document, 1)
 	}
-	apitest.SeedExec(t, database, "the failing comments written long ago",
+	facts.ExecItems(t, database.Pool,
 		`update comments set created_at = $2, edited_at = null where id = any($1::uuid[])`, failingComments, filteredOld)
 	apitest.SeedExec(t, database, "the failing documents written long ago",
 		`update document_search set created_at = $2 where artifact_id = any($1::uuid[])`, failingDocuments, filteredOld)
@@ -798,9 +798,9 @@ func (w *filteredWorld) requireAnswer(t *testing.T, got filteredResult, want []s
 	if got.answer.Degraded != reason {
 		t.Errorf("%s answered degraded %q, want %q", got.what, got.answer.Degraded, reason)
 	}
-	if documentkit.Deref(got.record.Degraded) != reason || documentkit.Deref(got.record.DegradedCause) != cause || got.record.Status != core.SearchOutcomeOK {
+	if core.Deref(got.record.Degraded) != reason || core.Deref(got.record.DegradedCause) != cause || got.record.Status != core.SearchOutcomeOK {
 		t.Errorf("%s's record holds degraded %q, cause %q and status %q, want %q, %q and ok", got.what,
-			documentkit.Deref(got.record.Degraded), documentkit.Deref(got.record.DegradedCause), got.record.Status, reason, cause)
+			core.Deref(got.record.Degraded), core.Deref(got.record.DegradedCause), got.record.Status, reason, cause)
 	}
 	requireSearchDegradedCountChange(t, w.registry, got.before, reason, cause, rise)
 }

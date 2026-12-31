@@ -21,3 +21,8 @@ type RefreshedMerge struct {
 	Pull  delivery.MergedPullRequest `json:"-" dispatch:"private"`
 	Found bool                       `json:"-" dispatch:"private"`
 }
+
+type HoldRead struct {
+	Answer   delivery.HoldAnswer `json:"-" dispatch:"private"`
+	NoReader bool                `json:"-" dispatch:"private"`
+}

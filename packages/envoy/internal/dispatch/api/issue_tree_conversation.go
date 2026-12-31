@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -9,13 +10,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
-
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -51,11 +55,23 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
+	if err := addFailedMentions(ctx, tx, page.Nodes); err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	for index := range page.Nodes {
 		node := &page.Nodes[index]
 		reader.TextIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
+		for _, field := range apiissues.IssueTreeProseFields(node.Kind) {
+			reader.Into(pmdoc.DisplayLatest, func(tree json.RawMessage) {
+				if node.AttributeTrees == nil {
+					node.AttributeTrees = make(map[string]displaymodel.DisplayTree)
+				}
+				node.AttributeTrees[field] = displaymodel.DisplayTree(tree)
+			}, node.Attributes[field])
+		}
 		if node.Answer != nil {
+			texttrees.RegisterSelectedLabels(reader, node.Answer.Selected, &node.Answer.SelectedTrees)
 			reader.TextOf(&node.Answer.TextTree, node.Answer.Text)
 		}
 	}
@@ -67,7 +83,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
 		return (apiissues.TreeCursor{Issue: key, View: requestkit.ConversationView, Reader: query.Reader, Placement: page.Placement,
-			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode()
+			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode(nil)
 	}
 	frame, err := json.Marshal(answer)
 	if err != nil {
@@ -90,6 +106,54 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		answer.Cursor = continuation(answer.Nodes[len(answer.Nodes)-1])
 	}
 	return answer, nil
+}
+
+const newestFailedMentionsSQL = `
+	select * from (
+		select distinct on (comment_id, target) ` + inboxsql.CommentDeliveryColumns + `
+		from comment_deliveries
+		where comment_id = any($1::uuid[])
+		order by comment_id, target, attempt desc
+	) newest
+	where state = '` + model.DeliveryStateFailed + `'
+	order by comment_id, target`
+
+func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.IssueTreeNode) error {
+	var comments []string
+	for _, node := range nodes {
+		if node.Kind == graphstore.KindComment && node.DeletedAt == nil {
+			comments = append(comments, node.ID)
+		}
+	}
+	if len(comments) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, newestFailedMentionsSQL, comments)
+	if err != nil {
+		return err
+	}
+	failed := map[string][]model.CommentDelivery{}
+	for rows.Next() {
+		attempt, err := conversationkit.ScanCommentDelivery(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var timed []conversationkit.FailedAttempt
+	for index := range nodes {
+		node := &nodes[index]
+		if attempts, held := failed[node.ID]; held && node.Kind == graphstore.KindComment {
+			node.FailedDeliveries = attempts
+			timed = conversationkit.AppendFailedCommentAttempts(timed, node.FailedDeliveries)
+		}
+	}
+	return conversationkit.LoadCommentAttemptTimes(ctx, tx, timed)
 }
 
 func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (bool, bool, error) {

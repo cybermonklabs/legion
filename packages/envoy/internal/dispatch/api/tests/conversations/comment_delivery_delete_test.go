@@ -11,8 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -84,9 +83,9 @@ func endedByTheDelete(t *testing.T, answer *httptest.ResponseRecorder) {
 		t.Fatalf("the Retry: status=%d body=%s, want 201 with the attempt the delete settled", answer.Code, answer.Body.String())
 	}
 	if retried := apitest.DecodeBody[apitest.CommentDeliveryRead](t, answer); retried.Attempt != 2 || retried.State != model.DeliveryStateFailed ||
-		documentkit.DerefForTest(retried.Error) != endedByThePostsDelete {
+		core.DerefForTest(retried.Error) != endedByThePostsDelete {
 		t.Fatalf("the Retry answered attempt %d %s %q, want attempt 2 failed %q",
-			retried.Attempt, retried.State, documentkit.DerefForTest(retried.Error), endedByThePostsDelete)
+			retried.Attempt, retried.State, core.DerefForTest(retried.Error), endedByThePostsDelete)
 	}
 }
 

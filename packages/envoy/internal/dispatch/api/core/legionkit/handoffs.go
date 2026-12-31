@@ -20,7 +20,17 @@ const HandoffColumns = `id::text, issue_key, phase, version, author, created_at,
 
 func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, query string, args ...any) {
 	var read documentkit.HandoffRead
-	summary, err := ScanHandoff(s.Deps.Store.Pool.QueryRow(r.Context(), query, args...), &read.Body)
+	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
+		if err != nil {
+			return err
+		}
+		read.HandoffSummary, err = ScanHandoff(tx.QueryRow(ctx, query, args...), &read.Body)
+		if err != nil {
+			return err
+		}
+		return core.ProjectHandoffIdentities(ctx, tx, read.IssueKey, []*model.HandoffSummary{&read.HandoffSummary})
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		core.WriteError(w, r, apicode.HandoffNotFound, missing)
 		return
@@ -29,7 +39,6 @@ func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read.HandoffSummary = summary
 	texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
 	core.WriteJSON(w, http.StatusOK, read)
 }

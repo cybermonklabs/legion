@@ -11,6 +11,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,8 +23,8 @@ import (
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
-var ServerFetchHolderLivenessForTest = func(s *server, ctx context.Context, holder apiMoveModel.IssueClaim) (issuekit.HolderLiveness, error) {
-	return issuekit.Of(s.Server).FetchHolderLiveness(ctx, holder)
+var ServerFetchHolderLivenessForTest = func(s *server, ctx context.Context, q core.Queryer, holder apiMoveModel.IssueClaim, viewer apiMoveModel.Viewer) (issuekit.HolderLiveness, error) {
+	return issuekit.Of(s.Server).FetchHolderLiveness(ctx, q, holder, viewer)
 }
 
 var ServerQueueUndeliveredForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 pgx.Tx, arg2 rolesend.End) (apiMoveModel.CommitComment, error) {

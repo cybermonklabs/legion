@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -171,7 +170,7 @@ func requireKeywordBusyRecord(t *testing.T, srv *api.ServerForTest, database *st
 	if record.Shape != searchkit.SearchShapeKeywordBusyForTest || record.Status != wantStatus || record.FallbackReason != nil ||
 		record.Embedder != nil || record.EmbedUS != nil {
 		t.Errorf("%s: record shape=%q status=%q fallback=%q embedder=%v embed_us=%v, want shape %q, status %q, no fallback reason and no embedding",
-			what, record.Shape, record.Status, documentkit.DerefForTest(record.FallbackReason), record.Embedder, record.EmbedUS, searchkit.SearchShapeKeywordBusyForTest, wantStatus)
+			what, record.Shape, record.Status, core.DerefForTest(record.FallbackReason), record.Embedder, record.EmbedUS, searchkit.SearchShapeKeywordBusyForTest, wantStatus)
 	}
 	var waited *searchkit.SearchStepForTest
 	for i := range record.Steps {

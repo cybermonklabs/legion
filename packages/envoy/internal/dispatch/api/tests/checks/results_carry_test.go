@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -149,8 +148,8 @@ func TestACarryIsTakenBetweenAnyHeadsOfOneLinkedOrParentPullRequest(t *testing.T
 					t.Fatalf("carry from a former head to %s = HTTP %d %s, want 201", to.name, res.Code, res.Body)
 				}
 				repo := apitest.StoredCommitRepo(t, r.Database, apitest.DecodeBody[apitest.RecordedResult](t, res).Result)
-				if documentkit.DerefForTest(repo) != row.commitRepo {
-					t.Errorf("carry from a former head to %s stored commit_repo %q, want %q", to.name, documentkit.DerefForTest(repo), row.commitRepo)
+				if core.DerefForTest(repo) != row.commitRepo {
+					t.Errorf("carry from a former head to %s stored commit_repo %q, want %q", to.name, core.DerefForTest(repo), row.commitRepo)
 				}
 			}
 		})

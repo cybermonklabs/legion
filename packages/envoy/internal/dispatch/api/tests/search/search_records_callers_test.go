@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,11 +159,11 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			case item.Status != stored.Status || !apitest.SameLegionValue(item.FallbackReason, stored.FallbackReason) ||
 				!apitest.SameLegionValue(item.EmbedUS, stored.EmbedUS) || item.LessEmbedUS != lessEmbed || item.TotalUS != stored.TotalUS:
 				t.Errorf("%s (%s %q) is listed with status %s, fallback %v, embed_us %v, less_embed_us %d of total_us %d; its record holds %s, %v, %v, %d of %d",
-					id, item.CallerKind, item.Client, item.Status, documentkit.DerefForTest(item.FallbackReason), item.EmbedUS, item.LessEmbedUS, item.TotalUS,
-					stored.Status, documentkit.DerefForTest(stored.FallbackReason), stored.EmbedUS, lessEmbed, stored.TotalUS)
+					id, item.CallerKind, item.Client, item.Status, core.DerefForTest(item.FallbackReason), item.EmbedUS, item.LessEmbedUS, item.TotalUS,
+					stored.Status, core.DerefForTest(stored.FallbackReason), stored.EmbedUS, lessEmbed, stored.TotalUS)
 			case !expectation.keywordsOnly && (item.EmbedUS == nil || item.FallbackReason != nil):
 				t.Errorf("%s (%s %q), a full search on a server with an embedder, names embed_us %v and fallback %v, want the embedding's time and none",
-					id, item.CallerKind, item.Client, item.EmbedUS, documentkit.DerefForTest(item.FallbackReason))
+					id, item.CallerKind, item.Client, item.EmbedUS, core.DerefForTest(item.FallbackReason))
 			case expectation.keywordsOnly && item.EmbedUS != nil:
 				t.Errorf("%s (%s %q), a keyword-only search, names embed_us %d, want none", id, item.CallerKind, item.Client, *item.EmbedUS)
 			}

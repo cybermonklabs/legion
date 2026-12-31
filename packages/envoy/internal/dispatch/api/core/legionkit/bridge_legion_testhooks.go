@@ -2,10 +2,18 @@
 
 package legionkit
 
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
 // What the tests of legion alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var TaskDependencyContextForTest = TaskDependencyContext
+func TaskDependencyContextForTest(ctx context.Context, callerProject string) context.Context {
+	return TaskDependencyContext(ctx, core.TiedTo(callerProject))
+}
 
 // What the tests of legion alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -178,9 +177,9 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	if !slices.Equal(ids(answer), ids(got.keywords)) {
 		t.Errorf("the search answered %v, want the keyword-only search's hits %v: the read's rows", ids(answer), ids(got.keywords))
 	}
-	if got.record.Shape != searchkit.SearchShapeKeywordDegradedForTest || documentkit.DerefForTest(got.record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest {
+	if got.record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(got.record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest {
 		t.Errorf("the record's shape is %q and fallback %q, want %q and %q",
-			got.record.Shape, documentkit.DerefForTest(got.record.FallbackReason), searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeoutForTest)
+			got.record.Shape, core.DerefForTest(got.record.FallbackReason), searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeoutForTest)
 	}
 	if waitAt := slices.Index(searchStepNames(got.record.Steps), searchkit.SearchStepEmbedWaitForTest); waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeTimedOutForTest {
 		t.Errorf("the record's steps are %+v, want an embed_wait step that timed out", got.record.Steps)

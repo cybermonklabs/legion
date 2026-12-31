@@ -108,7 +108,7 @@ func (s *Server) judgeAskReword(ctx context.Context, q core.Queryer, caller core
 	if err := askroutes.RefuseEmptyEdit(input); err != nil {
 		return nil, err
 	}
-	writer, err := issuekit.IssueWriterOf(ctx, q, caller, input.Actor)
+	writer, err := core.WriterOrPersonOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +173,7 @@ func (s *Server) judgeAskUnderOwner(ctx context.Context, q core.Queryer, id stri
 }
 
 func (s *Server) judgeAskResolve(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask asks.Ask, body askroutes.ResolveAskStateInput) (*core.RuleAtCall, error) {
-	writer, err := issuekit.IssueWriterOf(ctx, q, caller, body.Actor)
+	writer, err := core.WriterOrPersonOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -260,14 +260,15 @@ func (s *Server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 	if _, err := ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
 	}
-	if _, err := askroutes.DeclineNoteOf(body.Reason); err != nil {
+	decline, err := askroutes.DeclineOf(body.Reason, body.ExpectedEditedAt)
+	if err != nil {
 		return nil, err
 	}
 	stored, err := s.judgeAskUnderOwner(ctx, q, ask.ID, core.OwnerOf(ask.IssueKey, ask.ArtifactID))
 	if err != nil {
 		return nil, err
 	}
-	if err := asking.RefuseDeclining(stored); err != nil {
+	if err := asking.RefuseDeclining(stored, decline); err != nil {
 		return nil, err
 	}
 	return blockStateAtCall(stored), nil

@@ -107,8 +107,8 @@ func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, erro
 }
 
 func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, content []byte, contentType, sha *string, size *int64) {
-	answerType := versionAnswerType(documentkit.Deref(contentType))
-	etag, tagged := documentkit.Deref(sha), sha != nil
+	answerType := versionAnswerType(core.Deref(contentType))
+	etag, tagged := core.Deref(sha), sha != nil
 	if core.RequestAPIVersion(r) == core.ApiV2 && (sha != nil || content != nil) {
 		stored := etag
 		if sha == nil {

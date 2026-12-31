@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -137,7 +136,7 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	}
 	session := ""
 	if routeRole(d.route) == "" && target.redirect == nil {
-		session = documentkit.Deref(target.SessionID)
+		session = core.Deref(target.SessionID)
 	}
 	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate)
 	if err != nil {
@@ -246,7 +245,7 @@ func listenerSendInput(
 		Message:        carried,
 		Payload:        frame,
 		IdempotencyKey: idempotencyKey,
-		Urgency:        documentkit.Deref(urgency),
+		Urgency:        core.Deref(urgency),
 		ExpectsReply:   deliveryExpectsReply(delivery, wanted),
 		ConnectedOnly:  connectedOnly,
 	}
@@ -271,7 +270,7 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 		Message:        carried,
 		Payload:        d.frame,
 		IdempotencyKey: d.idempotencyKey,
-		Urgency:        documentkit.Deref(d.urgency),
+		Urgency:        core.Deref(d.urgency),
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 		LimitPassed:    d.sendLimitPassed,
 	})
@@ -1011,7 +1010,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if kept.Takes(attempt.Target, documentkit.Deref(attempt.SessionID), attempt.State, actor.ID) {
+	if kept.Takes(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID) {
 		pinned, err := conversationkit.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries set session_id = $4
 			where comment_id = $1 and target = $2 and attempt = $3 and session_id is null and state = 'queued'
@@ -1041,7 +1040,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			}
 		}
 	}
-	if !AttemptIsFor(documentkit.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.Allows(attempt.Target) {
+	if !AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.Allows(attempt.Target) {
 		core.WriteError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}

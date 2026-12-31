@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -174,7 +173,7 @@ func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
-	if issuekit.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include)) {
+	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include)) {
 		return
 	}
 	key := r.PathValue("key")
@@ -203,7 +202,7 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
-	if issuekit.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include),
+	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include),
 		apiform.RefuseFormAtCut(r.Context(), query.Issue.Set && !query.Issue.None, "issue=<key>",
 			"a project's list at a past time keeps no one issue's documents, and GET /api/v2/issues/{key}/artifacts lists them"),
 		apiform.RefuseFormAtCut(r.Context(), query.Reference != nil, "reference",
@@ -345,6 +344,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
+	generation := s.ListAnswerGeneration()
 	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -352,7 +352,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
 		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err
@@ -730,7 +730,8 @@ func ArtifactUploadRefusals(moreInput string) string {
 	return "A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 " +
 		"INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing " +
 		"document's name" + moreInput + "), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no " +
-		"file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
+		"file, a new name over " + strconv.Itoa(core.MaxNewArtifactNameBytes) + " bytes or a new key over " +
+		strconv.Itoa(documentkit.MaxNewArtifactKeyBytes) + " bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
 }
 
 func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {

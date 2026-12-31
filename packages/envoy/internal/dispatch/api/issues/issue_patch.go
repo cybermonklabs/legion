@@ -78,11 +78,6 @@ func (s *Server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reply, err = issuekit.ProjectAdmissionLinks(ctx, s.Deps.Store.Pool, reply)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	eventIDs, err := s.visibleAdmissionEventIDs(ctx, point.EventIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

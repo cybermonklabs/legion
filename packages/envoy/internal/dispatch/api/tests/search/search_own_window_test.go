@@ -16,9 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -347,9 +346,9 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		t.Fatalf("the author's document ranks %v with the hidden windows and %v without them, want lower with them: the windows do not reach the budget",
 			author.Rank, authorWithout.Rank)
 	}
-	if reader.Rank != readerWithout.Rank || documentkit.DerefForTest(reader.BlockID) != documentkit.DerefForTest(readerWithout.BlockID) || documentkit.DerefForTest(reader.BlockID) != "first" {
+	if reader.Rank != readerWithout.Rank || core.DerefForTest(reader.BlockID) != core.DerefForTest(readerWithout.BlockID) || core.DerefForTest(reader.BlockID) != "first" {
 		t.Errorf("the second person's document ranks %v and names the block %q with the hidden windows, and %v and %q without them, want the same, the first block: windows they may not see spent the budget",
-			reader.Rank, documentkit.DerefForTest(reader.BlockID), readerWithout.Rank, documentkit.DerefForTest(readerWithout.BlockID))
+			reader.Rank, core.DerefForTest(reader.BlockID), readerWithout.Rank, core.DerefForTest(readerWithout.BlockID))
 	}
 }
 

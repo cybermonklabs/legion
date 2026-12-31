@@ -58,7 +58,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		body         map[string]any
 		notes        bool
 	}{
-		{"PATCH", http.MethodPatch, func(key string) string { return "/api/v1/issues/" + key }, map[string]any{"status": "done"}, false},
+		{"PATCH", http.MethodPatch, func(key string) string { return "/api/v2/issues/" + key }, map[string]any{"status": "done"}, false},
 		{"PUT state", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "reason": "Closed for the run."}, true},
 	} {
 		t.Run(route.name, func(t *testing.T) {

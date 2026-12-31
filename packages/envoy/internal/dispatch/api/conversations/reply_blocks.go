@@ -44,21 +44,14 @@ func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
 	})
 }
 
+// HydrateMessageReplyBlocks gives each message the block that it answers, where the admitted caller may read that block's
+// message.
 func HydrateMessageReplyBlocks(ctx context.Context, q core.Queryer, who model.Actor, messages ...*model.Message) error {
-	ids := make([]string, 0, len(messages))
-	for _, message := range messages {
-		if message.RepliesToBlock != nil {
-			ids = append(ids, message.ID)
-		}
-	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
+	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return err
 	}
-	for _, message := range messages {
-		message.ReplyBlock = blocks[message.ID]
-	}
-	return nil
+	return core.HydrateMessageReplyBlocks(ctx, q, who, credential, messages)
 }
 
 func HydrateThreadReplyBlocks(ctx context.Context, q core.Queryer, who model.Actor, roots []model.Message, chains map[string][]model.Message) error {

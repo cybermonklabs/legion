@@ -43,13 +43,11 @@ func undecidedIDRoutes(routes []core.ApiRoute) []string {
 			undecided = append(undecided, name+": "+source+" names a kind to resolve and a reason not to")
 		case !core.Resolves(*entry) && strings.TrimSpace(entry.Reason) == "":
 			undecided = append(undecided, name+": "+source+" resolves no prefix there and gives no reason")
-		case entry.Kind != "" && entry.NotFound.IsZero() && !entry.NoNotFound:
+		case entry.Kind != "" && entry.NotFound.IsZero():
 			undecided = append(undecided, name+": "+source+" resolves an id there and does not say what 404 the route answers for one it does not hold")
-		case entry.NoNotFound && !entry.NotFound.IsZero():
-			undecided = append(undecided, name+": "+source+" says the route answers no 404 for an id it does not hold and names one anyway")
 		case entry.Blocks && entry.BlockNotFound.IsZero():
 			undecided = append(undecided, name+": "+source+" resolves a block id there and does not say what 404 the route answers for one the document does not hold")
-		case !core.Resolves(*entry) && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero() || entry.NoNotFound):
+		case !core.Resolves(*entry) && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero()):
 			undecided = append(undecided, name+": "+source+" resolves nothing there and names a not-found answer anyway")
 		}
 	}
@@ -57,7 +55,6 @@ func undecidedIDRoutes(routes []core.ApiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-// the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
 func readClassRefusals(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
@@ -121,25 +118,11 @@ func (s *server) routes() []core.ApiRoute {
 }
 
 func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
-	declared := requestkit.Of(s.Server).ServedDeclarations()
+	declared := requestkit.Of(s.Server).ServedDeclarations(s.Registries().SortedDeclarations())
 	rows := s.registeredRows()
-	size := 2 * len(rows)
-	for index := range declared {
-		if declared[index].Decl.TestHook.Marked() {
-			size += 2
-		} else {
-			size++
-		}
-	}
-	routes := make([]core.ApiRoute, 0, size)
+	routes := make([]core.ApiRoute, 0, len(declared)+2*len(rows))
 	for _, declaration := range declared {
-		if !declaration.Decl.TestHook.Marked() {
-			route := requestkit.V1Route(s.Server, declaration.Decl)
-			route.Ref = declaration.Ref
-			routes = append(routes, route)
-			continue
-		}
-		for _, route := range requestkit.TestHookRoutes(s.Server, declaration.Decl) {
+		for _, route := range requestkit.TestHookRoutes(declaration.Decl, requestkit.V1Route(s.Server, declaration.Decl)) {
 			route.Ref = declaration.Ref
 			routes = append(routes, route)
 		}

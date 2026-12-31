@@ -68,7 +68,7 @@ func TestTheSettlerReadsUnreadWhereTheRecordLacksASuite(t *testing.T) {
 	if events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(events) != 0 {
 		t.Fatalf("acme-lint's run in suite 502 moved k3: %v, want nothing", apitest.EventLines(events))
 	}
-	wantPublished(t, "acme-lint's run in suite 502", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{checkkit.CiResultRoleForTest}})
+	wantPublished(t, "acme-lint's run in suite 502", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 }
 
 // TestTheSettlerReadsUnreadWhereTheRunsAreNotWhole: #70 is open at H1, and Dispatch's CI record
@@ -452,7 +452,7 @@ func TestTheSettlerReadsTheMapItsHeadsRepositoryNamesInLegacyMode(t *testing.T) 
 	rig.Owe(t, rig.Issue)
 	read := markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue))
 	apitest.WantEvents(t, "the map does not decode", testserver.SettleOwed(t, rig))
-	wantPublished(t, "the map does not decode", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{checkkit.CiResultRoleForTest}})
+	wantPublished(t, "the map does not decode", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 	left := apitest.MarksHeld(t, rig.Database, rig.Issue)
 	if len(left) != 1 || slices.Contains(read, left[0].Id) {
 		t.Fatalf("the settle left the marks %+v of the read ones %v, want one new mark to read the map again", left, read)

@@ -8,14 +8,7 @@ import (
 )
 
 func IssueWriterOf(ctx context.Context, q core.Queryer, caller core.RuleCaller, supplied *model.Actor) (core.IssueWriter, error) {
-	actor := caller.Actor
-	if !caller.Human {
-		var err error
-		if actor, err = core.SessionActorOf(ctx, q, caller.Actor, supplied); err != nil {
-			return core.IssueWriter{}, err
-		}
-	}
-	return caller.Writing(actor.Recorded()), nil
+	return core.WriterOf(ctx, q, caller, supplied, core.SessionActorOf)
 }
 
 func OriginalReferenceReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, of core.ProjectPathForAPI, path core.PathValues) error {

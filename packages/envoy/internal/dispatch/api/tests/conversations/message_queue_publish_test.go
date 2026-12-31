@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -499,7 +498,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 			"holds the body the delete withdrew", len(published))
 	}
 	if attempts := testserver.MessageAttempts(t, database, messageID); len(attempts) != 1 ||
-		attempts[0].State != model.DeliveryStateFailed || documentkit.DerefForTest(attempts[0].Error) != endedByThePostsDelete ||
+		attempts[0].State != model.DeliveryStateFailed || core.DerefForTest(attempts[0].Error) != endedByThePostsDelete ||
 		attempts[0].EnvelopeID != nil {
 		t.Fatalf("the stored attempts = %#v, want attempt 1 failed %q as the delete left it", attempts, endedByThePostsDelete)
 	}
@@ -856,7 +855,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				wantAttemptFailure = ""
 			}
 			if attempt.State != tc.wantState || attempt.Duplicate != (tc.duplicate && tc.wantState == model.IntentQueued) ||
-				documentkit.DerefForTest(attempt.Error) != wantAttemptFailure {
+				core.DerefForTest(attempt.Error) != wantAttemptFailure {
 				t.Fatalf("attempt = %+v, want state %q, duplicate %v, error %q",
 					attempt, tc.wantState, tc.duplicate && tc.wantState == model.IntentQueued, wantAttemptFailure)
 			}
@@ -869,7 +868,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 			recorded, err := testserver.ReadDeliveryIntents(context.Background(), database.Pool, `post_id = $1::uuid`, message.ID)
 			if err != nil || len(recorded) != 1 || recorded[0].State != tc.wantState ||
-				documentkit.DerefForTest(recorded[0].LastError) != tc.wantFailure {
+				core.DerefForTest(recorded[0].LastError) != tc.wantFailure {
 				t.Fatalf("recorded intents = %+v (%v), want one %q with failure %q", recorded, err, tc.wantState, tc.wantFailure)
 			}
 		})
@@ -1046,11 +1045,11 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 		t.Errorf("published %d envelopes after a renewal that waited past the intent's bound %s, want none", len(published), bound)
 	}
 	if attempts := testserver.MessageAttempts(t, database, message.ID); len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed ||
-		documentkit.DerefForTest(attempts[0].Error) != "no live session s1" || attempts[0].EnvelopeID != nil {
+		core.DerefForTest(attempts[0].Error) != "no live session s1" || attempts[0].EnvelopeID != nil {
 		t.Errorf("the stored attempts = %#v, want attempt 1 failed with the listener's answer and no envelope", attempts)
 	}
 	if settled, err := testserver.ReadDeliveryIntents(ctx, database.Pool, `post_id = $1::uuid`, message.ID); err != nil || len(settled) != 1 ||
-		settled[0].State != model.IntentFailed || documentkit.DerefForTest(settled[0].LastError) != "no live session s1" {
+		settled[0].State != model.IntentFailed || core.DerefForTest(settled[0].LastError) != "no live session s1" {
 		t.Errorf("the message's delivery intents = %+v (%v), want its one intent failed with the listener's answer", settled, err)
 	}
 }
@@ -1087,7 +1086,7 @@ func TestAQueueStandInPastTheIntentBoundIsNotPublished(t *testing.T) {
 		t.Errorf("the queue made %d publishes, want only the original before the bound", got)
 	}
 	attempts := testserver.MessageAttempts(t, database, message.ID)
-	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || !strings.Contains(documentkit.DerefForTest(attempts[0].Error), envoybustest.ErrTooLarge.Error()) {
+	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || !strings.Contains(core.DerefForTest(attempts[0].Error), envoybustest.ErrTooLarge.Error()) {
 		t.Errorf("attempts = %+v, want one failed attempt naming its size refusal", attempts)
 	}
 	settled, err := testserver.ReadDeliveryIntents(t.Context(), database.Pool, `post_id = $1::uuid`, message.ID)

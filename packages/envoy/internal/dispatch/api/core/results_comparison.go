@@ -2,11 +2,13 @@ package core
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type GitHubFacts struct {
 	Defaults       map[string]DefaultBranchAnswer      `json:"-" dispatch:"private"`
-	HoldAnswers    map[[3]string]delivery.HoldAnswer   `json:"-" dispatch:"private"`
+	HoldAnswers    map[[3]string]HoldRead              `json:"-" dispatch:"private"`
 	Commits        map[[3]string]ComparedBranchCommit  `json:"-" dispatch:"private"`
 	ExactCommits   map[[3]string]delivery.BranchAnswer `json:"-" dispatch:"private"`
 	ExactConfirmed map[[3]string]bool                  `json:"-" dispatch:"private"`
@@ -31,4 +33,12 @@ type DefaultBranchAnswer struct {
 type ComparedBranchCommit struct {
 	Answer delivery.BranchAnswer            `json:"-" dispatch:"private"`
 	Stored delivery.StoredBranchObservation `json:"-" dispatch:"private"`
+}
+
+func RepositoryNotSeen(read delivery.RepositoryRead) bool {
+	return read == delivery.RepositoryUnseen || read == delivery.RepositoryNoReader
+}
+
+func RepositoryNotSeenReason(reason string) bool {
+	return reason == model.ReasonRepositoryUnreadable || reason == model.ReasonNoGitHubReader
 }

@@ -19,10 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -60,7 +59,7 @@ func TestAnIssueCreatesDuplicateGateAndSeedRepeatTogetherAfterOneInstall(t *test
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
 			apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
 			gateRuns := 0
-			served.NearCopyGateRun = func() {
+			served.Hooks.NearCopyGateRun = func() {
 				gateRuns++
 				if gateRuns == 2 && otherTransactionHolds(t, database, store.OwnerLockNamespace, store.ProjectOwner("SCHEMA").LockKey()) {
 					t.Error("the duplicate gate's second run began while the create held its project lock")
@@ -114,7 +113,7 @@ func TestAnIssueCreateTwoInstallsOvertakeAnswers503AndStoresNothing(t *testing.T
 			apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
 			before := apitest.IssueCreateRowCounts(t, database)
 			gateRuns, checks := 0, 0
-			served.NearCopyGateRun = func() { gateRuns++ }
+			served.Hooks.NearCopyGateRun = func() { gateRuns++ }
 			service := deps.Docs.(*docs.Service)
 			service.OnWriteSchemaCheckForTest(func() {
 				checks++
@@ -159,7 +158,7 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 	apitest.DrainSearchItems(t, context.Background(), database)
 	gateRuns := 0
 	var held pgx.Tx
-	served.NearCopyGateRun = func() {
+	served.Hooks.NearCopyGateRun = func() {
 		gateRuns++
 		if gateRuns != 2 {
 			return
@@ -220,10 +219,10 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 	if len(page.Checks) != 1 {
 		t.Fatalf("rows = %+v, want the one create's", page.Checks)
 	}
-	if row := page.Checks[0]; row.Outcome != graphkit.NearCopyNotMade || documentkit.Deref(row.Reason) != graphkit.NearCopyNotMadeBound ||
-		documentkit.Deref(row.Issue) != created.Key || documentkit.Deref(row.ReadStage) != graphkit.NearCopyStageTerms {
+	if row := page.Checks[0]; row.Outcome != graphkit.NearCopyNotMade || core.Deref(row.Reason) != graphkit.NearCopyNotMadeBound ||
+		core.Deref(row.Issue) != created.Key || core.Deref(row.ReadStage) != graphkit.NearCopyStageTerms {
 		t.Errorf("row = %+v (reason %q, read_stage %q), want %s not made, bound, at %q",
-			row, documentkit.Deref(row.Reason), documentkit.Deref(row.ReadStage), created.Key, graphkit.NearCopyStageTerms)
+			row, core.Deref(row.Reason), core.Deref(row.ReadStage), created.Key, graphkit.NearCopyStageTerms)
 	}
 	if versions := apitest.DocumentVersions(t, handler, created.PrimaryArtifactID); len(versions) != 1 {
 		t.Errorf("the create stored %d versions, want one", len(versions))
@@ -253,7 +252,7 @@ func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(
 			}
 			before := apitest.IssueCreateRowCounts(t, database)
 			gateRuns, installed := 0, false
-			served.NearCopyGateRun = func() { gateRuns++ }
+			served.Hooks.NearCopyGateRun = func() { gateRuns++ }
 			service := deps.Docs.(*docs.Service)
 			service.OnWriteStepForTest(func(*docs.Ledger) {
 				if installed {
@@ -287,9 +286,9 @@ func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(
 				`, rowID).Scan(&outcome, &reason, &issue, &spec); err != nil {
 					t.Fatalf("read the repeated gate's replacement record: %v", err)
 				}
-				if outcome != graphkit.NearCopyNotMade || documentkit.Deref(reason) != graphkit.NearCopyNotMadeUnrecorded || documentkit.Deref(issue) != created.Key || spec != nil {
+				if outcome != graphkit.NearCopyNotMade || core.Deref(reason) != graphkit.NearCopyNotMadeUnrecorded || core.Deref(issue) != created.Key || spec != nil {
 					t.Errorf("the repeated gate's replacement record = %s, %q, %q, spec %v; want not_made/unrecorded for %s and no spec",
-						outcome, documentkit.Deref(reason), documentkit.Deref(issue), spec, created.Key)
+						outcome, core.Deref(reason), core.Deref(issue), spec, created.Key)
 				}
 				if versions := apitest.DocumentVersions(t, handler, created.PrimaryArtifactID); len(versions) != 1 {
 					t.Errorf("the fallback create stored %d versions, want one", len(versions))

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,7 +49,7 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 	switch compared.reason {
 	case model.ReasonNoPullRequestOnBranches:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
-	case model.ReasonRepositoryUnreadable:
+	case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}
 	}
 	if named, ok := compared.namedCommit(); ok && check.When == docs.CheckWhenBeforeMerge {
@@ -280,7 +281,7 @@ func SubjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
 
 func derivedAtAnotherHead(result displaymodel.CheckResult, ci *model.CheckCI) bool {
 	return ci != nil && ci.Result != "" && result.ID != ci.Result &&
-		strings.HasPrefix(result.ID, CiResultIDPrefix) && result.Verdict == ci.State
+		strings.HasPrefix(result.ID, core.CiResultIDPrefix) && result.Verdict == ci.State
 }
 
 func PassAndFailCommits(check displaymodel.CheckBlock) map[string]bool {
@@ -314,7 +315,7 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
 	}
 	switch compared.reason {
-	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
+	case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "read_failed"}
 	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
@@ -418,7 +419,7 @@ func liveResultStands(check displaymodel.CheckBlock, compared comparison) displa
 		return answer
 	}
 	switch compared.reason {
-	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
+	case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
 		answer.Reason = "read_failed"
 		return answer
 	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:

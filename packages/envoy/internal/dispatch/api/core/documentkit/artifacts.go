@@ -45,7 +45,7 @@ import (
 )
 
 const (
-	MaxNewArtifactKeyBytes = 2692
+	MaxNewArtifactKeyBytes = 512
 )
 
 type ArtifactUploadInput struct {
@@ -537,7 +537,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -638,13 +638,6 @@ func scanBlockReferences(rows pgx.Rows) (map[string]model.BlockReferences, error
 		return nil, fmt.Errorf("iterate block references: %w", err)
 	}
 	return references, nil
-}
-
-func Deref(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 func (s *Server) CommitArtifactVersionEvent(
@@ -1325,12 +1318,12 @@ func FileUnderRoleNameRefusal(target core.ArtifactTarget, kind, name string, fou
 }
 
 func NewArtifactNameRefusal(name string) error {
-	if len(name) <= MaxNewArtifactKeyBytes {
+	if len(name) <= core.MaxNewArtifactNameBytes {
 		return nil
 	}
 	return core.Errorf(apicode.InvalidArtifact,
 		"artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-		len(name), MaxNewArtifactKeyBytes)
+		len(name), core.MaxNewArtifactNameBytes)
 }
 
 func NewArtifactKeyRefusal(target core.ArtifactTarget, slug string) error {

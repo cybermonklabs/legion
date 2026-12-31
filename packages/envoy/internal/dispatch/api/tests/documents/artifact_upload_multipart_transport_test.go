@@ -19,9 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -201,7 +200,7 @@ func artifactMultipartKeyedEOFDeliveryOverHTTP(t *testing.T, mount string) {
 				t.Fatalf("ordinary keyed control: status=%d headers=%v body=%s, want a new keyed 201", seed.Code, seed.Header(), seed.Body.String())
 			}
 			made := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, seed)
-			if made.Artifact.ID == "" || documentkit.DerefForTest(made.Artifact.SessionID) != apitest.AgentSession || made.Version.Number != 1 {
+			if made.Artifact.ID == "" || core.DerefForTest(made.Artifact.SessionID) != apitest.AgentSession || made.Version.Number != 1 {
 				t.Fatalf("ordinary keyed control=%+v, want a real version 1 upload in session A", made)
 			}
 			var storedDigest string

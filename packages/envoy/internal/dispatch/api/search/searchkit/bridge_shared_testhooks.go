@@ -136,6 +136,8 @@ const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
 
+var SearchKeyFormsForTest = searchKeyForms
+
 var SearchKeywordRankForTest = searchKeywordRank
 
 var SearchKeywordScanForTest = &searchKeywordScan

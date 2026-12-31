@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -35,7 +34,7 @@ func FileNamed(t *testing.T, handler http.Handler, names IssueNames, name, proje
 	if priority != nil {
 		body["priority"] = *priority
 	}
-	key := apitest.CreatedIssue(t, "file the seed's "+name, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")).Key
+	key := apitest.CreatedIssue(t, "file the seed's "+name, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")).Key
 	names[key] = name
 	return key
 }
@@ -43,7 +42,7 @@ func FileNamed(t *testing.T, handler http.Handler, names IssueNames, name, proje
 func ancestorsOf(t *testing.T, handler http.Handler, key string) []string {
 	t.Helper()
 	ancestors := []string{}
-	for parent := apitest.ReadResolved(t, handler, key).Parent; parent != nil; parent = apitest.ReadResolved(t, handler, *parent).Parent {
+	for parent := apitest.ReadIssue(t, handler, key, "alice").Parent; parent != nil; parent = apitest.ReadIssue(t, handler, *parent, "alice").Parent {
 		if len(ancestors) > core.ParentDepthCapForTest {
 			t.Fatalf("%s's parent chain runs past %d links: %v", key, core.ParentDepthCapForTest, ancestors)
 		}
@@ -54,7 +53,7 @@ func ancestorsOf(t *testing.T, handler http.Handler, key string) []string {
 
 func (n IssueNames) requireCarries(t *testing.T, handler http.Handler, what string, event apitest.ResolvedLogEvent, want apitest.ResolvedWant) {
 	t.Helper()
-	read := apitest.ReadResolved(t, handler, want.Key)
+	read := apitest.ReadIssue(t, handler, want.Key, "alice")
 	payload := event.Payload
 	if payload.Key != want.Key || payload.Title != read.Title || payload.Status != read.Status {
 		t.Errorf("%s carries key %s, title %q and status %s, want %s's: title %q, status %s",
@@ -118,7 +117,7 @@ func (n IssueNames) RequireResolvedEvents(t *testing.T, handler http.Handler, da
 	for _, key := range slices.Sorted(maps.Keys(gained)) {
 		for _, event := range gained[key] {
 			t.Errorf("%s gained an issue.updated naming only %v (resolved_priority %s from %s), want none: the write moved neither field of it",
-				n.Name(key), event.Payload.Changed, apitest.PriorityName(event.Payload.ResolvedPriority), n.KeyName(documentkit.DerefForTest(event.Payload.PriorityFrom)))
+				n.Name(key), event.Payload.Changed, apitest.PriorityName(event.Payload.ResolvedPriority), n.KeyName(core.DerefForTest(event.Payload.PriorityFrom)))
 		}
 	}
 	for _, want := range written {

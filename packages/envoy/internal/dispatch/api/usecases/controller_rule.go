@@ -20,11 +20,7 @@ func (s *Server) controllerAdmissionFor(ctx context.Context, q core.Queryer, rou
 	if err != nil || project == "" {
 		return requestkit.ControllerAdmission{}, false, err
 	}
-	listed := ""
-	if caller.Project != nil {
-		listed = *caller.Project
-	}
-	role, err := core.ControllerRole(ctx, q, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: listed}, project)
+	role, err := core.ControllerRole(ctx, q, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: core.TieOf(caller)}, project)
 	if err != nil || role == "" {
 		return requestkit.ControllerAdmission{}, false, err
 	}

@@ -262,9 +262,7 @@ func (s *Server) PrepareKeyedBody(
 	}
 	r = r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared))
 	if prepared.InFlight {
-		if s.RepeatFoundInFlight != nil {
-			s.RepeatFoundInFlight()
-		}
+		s.Hooks.RunAfterRepeatFoundInFlight()
 		if ExpectsContinue(r) && route.ReplayBeforeClaim == nil {
 			return r, prepared, true
 		}

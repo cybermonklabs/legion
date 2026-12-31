@@ -48,6 +48,7 @@ type PlanHolder struct {
 type PlanClaim struct {
 	issue  string
 	holder model.IssueClaim
+	viewer model.Viewer
 }
 
 type PlanClaimsUnjudged struct {
@@ -88,6 +89,7 @@ func (s *Server) GoingPlanReader(ctx context.Context, q core.Queryer, person mod
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	ctx = core.WithHeldViewer(ctx, b.viewer)
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
@@ -145,7 +147,7 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			err := b.claimPermitted(ctx, issue, args.Release)
 			if errors.Is(err, issuekit.ErrHolderUnjudged) && b.Holders != nil {
 				if !slices.ContainsFunc(b.Unjudged, func(claim PlanClaim) bool { return claim.issue == issue.Key }) {
-					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim})
+					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim, viewer: b.viewer})
 				}
 				return nil
 			}
@@ -159,7 +161,12 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			write := core.P0Write{Priority: args.Priority}
 			_, write.NamesPriority = fields["priority"]
 			_, write.NamesParent = fields["parent"]
-			if args.Parent != "" {
+			if args.Parent == "" {
+				write.NamesParent, err = issuekit.MovesSeenParent(ctx, b.Q, issue.Key, nil, write.NamesParent)
+				if err != nil {
+					return err
+				}
+			} else {
 				parent, err := b.priorityParent(ctx, args.Parent, earlier)
 				if err != nil {
 					return err
@@ -219,7 +226,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	err := issuekit.ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 	if errors.Is(err, issuekit.ErrHolderUnjudged) {
 		if b.Holders == nil {
-			judge.Live, err = issuekit.Of(b.server).FetchHolderLiveness(ctx, *issue.Claim)
+			judge.Live, err = issuekit.Of(b.server).FetchHolderLiveness(ctx, b.Q, *issue.Claim, b.viewer)
 		} else if held, read := b.Holders[issue.Key]; read && issuekit.SameHolder(held.judged.Holder, issue.Claim) {
 			judge, err = held.judged, held.err
 		}
@@ -229,7 +236,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	}
 	var conflict *core.ClaimConflict
 	if errors.As(err, &conflict) {
-		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
+		return goingplan.Refusal{Reason: core.HeldByAnotherWords}
 	}
 	return err
 }

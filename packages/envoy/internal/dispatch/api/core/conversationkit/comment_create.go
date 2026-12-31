@@ -702,7 +702,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ranked, err := treeTuples(r.Context(), tx, actor, documentkit.Deref(owner.IssueKey), documentkit.Deref(input.Under), input.After, responds,
+	ranked, err := treeTuples(r.Context(), tx, actor, core.Deref(owner.IssueKey), core.Deref(input.Under), input.After, responds,
 		graphstore.KindComment, rowID, reads.createdAt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -869,17 +869,9 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			events = append(events, refreshEvent)
 		}
 	}
-	if s.BeforeDeliveryCommit != nil {
-		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-			return s.BeforeDeliveryCommit(r.Context(), tx, core.DeliveryWrite{
-				PostKind:  model.IntentPostComment,
-				PostID:    comment.ID,
-				IntentIDs: intentIDs,
-			})
-		}); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation := core.GoingMutation(r.Context()); mutation != nil {
@@ -963,7 +955,7 @@ func (s *Server) PrepareIssueComment(
 ) (*PreparedIssueComment, error) {
 	body = lineending.ToLF(body)
 	if strings.TrimSpace(body) == "" {
-		return nil, fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, documentkit.Deref(owner.IssueKey), documentkit.Deref(owner.ArtifactID))
+		return nil, fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, core.Deref(owner.IssueKey), core.Deref(owner.ArtifactID))
 	}
 	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err

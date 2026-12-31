@@ -33,6 +33,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 	var basis conversationkit.CommentListBasis
 	if !atCut {
 		var err error
+		generation := s.ListAnswerGeneration()
 		basis, err = conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -42,7 +43,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		if core.AnswerNotModified(w, r, etag) {
 			return
 		}
-		key = core.ListAnswerKeyFor(r, commentListRoute, name, etag)
+		key = s.ListAnswerKeyFor(r, generation, commentListRoute, name, etag)
 		if s.ListAnswers.Answer(w, key) {
 			return
 		}

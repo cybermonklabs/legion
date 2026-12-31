@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
@@ -96,7 +95,7 @@ func (s *Server) judgeComment(ctx context.Context, q core.Queryer, caller core.R
 	if input.Anchor != nil {
 		return conversationkit.Of(s.Server).AnchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
 	}
-	if _, err := conversationkit.TreePlaceKey(ctx, q, documentkit.Deref(owner.IssueKey), documentkit.Deref(input.Under), input.After, responds,
+	if _, err := conversationkit.TreePlaceKey(ctx, q, core.Deref(owner.IssueKey), core.Deref(input.Under), input.After, responds,
 		graphstore.KindComment, conversationkit.CommentRowID(), time.Now()); err != nil {
 		return nil, err
 	}

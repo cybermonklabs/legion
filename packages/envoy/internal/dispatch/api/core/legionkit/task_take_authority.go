@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func TaskDependencyContext(ctx context.Context, callerProject string) context.Context {
+func TaskDependencyContext(ctx context.Context, callerProject core.ProjectTie) context.Context {
 	seen := core.ReferenceSeen(ctx)
 	return workflowstore.WithDependencyVisibility(ctx, func(project string, private bool) bool {
-		return seen(project) && (!private || callerProject == "" || callerProject == project)
+		return seen(project) && (!private || callerProject.Allows(project))
 	})
 }
 

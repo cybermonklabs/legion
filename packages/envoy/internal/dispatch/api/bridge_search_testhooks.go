@@ -33,11 +33,11 @@ var ServerAwaitCrossProjectForTest = func(s *server, meaningCtx context.Context,
 }
 
 func ServerBeforeCrossProjectReadForTest(v *server) *func(ctx context.Context) error {
-	return &v.BeforeCrossProjectRead
+	return &v.Hooks.BeforeCrossProjectRead
 }
 
 func ServerBeforeSearchAskStatesForTest(v *server) *func(ctx context.Context) error {
-	return &v.BeforeSearchAskStates
+	return &v.Hooks.BeforeSearchAskStates
 }
 
 var ServerBeginKeywordReadForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound time.Duration) (pgx.Tx, error) {
@@ -72,7 +72,7 @@ var ServerDrainSearchItemsBeforeSearchForTest = func(s *server, ctx context.Cont
 	return searchkit.Of(s.Server).DrainSearchItemsBeforeSearch(ctx)
 }
 
-func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.KeepLosingKeywordRead }
+func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.Hooks.KeepLosingKeywordRead }
 
 var ServerMeaningSearchSlotsForTest = func(s *server) core.MeaningSlots { return searchkit.Of(s.Server).MeaningSearchSlots() }
 
@@ -121,7 +121,7 @@ var ServerSearchBoundsForTest = func(s *server, ctx context.Context) (time.Durat
 func ServerSearchCutKeywordBudgetForTest(v *server) *time.Duration { return &v.SearchCutKeywordBudget }
 
 func ServerSearchScannedForTest(v *server) *func(displaymodel.SearchResponse) {
-	return &v.SearchScanned
+	return &v.Hooks.SearchScanned
 }
 
 var ServerStatementBoundForTest = func(s *server) time.Duration { return searchkit.Of(s.Server).StatementBound() }

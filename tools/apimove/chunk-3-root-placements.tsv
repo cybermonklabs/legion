@@ -10,7 +10,7 @@ actor_origins.go	originWriter.WriteHeader	api
 actor_origins.go	originWriter.decide	api
 actor_origins.go	server.hideAgentOrigins	api
 actor_origins.go	server.withoutHiddenOrigins	api
-actor_origins.go	server.writeWithoutHiddenOrigins	api
+actor_origins.go	server.writeWithoutHiddenAgents	api
 all_routes.go	(no declaration)	api
 anchor_artifact_spelling_fill.go	RunAnchorArtifactSpellingFill	documents
 anchor_artifact_spelling_fill.go	anchorArtifactSpellingFillLease	documents
@@ -37,6 +37,7 @@ as_of_answer.go	misnamedAbsent	core/requestkit
 as_of_answer.go	reportMisnamedAbsent	core/requestkit
 as_of_answer.go	serveAtCut	core/requestkit
 as_of_answer_nohooks.go	misnamedAbsentPanics	core/requestkit
+as_of_answer_testhooks.go	beforeMisnamedAbsentReport	core/requestkit
 as_of_answer_testhooks.go	misnamedAbsentPanics	core/requestkit
 ask_kit.go	askKit	asks
 ask_kit.go	askKit.RunRewrite	asks
@@ -50,6 +51,10 @@ ask_kit.go	server.openDocumentAsk	asks
 ask_kit.go	server.openDocumentAskV2	asks
 ask_kit.go	server.openIssueAsk	asks
 ask_kit.go	server.openIssueAskV2	asks
+ask_kit.go	server.replayDocumentAsk	asks
+ask_kit.go	server.replayDocumentAskV2	asks
+ask_kit.go	server.replayIssueAsk	asks
+ask_kit.go	server.replayIssueAskV2	asks
 ask_kit.go	server.rewriteAskWithInstructions	asks
 ask_rewrite.go	askRewriteRun	asks
 ask_rewrite.go	askRewriteWrite	asks
@@ -129,12 +134,11 @@ body_drain.go	server.lateBodyAsk	core/requestkit
 body_drain.go	server.readFor	core/requestkit
 body_drain.go	withFixedText	core/requestkit
 bridge_access_testhooks.go	AnswerEndedQueryForTest	core/requestkit
+bridge_access_testhooks.go	AnswersDeliveriesForTest	api
 bridge_access_testhooks.go	DeploysOnlyRefusalForTest	api
 bridge_access_testhooks.go	KeyedClaimTriesForTest	core/requestkit
-bridge_access_testhooks.go	MountedPolicyForTest	api
 bridge_access_testhooks.go	RegisterAuthSecondsForTest	core/requestkit
 bridge_access_testhooks.go	ReplayedBrokerBodyForTest	access
-bridge_access_testhooks.go	RouteFactsOfForTest	api
 bridge_access_testhooks.go	ServerBetweenPersonPageReadsForTest	api
 bridge_access_testhooks.go	ServerBrokerReplayForTest	api
 bridge_access_testhooks.go	ServerBrokerRoutesForTest	api
@@ -277,7 +281,6 @@ bridge_issues_testhooks.go	ServerDeliveryIssueFactsForTest	api
 bridge_issues_testhooks.go	ServerFinishIssueListingForTest	api
 bridge_issues_testhooks.go	ServerGetNewIssueSettingsFuncForTest	api
 bridge_issues_testhooks.go	ServerInPlainReadSnapshotForTest	api
-bridge_issues_testhooks.go	ServerInReadSnapshotForTest	api
 bridge_issues_testhooks.go	ServerIssueStreamBeforeFetchForTest	api
 bridge_issues_testhooks.go	ServerIssueStreamBlockCapForTest	api
 bridge_issues_testhooks.go	ServerIssueStreamBlockSizeForTest	api
@@ -501,19 +504,22 @@ bridge_routes_testhooks.go	ServerJudgeCallerScopesForTest	api
 bridge_routes_testhooks.go	ServerJudgeRulesForTest	api
 bridge_routes_testhooks.go	ServerNameWriteRecipientsForTest	api
 bridge_routes_testhooks.go	ServerPrepareKeyedRequestForTest	api
+bridge_routes_testhooks.go	ServerQuestionMapSealForTest	api
 bridge_routes_testhooks.go	ServerReadEventsForTest	api
 bridge_routes_testhooks.go	ServerReadV2BodyForTest	api
 bridge_routes_testhooks.go	ServerRenewRequestKeyForTest	api
 bridge_routes_testhooks.go	ServerRouteStatusBeforeSummariesForTest	api
 bridge_routes_testhooks.go	ServerServedOpenAPIRoutesForTest	api
 bridge_routes_testhooks.go	ServerThroughLayersForTest	api
+bridge_routes_testhooks.go	ServerTimeGitHubSnippetWaitForTest	api
 bridge_routes_testhooks.go	ServerUndecidableWritesFuncForTest	api
 bridge_routes_testhooks.go	ServerViewerAtForTest	api
 bridge_routes_testhooks.go	ServerWhoamiFuncForTest	api
 bridge_routes_testhooks.go	ServerWithinGoingRunForTest	api
 bridge_routes_testhooks.go	ServerWriteRefreshedForTest	api
 bridge_routes_testhooks.go	ShapelessRoutesForTest	core/requestkit
-bridge_routes_testhooks.go	SocketsGaugeForTest	core/requestkit
+bridge_routes_testhooks.go	SocketsGaugeForTest	api
+bridge_routes_testhooks.go	StartTestHookFanoutForTest	api
 bridge_routes_testhooks.go	SweepRequestInvocationsForTest	platform
 bridge_routes_testhooks.go	TakeFilePickerUploadForTest	core/requestkit
 bridge_routes_testhooks.go	TakeSuccessorValuesForTest	core/requestkit
@@ -586,7 +592,6 @@ bridge_shared_testhooks.go	HandlerRefusalStatusForTest	core/requestkit
 bridge_shared_testhooks.go	HeldV2AnswersForTest	api
 bridge_shared_testhooks.go	HoldsForForTest	core/requestkit
 bridge_shared_testhooks.go	HubClockOfFieldsForTest	core/requestkit
-bridge_shared_testhooks.go	IssueContinuationWriteNoteForTest	api
 bridge_shared_testhooks.go	KeptNameIdOfForTest	core/requestkit
 bridge_shared_testhooks.go	KeptNameKindOfForTest	core/requestkit
 bridge_shared_testhooks.go	KeptNamesReadableQueryForTest	usecases
@@ -602,6 +607,7 @@ bridge_shared_testhooks.go	MaintenanceLeaseForTest	usecases
 bridge_shared_testhooks.go	MaintenancePassForTest	usecases
 bridge_shared_testhooks.go	MessageRelayFieldsForTest	api
 bridge_shared_testhooks.go	MountRowForTest	core/requestkit
+bridge_shared_testhooks.go	MountedPolicyForTest	api
 bridge_shared_testhooks.go	MustV2DecoderForTest	usecases
 bridge_shared_testhooks.go	NearCopyCheckUnrecordedUnreadableForTest	graph
 bridge_shared_testhooks.go	NewCommentRelayForTest	api
@@ -631,6 +637,7 @@ bridge_shared_testhooks.go	RegisterForTest	api
 bridge_shared_testhooks.go	RegisterWithForTest	api
 bridge_shared_testhooks.go	RoomReadIntervalForTest	core/requestkit
 bridge_shared_testhooks.go	RouteContextForTest	api
+bridge_shared_testhooks.go	RouteFactsOfForTest	api
 bridge_shared_testhooks.go	RouteLayerAppliesForTest	api
 bridge_shared_testhooks.go	RouteLayerTableForTest	api
 bridge_shared_testhooks.go	RouteMountedAtForTest	core/requestkit
@@ -1061,6 +1068,7 @@ controller_rule.go	server.gateControllerRule	usecases
 controller_rule.go	server.withControllerAdmission	core/requestkit
 create_staged_hook.go	createStagedInput	documents
 create_staged_hook.go	server.setCreateStaged	documents
+database_test_hooks.go	server.forgetDatabase	api
 declared_routes.go	DeclaredRoutes	api
 declared_routes.go	MountedRoute	api
 decode_v2.go	bodyInputRefusal	core/requestkit
@@ -1159,6 +1167,24 @@ duplicates.go	nearCopyCheckUnrecordedKey	graph
 duplicates.go	nearCopyCheckUnrecordedUnreadable	graph
 event_stream_relay.go	newEventStreamRelay	core/requestkit
 event_stream_relay.go	server.takeBootMark	core/requestkit
+failure_reasons.go	answerTypes	api
+failure_reasons.go	answersDeliveries	api
+failure_reasons.go	failureReader	api
+failure_reasons.go	failureReader.object	api
+failure_reasons.go	failureReader.reason	api
+failure_reasons.go	failureReader.text	api
+failure_reasons.go	failureReader.value	api
+failure_reasons.go	failureReason	api
+failure_reasons.go	failureReason.agent	api
+failure_reasons.go	failureReasonsOf	api
+failure_reasons.go	hiddenReasonJSON	api
+failure_reasons.go	jsonSpan	api
+failure_reasons.go	readMessageTargets	api
+failure_reasons.go	server.answeredByTagOfCut	api
+failure_reasons.go	server.askedByNoTag	api
+failure_reasons.go	server.hiddenReasons	api
+failure_reasons.go	server.hidesRows	api
+failure_reasons.go	server.withoutHiddenReasons	api
 github_reader.go	GitHubReader	api
 github_reader.go	GitHubReader.Commit	api
 github_reader.go	GitHubReader.Number	api
@@ -1213,6 +1239,7 @@ invocation_refusals.go	server.invocationRefusal	usecases
 invocation_refusals.go	server.withInvocationRefusalSteps	core/requestkit
 invocation_refusals.go	server.withOtherInvocationSteps	usecases
 issue_list_v2.go	server.V2IssueListTexts	api
+issue_list_v2_testhooks.go	server.V2IssueListTexts	api
 issue_state_recovery.go	server.replayIssueState	issues
 issue_state_v2.go	checkedIssueStateReason	issues
 issue_state_v2.go	issueStateActor	core/requestkit
@@ -1247,9 +1274,11 @@ issue_state_v2.go	sameIssueStateVerification	core/requestkit
 issue_state_v2.go	server.preparedIssueVerification	core/requestkit
 issue_state_v2.go	server.putIssueStateV2	issues
 issue_tree_branch.go	server.getIssueTreeV2	api
+issue_tree_conversation.go	addFailedMentions	api
 issue_tree_conversation.go	conversationProjection	core/requestkit
 issue_tree_conversation.go	conversationSettle	core/requestkit
 issue_tree_conversation.go	conversationView	core/requestkit
+issue_tree_conversation.go	newestFailedMentionsSQL	api
 issue_tree_conversation.go	server.issueConversationPage	api
 issue_tree_conversation.go	server.mayWriteConversation	api
 issue_tree_conversation.go	server.writeIssueConversation	api
@@ -1316,6 +1345,7 @@ maintenance.go	RunMaintenanceSweep	usecases
 maintenance.go	maintenanceLease	usecases
 maintenance.go	maintenancePass	usecases
 maintenance.go	runMaintenanceSweepOn	usecases
+maintenance.go	sweepDPoPProofs	usecases
 message_delivery.go	MessageDeliveryAcceptances	conversations
 message_queue_publish_testhooks.go	NewAgentPublishRecorder	conversations
 metrics_github.go	RegisterGitHubCalls	github
@@ -1323,9 +1353,9 @@ metrics_github.go	gitHubGraphQLPointsMetric	github
 metrics_github.go	gitHubRequestBuckets	github
 metrics_github.go	gitHubRequestSecondsMetric	github
 metrics_github.go	gitHubRequestsMetric	github
-metrics_sockets.go	server.openSockets	core/requestkit
-metrics_sockets.go	server.registerInstruments	core/requestkit
-metrics_sockets.go	socketsGauge	core/requestkit
+metrics_sockets.go	server.openSockets	api
+metrics_sockets.go	server.registerInstruments	api
+metrics_sockets.go	socketsGauge	api
 module_routes.go	Bindings	api
 module_routes.go	V1LegacyBindings	api
 module_routes.go	WriteRouteIndexOf	api
@@ -1580,6 +1610,7 @@ request_key_replay_access.go	server.keptAnswerFor	usecases
 request_key_sight.go	errKeptForAnother	usecases
 request_key_sight.go	errKeptUnjudged	usecases
 request_key_sight.go	hidesPathTarget	usecases
+request_key_sight.go	keptAgent	usecases
 request_key_sight.go	keptAnswer	usecases
 request_key_sight.go	keptAnswerOf	usecases
 request_key_sight.go	keptAnswers	usecases
@@ -1590,12 +1621,14 @@ request_key_sight.go	keptIssue	usecases
 request_key_sight.go	keptNoProject	usecases
 request_key_sight.go	keptProject	usecases
 request_key_sight.go	keptQuestion	usecases
+request_key_sight.go	keptRun	usecases
 request_key_sight.go	keptUnstated	usecases
 request_key_sight.go	recoveredNamingWrites	api
 request_key_sight.go	server.refuseKept	usecases
 request_key_sight.go	server.refuseOtherWriter	usecases
-request_key_sight.go	server.refuseRefusedResult	usecases
 request_key_sight.go	server.refuseTitles	usecases
+request_key_sight.go	server.refuseUnplacedCheck	usecases
+request_key_sight.go	server.refuseUnseenAgent	usecases
 request_key_sight.go	server.seesKept	usecases
 request_key_sight.go	unstatedKeptAnswers	api
 request_keys.go	answerEndedByDelete	core/requestkit
@@ -1723,6 +1756,7 @@ route_api_v1_asks_{id}_followers_{session_id}+put.go	routePutV1AsksIdFollowersSe
 route_api_v1_asks_{id}_resolve+post.go	routePostV1AsksIdResolve	asks
 route_api_v1_comments_{id}_followers_{session_id}+delete.go	routeDeleteV1CommentsIdFollowersSessionId	conversations
 route_api_v1_comments_{id}_followers_{session_id}+put.go	routePutV1CommentsIdFollowersSessionId	conversations
+route_api_v1_database_~test_forget+post.go	_#1	api
 route_api_v1_inbox+get.go	_#1	inbox
 route_api_v1_inbox+get.go	_#1=/api/v1/inbox	inbox
 route_api_v1_issues_{key}_asks+get.go	_#1	asks
@@ -1732,9 +1766,7 @@ route_api_v1_me_agreements+get.go	_#1	asks
 route_api_v1_me_agreements+get.go	_#1=/api/v1/me/agreements	asks
 route_api_v1_me_answers+get.go	_#1	asks
 route_api_v1_me_answers+get.go	_#1=/api/v1/me/answers	asks
-route_api_v1_me_asks_{id}_snooze+delete.go	_#1	asks
 route_api_v1_me_asks_{id}_snooze+delete.go	_#1=/api/v1/me/asks/{id}/snooze	asks
-route_api_v1_me_asks_{id}_snooze+put.go	_#1	asks
 route_api_v1_me_asks_{id}_snooze+put.go	_#1=/api/v1/me/asks/{id}/snooze	asks
 route_api_v1_related-checks+get.go	_#1	asks
 route_api_v1_related-checks+get.go	_#1=/api/v1/related-checks	asks
@@ -1790,6 +1822,7 @@ route_api_v2_issues_{key}_node-operations+post.go	_#1=/issues/{key}/node-operati
 route_api_v2_issues_{key}_node-operations+post.go	nodeOperationWritten	core/requestkit
 route_api_v2_issues_{key}_node-operations+post.go	nodeOperationsInput	core/requestkit
 route_api_v2_issues_{key}_node-operations+post.go	nodeOperationsWritten	core/requestkit
+route_api_v2_issues_{key}_node-operations+post.go	server.replayNodeOperations	issues
 route_api_v2_issues_{key}_node-operations+post.go	server.writeNodeOperations	issues
 route_api_v2_issues_{key}_state+put.go	_#1	issues
 route_api_v2_issues_{key}_state+put.go	_#1=/issues/{key}/state	issues
@@ -1867,8 +1900,8 @@ route_policy.go	routeOwnRefusalCodes	api
 route_policy.go	routePolicyReport	api
 route_policy.go	routeRefusalPolicy	api
 route_policy.go	withinHandlerScope	api
+route_policy_testhooks.go	routePolicyHooks	api
 route_policy_testhooks.go	routePolicyReport	api
-route_policy_testhooks.go	violationReport	api
 routes_shapes.go	inboxQuery	inbox
 routes_shapes.go	issueAsksQuery	asks
 routes_shapes.go	openAsksQuery	asks
@@ -1913,7 +1946,7 @@ search_record.go	searchCauseGraphHeld	core/requestkit
 search_record.go	searchCauseGraphMissing	core/requestkit
 search_record.go	searchCauseReachFailed	core/requestkit
 search_record.go	searchDegradedMeaningPartial	core/requestkit
-seed_events.go	SeedAskAnsweredPayload	asks
+seed_events.go	SeedAskAnsweredPayload	api
 seen_target.go	issueTargetRows	core/requestkit
 seen_target.go	misplacedIssueTargets	core/requestkit
 seen_target.go	server.seenStepTarget	access
@@ -1995,6 +2028,7 @@ sight.go	reachPath	core/requestkit
 sight.go	rowHeld	core/requestkit
 sight.go	server.documentSocketViewer	usecases
 sight.go	server.holdToSight	api
+sight.go	server.readsWithItsListedProject	api
 sight.go	sightClassRefusal	access
 sight.go	sightClassRefusals	usecases
 sight.go	sightReadsPathRow	core/requestkit
@@ -2028,8 +2062,6 @@ suggestion_outcomes.go	suggestionPageStatementTimeout	asks
 suggestion_outcomes.go	suggestionSchedule	asks
 suggestion_outcomes.go	suggestionSchedule.timerClock	asks
 suggestion_outcomes.go	sweepSuggestionOutcomePages	asks
-suggestion_outcomes_testhooks.go	suggestionScheduleTestHooks	asks
-suggestion_outcomes_testhooks.go	suggestionScheduleTestHooks.beforeWait	asks
 suggestions.go	RelatedCrossProjectDropReasons	search
 task_take_authority.go	judgeTaskSpecCitations	core/requestkit
 task_tester_wait_notices.go	RunTesterWaitNotices	api
@@ -2088,6 +2120,7 @@ v2_asks.go	askDeclinedAuthority	asks
 v2_asks.go	askWaitingOnMeAuthority	asks
 v2_asks.go	followOfAnotherSessionRefusal	asks
 v2_asks.go	followerSessionBlankRefusal	asks
+v2_asks.go	followerSessionLongRefusal	asks
 v2_asks.go	followerSessionTokenRefusal	asks
 v2_asks.go	missingAskV2	asks
 v2_asks.go	queueIssueHeldV2	asks

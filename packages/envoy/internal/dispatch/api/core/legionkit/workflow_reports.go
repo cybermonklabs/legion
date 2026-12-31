@@ -8,8 +8,6 @@ import (
 var (
 	ErrReportDaemon  = core.Errorf(apicode.RunReportForbidden, core.ReportDaemonRefusal)
 	ErrReportMissing = core.Errorf(apicode.RunReportMissing, "this issue and run hold no matching launch or report receipt")
-
-	ErrReportHeld = core.Errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
 )
 
 var (

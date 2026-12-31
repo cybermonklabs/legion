@@ -78,12 +78,8 @@ var ServerInPlainReadSnapshotForTest = func(s *server, ctx context.Context, read
 	return apiissues.Of(s.Server).InPlainReadSnapshot(ctx, read)
 }
 
-var ServerInReadSnapshotForTest = func(s *server, ctx context.Context, read func(apiMovePgx.Tx) error) error {
-	return issuekit.Of(s.Server).InReadSnapshot(ctx, read)
-}
-
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
-	return &v.IssueStreamBeforeFetch
+	return &v.Hooks.IssueStreamBeforeFetch
 }
 
 func ServerIssueStreamBlockCapForTest(v *server) *int { return &v.IssueStreamBlockCap }
@@ -102,7 +98,7 @@ var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q 
 	return issuekit.Of(s.Server).LoadIssueWithProgress(ctx, q, key)
 }
 
-func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
+func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
 
 func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
 	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)

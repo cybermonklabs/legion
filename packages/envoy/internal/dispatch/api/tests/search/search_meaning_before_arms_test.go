@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -172,7 +171,8 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				}
 			})
 			setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
-			apitest.SeedExec(t, database, "each question answered", `update asks set kind = 'question', state = 'answered', answer = '{"text":"Settled."}'`)
+			apitest.SeedExec(t, database, "each ask a question", `update asks set kind = 'question'`)
+			apitest.SeedExec(t, database, "each question answered", `select by_hand.settle(id, 'answered', '{"text":"Settled."}') from asks`)
 			apitest.SeedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
 				select key, '{"kind":"user","id":"alice"}', 'Meridian remark on ' || key from issues where number <= 5`)
 			apitest.SeedExec(t, database, "a few documents", `insert into artifacts (project_key, issue_key, slug, name, kind, created_by)
@@ -298,7 +298,7 @@ func beforeArmsSent(t *testing.T, what string, sent []forcedWalkSent, holds stri
 func beforeArmsLines(results []displaymodel.SearchResult, total, reachable int, capped bool) []string {
 	lines := []string{fmt.Sprintf("total=%d reachable=%d capped=%t", total, reachable, capped)}
 	for _, result := range results {
-		lines = append(lines, fmt.Sprintf("%s %s %.12f %s %q %s", result.Kind, result.ID, result.Rank, documentkit.DerefForTest(result.BlockID), result.Snippet, result.Href))
+		lines = append(lines, fmt.Sprintf("%s %s %.12f %s %q %s", result.Kind, result.ID, result.Rank, core.DerefForTest(result.BlockID), result.Snippet, result.Href))
 	}
 	return lines
 }
@@ -606,7 +606,7 @@ func beforeArmsLegRows(rows pgx.Rows) ([]string, error) {
 		var primary bool
 		var rank float64
 		err := row.Scan(&issue, &title, &status, &artifact, &slug, &name, &project, &documentSlug, &documentName, &primary, &id, &block, &rank)
-		return fmt.Sprintf("%s %s %s %.12f", id, documentkit.DerefForTest(issue), project, rank), err
+		return fmt.Sprintf("%s %s %s %.12f", id, core.DerefForTest(issue), project, rank), err
 	})
 }
 

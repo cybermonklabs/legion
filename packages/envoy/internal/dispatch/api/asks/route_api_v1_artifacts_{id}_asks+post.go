@@ -21,6 +21,9 @@ var RoutePostV1ArtifactsIdAsks = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).openDocumentAsk(arg0, arg1)
 	},
+	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
+		return core.ReplayKeptOrRecovered(apiMoveServer, (&Server{Server: apiMoveServer}).replayDocumentAsk)
+	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/artifacts/{id}/asks"),
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

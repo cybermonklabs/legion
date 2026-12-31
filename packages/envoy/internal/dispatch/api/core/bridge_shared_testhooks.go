@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
@@ -38,7 +39,7 @@ type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -102,7 +103,11 @@ const AuthServiceTokenForTest = authServiceToken
 
 const AuthSharedTokenForTest = authSharedToken
 
+func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
+
 type AuthTimeForTest = AuthTime
+
+type AuthTimeKeyForTest = AuthTimeKey
 
 func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
@@ -314,7 +319,7 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.observe }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
 func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
 
@@ -386,6 +391,8 @@ type DeliveryViewReadForTest = deliveryViewRead
 type DeliveryWriteForTest = DeliveryWrite
 
 var DepsCiEvidenceForTest = Deps.CiEvidence
+
+var DerefForTest = Deref
 
 var DetachedFromForTest = DetachedFrom
 
@@ -582,6 +589,8 @@ const MaxIntegerColumnForTest = MaxIntegerColumn
 
 const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 var MembersDeclaredByForTest = MembersDeclaredBy
 
 type MessageRecoveryForTest = MessageRecovery
@@ -701,7 +710,9 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
+func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
+	return OutsideProjectScopeError(TiedTo(covers))
+}
 
 func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
 	event := own.Event(actor)
@@ -761,6 +772,12 @@ var PastWaitingOnStatementForTest = pastWaitingOnStatement
 var PersonCredentialForTest = PersonCredential
 
 const PersonMarksLockNamespaceForTest = personMarksLockNamespace
+
+const PrioritySideDropForTest = prioritySideDrop
+
+const PrioritySideKeepForTest = prioritySideKeep
+
+const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
 
 var ProjectNamedPeopleSQLForTest = projectNamedPeopleSQL
 
@@ -947,6 +964,7 @@ type ServerFieldsForTest struct {
 	DeploysRefusal         string
 	Deps                   Deps
 	Lifetime               context.Context
+	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
@@ -997,6 +1015,8 @@ type SpecFormResultFieldsForTest struct {
 }
 
 var SpecFormResultRefusalForTest = specFormResult.Refusal
+
+func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 
@@ -1099,6 +1119,9 @@ type TaskNoticeMessageFieldsForTest struct {
 	Body    string
 	Session string
 }
+
+// Ref is the reference of the declaration the route was mounted from.
+func (r Route) Ref() RouteRef { return r.Route.Ref }
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

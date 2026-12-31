@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -273,7 +272,7 @@ func TestACommentUnderACommentOrAnAskIsTheReplyItWouldBeToday(t *testing.T) {
 			}
 			if !samePointer(was.ReplyTo, is.ReplyTo) || !samePointer(was.Answers, is.Answers) || !samePointer(was.AskID, is.AskID) {
 				t.Errorf("under %s made reply_to %v answers %v ask_id %v, want the reply's %v %v %v",
-					target.name, documentkit.Deref(is.ReplyTo), documentkit.Deref(is.Answers), documentkit.Deref(is.AskID), documentkit.Deref(was.ReplyTo), documentkit.Deref(was.Answers), documentkit.Deref(was.AskID))
+					target.name, core.Deref(is.ReplyTo), core.Deref(is.Answers), core.Deref(is.AskID), core.Deref(was.ReplyTo), core.Deref(was.Answers), core.Deref(was.AskID))
 			}
 			if placed := currentPartOf(t, f.database, "comment", is.ID); len(placed) != 0 {
 				t.Errorf("a reply stands by its reply fields, yet holds part_of %v", placed)
@@ -751,7 +750,7 @@ func TestAnAskAndACommentUnderARejectedRequirementOrCheckKeepTheirPlaceThroughIt
 			}
 			written := apitest.DecodeBody[writtenUnder](t, response)
 			if written.Under == nil || *written.Under != node.Address {
-				t.Errorf("%s answers under %v, want %s", name, documentkit.Deref(written.Under), node.Address)
+				t.Errorf("%s answers under %v, want %s", name, core.Deref(written.Under), node.Address)
 			}
 			reasons = append(reasons, reason{name: name, kind: write.kind, id: written.ID, under: node.Address})
 		}
@@ -865,7 +864,7 @@ func TestAnAskAndACommentStandUnderARequirementOrCheckThatIsAcceptedProposedOrRe
 			}
 			written := apitest.DecodeBody[writtenUnder](t, response)
 			if written.Under == nil || *written.Under != node.node.Address {
-				t.Errorf("a %s under %s answers under %v, want %s", kind, node.name, documentkit.Deref(written.Under), node.node.Address)
+				t.Errorf("a %s under %s answers under %v, want %s", kind, node.name, core.Deref(written.Under), node.node.Address)
 			}
 			if placed := currentPartOf(t, rig.database, kind, written.ID); !slices.Equal(placed, []placedUnder{addressedNode(node.node.Address)}) {
 				t.Errorf("a %s under %s stands by part_of under %v, want %s", kind, node.name, placed, node.node.Address)

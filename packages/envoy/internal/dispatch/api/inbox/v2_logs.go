@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -82,7 +81,7 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		reply: reply, agent: agent, state: query.State,
 		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
 		trees:    texttrees.Wanted(r),
-		afterRaw: documentkit.Deref(query.After),
+		afterRaw: core.Deref(query.After),
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

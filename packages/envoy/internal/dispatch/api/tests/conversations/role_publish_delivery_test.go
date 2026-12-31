@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
@@ -55,7 +54,7 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 		"body": "Can the planner explain this?", "delivery": "btw", "mentions": []map[string]any{{"target": roleTarget}},
 	}))
 	settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
-	if len(settled) != 1 || settled[0].State != model.DeliveryStateSent || documentkit.DerefForTest(settled[0].SessionID) != apitest.StoppedNewest || settled[0].Error != nil {
+	if len(settled) != 1 || settled[0].State != model.DeliveryStateSent || core.DerefForTest(settled[0].SessionID) != apitest.StoppedNewest || settled[0].Error != nil {
 		t.Fatalf("the role mention = %#v, want attempt 1 sent to %s", settled, apitest.StoppedNewest)
 	}
 	if row := apitest.CommentAttemptRow(t, database, comment.ID, roleTarget, 1); row != "sent///"+apitest.StoppedNewest {
@@ -109,6 +108,10 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 		{
+			name: "the listener kept it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+		},
+		{
 			name: "the listener handed it to the role's stopped agent", role: apitest.HandedOffRole,
 			wantState: model.DeliveryStateSent, wantSession: apitest.StoppedNewest, wantEnvelope: "handed-off-", published: true,
 		},
@@ -152,7 +155,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
 			}, "alice")
 			if got := message.Deliveries; len(got) != 1 || got[0].State != tc.wantState || got[0].SessionID != tc.wantSession ||
-				documentkit.DerefForTest(got[0].Error) != tc.wantFailure || !envelopeLike(got[0].EnvelopeID, tc.wantEnvelope) {
+				core.DerefForTest(got[0].Error) != tc.wantFailure || !envelopeLike(got[0].EnvelopeID, tc.wantEnvelope) {
 				t.Fatalf("the role message's deliveries = %#v, want one %s attempt to %q failing %q with an envelope %q",
 					got, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
 			}
@@ -165,8 +168,8 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				"mentions": []map[string]any{{"target": roleTarget}},
 			}))
 			settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
-			if len(settled) != 1 || settled[0].State != mentionState || documentkit.DerefForTest(settled[0].SessionID) != tc.wantSession ||
-				documentkit.DerefForTest(settled[0].Error) != mentionFailure || !envelopeLike(settled[0].EnvelopeID, mentionEnvelope) {
+			if len(settled) != 1 || settled[0].State != mentionState || core.DerefForTest(settled[0].SessionID) != tc.wantSession ||
+				core.DerefForTest(settled[0].Error) != mentionFailure || !envelopeLike(settled[0].EnvelopeID, mentionEnvelope) {
 				t.Fatalf("the role mention's attempts = %#v, want one %s attempt to %q failing %q with an envelope %q",
 					settled, mentionState, tc.wantSession, mentionFailure, mentionEnvelope)
 			}

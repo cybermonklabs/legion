@@ -96,6 +96,8 @@ const PriorityReadStatementTimeoutForTest = priorityReadStatementTimeout
 
 type ProjectRankOrderAnswerForTest = projectRankOrderAnswer
 
+type ProposedNodeForTest = proposedNode
+
 const ReferencesClosureBoundForTest = referencesClosureBound
 
 type RiskWrittenForTest = riskWritten
@@ -128,12 +130,6 @@ func NewV2IssueListTextKeyForTest(f V2IssueListTextKeyFieldsForTest) *v2IssueLis
 }
 
 const NoAdvancesFilterForTest = NoAdvancesFilter
-
-const PrioritySideDropForTest = prioritySideDrop
-
-const PrioritySideKeepForTest = prioritySideKeep
-
-const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
 
 type ReferenceLinkReadForTest = ReferenceLinkRead
 

@@ -391,7 +391,7 @@ func (s *Server) holdRequestedDocuments(
 		return refused(err)
 	}
 	applyApproval()
-	requested.Spec = documentkit.Deref(spec)
+	requested.Spec = core.Deref(spec)
 	requested.Approved, err = ApprovalRequestSettled(ctx, tx, documents, requested.artifact)
 	return requested, err
 }

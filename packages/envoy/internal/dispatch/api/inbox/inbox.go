@@ -73,7 +73,7 @@ func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*displaymodel.AskRea
 	return asks
 }
 
-func InboxAskOf(read asks.Shown) InboxAsk {
+func InboxAskOf(ctx context.Context, read asks.Shown) InboxAsk {
 	var ask InboxAsk
 	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
 	if read.SnoozedUntil != nil {
@@ -81,7 +81,7 @@ func InboxAskOf(read asks.Shown) InboxAsk {
 	}
 	if issue := read.Issue; issue != nil {
 		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
-		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, issue.PriorityFrom
+		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, core.ShownIssueKey(ctx, issue.PriorityFrom)
 	}
 	if read.Document != nil {
 		ask.Document = new(displaymodel.InboxDocument(*read.Document))
@@ -152,12 +152,17 @@ func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	if err != nil {
 		return nil, err
 	}
+	if shown.Viewer != nil {
+		if ctx, _, err = core.WithSnapshotViewer(ctx, *shown.Viewer); err != nil {
+			return nil, err
+		}
+	}
 	for _, gate := range gates {
 		documentkit.RegisterApprovalGateTrees(reader, gate)
 	}
 	reads := make([]InboxAskRead, len(shown.Asks))
 	for index, read := range shown.Asks {
-		ask := InboxAskOf(read)
+		ask := InboxAskOf(ctx, read)
 		if ask.Issue != nil {
 			ask.ApprovalGate = gates[ask.Issue.Key]
 		}

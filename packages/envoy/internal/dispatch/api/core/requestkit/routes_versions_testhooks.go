@@ -9,14 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *Server) ServedDeclarations() []core.RegisteredDecl {
-	return slices.DeleteFunc(s.Registries().SortedDeclarations(), func(declaration core.RegisteredDecl) bool {
+func (s *Server) ServedDeclarations(declared []core.RegisteredDecl) []core.RegisteredDecl {
+	return slices.DeleteFunc(declared, func(declaration core.RegisteredDecl) bool {
 		return declaration.Decl.TestHook.Marked() && !s.Deps.TestHooks.Enabled
 	})
 }
 
-func TestHookRoutes(s *core.Server, hook core.RouteDecl) []core.ApiRoute {
-	atV1 := V1Route(s, hook)
+func TestHookRoutes(hook core.RouteDecl, atV1 core.ApiRoute) []core.ApiRoute {
+	if !hook.TestHook.Marked() {
+		return []core.ApiRoute{atV1}
+	}
 	atV1.TestHook = true
 	atV2 := atV1
 	atV2.Pattern = core.TestHookV2Pattern(hook.Pattern)

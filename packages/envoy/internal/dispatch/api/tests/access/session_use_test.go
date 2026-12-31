@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,6 +52,36 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 	testserver.SeedSessionProjects(t, rig.Database, "LATE")
 	testserver.PresentWhoami(t, rig, caller, "early-token")
 	testserver.WantSessionUse(t, rig.Database, "ses_early", "LATE", "broker", apitest.BrokerTestPerson, "LATE")
+
+	withoutList := func(session, after, want string) {
+		t.Helper()
+		var used string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select used_without_list_by::text from agent_sessions where id = $1`, session).Scan(&used); err != nil || used != want {
+			t.Errorf("after %s the session %s was used without a list by %s (%v), want %s", after, session, used, err, want)
+		}
+	}
+	for _, token := range []struct {
+		name             string
+		projects, issued []string
+		without          string
+	}{
+		{"a token that lost one of its two projects", []string{"SOLO"}, []string{apitest.BrokerTestProject, "SOLO"}, "{}"},
+		{"a token that lost its last project", []string{}, []string{"SOLO"}, "{}"},
+		{"a token that never listed a project", []string{}, nil, "{" + apitest.BrokerTestPerson + "}"},
+	} {
+		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		answer.Session, answer.Projects, answer.IssuedProjects = "ses_loses", token.projects, token.issued
+		rig.Broker.Says(token.name, answer)
+		testserver.PresentWhoami(t, rig, caller, token.name)
+		testserver.WantSessionUse(t, rig.Database, "ses_loses", "", "", apitest.BrokerTestPerson, "SOLO")
+		withoutList("ses_loses", token.name, token.without)
+	}
+	if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
+		Owner: new(apitest.BrokerTestPerson), Credential: &model.Credential{LostProjects: true},
+	}, "ses_named"); err != nil {
+		t.Fatal(err)
+	}
+	withoutList("ses_named", "a credential that lost its last project named it", "{}")
 }
 
 func TestAMessageKeepsNoProjectWhenItsSessionGetsOneLater(t *testing.T) {
@@ -75,8 +104,8 @@ func TestAMessageKeepsNoProjectWhenItsSessionGetsOneLater(t *testing.T) {
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select project_key, owner from messages where body = $1`, body).Scan(&stored, &owner); err != nil {
 			t.Fatalf("read the message %q: %v", body, err)
 		}
-		if documentkit.Deref(stored) != project || project == "" && owner == nil {
-			t.Errorf("the message %q has the project %q and the owner %q, want the project %q and an owner where it has none", body, documentkit.Deref(stored), documentkit.Deref(owner), project)
+		if core.Deref(stored) != project || project == "" && owner == nil {
+			t.Errorf("the message %q has the project %q and the owner %q, want the project %q and an owner where it has none", body, core.Deref(stored), core.Deref(owner), project)
 		}
 	}
 
@@ -119,7 +148,7 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	token := func(login string) string {
 		apitest.SeedExec(t, rig.Database, login+"'s project access", `insert into project_access (project_key, principal_kind, principal, added_by)
 			values ($1, 'person', $2, '{"kind":"user","id":"alice"}') on conflict do nothing`, apitest.BrokerTestProject, login)
-		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 			"name": "agent", "projects": []string{apitest.BrokerTestProject},
 		}, login)
 		if minted.Code != http.StatusCreated {

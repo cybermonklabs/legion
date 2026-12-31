@@ -31,20 +31,11 @@ func (s *Server) takeResultsLearning(ctx context.Context, issue string) (func(),
 			}), nil
 		}
 		s.ResultsLearningMu.Unlock()
-		if s.ResultsLearningWait != nil {
-			s.ResultsLearningWait(ctx, issue)
-		}
+		s.Hooks.BeforeResultsLearningWait(ctx, issue)
 		select {
 		case <-learning:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
-}
-
-func (s *Server) storedHeadsReadOn(ctx context.Context, repo, sha string) context.Context {
-	if s.StoredHeadsReadContext == nil {
-		return ctx
-	}
-	return s.StoredHeadsReadContext(ctx, repo, sha)
 }

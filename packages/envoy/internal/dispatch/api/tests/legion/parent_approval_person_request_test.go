@@ -12,8 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -118,7 +117,7 @@ func TestDocumentShowsOpenPersonRequestAlongsideParentApproval(t *testing.T) {
 		reviews := apitest.ListReviews(t, handler, doc.ArtifactID)
 		if len(reviews) != 1 || reviews[0].State != "approved" || reviews[0].Kind != "parent_owner" ||
 			reviews[0].Version != doc.Version || reviews[0].Actor.Kind != "session" || reviews[0].Actor.ID != apitest.BrokerTestSession ||
-			!reviews[0].Actor.Proven || reviews[0].CreatedAt.IsZero() || documentkit.DerefForTest(reviews[0].ContentSHA256) == "" {
+			!reviews[0].Actor.Proven || reviews[0].CreatedAt.IsZero() || core.DerefForTest(reviews[0].ContentSHA256) == "" {
 			t.Fatalf("reviews of %s = %+v, want the parent architect's approval of v%d", doc.Name, reviews, doc.Version)
 		}
 		parentReviews[i] = reviews[0]
@@ -138,16 +137,16 @@ func TestDocumentShowsOpenPersonRequestAlongsideParentApproval(t *testing.T) {
 	if open.WaitingOn != "human" || open.WaitingOnPerson != "alice" {
 		t.Fatalf("approval request waits on %q (%q), want Alice", open.WaitingOn, open.WaitingOnPerson)
 	}
-	if reply.Approval.State != "awaiting" || documentkit.DerefForTest(reply.Approval.AskID) != open.ID || reply.Approval.WaitingOn != "human" {
+	if reply.Approval.State != "awaiting" || core.DerefForTest(reply.Approval.AskID) != open.ID || reply.Approval.WaitingOn != "human" {
 		t.Fatalf("request reply approval = %+v, want awaiting Alice on ask %s", reply.Approval, open.ID)
 	}
 	checkParentReview("request reply approval", &reply.Approval.ArtifactApproval, parentReviews[0])
 	for i, doc := range documents {
 		approval := currentApproval(doc)
-		if approval.State != "awaiting" || documentkit.DerefForTest(approval.AskID) != open.ID || approval.WaitingOn != "human" ||
+		if approval.State != "awaiting" || core.DerefForTest(approval.AskID) != open.ID || approval.WaitingOn != "human" ||
 			!slices.Equal(approval.Documents, documents) {
 			t.Errorf("GET /api/v1/artifacts/%s (%s) with the open request: state=%q ask_id=%q waiting_on=%q documents=%+v, want awaiting on ask %s for %+v",
-				doc.ArtifactID, doc.Name, approval.State, documentkit.DerefForTest(approval.AskID), approval.WaitingOn, approval.Documents, open.ID, documents)
+				doc.ArtifactID, doc.Name, approval.State, core.DerefForTest(approval.AskID), approval.WaitingOn, approval.Documents, open.ID, documents)
 		}
 		checkParentReview("GET approval with the open request", approval, parentReviews[i])
 	}

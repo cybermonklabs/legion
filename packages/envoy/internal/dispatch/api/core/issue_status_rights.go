@@ -59,7 +59,7 @@ func ReadChildStatusScope(ctx context.Context, q Queryer, key string, parent *st
 
 func provesManagingCloseSession(writer IssueWriter, project string) bool {
 	return writer.Actor.Proven && CredentialProvesSession(writer.Actor) && writer.Credential != nil &&
-		writer.Credential.Session == writer.Actor.ID && (writer.CallerProject == "" || writer.CallerProject == project)
+		writer.Credential.Session == writer.Actor.ID && writer.CallerProject.Allows(project)
 }
 
 // closeGuardProvenSessions is the proven-sessions gate the close guard reads the scope with. The

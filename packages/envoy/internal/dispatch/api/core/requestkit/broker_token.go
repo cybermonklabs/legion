@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *Server) DecideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
@@ -18,10 +19,12 @@ func (s *Server) DecideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		timed.Name(core.CredentialBrokerToken, nil, r)
-		actor, human, err := s.BrokerTokenActor(r)
-		if err == nil {
-			s.CredentialResolved(r)
-		}
+		var actor model.Actor
+		var human bool
+		err := s.AskCredential(r, func() (err error) {
+			actor, human, err = s.BrokerTokenActor(r)
+			return err
+		})
 		timed.Stop()
 		if err == nil {
 			core.HoldCaller(r.Context(), actor, human)

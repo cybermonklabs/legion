@@ -68,7 +68,7 @@ func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, head,
 	case verdict == "" && len(derived.Results) != 0:
 		t.Fatalf("%s: the read derived %+v, want no result", what, derived.Results)
 	case verdict != "" && (len(derived.Results) != 1 || derived.Results[0].Verdict != verdict || derived.Results[0].CommitSHA != head ||
-		derived.Results[0].ID != checkkit.CiResultIDPrefixForTest+strconv.FormatInt(runID, 10)):
+		derived.Results[0].ID != core.CiResultIDPrefixForTest+strconv.FormatInt(runID, 10)):
 		t.Fatalf("%s: the read derived %+v, want one result of %s at %s from run %d", what, derived.Results, verdict, head, runID)
 	}
 }

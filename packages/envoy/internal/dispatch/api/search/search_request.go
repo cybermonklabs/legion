@@ -74,6 +74,6 @@ func searchAuthorRefusal() *apicode.Refused {
 func SearchKeyProjectsSQL(words string) string {
 	project, number := `left(`+words+`, cut.at)`, `substr(`+words+`, cut.at + 1)`
 	return `(select upper(` + project + `) from generate_series(2, 10) as cut (at)
-		where ` + number + ` ~ '^` + searchkit.SearchKeyGapForm + `*` + searchkit.SearchKeyNumberForm + `$' and ` + number + ` ~ '[1-9]'
-		  and ` + project + ` ~ '^` + searchkit.SearchKeyProjectForm + `$')`
+		where ` + number + ` ~ '^` + text.WrittenKeyGapShape + `*` + text.WrittenNumberShape + `$' and ` + number + ` ~ '[1-9]'
+		  and ` + project + ` ~ '^` + text.WrittenProjectShape + `$')`
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -216,18 +215,18 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 		t.Errorf("%s ran shape %q, degraded=%q; want shape %q, degraded=%q",
 			target, record.Shape, answer.Degraded, arm.shape, arm.degraded)
 	}
-	if arm.timeout && (documentkit.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackMeaningTimeoutForTest ||
+	if arm.timeout && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackMeaningTimeoutForTest ||
 		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
 			return step.Name == searchkit.SearchStepKeywordFallbackForTest && step.Outcome == core.SearchOutcomeOKForTest
 		})) {
 		t.Errorf("%s records fallback=%q steps=%+v; want a successful keyword fallback after meaning_timeout",
-			target, documentkit.DerefForTest(record.FallbackReason), record.Steps)
+			target, core.DerefForTest(record.FallbackReason), record.Steps)
 	}
-	if arm.embedderError && (documentkit.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailedForTest ||
+	if arm.embedderError && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailedForTest ||
 		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
 			return step.Name == searchkit.SearchStepEmbedForTest && step.Outcome == searchkit.SearchOutcomeFailedForTest
 		})) {
-		t.Errorf("%s records fallback=%q steps=%+v; want the embedder-error keyword answer", target, documentkit.DerefForTest(record.FallbackReason), record.Steps)
+		t.Errorf("%s records fallback=%q steps=%+v; want the embedder-error keyword answer", target, core.DerefForTest(record.FallbackReason), record.Steps)
 	}
 	return answer
 }
@@ -343,7 +342,10 @@ func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 		}
 		for _, route := range routes {
 			t.Run(arm.name+" "+route, func(t *testing.T) {
-				t.Parallel()
+				// Not parallel: historical fallback holds a SQL deadline while other cases open databases.
+				if !arm.historical || !arm.timeout {
+					t.Parallel()
+				}
 				filled := numericSnapshotFilled(t)
 				historical := numericSnapshotHistoricalFilled(t, filled)
 				baseline := newNumericSnapshotWorld(t, filled, arm)

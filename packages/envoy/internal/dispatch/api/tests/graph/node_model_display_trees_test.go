@@ -11,10 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -144,7 +144,13 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 // If this test fails because it is brittle, delete it.
 func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeaderOn)
+}
+
+func aProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	nodes := writeNodeModelNodes(t, rig)
 	rig.WriteState(graphstore.KindLens+"/"+nodes.lens.ID, graphstore.StateProposed)
 	rig.WriteState(graphstore.KindRisk+"/"+nodes.risk.ID, graphstore.StateProposed)
@@ -161,10 +167,10 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	rig.WriteState(paragraph, graphstore.StateProposed)
 	proposed := []string{nodes.lens.Address, nodes.risk.Address, paragraph}
 
-	target := "/api/v1/issues/" + rig.Issue + "/proposed"
-	read := apitest.DecodeBody[issues.IssueProposedForTest](t, apitest.TreesRequest(t, rig.Handler, target, true))
+	target := routes.Proposed(rig.Issue)
+	read := testserver.ProposedOf(t, routes, rig.Issue, apitest.TreesRequest(t, rig.Handler, target, true))
 	var answered []string
-	for _, held := range read.Nodes {
+	for _, held := range read {
 		if !slices.Contains(proposed, held.Node.Ref) {
 			continue
 		}
@@ -185,9 +191,13 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	}
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	version, pattern, items := core.ApiV1ForTest, "/api/v1/issues/{key}/proposed", "nodes."
+	if routes.Version == "v2" {
+		version, pattern, items = core.ApiV2ForTest, "/api/v2/issues/{key}/nodes", "items."
+	}
+	node, _ := testserver.ReadOpenAPITreeOf(t, version)
 	document, _ := node.(map[string]any)
-	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/proposed", "nodes.0.excerpt.text_tree")
+	apitest.RequireTreeInAnswerSchema(t, document, pattern, items+"0.excerpt.text_tree")
 }
 
 // If this test fails because it is brittle, delete it.

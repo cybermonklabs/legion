@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -86,7 +85,7 @@ func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) readProjectArtifactStream(stream *projectArtifactStream, query, project string, trees bool) error {
 	ctx := stream.ctx
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, issuekit.ReadOneSnapshot)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return fmt.Errorf("open the project artifact snapshot: %w", err)
 	}

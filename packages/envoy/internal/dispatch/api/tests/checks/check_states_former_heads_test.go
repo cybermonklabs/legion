@@ -386,7 +386,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		if at := eventsAt(testserver.SettleOwed(t, rig), apitest.CiJobRepository, apitest.EachHeadH1); len(at) != 0 {
 			t.Fatalf("the reopen of #70 at H2 published %v at H1, want nothing: k3 stays yes for #71", apitest.EventLines(at))
 		}
-		wantPublished(t, "the reopen of #70 at H2", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{checkkit.CiResultRoleForTest}})
+		wantPublished(t, "the reopen of #70 at H2", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 		if numbers := computedPullRequests(t, rig, apitest.CiJobRepository, apitest.EachHeadH1); !slices.Equal(numbers, []int{71}) {
 			t.Fatalf("H1 after the reopen names the pull requests %v, want [71]", numbers)
 		}
@@ -411,7 +411,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		if at := eventsAt(testserver.SettleOwed(t, rig), linked, apitest.EachHeadH1); len(at) != 0 {
 			t.Fatalf("the close of #70 at H1 published %v, want nothing: k3 stays yes for #71", apitest.EventLines(at))
 		}
-		wantPublished(t, "the close of #70 at H1", rig, "k3", linked, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{checkkit.CiResultRoleForTest}})
+		wantPublished(t, "the close of #70 at H1", rig, "k3", linked, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 		if numbers := computedPullRequests(t, rig, linked, apitest.EachHeadH1); !slices.Equal(numbers, []int{71}) {
 			t.Fatalf("H1 of %s after the close names the pull requests %v, want [71]", linked, numbers)
 		}

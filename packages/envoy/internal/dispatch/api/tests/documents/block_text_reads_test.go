@@ -23,7 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -207,7 +207,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 					}
 					if body, err := json.Marshal(value); err == nil && json.Unmarshal(body, &readings) == nil &&
 						len(readings) == 1 && readings[0].Block != nil {
-						return *readings[0].Block + ": " + documentkit.DerefForTest(readings[0].Text)
+						return *readings[0].Block + ": " + core.DerefForTest(readings[0].Text)
 					}
 				}
 				return "no reading"

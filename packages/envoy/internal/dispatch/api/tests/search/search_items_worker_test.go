@@ -120,13 +120,13 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 
 // A write of a searched item reaches search_items through the dispatch_events notification its
 // queue row's statement sends (events.EventsChannel), and through no timer of the worker's. The worker's
-// loop runs as RunSearchItemsWorker runs it, on a wake on events.EventsChannel of a listener hub of the
-// test's own (hubtest.Wakes), as configureWakes registers the worker's, with its gap and its
-// retries on the real clock. Its boot pass, and the one pass the hub's LISTEN gives its wake
-// (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer. A comment
-// written on SRCH-1, which appends no event, then wakes it: the pass after it ends in a rest, and
-// the comment's row is in search_items as the live tables give it, which only that pass can have
-// written.
+// loop runs as RunSearchItemsWorker runs it, with its gap and its retries on the real clock, but on a
+// wake on events.EventsChannel of a listener hub of the test's own (hubtest.Wakes). A server wakes it
+// on events.SearchQueueChannel instead, with no notification (cmd/dispatch's configureWakes). Its boot
+// pass, and the one pass the hub's LISTEN gives its wake (pglisten.Hub.Wake), each end, the second in
+// a rest, a wait that holds no timer. A comment written on SRCH-1, which appends no event, then wakes
+// it: the pass after it ends in a rest, and the comment's row is in search_items as the live tables
+// give it, which only that pass can have written.
 //
 // Negative controls: with the queue's trigger notifying another channel than dispatch_events, or
 // with the worker woken on another channel than the one the trigger notifies, no pass comes after

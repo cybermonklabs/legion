@@ -174,6 +174,8 @@ var RepoScanTargetsForTest = (*RepoScan).Targets
 
 func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.built.sent }
 
+func RosterCacheFetchedForTest(v *RosterCache) *RouteRoster { return &v.fetched }
+
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 
 func RosterCacheForgetForTest(v *RosterCache) {

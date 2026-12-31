@@ -163,7 +163,7 @@ func ReadWorkflowApproval(ctx context.Context, tx pgx.Tx, issue string) (Workflo
 		if line.Step == "" {
 			continue
 		}
-		id := Deref(line.ArtifactID)
+		id := core.Deref(line.ArtifactID)
 		name, found := live[id]
 		if !found {
 			basis.Approved = false

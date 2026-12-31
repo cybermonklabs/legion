@@ -2,16 +2,22 @@ package core
 
 import (
 	"bytes"
-
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"slices"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type BlockTreeSource struct {
@@ -37,6 +43,31 @@ func RegisterBlockTree(trees *texttrees.Reader, mode pmdoc.DisplayMode, field *d
 		}
 		*field = displaymodel.DisplayTree(texttrees.Build(pmdoc.TextSum(markdown), markdown, mode))
 	}, pmdoc.WithStandInDefinitions(markdown, source.Labels))
+}
+
+func BoundedBlockTree(mode pmdoc.DisplayMode, markdown string, source BlockTreeSource, allowance int) (json.RawMessage, bool) {
+	if source.Piece {
+		markdown = pmdoc.PieceMarkdown(markdown)
+	}
+	if len(source.Labels) == 0 {
+		return pmdoc.DisplayJSONBounded(markdown, mode, allowance)
+	}
+	parsed := pmdoc.ReadForDisplay(pmdoc.WithStandInDefinitions(markdown, source.Labels), mode)
+	kept := len(parsed.Children) - len(source.Labels)
+	if kept > 0 {
+		definitions := true
+		for _, child := range parsed.Children[kept:] {
+			if child.Type != "footnote_definition" {
+				definitions = false
+				break
+			}
+		}
+		if definitions {
+			parsed.Children = parsed.Children[:kept]
+			return parsed.DisplayJSONBounded(allowance)
+		}
+	}
+	return pmdoc.DisplayJSONBounded(markdown, mode, allowance)
 }
 
 func WithoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage, bool) {
@@ -85,4 +116,18 @@ func WithoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 		return slices.Concat(tree[:cut], tree[closing:]), true
 	}
 	return nil, false
+}
+
+func DocumentVersionIn(ctx context.Context, query store.Queryer, artifactID string, version int) (versions.Stored, error) {
+	stored, err := versions.Text(ctx, query, artifactID, version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return versions.Stored{}, fmt.Errorf("the document holds no version %d", version)
+	}
+	if err != nil {
+		return versions.Stored{}, fmt.Errorf("read version %d: %w", version, err)
+	}
+	if stored.File {
+		return versions.Stored{}, fmt.Errorf("version %d of the document stores no Markdown", version)
+	}
+	return stored, nil
 }

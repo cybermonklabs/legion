@@ -34,6 +34,27 @@ type residentRooms struct {
 	Rooms []string `json:"rooms"`
 }
 
+type roomLimitInput struct {
+	Full bool `json:"full" required:"true"`
+}
+
+func (s *Server) holdRoomLimit(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	var input roomLimitInput
+	if err := core.DecodeJSONTestHook(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := hooks.HoldRoomLimit(input.Full); err != nil {
+		documentkit.WriteDocumentTestHookError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 type liveAskAttributes struct {
 	Blocks map[string]pmdoc.BlockValues `json:"blocks"`
 }
@@ -120,9 +141,8 @@ func (s *Server) getYjsState(w http.ResponseWriter, r *http.Request) {
 }
 
 type holdPersistenceInput struct {
-	Duration   string `json:"duration,omitempty"`
-	UntilFlush bool   `json:"until_flush,omitempty"`
-	Release    bool   `json:"release,omitempty"`
+	Duration string `json:"duration,omitempty"`
+	Release  bool   `json:"release,omitempty"`
 }
 
 func (s *Server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
@@ -148,11 +168,7 @@ func (s *Server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.DurationInput, `duration must be a positive Go duration, such as "300ms"`)
 		return
 	}
-	hold := hooks.HoldRoomPersistence
-	if input.UntilFlush {
-		hold = hooks.HoldRoomPersistenceUntilFlush
-	}
-	if err := hold(r.PathValue("id"), duration); err != nil {
+	if err := hooks.HoldRoomPersistence(r.PathValue("id"), duration); err != nil {
 		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}

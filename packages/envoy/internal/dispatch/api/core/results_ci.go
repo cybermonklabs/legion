@@ -9,6 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
+const CiResultRole = "ci"
+
+const CiResultIDPrefix = "ci-run:"
+
 type CiRun struct {
 	Id          int64     `json:"-" dispatch:"private"`
 	Name        string    `json:"-" dispatch:"private"`

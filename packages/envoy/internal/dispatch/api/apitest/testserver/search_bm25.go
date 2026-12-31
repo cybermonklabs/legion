@@ -187,11 +187,12 @@ func SearchPathOf(t testing.TB, database *store.Store, parameters searchkit.Sear
 	if err != nil {
 		t.Fatalf("read %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
-	matched, err := searchkit.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(time.Minute))
+	deadline := time.Now().Add(time.Minute)
+	matched, err := searchkit.CountAuthorFirstForTest(ctx, tx, parameters, engine, deadline)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := searchkit.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched)
+	path, err := searchkit.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched, deadline)
 	if err != nil {
 		t.Fatal(err)
 	}

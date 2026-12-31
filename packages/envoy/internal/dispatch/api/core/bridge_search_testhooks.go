@@ -33,6 +33,10 @@ type RelatedExclusionFieldsForTest struct {
 	IssueKey   string
 }
 
+var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
+
+const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
+
 type SearchBM25ReadFieldsForTest struct {
 	Matched *int64
 }
@@ -52,13 +56,11 @@ type SearchStatementsFieldsForTest struct {
 	MeaningScoped string
 }
 
+const SearchStepWordsReadForTest = SearchStepWordsRead
+
 type SearchStepClockFieldsForTest struct {
 	Name    string
 	Started time.Time
-}
-
-type SearchTraceFieldsForTest struct {
-	Id string
 }
 
 type ServerSearchStateFieldsForTest struct {
@@ -69,6 +71,10 @@ type ServerSearchStateFieldsForTest struct {
 }
 
 const ServiceLoginPrefixForTest = ServiceLoginPrefix
+
+var (
+	RelatedTermReadOptionsForTest = relatedTermReadOptions
+)
 
 func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
 
@@ -147,8 +153,8 @@ type MeaningSettingFieldsForTest struct {
 	Restore string
 }
 
-func NewMeaningSettingForTest(f MeaningSettingFieldsForTest) *meaningSetting {
-	return &meaningSetting{Name: f.Name, Value: f.Value, Restore: f.Restore}
+func NewMeaningSettingForTest(f MeaningSettingFieldsForTest) *MeaningSetting {
+	return &MeaningSetting{Name: f.Name, Value: f.Value, Restore: f.Restore}
 }
 
 type RelatedMeaningSlotFieldsForTest struct {
@@ -189,7 +195,9 @@ type MeaningItemSeenForTest = MeaningItemSeen
 
 type MeaningRoleForTest = MeaningRole
 
-type MeaningSettingForTest = meaningSetting
+type MeaningSettingForTest = MeaningSetting
+
+var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string

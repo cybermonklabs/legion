@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -537,7 +536,7 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 			}
 			if record.Status != searchkit.SearchOutcomeCanceled || record.Degraded != nil || record.DegradedCause != nil {
 				t.Errorf("the abandoned search's record holds status %q, degraded %q and cause %q, want canceled and no mark",
-					record.Status, documentkit.Deref(record.Degraded), documentkit.Deref(record.DegradedCause))
+					record.Status, core.Deref(record.Degraded), core.Deref(record.DegradedCause))
 			}
 			requireSearchDegradedCountChange(t, w.registry, before, "", "", 0)
 		})

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 type RunReportRecovery struct {
@@ -53,6 +54,11 @@ var (
 func (writer IssueWriter) provesReportSession() bool {
 	return writer.Credential != nil && !writer.Credential.Delegated && writer.Caller.Proven &&
 		CredentialProvesSession(writer.Caller) && writer.Credential.Session == writer.Caller.ID
+}
+
+type RunReportRead struct {
+	report.Receipt
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 var (

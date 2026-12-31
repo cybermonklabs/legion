@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -268,7 +267,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 					t.Fatalf("the same owner's browser seed: status=%d headers=%v body=%s, want a new keyed 201", seed.Code, seed.Header(), seed.Body.String())
 				}
 				landed = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, seed)
-				if landed.Artifact.ID == "" || documentkit.DerefForTest(landed.Artifact.SessionID) != sessionA || landed.Artifact.CreatedBy.Kind != "user" ||
+				if landed.Artifact.ID == "" || core.DerefForTest(landed.Artifact.SessionID) != sessionA || landed.Artifact.CreatedBy.Kind != "user" ||
 					landed.Artifact.CreatedBy.ID != apitest.BrokerTestPerson || landed.Version.Number != 1 {
 					t.Fatalf("the browser seed = %+v, want its user's version 1 in session A", landed)
 				}
@@ -437,14 +436,14 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 					t.Fatalf("the next retry after the release: status=%d headers=%v body=%s, want a new keyed 201", retry.Code, retry.Header(), retry.Body.String())
 				}
 				made := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, retry)
-				if made.Artifact.ID == "" || documentkit.DerefForTest(made.Artifact.SessionID) != sessionA || made.Artifact.CreatedBy.Kind != "session" ||
+				if made.Artifact.ID == "" || core.DerefForTest(made.Artifact.SessionID) != sessionA || made.Artifact.CreatedBy.Kind != "session" ||
 					made.Artifact.CreatedBy.ID != sessionA || made.Version.Number != 1 {
 					t.Fatalf("the next retry wrote %+v, want session A's version 1", made)
 				}
 				if !made.Artifact.CreatedBy.Proven {
 					t.Fatalf("the next upload's author = %+v, want the proved session %s", made.Artifact.CreatedBy, sessionA)
 				}
-				read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+made.Artifact.ID+"/versions/1", nil)
+				read := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+made.Artifact.ID+"/versions/1", nil)
 				if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), content) {
 					t.Errorf("read the next retry's file: status=%d bytes=%d, want all %d uploaded bytes", read.Code, read.Body.Len(), len(content))
 				}
@@ -467,7 +466,7 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = apitest.AgentSession
 	rig.Broker.Says(token, answer)
-	target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	target := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
 	content := apitest.PngBytes(strings.Repeat("x", (1<<20)+1))
 	body, contentType, err := apitest.MultipartUpload(map[string]string{
 		"name": "invalid-key.png", "actor": `{"kind":"session","id":"` + apitest.AgentSession + `"}`,

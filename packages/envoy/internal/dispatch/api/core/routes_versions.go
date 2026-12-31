@@ -248,6 +248,7 @@ type RouteRow struct {
 	DelegationRead          bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
+	ResultsScope            bool
 	DeploysScope            bool
 	TargetsPathIssue        bool
 	SendsOnLaterPost        bool
@@ -299,7 +300,6 @@ type ApiRoute struct {
 	RouteRow      `dispatch:"private"`
 	Version       ApiVersion
 	Successor     Successor
-	ResultsScope  bool
 	TestHook      TestHookMark
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`

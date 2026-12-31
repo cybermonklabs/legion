@@ -29,8 +29,8 @@ func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	if !apiaccess.SightHoldsNoRow(route.Sight) {
 		ctx = core.WithHeldViewer(ctx, caller.Viewer)
 	}
-	if !apiaccess.HoldsEveryCaller(route) && caller.Project != "" {
-		apiaccess.HoldListedProject(ctx, caller.Viewer, caller.Project)
+	if !apiaccess.HoldsEveryCaller(route) && caller.Project.Tied() {
+		apiaccess.HoldListedProject(ctx, caller.Actor.Credential, caller.Viewer, caller.Project.Key())
 		return requestkit.LayerJudgement{Marked: ctx}, nil
 	}
 	if route.IDs != nil && route.IDs.Kind == "comment" {

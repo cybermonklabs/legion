@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -590,7 +589,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	row := rows[0]
 	if row.Outcome != "not_made" || row.Search != nil || row.KeywordMS != nil || row.TotalMS < 500 || row.RelatedCount != 0 ||
 		row.Project != "STUCK" || row.SourceKind != "issue" || row.ActorID != "alice" {
-		t.Fatalf("related_checks row = %+v (search %q, keyword_ms set %t), want a not-made issue check that took the 500ms allowance", row, documentkit.DerefForTest(row.Search), row.KeywordMS != nil)
+		t.Fatalf("related_checks row = %+v (search %q, keyword_ms set %t), want a not-made issue check that took the 500ms allowance", row, core.DerefForTest(row.Search), row.KeywordMS != nil)
 	}
 }
 
@@ -631,10 +630,10 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 		t.Errorf("suggestions = %+v, want not made, the request having ended first", suggestions)
 	}
 	rows := readRelatedCheckRows(t, database, "source_issue_key = $1 and outcome = 'not_made'", source)
-	if len(rows) != 1 || documentkit.DerefForTest(rows[0].Reason) != "cancelled" {
+	if len(rows) != 1 || core.DerefForTest(rows[0].Reason) != "cancelled" {
 		reasons := make([]string, len(rows))
 		for index, row := range rows {
-			reasons[index] = documentkit.DerefForTest(row.Reason)
+			reasons[index] = core.DerefForTest(row.Reason)
 		}
 		t.Fatalf("not-made related_checks rows for %s have reasons %q, want one cancelled", source, reasons)
 	}
@@ -686,7 +685,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	}
 	for _, block := range blocks {
 		row, ok := rows[block.ID]
-		if !ok || row.Outcome != "not_made" || documentkit.DerefForTest(row.Reason) != "timeout" || row.ActorID != "alice" {
+		if !ok || row.Outcome != "not_made" || core.DerefForTest(row.Reason) != "timeout" || row.ActorID != "alice" {
 			t.Fatalf("block %s row = %+v, want timeout recorded for alice", block.ID, row)
 		}
 	}
@@ -761,9 +760,9 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	for _, block := range blocks {
 		row := rows[block.ID]
 		if row.IssueKey == nil || *row.IssueKey != issue.Key || row.ArtifactID != nil ||
-			row.Outcome != "not_made" || documentkit.DerefForTest(row.Reason) != "timeout" || row.ActorID != "alice" {
+			row.Outcome != "not_made" || core.DerefForTest(row.Reason) != "timeout" || row.ActorID != "alice" {
 			t.Fatalf("block %s row = %+v (reason %q), want it recorded not made for time on %s",
-				block.ID, row, documentkit.DerefForTest(row.Reason), issue.Key)
+				block.ID, row, core.DerefForTest(row.Reason), issue.Key)
 		}
 	}
 }
@@ -810,8 +809,8 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	if len(rows) != 1 {
 		t.Fatalf("not-made related_checks rows for %s = %+v, want one", source, rows)
 	}
-	if row := rows[0]; documentkit.DerefForTest(row.Reason) != "timeout" || row.SourceKind != "issue" || row.ActorID != "alice" {
-		t.Fatalf("related_checks row = %+v (reason %q), want the timeout check of the issue", row, documentkit.DerefForTest(row.Reason))
+	if row := rows[0]; core.DerefForTest(row.Reason) != "timeout" || row.SourceKind != "issue" || row.ActorID != "alice" {
+		t.Fatalf("related_checks row = %+v (reason %q), want the timeout check of the issue", row, core.DerefForTest(row.Reason))
 	}
 }
 
@@ -914,7 +913,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 		t.Fatalf("the shutdown wait panicked: %v", recovered)
 	}
 	rows := readRelatedCheckRows(t, database, "source_issue_key = $1 and outcome = 'not_made'", source)
-	if len(rows) != 1 || documentkit.DerefForTest(rows[0].Reason) != "timeout" {
+	if len(rows) != 1 || core.DerefForTest(rows[0].Reason) != "timeout" {
 		t.Fatalf("not-made related_checks rows for %s once the wait returned = %+v, want the one timeout row", source, rows)
 	}
 }
@@ -1183,9 +1182,9 @@ func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 	}
 	row := foundRows[0]
 	if row.Project != "REC" || row.ActorKind != "user" || row.ActorID != "alice" || row.Outcome != "found" ||
-		documentkit.DerefForTest(row.Search) != "keywords_only" || documentkit.DerefForTest(row.Reason) != "no_embedder" || !slices.Contains(row.Terms, "zymurgi") ||
+		core.DerefForTest(row.Search) != "keywords_only" || core.DerefForTest(row.Reason) != "no_embedder" || !slices.Contains(row.Terms, "zymurgi") ||
 		row.KeywordMS == nil || row.MeaningMS != nil || row.TotalMS < *row.KeywordMS || row.RelatedCount != len(found.Related) {
-		t.Fatalf("found row = %+v (search %q, reason %q), want a found keywords-only check of zymurgi", row, documentkit.DerefForTest(row.Search), documentkit.DerefForTest(row.Reason))
+		t.Fatalf("found row = %+v (search %q, reason %q), want a found keywords-only check of zymurgi", row, core.DerefForTest(row.Search), core.DerefForTest(row.Reason))
 	}
 
 	noneRows := readRelatedCheckRows(t, database, "source_issue_key = $1 and source_kind = 'issue'", noneKey)
@@ -1193,9 +1192,9 @@ func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 		t.Fatalf("related_checks rows for %s = %+v, want one", noneKey, noneRows)
 	}
 	row = noneRows[0]
-	if row.Outcome != "none" || documentkit.DerefForTest(row.Search) != "keywords_only" || documentkit.DerefForTest(row.Reason) != "no_embedder" ||
+	if row.Outcome != "none" || core.DerefForTest(row.Search) != "keywords_only" || core.DerefForTest(row.Reason) != "no_embedder" ||
 		len(row.Terms) != 0 || row.KeywordMS == nil || row.RelatedCount != 0 {
-		t.Fatalf("none row = %+v (search %v, reason %v), want a keywords-only check that found nothing", row, documentkit.DerefForTest(row.Search), documentkit.DerefForTest(row.Reason))
+		t.Fatalf("none row = %+v (search %v, reason %v), want a keywords-only check that found nothing", row, core.DerefForTest(row.Search), core.DerefForTest(row.Reason))
 	}
 
 	askRows := readRelatedCheckRows(t, database, "source_ask_id = $1", askID)
@@ -1203,9 +1202,9 @@ func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 		t.Fatalf("related_checks rows for the ask %s = %+v, want one", askID, askRows)
 	}
 	row = askRows[0]
-	if row.SourceKind != "ask" || documentkit.DerefForTest(row.SourceIssue) != existing || row.Outcome != "not_made" || row.Search != nil ||
-		documentkit.DerefForTest(row.Reason) != "blank_text" || len(row.Terms) != 0 || row.KeywordMS != nil || row.RelatedCount != 0 {
-		t.Fatalf("ask row = %+v (search %v, reason %v), want a not-made blank-text ask check on %s", row, documentkit.DerefForTest(row.Search), documentkit.DerefForTest(row.Reason), existing)
+	if row.SourceKind != "ask" || core.DerefForTest(row.SourceIssue) != existing || row.Outcome != "not_made" || row.Search != nil ||
+		core.DerefForTest(row.Reason) != "blank_text" || len(row.Terms) != 0 || row.KeywordMS != nil || row.RelatedCount != 0 {
+		t.Fatalf("ask row = %+v (search %v, reason %v), want a not-made blank-text ask check on %s", row, core.DerefForTest(row.Search), core.DerefForTest(row.Reason), existing)
 	}
 }
 

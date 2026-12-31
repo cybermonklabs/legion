@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -91,7 +90,7 @@ func CommentRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor,
 	if input.RespondsTo == nil {
 		return input, nil
 	}
-	responds, err := readRespondsTo(ctx, q, reader, documentkit.Deref(owner.IssueKey), input.RespondsTo, "the comment")
+	responds, err := readRespondsTo(ctx, q, reader, core.Deref(owner.IssueKey), input.RespondsTo, "the comment")
 	if err != nil {
 		return input, err
 	}
@@ -163,14 +162,14 @@ func commentUnderPlace(ctx context.Context, q store.Queryer, reader model.Actor,
 }
 
 func CommentTreePlace(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (*underPlace, *respondsTo, error) {
-	issue := documentkit.Deref(owner.IssueKey)
+	issue := core.Deref(owner.IssueKey)
 	place, err := commentUnderPlace(ctx, q, reader, issue, input.Under)
 	if err != nil {
 		return nil, nil, err
 	}
 	responds, err := readRespondsTo(ctx, q, reader, issue, input.RespondsTo, "the comment")
 	if err == nil {
-		err = responds.refuseUnder(documentkit.Deref(input.Under))
+		err = responds.refuseUnder(core.Deref(input.Under))
 	}
 	return place, responds, err
 }

@@ -269,6 +269,10 @@ func (s *Server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.addLensFindingFrom(w, r, input)
+}
+
+func (s *Server) addLensFindingFrom(w http.ResponseWriter, r *http.Request, input lensFindingInput) {
 	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
@@ -351,6 +355,10 @@ func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.writeRiskFrom(w, r, input)
+}
+
+func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input riskInput) {
 	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return

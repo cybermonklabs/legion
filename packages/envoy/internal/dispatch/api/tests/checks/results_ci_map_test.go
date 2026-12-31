@@ -63,7 +63,7 @@ func assertMappedDerived(t *testing.T, check displaymodel.CheckBlock, verdict, c
 	result := check.Results[0]
 	completedAt, _ := time.Parse(time.RFC3339, apitest.CiRunCompletedAt)
 	if result.ID != id || result.Run != strings.Join(names, " + ") || result.Verdict != verdict || result.CommitSHA != sha ||
-		result.Role != checkkit.CiResultRoleForTest || result.Actor.Kind != checkkit.CiResultActorKindForTest || result.Actor.ID != "github-actions" ||
+		result.Role != core.CiResultRoleForTest || result.Actor.Kind != checkkit.CiResultActorKindForTest || result.Actor.ID != "github-actions" ||
 		!result.CreatedAt.Equal(completedAt) || result.NegativeControl != check.NegativeControl || result.CheckBlockID != "c1" {
 		t.Fatalf("c1's derived result = %+v, want %s, the %s of %v at %s by github-actions", result, id, verdict, names, sha)
 	}
@@ -541,8 +541,8 @@ func TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun(t *testing.T) {
 	if _, url := checkkit.CiMappedResultForTest(check, head, runs[:1], model.CIStatePass); url != apitest.CiRunURL(71) {
 		t.Fatalf("the single-run mapped result's job URL is %q, want %q", url, apitest.CiRunURL(71))
 	}
-	if result.ID != checkkit.CiResultIDPrefixForTest+"71+72" {
-		t.Fatalf("the derived result's id is %q, want %q", result.ID, checkkit.CiResultIDPrefixForTest+"71+72")
+	if result.ID != core.CiResultIDPrefixForTest+"71+72" {
+		t.Fatalf("the derived result's id is %q, want %q", result.ID, core.CiResultIDPrefixForTest+"71+72")
 	}
 	parts := strings.Split(result.Observed, "\n\n")
 	if len(parts) != 2 {

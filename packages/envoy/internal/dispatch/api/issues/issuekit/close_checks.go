@@ -94,7 +94,11 @@ func (s *Server) proposedCloseBasis(ctx context.Context, q core.Queryer, key str
 			return false, false, err
 		}
 	}
-	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.NamesRepo, edit.Repo, edit.NamesParent, edit.Parent)
+	movesParent, err := MovesSeenParent(ctx, q, key, edit.Parent, edit.NamesParent)
+	if err != nil {
+		return false, false, err
+	}
+	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.NamesRepo, edit.Repo, movesParent, edit.Parent)
 	if err != nil {
 		return false, false, err
 	}
@@ -219,7 +223,7 @@ func (s *Server) readCloseChecksUnderSchema(
 	if err != nil || read == nil || read.BasisRefused || read.Inputs.Artifact == "" {
 		return read, err
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	if projection == nil {
 		if approved := read.Inputs.ApprovedVersion; approved != 0 {
 			projection = &checkkit.IssueStateVerification{Artifact: read.Inputs.Artifact, Approved: approved}
@@ -228,7 +232,7 @@ func (s *Server) readCloseChecksUnderSchema(
 			return read, nil
 		}
 	}
-	results, reader, err := checkkit.Of(s.Server).DiscoverIssueChecks(ctx, key, checkkit.NoCommitNamed, readOnly, nil, nil, checkkit.ResultsView{}, projection)
+	results, reader, err := checkkit.Of(s.Server).DiscoverIssueChecks(ctx, key, checkkit.NoCommitNamed, readOnly, nil, nil, checkkit.ResultsView{EveryResult: true}, projection)
 	if reader != nil && len(reader.WholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)

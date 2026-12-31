@@ -235,7 +235,7 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.Assignee, read.AssigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
 		return core.IssueWriteRead{}, err
 	}
-	if read.Parent, read.ParentProvided, err = parseIssueParent(input.Parent); err != nil {
+	if read.Parent, read.ParentNamed, err = parseIssueParent(input.Parent); err != nil {
 		return core.IssueWriteRead{}, err
 	}
 	if read.Components, read.ComponentsProvided, err = parseIssueComponents(input.Components); err != nil {
@@ -256,12 +256,15 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.Parent != nil {
 		read.ParentKey = *read.Parent
 	}
+	if read.ParentProvided, err = MovesSeenParent(ctx, q, call.Key, read.Parent, read.ParentNamed); err != nil {
+		return core.IssueWriteRead{}, err
+	}
 	read.Targets = read.Waits
 	if input.NeedsAdd != nil {
 		read.Targets = NeedsAddWaits(read.BlockerAdds)
 	}
 	callerProject := call.Writer.CallerProject
-	if (callerProject != "" || core.ViewerHidesRows(ctx)) && (read.ParentKey != "" || len(read.Targets.Targets) > 0) {
+	if (callerProject.Tied() || core.ViewerHidesRows(ctx)) && (read.ParentKey != "" || len(read.Targets.Targets) > 0) {
 		if err := RefuseUnseenDependencies(ctx, q, callerProject, read.Targets, read.ParentKey); err != nil {
 			return core.IssueWriteRead{}, err
 		}
@@ -346,6 +349,9 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 	if call.Close != nil {
 		call.Close.Cancelled, call.Close.Record = false, nil
 		read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+		if err == nil && read != nil {
+			checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(ctx, call.Key, read.checks)
+		}
 		if err != nil || !read.readsExactBranches() {
 			return read, err
 		}
@@ -371,9 +377,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
-		if s.AfterCloseSettlement != nil {
-			s.AfterCloseSettlement(ctx, call.Key)
-		}
+		s.Hooks.AfterCloseSettlementForAPI(ctx, call.Key)
 	}
 	return nil, nil
 }
@@ -462,7 +466,7 @@ func (s *Server) PrepareIssueWrite(
 	mutation := core.GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
 	waitsProvided, changesBlockers := read.Waits.Provided, read.ChangesBlockers
-	blockerAdds, blockerRemoves, advances, status := read.BlockerAdds, read.BlockerRemoves, read.Advances, read.Status
+	advances, status := read.Advances, read.Status
 	priority, priorityProvided, assignee, assigneeProvided := read.Priority, read.PriorityProvided, read.Assignee, read.AssigneeProvided
 	parent, parentProvided, components, componentsProvided := read.Parent, read.ParentProvided, read.Components, read.ComponentsProvided
 	repo, repoProvided, dueDate, dueDateProvided := read.Repo, read.RepoProvided, read.DueDate, read.DueDateProvided
@@ -681,8 +685,10 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if s.AfterIssueLoad != nil {
-		s.AfterIssueLoad(ctx, key)
+	s.Hooks.AfterIssueLoadForAPI(ctx, key)
+	if read.ParentNamed && parent == nil && before.Parent != nil && parentProvided != core.ParentSeen(ctx, before.Parent) {
+		return IssueWriteResult{}, core.Errorf(apicode.ParentContended,
+			"%s changed while this request waited to lock it, so nothing was applied: read the issue and retry", key)
 	}
 	if fold != nil && before.Status == "done" {
 		if err := fold.VerifyRetry(ctx, tx, key, call.Writer); err != nil {
@@ -781,13 +787,13 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
+	blockersMoved, err := BlockerChangeOf(ctx, tx, callerProject, before, read)
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
 	var needsChange *core.IssueNeedsChange
 	if changesBlockers {
-		change, err := MergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		needsChange = &change
+		needsChange = &blockersMoved
 	}
 	labels, labelsAfter, labelsMerged, err := PatchLabelsOf(call, read, before)
 	if err != nil {
@@ -866,10 +872,10 @@ func (s *Server) PrepareIssueWrite(
 	if assigneeProvided {
 		set("assignee", assignee)
 	}
-	if parentProvided {
+	if read.ParentNamed {
 		var parentValue any
-		if parent != nil {
-			parentValue = *parent
+		if afterParent != nil {
+			parentValue = *afterParent
 		}
 		set("parent_key", parentValue)
 	}
@@ -990,7 +996,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets); err != nil {
+			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets, blockersMoved.Removed); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1427,10 +1433,6 @@ func (s *Server) PrepareIssueWrite(
 				reply, err := json.Marshal(displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
 				if err != nil {
 					return fmt.Errorf("encode the checked admission reply: %w", err)
-				}
-				reply, err = ProjectAdmissionLinks(ctx, tx, reply)
-				if err != nil {
-					return err
 				}
 				admissionReply = reply
 				point := core.IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}

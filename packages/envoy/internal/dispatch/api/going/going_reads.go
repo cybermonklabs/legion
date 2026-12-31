@@ -5,10 +5,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
+
 	"reflect"
 	"slices"
+
 	"strings"
 	"time"
 
@@ -85,18 +85,7 @@ func sameGoingRoster(saved, current []byte) bool {
 	return reflect.DeepEqual(prior, now)
 }
 
-func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
-	if answer.Status != http.StatusOK {
-		return answer, nil
-	}
-	if answer.Cut {
-		answer.Body = nil
-		return answer, nil
-	}
-	var listed []core.AgentResponse
-	if err := json.Unmarshal(answer.Body, &listed); err != nil {
-		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
-	}
+func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, listed []core.AgentResponse, answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
 	viewer, err := s.ViewerOf(ctx, reader)
 	if err != nil {
 		return agentwire.CallAnswer{}, err

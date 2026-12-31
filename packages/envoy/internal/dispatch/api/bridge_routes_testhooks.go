@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
@@ -84,7 +85,7 @@ var RouteRefusalPolicyForTest = routeRefusalPolicy
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
-	return &v.AfterControllerAdmitted
+	return &v.Hooks.AfterControllerAdmitted
 }
 
 var ServerClaimRequestKeyForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, login string, key string, digest string, mounted apicore.ApiRoute, route apicore.KeyedRoute) (apicore.RequestKeyClaim, bool) {
@@ -131,6 +132,8 @@ var ServerPrepareKeyedRequestForTest = func(s *server, w apihttp.ResponseWriter,
 	return requestkit.Of(s.Server).PrepareKeyedRequest(w, r, mounted, wildcards, route, inspect)
 }
 
+func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return &v.QuestionMapSeal }
+
 var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -141,11 +144,17 @@ var ServerRenewRequestKeyForTest = func(s *server, claim apicore.RequestKeyClaim
 	return requestkit.Of(s.Server).RenewRequestKey(claim)
 }
 
-func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
+	return &v.Hooks.RouteStatusBeforeSummaries
+}
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
 var ServerThroughLayersForTest = (*server).throughLayers
+
+var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
+	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+}
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return usecases.Of(v.Server).UndecidableWrites
@@ -162,6 +171,17 @@ var ServerWithinGoingRunForTest = func(s *server, handler apihttp.HandlerFunc, k
 }
 
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
+
+const SocketsGaugeForTest = socketsGauge
+
+var StartTestHookFanoutForTest = func(s *server, lifetime apicontext.Context) *apicore.TestHookFanout {
+	return requestkit.StartTestHookFanout(func() *apicore.Server {
+		if s == nil {
+			return nil
+		}
+		return s.Server
+	}(), lifetime)
+}
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 

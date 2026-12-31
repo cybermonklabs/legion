@@ -13,8 +13,6 @@ type ArtifactTextForTest = ArtifactText
 
 type ArtifactV2ForTest = ArtifactV2
 
-var DerefForTest = Deref
-
 var HandoffPointerTokenForTest = handoffPointerToken
 
 const HandoffProofFieldForTest = handoffProofField

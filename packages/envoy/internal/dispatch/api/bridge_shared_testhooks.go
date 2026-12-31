@@ -98,14 +98,14 @@ func GateReaderSForTest(v *apidelivery.GateReader) *server {
 
 var HeldV2AnswersForTest = &heldV2Answers
 
-const IssueContinuationWriteNoteForTest = apiissues.IssueContinuationWriteNote
-
 type MessageRelayFieldsForTest struct {
 	Actor   model.Actor
 	Intent  model.DeliveryIntent
 	Message model.Message
 	S       *server
 }
+
+var MountedPolicyForTest = mountedPolicy
 
 func NewCommentRelayForTest(f CommentRelayFieldsForTest) *conversations.CommentRelay {
 	return &conversations.CommentRelay{Actor: f.Actor, Comment: f.Comment, Intent: f.Intent, S: f.S.Server}
@@ -138,7 +138,7 @@ func NewMessageRelayForTest(f MessageRelayFieldsForTest) *conversations.MessageR
 }
 
 func NewServerForTest(f core.ServerFieldsForTest) *server {
-	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
+	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerQuestionsState: core.ServerQuestionsState{QuestionMapSeal: f.ServerQuestionsState.QuestionMapSeal}, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
 
 var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
@@ -152,6 +152,8 @@ var RegisterForTest = register
 var RegisterWithForTest = registerWith
 
 var RouteContextForTest = routeContext
+
+var RouteFactsOfForTest = routeFactsOf
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
 
@@ -168,15 +170,15 @@ var ServerAddInvocationStepsToRefusalsForTest = func(s *server, route apicore.Ap
 }
 
 func ServerAdviceQueryHookForTest(v *server) *func(context.Context, pgx.Tx, string) error {
-	return &v.AdviceQueryHook
+	return &v.Hooks.AdviceQueryHook
 }
 
 func ServerAfterDeliveryCommitForTest(v *server) *func(ctx context.Context, write core.DeliveryWrite) {
-	return &v.AfterDeliveryCommit
+	return &v.Hooks.AfterDeliveryCommit
 }
 
 func ServerAfterIssueLoadForTest(v *server) *func(ctx context.Context, key string) {
-	return &v.AfterIssueLoad
+	return &v.Hooks.AfterIssueLoad
 }
 
 var ServerAppendEventForTest = (*server).AppendEvent
@@ -194,11 +196,11 @@ func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSec
 var ServerBackgroundForTest = (*server).background
 
 func ServerBeforeDeliveryCommitForTest(v *server) *func(ctx context.Context, tx pgx.Tx, write core.DeliveryWrite) error {
-	return &v.BeforeDeliveryCommit
+	return &v.Hooks.BeforeDeliveryCommit
 }
 
 func ServerBeforeDuplicateReadForTest(v *server) *func(ctx context.Context) error {
-	return &v.BeforeDuplicateRead
+	return &v.Hooks.BeforeDuplicateRead
 }
 
 var ServerBeginForTest = (*server).Begin
@@ -303,7 +305,7 @@ var ServerHandlerRefusalOfForTest = func(s *server, r *apihttp.Request, err erro
 
 var ServerGraphReaderForTest = (*server).GraphReader
 
-func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.HeartbeatChecks }
+func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.Hooks.HeartbeatChecks }
 
 var ServerHeldByTheHiddenTargetCheckForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute) bool {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).HeldByTheHiddenTargetCheck(arg0)
@@ -352,7 +354,7 @@ func ServerLiveSocketHandlerFuncForTest(v *server) func(open http.HandlerFunc) h
 func ServerLiveSocketsForTest(v *server) *core.LiveSocketSet { return &v.LiveSockets }
 
 func ServerLiveWriterBeforePickForTest(v *server) *func(socket *core.LiveSocket, takesStream bool) {
-	return &v.LiveWriterBeforePick
+	return &v.LiveSocketHooks.BeforePick
 }
 
 var ServerLoadArtifactForTest = (*server).LoadArtifact
@@ -371,7 +373,7 @@ func ServerNatsExitForTest(v *server) *core.NatsExitWait { return &v.NatsExit }
 
 var ServerOptionalActorForTest = (*server).OptionalActor
 
-func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.PrioritySide }
+func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.Hooks.PrioritySide }
 
 func ServerProcessLiveWindowForTest(v *server) *time.Duration { return &v.ProcessLiveWindow }
 
@@ -451,7 +453,7 @@ var ServerRepairIssueAsksForTest = func(apiMoveServer *server, arg0 apiMoveConte
 	return (&usecases.Server{Server: apiMoveServer.Server}).RepairIssueAsks(arg0, arg1, arg2)
 }
 
-func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.RepeatFoundInFlight }
+func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.Hooks.RepeatFoundInFlight }
 
 func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestKeyLease }
 
@@ -465,11 +467,11 @@ var ServerResolveDeliveryTargetForTest = func(apiMoveServer *server, arg0 apiMov
 	return (&conversations.Server{Server: apiMoveServer.Server}).ResolveDeliveryTarget(arg0, arg1, arg2)
 }
 
-func ServerResultsPrefetchedForTest(v *server) *func() { return &v.ResultsPrefetched }
+func ServerResultsPrefetchedForTest(v *server) *func() { return &v.Hooks.ResultsPrefetched }
 
-func ServerRoomReadsAnsweredForTest(v *server) *atomic.Int64 { return &v.RoomReadsAnswered }
+func ServerRoomReadsAnsweredForTest(v *server) *atomic.Int64 { return &v.Hooks.RoomReadsAnswered }
 
-func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.RoomReadsStarted }
+func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.Hooks.RoomReadsStarted }
 
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
@@ -522,7 +524,7 @@ func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream
 }
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
-	return &v.StatusChangeAfterStep
+	return &v.Hooks.StatusChangeAfterStep
 }
 
 var ServerSubscribersOfForTest = func(s *server, w apiMoveHttp.ResponseWriter, r *apiMoveHttp.Request, subjects ...conversationkit.EventSubject) ([]conversationkit.Subscriber, bool) {

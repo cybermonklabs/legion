@@ -17,11 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -660,8 +660,8 @@ func TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead(t *t
 	board := testserver.LegionBoardOf(t, handler, "INFRA")
 	header := board.Header
 	if header.ReadOK || header.ReadError == nil || !strings.HasPrefix(*header.ReadError, "record: ") ||
-		!store.TextNamesSQLState(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
-		t.Errorf("the header = %+v (read_error %v), want the read failed, its error the refusal of its record", header, documentkit.DerefForTest(header.ReadError))
+		!sqlstatetest.InText(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
+		t.Errorf("the header = %+v (read_error %v), want the read failed, its error the refusal of its record", header, core.DerefForTest(header.ReadError))
 	}
 	for column, want := range map[string][]string{
 		legion.ColumnImplementing: {"INFRA-1"},
@@ -729,7 +729,7 @@ func TestTheBoardHeaderShowsAFailedWholeReadWhileTheReadIsOwed(t *testing.T) {
 	header := testserver.LegionBoardOf(t, handler, "INFRA").Header
 	if header.ReadOK || header.ReadError == nil || *header.ReadError != *failed.ReadError {
 		t.Errorf("the header after two batches = %+v (read_error %v), want the failed whole read's %q: the read is still owed",
-			header, documentkit.DerefForTest(header.ReadError), *failed.ReadError)
+			header, core.DerefForTest(header.ReadError), *failed.ReadError)
 	}
 	if header.ReadAt == nil || !header.ReadAt.Equal(behind) {
 		t.Errorf("the header's read_at = %v, want the newest batch Dispatch wrote, at its own %s", header.ReadAt, behind.Format(time.RFC3339Nano))

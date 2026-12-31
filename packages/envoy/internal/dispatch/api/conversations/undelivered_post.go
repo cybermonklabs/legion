@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -78,14 +77,14 @@ func intentFailure(intent model.DeliveryIntent, outcome SendOutcome) string {
 	if outcome.failure == "" || routeRole(intent.Target) == "" {
 		return outcome.failure
 	}
-	return outcome.told(documentkit.Deref(intent.LastError)).Failure
+	return outcome.told(core.Deref(intent.LastError)).Failure
 }
 
 func undeliveredOnAnswer(intent model.DeliveryIntent, outcome SendOutcome) *rolesend.Account {
 	if outcome.failure == "" || outcome.answer == nil && !waitsForItsLimit(outcome) {
 		return nil
 	}
-	return undeliveredToRole(intent, outcome.told(documentkit.Deref(intent.LastError)))
+	return undeliveredToRole(intent, outcome.told(core.Deref(intent.LastError)))
 }
 
 func undeliveredToRole(intent model.DeliveryIntent, known rolesend.Account) *rolesend.Account {

@@ -13,8 +13,6 @@ var AskEventKindsForTest = askEventKinds
 
 const EventPayloadPrefixForTest = eventPayloadPrefix
 
-type PlanTaskCancellationForTest = PlanTaskCancellation
-
 type ReasoningPointerFieldsForTest struct {
 	Action  string
 	Issue   string

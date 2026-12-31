@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -272,14 +271,14 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 		return added
 	}
 	read := func(id string) model.Artifact {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+id, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the artifact %s: status=%d body=%s", id, response.Code, response.Body.String())
 		}
 		return apitest.DecodeBody[model.Artifact](t, response)
 	}
 	named := func(id, summary string) {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/versions", map[string]any{"summary": summary}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/versions", map[string]any{"summary": summary}, "alice")
 	}
 	upload := func(target, name, contentType string, content []byte) model.Artifact {
 		response := apitest.MultipartRequest(t, handler, target, map[string]string{"name": name}, name, contentType, content, "alice")
@@ -329,7 +328,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, w.issue, "plan.md", "file", "text/plain; charset=utf-8",
 		[]byte("The plan, typed in an editor and saved as plan.txt.\n"))
-	if converted := apitest.DispatchRequest(t, handler, http.MethodPost, issueArtifacts, map[string]string{
+	if converted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+w.issue+"/artifacts", map[string]string{
 		"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n",
 	}, "alice"); converted.Code != http.StatusCreated {
 		t.Fatalf("a Markdown upload under plan.md onto the plan stored as a file: status=%d body=%s", converted.Code, converted.Body.String())
@@ -337,11 +336,11 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	apitest.AsOfUpload(t, handler, owner, "plan.md", "# Plan\n\nThe plan as Markdown, then revised.\n")
 	add("a former file version of a document artifact", read(plan), issueArtifacts, 2)
 
-	upload(issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
-	diagram := upload(issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
+	upload("/api/v2/issues/"+w.issue+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
+	diagram := upload("/api/v2/issues/"+w.issue+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
 	add("a real file", diagram, issueArtifacts)
 	agentArtifacts := "/api/v1/agents/" + w.session + "/artifacts"
-	w.brief = add("a file in an agent session's conversation", upload(agentArtifacts, "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
+	w.brief = add("a file in an agent session's conversation", upload("/api/v2/agents/"+w.session+"/artifacts", "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
 
 	var chain model.Artifact
 	for k := 1; k <= deltaChainAtTheCut; k++ {
@@ -359,7 +358,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	w.chain = add("a chain of 15 deltas, whose versions are chains of 15 down to 1 and its newest a chain of 0", chain, issueArtifacts, chainDeltas...)
 
 	w.chainRef = "dispatch://" + w.issue + "/artifact/" + chain.Slug
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "- [ ] A task written after the cut, which reads " + w.chainRef + ".\n"}},
 		"summary": "The spec after the cut",
 	}, "alice")
@@ -725,12 +724,12 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 
 	for _, artifact := range world.artifacts {
 		for _, number := range artifact.deltas {
-			target := "/api/v1/artifacts/" + artifact.id + "/versions/" + strconv.Itoa(number)
+			target := "/api/v2/artifacts/" + artifact.id + "/versions/" + strconv.Itoa(number)
 			answer := rig.get(t, target, false)
 			want := artifact.version(t, number).text
 			if markdown, ok := deltaVersionMarkdown(answer); !ok || want == nil || markdown != *want {
 				t.Errorf("%s: GET %s, a delta row, answered %d %s; want 200 with its whole text %q",
-					artifact.row, target, answer.Status, apitest.AbbreviateAnswer(answer.Body), documentkit.DerefForTest(want))
+					artifact.row, target, answer.Status, apitest.AbbreviateAnswer(answer.Body), core.DerefForTest(want))
 			}
 		}
 	}
@@ -774,13 +773,13 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 				case isDelta != (form != nil && *form == 2):
 					t.Errorf("%s: version %d's form row records text_form %v, want 2 for a delta row and none for a whole one (a delta: %t)", artifact.row, number, pointed(form), isDelta)
 				case !reflect.DeepEqual(text, wholeVersion.text):
-					t.Errorf("%s: version %d's text through the SQL accessor is %q, and %q while it was whole", artifact.row, number, documentkit.DerefForTest(text), documentkit.DerefForTest(wholeVersion.text))
+					t.Errorf("%s: version %d's text through the SQL accessor is %q, and %q while it was whole", artifact.row, number, core.DerefForTest(text), core.DerefForTest(wholeVersion.text))
 				case !reflect.DeepEqual(size, wholeVersion.size):
 					t.Errorf("%s: version %d's size is %v, and %v while it was whole", artifact.row, number, pointed(size), pointed(wholeVersion.size))
 				case !reflect.DeepEqual(sha, wholeVersion.sha):
-					t.Errorf("%s: version %d's artifact_version_text_sha256 is %v, and %v while it was whole", artifact.row, number, documentkit.DerefForTest(sha), documentkit.DerefForTest(wholeVersion.sha))
+					t.Errorf("%s: version %d's artifact_version_text_sha256 is %v, and %v while it was whole", artifact.row, number, core.DerefForTest(sha), core.DerefForTest(wholeVersion.sha))
 				case !reflect.DeepEqual(search, wholeVersion.search):
-					t.Errorf("%s: version %d's stored search vector is %v, and %v while it was whole", artifact.row, number, documentkit.DerefForTest(search), documentkit.DerefForTest(wholeVersion.search))
+					t.Errorf("%s: version %d's stored search vector is %v, and %v while it was whole", artifact.row, number, core.DerefForTest(search), core.DerefForTest(wholeVersion.search))
 				case file != (wholeVersion.text == nil):
 					t.Errorf("%s: version %d reads as a file row: %t, and %t while it was whole", artifact.row, number, file, wholeVersion.text == nil)
 				}
@@ -800,7 +799,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 
 	t.Run("each version list lists each version with its whole size and no sha256 for a document", func(t *testing.T) {
 		for _, artifact := range world.artifacts {
-			target := "/api/v1/artifacts/" + artifact.id
+			target := "/api/v2/artifacts/" + artifact.id + "/versions?limit=100"
 			answer := rig.get(t, target, false)
 			doc, err := apitest.DecodeAsOfBody(answer.Body)
 			if answer.Status != http.StatusOK || err != nil {
@@ -901,9 +900,9 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			named++
 			newest := artifact.whole[len(artifact.whole)-1]
 			key := going.Hit{Kind: "document", ID: artifact.id}.Key()
-			if got, held := goingWhole[key]; !held || got.Passage == "" || !strings.Contains(documentkit.DerefForTest(newest.text), got.Passage) {
+			if got, held := goingWhole[key]; !held || got.Passage == "" || !strings.Contains(core.DerefForTest(newest.text), got.Passage) {
 				t.Errorf("%s: the going items' passage around block %s read %q (held: %t) while every row was whole; want a part of its newest version %d, %q",
-					artifact.row, block, got.Passage, held, newest.number, documentkit.DerefForTest(newest.text))
+					artifact.row, block, got.Passage, held, newest.number, core.DerefForTest(newest.text))
 			}
 		}
 		if named == 0 {
@@ -951,7 +950,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 		for index, pin := range pins {
 			if pin == nil || *pin != want {
-				t.Errorf("review %d of the chain's version %s pins %v; want %s, the hash of its whole text", index+1, newest, documentkit.DerefForTest(pin), want)
+				t.Errorf("review %d of the chain's version %s pins %v; want %s, the hash of its whole text", index+1, newest, core.DerefForTest(pin), want)
 			}
 		}
 	})
@@ -983,7 +982,7 @@ func deltaNewestBlock(t *testing.T, database *store.Store, artifact *deltaArtifa
 	if err != nil {
 		t.Fatalf("read the block texts of %s: %v", artifact.row, err)
 	}
-	newest := documentkit.DerefForTest(artifact.whole[len(artifact.whole)-1].text)
+	newest := core.DerefForTest(artifact.whole[len(artifact.whole)-1].text)
 	for _, block := range blocks {
 		if block.Text != "" && strings.Contains(newest, block.Text) {
 			return block.ID
@@ -1127,7 +1126,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 		doc := &docs[index]
 		doc.texts = map[int]string{}
 		for _, version := range wholeRows(t, database, doc.id) {
-			doc.texts[version.number] = documentkit.DerefForTest(version.text)
+			doc.texts[version.number] = core.DerefForTest(version.text)
 		}
 		for _, number := range doc.deltas {
 			text := doc.texts[number]
@@ -1156,7 +1155,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				return true
 			}
 
-			first := "/api/v1/artifacts/" + doc.id + "/versions/1"
+			first := "/api/v2/artifacts/" + doc.id + "/versions/1"
 			if !requireNoText(first, rig.get(t, first, false)) {
 				t.FailNow()
 			}
@@ -1180,9 +1179,9 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				target string
 				trees  bool
 			}{
-				{"/api/v1/artifacts/" + doc.id + "/versions/1?download=true", false},
+				{"/api/v2/artifacts/" + doc.id + "/versions/1?download=true", false},
 				{"/api/v1/artifacts/" + doc.id + "/versions/1?blocks=true", false},
-				{"/api/v1/artifacts/" + doc.id + "/versions/1", true},
+				{"/api/v2/artifacts/" + doc.id + "/versions/1", true},
 				{twin + "/versions/1", false},
 				{twin + "/versions/1?download=true", false},
 				{"/api/v2/artifacts/" + doc.id + "/versions/1", false},
@@ -1279,7 +1278,7 @@ func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 	stored := wholeRows(t, database, ledger.ID)
 	turnIntoDeltas(t, database, ledger.ID, 1)
 
-	first := "/api/v1/artifacts/" + ledger.ID + "/versions/1"
+	first := "/api/v2/artifacts/" + ledger.ID + "/versions/1"
 	if answer := rig.get(t, first, false); stored[0].text == nil {
 		t.Fatalf("the ledger's version 1 holds no text")
 	} else if markdown, ok := deltaVersionMarkdown(answer); !ok || markdown != *stored[0].text {

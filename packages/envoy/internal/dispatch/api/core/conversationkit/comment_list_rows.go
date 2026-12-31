@@ -17,7 +17,6 @@ import (
 	"unsafe"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -75,7 +74,7 @@ func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner c
 		return nil, err
 	}
 	if basis.Keeps() && !answer.Unstored {
-		s.CommentLists.Put(key, answer)
+		s.CommentLists.KeepFrom(key, answer, basis.generation)
 	}
 	return answer, nil
 }
@@ -108,7 +107,7 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	if owner.ArtifactID != nil {
 		query = artifactCommentListUpdateQuery
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

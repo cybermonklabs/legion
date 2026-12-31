@@ -15,9 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -512,11 +511,11 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 			judged := row.judge(t, switchRuleRig{handler: handler, database: database, served: served})
 			for _, attempt := range judged {
 				switch {
-				case row.refused && (attempt.state != "failed" || documentkit.DerefForTest(attempt.failure) != "the session is stopped"):
+				case row.refused && (attempt.state != "failed" || core.DerefForTest(attempt.failure) != "the session is stopped"):
 					t.Errorf("%s: the attempt is %s (%q), want it refused, failed reading \"the session is stopped\"",
-						attempt.what, attempt.state, documentkit.DerefForTest(attempt.failure))
+						attempt.what, attempt.state, core.DerefForTest(attempt.failure))
 				case !row.refused && (attempt.state != "queued" || attempt.failure != nil):
-					t.Errorf("%s: the attempt is %s (%q), want it queued", attempt.what, attempt.state, documentkit.DerefForTest(attempt.failure))
+					t.Errorf("%s: the attempt is %s (%q), want it queued", attempt.what, attempt.state, core.DerefForTest(attempt.failure))
 				}
 				if attempt.connectedOnly != attempt.asked {
 					t.Errorf("%s: the attempt carries connected_only=%v, want %v, what its request asked",
@@ -663,7 +662,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	direct := testserver.DirectServer(deps)
 	ctx := context.Background()
 
-	liveness, err := api.ServerFetchHolderLivenessForTest(direct, ctx, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}})
+	liveness, err := api.ServerFetchHolderLivenessForTest(direct, ctx, deps.Store.Pool, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}}, model.Viewer{})
 	if err != nil {
 		t.Fatalf("read the holder's liveness: %v", err)
 	}

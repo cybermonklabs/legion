@@ -17,9 +17,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -196,7 +195,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 				t.Fatalf("%s: related_checks = %+v, want one row", what, rows)
 			}
 			row := rows[0]
-			if row.Outcome != searchkit.RelatedFoundForTest || documentkit.DerefForTest(row.Search) != searchkit.RelatedKeywordsOnlyForTest || documentkit.DerefForTest(row.Reason) != searchkit.RelatedReasonMeaningTimeoutForTest {
+			if row.Outcome != searchkit.RelatedFoundForTest || core.DerefForTest(row.Search) != searchkit.RelatedKeywordsOnlyForTest || core.DerefForTest(row.Reason) != searchkit.RelatedReasonMeaningTimeoutForTest {
 				t.Fatalf("%s: related_checks row = %+v, want found by keywords_only for meaning_timeout", what, row)
 			}
 			if row.MeaningMS == nil || *row.MeaningMS != 200 || row.TotalMS != 200 {

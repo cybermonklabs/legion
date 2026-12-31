@@ -3,7 +3,6 @@
 package conversations_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,12 +11,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
@@ -165,7 +165,7 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	}
 	got := comments[0]
 	if len(got.Mentions) != 2 || got.Mentions[0].Target != "role:reviewer" || got.Mentions[0].SessionID != nil ||
-		got.Mentions[1].Target != "session:s2" || documentkit.DerefForTest(got.Mentions[1].SessionID) != "s2" {
+		got.Mentions[1].Target != "session:s2" || core.DerefForTest(got.Mentions[1].SessionID) != "s2" {
 		t.Errorf("listed mentions = %#v, want role:reviewer then session:s2 (resolved to s2), once each", got.Mentions)
 	}
 	if len(got.Deliveries) != 3 {
@@ -177,7 +177,7 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	}{{"session:s1", "", 3}, {"session:s2", "s2", 1}, {"session:s2", "s3", 2}} {
 		attempt := got.Deliveries[index]
 		if attempt.CommentID != comment.ID || attempt.Target != want.target ||
-			attempt.Attempt != want.attempt || documentkit.DerefForTest(attempt.SessionID) != want.session {
+			attempt.Attempt != want.attempt || core.DerefForTest(attempt.SessionID) != want.session {
 			t.Errorf("delivery %d = %#v, want %s attempt %d with session %q", index, attempt, want.target, want.attempt, want.session)
 		}
 	}
@@ -724,10 +724,8 @@ func TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edit a comment stored in another case", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "before edit"}, "alice")
-	if moved, err := database.Pool.Exec(context.Background(),
-		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, comment.ID); err != nil {
-		t.Fatalf("store the comment under \"Alice\": %v", err)
-	} else if moved.RowsAffected() != 1 {
+	if moved := facts.ExecItems(t, database.Pool,
+		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, comment.ID); moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d comment(s) with id %s, want the comment", moved.RowsAffected(), comment.ID)
 	}
 
@@ -790,11 +788,8 @@ func TestAPIWritesStoredTimestampsInUTC(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Timestamps", "The quick brown fox")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "written first"}, "alice")
 	const written = "2026-10-02T00:00:01.12Z"
-	if _, err := database.Pool.Exec(context.Background(),
-		`update comments set created_at = $2::timestamptz where id = $1`, comment.ID, written,
-	); err != nil {
-		t.Fatalf("stamp the comment: %v", err)
-	}
+	facts.ExecItems(t, database.Pool,
+		`update comments set created_at = $2::timestamptz where id = $1`, comment.ID, written)
 
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
 	if read.Code != http.StatusOK {

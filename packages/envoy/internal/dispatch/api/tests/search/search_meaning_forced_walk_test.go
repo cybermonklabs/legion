@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -178,7 +177,7 @@ func (w *forcedWalkWorld) cause(t *testing.T, body string) string {
 	if err := w.database.Pool.QueryRow(t.Context(), `select degraded_cause from search_records where id = $1::uuid`, response.SearchID).Scan(&cause); err != nil {
 		t.Fatalf("read the record of search %s: %v", response.SearchID, err)
 	}
-	return documentkit.Deref(cause)
+	return core.Deref(cause)
 }
 
 func (w *forcedWalkWorld) cut(t *testing.T) asof.Cut {

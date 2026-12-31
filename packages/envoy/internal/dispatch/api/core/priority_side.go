@@ -12,28 +12,26 @@ import (
 
 const priorityShareReread = time.Minute
 
-type PrioritySide int
-
 type PriorityShares struct {
 	None   float64           `json:"-" dispatch:"private"`
 	Levels map[int16]float64 `json:"-" dispatch:"private"`
 }
 
 type priorityShareRead struct {
-	shares   atomic.Pointer[PriorityShares]
-	rereadAt atomic.Int64
+	Shares   atomic.Pointer[PriorityShares] `json:"-" dispatch:"private"`
+	RereadAt atomic.Int64                   `json:"-" dispatch:"private"`
 }
 
 func (r *priorityShareRead) Current(ctx context.Context, c clock.Clock, read func(context.Context) (*PriorityShares, error)) *PriorityShares {
 	now := c.Now().UnixNano()
-	if at := r.rereadAt.Load(); now >= at && r.rereadAt.CompareAndSwap(at, now+int64(priorityShareReread)) {
+	if at := r.RereadAt.Load(); now >= at && r.RereadAt.CompareAndSwap(at, now+int64(priorityShareReread)) {
 		shares, err := read(ctx)
 		switch {
 		case err == nil:
-			r.shares.Store(shares)
+			r.Shares.Store(shares)
 		case ctx.Err() == nil:
 			slog.Warn("dispatch: read the planner's statistics of issue_resolved's priorities; a stored priority= read keeps the side it read before", "error", err)
 		}
 	}
-	return r.shares.Load()
+	return r.Shares.Load()
 }

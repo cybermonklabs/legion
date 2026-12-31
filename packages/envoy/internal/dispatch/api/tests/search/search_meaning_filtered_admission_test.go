@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -174,8 +173,8 @@ func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 					ended = append(ended, step.Outcome)
 				}
 			}
-			if documentkit.Deref(got.record.Degraded) != "" || !slices.Equal(ended, []string{core.MeaningFilteredCompleteForTest.String()}) {
-				t.Errorf("%s's record holds degraded %q and the %s passes %v, want no mark and one complete pass", got.what, documentkit.Deref(got.record.Degraded), kind, ended)
+			if core.Deref(got.record.Degraded) != "" || !slices.Equal(ended, []string{core.MeaningFilteredCompleteForTest.String()}) {
+				t.Errorf("%s's record holds degraded %q and the %s passes %v, want no mark and one complete pass", got.what, core.Deref(got.record.Degraded), kind, ended)
 			}
 		}
 		obtains(t)
@@ -247,10 +246,10 @@ func requireFilteredRefused(t *testing.T, w *filteredWorld, passEnds *atomic.Int
 			t.Errorf("%s beside the holder answered\n  %v\nwant its first-search walks'\n  %v", got.what, got.named, want)
 		}
 		passed := slices.ContainsFunc(got.record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepFilteredPassForTest })
-		if got.answer.Degraded != contracts.SearchDegradedMeaningPartial || documentkit.Deref(got.record.Degraded) != contracts.SearchDegradedMeaningPartial ||
-			documentkit.Deref(got.record.DegradedCause) != searchkit.SearchCauseFilterBudget || passed {
+		if got.answer.Degraded != contracts.SearchDegradedMeaningPartial || core.Deref(got.record.Degraded) != contracts.SearchDegradedMeaningPartial ||
+			core.Deref(got.record.DegradedCause) != searchkit.SearchCauseFilterBudget || passed {
 			t.Errorf("%s beside the holder answered degraded %q, its record %q with cause %q and a filtered_pass step %t; want meaning_partial, filter_budget and none",
-				got.what, got.answer.Degraded, documentkit.Deref(got.record.Degraded), documentkit.Deref(got.record.DegradedCause), passed)
+				got.what, got.answer.Degraded, core.Deref(got.record.Degraded), core.Deref(got.record.DegradedCause), passed)
 		}
 	}
 	requireSearchDegradedCountChange(t, w.registry, before, contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseFilterBudget, int64(len(ofs)))
