@@ -2016,11 +2016,11 @@ test("away from the top of the list, Jump to latest counts the threads since the
   for (let index = 1; index <= 30; index += 1) {
     await createComment(issue.key, { body: `Mirror ${index} caught up after the restart.` });
     if (index === 25) {
-      const [read] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+      const [read] = await getIssueEvents(issue.key, { limit: 1, sort: "-seq" });
       await putIssueState(issue.key, { last_read_seq: read?.seq ?? 0 });
     }
   }
-  const [head] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const [head] = await getIssueEvents(issue.key, { limit: 1, sort: "-seq" });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -2078,7 +2078,7 @@ test("sorted by Type, the newest thread's row a pixel inside the list's lower ed
     );
   }
   const newest = await createComment(issue.key, { body: "Every mirror caught up." });
-  const [head] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const [head] = await getIssueEvents(issue.key, { limit: 1, sort: "-seq" });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();

@@ -547,6 +547,11 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 export type ArtifactOwner = { issue: string } | { project: string } | { session: string };
 
+export type IssueEventsQuery = Omit<
+  Query<"/api/v2/issues/{key}/events", "get">,
+  "after" | "before"
+> & { after?: number; before?: number };
+
 export type CreateArtifactReviewInput = Body<"/api/v1/artifacts/{id}/reviews", "post">;
 
 export type DeclineAskInput = Body<"/api/v1/asks/{id}/decline", "post">;
@@ -1628,9 +1633,12 @@ export class DispatchApiClient {
 
   async getIssueEvents(
     key: string,
-    query: Query<"/api/v1/issues/{key}/events", "get"> = {}
+    query: IssueEventsQuery = {}
   ): Promise<DispatchEvent[]> {
-    return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
+    const { items } = await this.json<{ items: DispatchEvent[] | null }>(
+      routeUrl("/api/v2/issues/{key}/events", { key }, query)
+    );
+    return items ?? [];
   }
 
   getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {

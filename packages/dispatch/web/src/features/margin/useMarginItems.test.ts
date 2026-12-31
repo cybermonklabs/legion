@@ -242,20 +242,20 @@ test("a reply does not change the chronological order of threads on one mark", a
 
 test("pinned lookup chunks 51 ids and combines results by sequence", async () => {
   const ids = Array.from({ length: 51 }, (_, index) => String(index + 1));
-  const requests: string[][] = [];
+  const requests: number[][] = [];
 
   const events = await fetchPinnedEvents(
     async (_issueKey, options) => {
-      const requestedIds = (options.ids ?? "").split(",");
-      requests.push(requestedIds);
-      return requestedIds.map(event);
+      requests.push(options.ids);
+      return options.ids.map((id) => event(String(id)));
     },
     "CORE-1",
     ids
   );
 
-  expect(requests).toEqual([ids.slice(0, 50), ids.slice(50)]);
-  expect(events.map(({ seq }) => seq)).toEqual(ids.map(Number));
+  const numbers = ids.map(Number);
+  expect(requests).toEqual([numbers.slice(0, 50), numbers.slice(50)]);
+  expect(events.map(({ seq }) => seq)).toEqual(numbers);
 });
 
 test("unanchored comments and their replies leave the margin; replies to anchored roots stay", () => {
