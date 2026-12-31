@@ -4,7 +4,10 @@ go_library(
     name = "agentrun",
     srcs = [
         "clients.go",
+        "controller.go",
         "edges.go",
+        "insert.go",
+        "messages.go",
         "order.go",
         "prompts.go",
         "runner.go",
@@ -13,12 +16,15 @@ go_library(
         "socket.go",
         "tell.go",
         "turns.go",
+        "withheld.go",
+        "writers.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentrun",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/acphub",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/backoff",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
@@ -34,12 +40,17 @@ go_test(
     srcs = [
         "cancel_test.go",
         "clients_test.go",
+        "controller_test.go",
         "conversation_test.go",
         "ended_test.go",
         "export_test.go",
         "failure_test.go",
+        "insert_test.go",
         "kill_test.go",
         "late_test.go",
+        "live_test.go",
+        "lost_test.go",
+        "messages_test.go",
         "order_test.go",
         "restart_test.go",
         "rig_test.go",
@@ -48,6 +59,7 @@ go_test(
         "start_test.go",
         "stop_test.go",
         "turn_test.go",
+        "writers_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/launcher/lines.json",  # keep
@@ -55,8 +67,10 @@ go_test(
     embed = [":agentrun"],
     race = "on",  # keep: a turn, its proof, a stop and the socket meet in one runner
     deps = [
+        "//packages/daemon/internal/acphub",
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/claudecode",
+        "//packages/daemon/internal/agentrun/codex",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

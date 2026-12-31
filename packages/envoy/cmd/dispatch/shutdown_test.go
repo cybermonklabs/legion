@@ -584,7 +584,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	}
 	if _, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("TT-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"}},
 	}); err != nil {
 		t.Fatalf("append the event: %v", err)
 	}
@@ -1623,6 +1623,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for _, name := range options.Without {
 		delete(environment, name)
 	}
+	const jobOff = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
+	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
+		environment[jobOff] = "1"
+	}
 	cmd.Env = make([]string, 0, len(environment)+1)
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
@@ -1656,31 +1660,12 @@ func (p *dispatchProcess) url(path string) string {
 
 const listeningMessage = "dispatch: listening"
 
-func listeningAddress(output string) (string, bool) {
-	end := strings.LastIndexByte(output, '\n')
-	if end < 0 {
-		return "", false
-	}
-	for raw := range strings.SplitSeq(output[:end], "\n") {
-		if !strings.Contains(raw, listeningMessage) {
-			continue
-		}
-		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.CloudLine} {
-			if line, err := read(raw); err == nil && line.Message == listeningMessage {
-				return line.Field("addr")
-			}
-		}
-	}
-	return "", false
-}
-
 func (p *dispatchProcess) address() string {
 	return "127.0.0.1:" + strconv.Itoa(p.port)
 }
 
 func (p *dispatchProcess) listening() bool {
-	address, found := listeningAddress(p.Output.String())
-	return found && address == p.address()
+	return p.listeningWant().in(p.Output.String())
 }
 
 func (p *dispatchProcess) listeningWant() lineWant {

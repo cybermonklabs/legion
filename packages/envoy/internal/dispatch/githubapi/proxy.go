@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -38,7 +39,7 @@ const (
 	SourceGitHub = "github"
 )
 
-var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9A-Fa-f]{7,64})/check-runs|(?<runs>actions/runs))$`)
+var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
 
 var (
 	referenceGroup = readable.SubexpIndex("reference")
@@ -48,7 +49,7 @@ var (
 
 var pageQuery = regexp.MustCompile(`^(per_page|page)=[0-9]+$`)
 
-var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$|^(per_page|page)=[0-9]+$`)
+var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=` + commitid.EitherCasePattern() + `$|^(per_page|page)=[0-9]+$`)
 
 const workflowRunsCommit = "head_sha"
 
@@ -104,12 +105,16 @@ type kind struct {
 	// of the kind needs: the one GitHub's read of it needs, and for a head's check runs and workflow
 	// runs both lists', which the dashboard joins, so neither is stored while the other cannot be.
 	permissions []string
+	// sharesSpellings is set where one answer serves every spelling of the repository's name,
+	// which GitHub reads case-insensitively. A head's check runs and workflow runs keep their
+	// spelling: a changed check-runs answer stales the workflow runs of its own spelling only.
+	sharesSpellings bool
 }
 
 var headPermissions = []string{"checks", "actions"}
 
 var kinds = []kind{
-	{group: referenceGroup, query: func(rawQuery string) bool { return rawQuery == "" }, stored: storedPullRequest, permissions: []string{"pull_requests"}},
+	{group: referenceGroup, query: func(rawQuery string) bool { return rawQuery == "" }, stored: storedPullRequest, permissions: []string{"pull_requests"}, sharesSpellings: true},
 	{
 		group:       checksGroup,
 		query:       func(rawQuery string) bool { return queryHolds(rawQuery, pageQuery, "") },
@@ -198,9 +203,10 @@ func (u *undecodable) Unwrap() error { return u.err }
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
 // holds none), else from GitHub as the App's installation.
 //
-// Requests for one path share one read of GitHub, by a flight of its own and not by singleflight: an
-// answer that outdates other paths also marks the reads of them that still run as stale, and
-// singleflight shows neither the keys that run nor a call's state.
+// Requests for one path, or for one pull request or issue in any case of its repository's name,
+// share one read of GitHub, by a flight of its own and not by singleflight: an answer that outdates
+// other paths also marks the reads of them that still run as stale, and singleflight shows neither
+// the keys that run nor a call's state.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
 	proxyREST(w, r, client, facts, proxyResponses)
 }
@@ -281,7 +287,11 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
-	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
+	key := responseKey{client: client, path: target}
+	if read.sharesSpellings {
+		key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)
+	}
+	answer, err := cache.read(r.Context(), key, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
 		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {
 			if limited := githubapp.RateLimit(status, header, body); limited != nil {

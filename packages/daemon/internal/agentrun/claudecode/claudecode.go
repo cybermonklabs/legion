@@ -4,6 +4,7 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -57,10 +58,11 @@ type Claude struct {
 	settings Settings
 	roleText string
 
-	mu    sync.Mutex
-	turn  turn
-	over  []turn
-	spent float64
+	mu       sync.Mutex
+	turn     turn
+	over     []turn
+	spent    float64
+	children map[acp.SessionId]bool
 
 	reading sync.Mutex
 	kept    conversation
@@ -72,13 +74,27 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text)}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool)}, nil
 }
 
 // Skills names Claude Code's own directory of skills.
 func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
+
+// Capabilities ask the adapter for the sessions of subagents, and for the output of a command while it runs.
+// They do not name JetBrains AIR, for which the adapter sends its updates in another form and leaves out the
+// text of a file that Claude Code read.
+func (c *Claude) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{
+		Subagents: &acp.SubagentCapabilities{},
+		Meta:      acp.Meta{"terminal_output_delta": json.RawMessage("true")},
+	}
+}
+
+// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
+// its background jobs did not end.
+func (c *Claude) Background() []agentrun.Job { return nil }
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
@@ -172,6 +188,9 @@ func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.
 	}
 	return err
 }
+
+// Withholds names nothing: Claude Code has no command that turns its plan mode on.
+func (c *Claude) Withholds() map[string]string { return nil }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.

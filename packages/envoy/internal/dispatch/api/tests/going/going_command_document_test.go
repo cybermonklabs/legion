@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -202,7 +203,7 @@ func TestCommandDocumentChangedAfterApprovalDoesNotPost(t *testing.T) {
 	row := run.Rows[0]
 	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-	apitest.RequireAgentCode(t, err, agentwire.CodeRowWaits)
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
 	f.RequireDocument(t, "after the stale worker's refusal", testserver.CommandDocumentState{
 		Markdown: strings.Replace(testserver.CommandDocumentBefore, "Harbour access.", "Harbour access notice.", 1), Version: 2, VersionCount: 2,
 	})
@@ -279,9 +280,9 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 		t.Fatalf("read the stale row's landings: %v", err)
 	}
 	var refusal *agentwire.Error
-	if !errors.As(got.err, &refusal) || refusal.Code != agentwire.CodeRowWaits || len(landings) != 0 {
+	if !errors.As(got.err, &refusal) || refusal.Code != apicode.AgentRowWaits.FrameName() || len(landings) != 0 {
 		t.Fatalf("stale suggestion: want %s and no landing; got HTTP %d %s (%v), with %d landings",
-			agentwire.CodeRowWaits, got.answer.Status, got.answer.Body, got.err, len(landings))
+			apicode.AgentRowWaits.FrameName(), got.answer.Status, got.answer.Body, got.err, len(landings))
 	}
 
 	fresh := f.ReadPlan(t, path)
@@ -313,7 +314,7 @@ func TestCommandDocumentAcceptsSettlementOfTheReviewedText(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []string{testserver.CommandSuggestTool, testserver.CommandDocumentEditTool} {
 		t.Run(tool, func(t *testing.T) {
-			f := testserver.SeedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{
+			f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{
 				DocumentSocket: true, Settle: apitest.PastTheRun,
 			}))
 			documents := api.ServerDepsForTest(f.Server).Docs.(testserver.ContentWriteRecorder).Service

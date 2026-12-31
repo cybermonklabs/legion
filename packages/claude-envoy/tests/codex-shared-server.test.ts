@@ -11,6 +11,8 @@ import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { commandLine } from "@legion/test-fixtures/process-end"
+import { span } from "@legion/test-fixtures/wait"
+import { codexHostRecordsFile } from "../src/codex/codex-host-records"
 import { codexInboxDirectory, inboxDeliveries } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner, registerServer } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
@@ -18,13 +20,26 @@ import { readSharedCodexState } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { transcriptReader } from "../src/codex/codex-transcript"
-import { A, B, POD_SESSION, sharedCodexFixture, threadWhoami } from "./codex-shared-fixture"
-import { recordedTakes } from "./recorded-takes"
+import { codexWrites, inputRows } from "./codex-record-fixture"
+import { recordedTakes } from "./codex-recorded-takes"
+import {
+  A,
+  B,
+  POD_SESSION,
+  sharedCodexFixture,
+  sideCodex,
+  threadWhoami,
+} from "./codex-shared-fixture"
+import { personSendFrame } from "./dispatch-frames"
 
 const { makeDirectory, makePreloadDirectory, startSharedAppServer } = sharedCodexFixture()
 
 function isSeparateStandby(pid: number): boolean {
   return commandLine(pid).includes("--codex-standby")
+}
+
+function writeInput(transcript: string, queued: readonly string[] | undefined): void {
+  codexWrites(transcript, ...inputRows((queued?.[3] ?? "").slice("--message=".length)))
 }
 
 describe("under Codex's shared app server", () => {
@@ -80,7 +95,10 @@ describe("under Codex's shared app server", () => {
     )
     expect(holding("nonce-for-alpha")).toEqual([A])
     expect(holding("nonce-for-beta")).toEqual([B])
-    for (const call of run.queued()) expect(call.slice(0, 2)).toEqual(["queue", "--thread"])
+    for (const call of run.queued()) {
+      expect(call.slice(0, 2)).toEqual(["queue", "--thread"])
+      writeInput(join(run.root, `${call[2]}.jsonl`), call)
+    }
     const answers = (reply: string): string[] =>
       run.hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload)
     await run.until(
@@ -222,6 +240,8 @@ describe("under Codex's shared app server", () => {
       transcript,
       '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}\n',
     )
+    await run.until("the late transcript's delivery queued", () => run.queued().length > 0)
+    writeInput(transcript, run.queued()[0])
     await run.until("the late transcript's delivery completed", () =>
       run.hub.published.some(
         (frame) => frame.subject === "_INBOX.late" && frame.payload === "done",
@@ -254,7 +274,9 @@ describe("under Codex's shared app server", () => {
     }
     writeFileSync(transcript, "{}\n")
     send(4)
-    await run.until("the message answered once the transcript is read", () =>
+    await run.until("the message queued once the transcript is read", () => run.queued().length > 0)
+    writeInput(transcript, run.queued()[0])
+    await run.until("the message answered once the transcript has its row", () =>
       answers().includes("done"),
     )
 
@@ -286,6 +308,8 @@ describe("under Codex's shared app server", () => {
     )
     writeFileSync(transcript, "{}\n")
     run.send(B, 1, "only-live-thread", "_INBOX.live")
+    await run.until("thread B's message queued", () => run.queued().length > 0)
+    writeInput(join(run.root, `${B}.jsonl`), run.queued()[0])
     await run.until("thread B's delivery completed", () =>
       run.hub.published.some(
         (frame) => frame.subject === "_INBOX.live" && frame.payload === "done",
@@ -321,6 +345,56 @@ describe("under Codex's shared app server", () => {
     expect(again?.instance).not.toBe(instanceOfA)
     const ended = { instance: instanceOfA ?? null, session: A }
     expect(run.deregistrations.filter((each) => !Bun.deepEquals(each, ended))).toEqual([])
+  })
+
+  test("a side question that is answered after its thread ended is posted and recorded while the server serves another thread", async () => {
+    const messageId = "e5b5dd2b-14e5-4410-a477-0c3a133a211d"
+    const replies: unknown[] = []
+    const run = await startSharedAppServer(1, {
+      dispatch: async (request) => {
+        const { pathname } = new URL(request.url)
+        if (pathname !== `/api/v1/messages/${messageId}/reply`) {
+          return Response.json({ code: "NOT_FOUND", error: pathname }, { status: 404 })
+        }
+        replies.push(await request.json())
+        const key = request.headers.get("Idempotency-Key") ?? ""
+        return Response.json({}, { status: 201, headers: { "Idempotency-Key": key } })
+      },
+    })
+    const mayAnswer = join(run.root, "may-answer")
+    const { codex, fork } = sideCodex(run.root, mayAnswer)
+    await run.record(A, "alpha", "startup", undefined, codex)
+    await run.record(B, "beta")
+    await run.until("each thread registered", () => run.live(A) && run.live(B))
+    run.hub.deliverRelay(A, {
+      subject: legacyAgentSubject(A),
+      seq: 1,
+      reply: "_INBOX.late_answer",
+      payload: personSendFrame({
+        session: A,
+        eventId: "evt-late-answer",
+        messageId,
+        body: "what changed?",
+        mode: "btw",
+      }),
+    })
+    await run.until("the side question to run", () => existsSync(fork))
+    await run.end(A)
+    await run.until("thread A's deregistration", () =>
+      run.deregistrations.some((each) => each.session === A),
+    )
+    await span(1_000, "the end of a thread's stop leaves nothing to wait for")
+
+    writeFileSync(mayAnswer, "")
+    await run.until("the late answer", () => replies.length > 0)
+    const records = codexHostRecordsFile(join(run.root, "state"), A)
+    await run.until("its record", () =>
+      readFileSync(records, "utf8").includes('"kind":"completion"'),
+    )
+    expect(replies).toEqual([
+      expect.objectContaining({ error: expect.stringContaining("probe stops at fork") }),
+    ])
+    expect(run.live(B)).toBe(true)
   })
 
   // If this test fails because it is brittle, delete it.

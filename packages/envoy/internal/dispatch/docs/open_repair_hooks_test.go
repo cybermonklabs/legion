@@ -181,7 +181,7 @@ func TestAnUnobservedCommitIsMarkedRefusedOnlyOnceItsInstanceHoldsTheReason(t *t
 	unlock := sync.OnceFunc(instance.unstoredMu.Unlock)
 	testcleanup.Add(t, unlock)
 	failing, classified := startWork(t, func() {
-		service.classifyDrained(artifactID, instance, crdt.LoggedUpdate{Update: unobserved, Origin: &browserOrigin{}, Unobserved: true}, 1, true, nil)
+		service.classifyDrained(artifactID, instance, crdt.LoggedUpdate{Update: unobserved, Origin: &browserOrigin{}, Unobserved: true}, 1, true, readAsks{})
 	})
 	awaitFailureAtInstanceLock(t, failing)
 	markedFirst := instance.cursor.droppedRefusal()

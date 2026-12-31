@@ -1,0 +1,824 @@
+package agentrun_test
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+)
+
+// jobs is a program that says that a background job ended where the scripted agent sends an update
+// with _meta.job, as package codex says it for Codex.
+type jobs struct {
+	agentrun.Program
+	*script
+	running *[]agentrun.Job
+}
+
+// script is what a test decides about a program with jobs, over all its runs. Untold is what the program
+// says of a job with the key untold when the runner asks, and asked counts how often it does. While unread
+// is set, nobody can read the conversation. A silent program says nothing beside the answer to a prompt, as
+// Codex does. When a prompt fails, the jobs in took run instead of those that an update showed, as when Codex
+// dies in the turn.
+type script struct {
+	took   []agentrun.Job
+	failed atomic.Bool
+	untold atomic.Value
+	asked  atomic.Int64
+	unread atomic.Bool
+	silent bool
+}
+
+func (p jobs) Background() []agentrun.Job {
+	if p.failed.Load() {
+		return p.took
+	}
+	return *p.running
+}
+
+func (p jobs) Update(update acpclient.Update) agentrun.Signal {
+	var line struct {
+		Update struct {
+			Meta struct {
+				Runs *[]string `json:"runs"`
+				Died bool      `json:"died"`
+				Job  *struct {
+					ID     string `json:"id"`
+					Name   string `json:"name"`
+					Text   string `json:"text"`
+					Untold bool   `json:"untold"`
+					Quiet  bool   `json:"quiet"`
+				} `json:"job"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(update.Raw, &line)
+	if line.Update.Meta.Died {
+		lost := *p.running
+		*p.running = nil
+		return agentrun.Signal{Died: true, Lost: lost}
+	}
+	if names := line.Update.Meta.Runs; names != nil {
+		*p.running = nil
+		for _, name := range *names {
+			*p.running = append(*p.running, agentrun.Job{ID: "job:" + name, Name: "job " + name})
+		}
+		return agentrun.Signal{}
+	}
+	if line.Update.Meta.Job != nil {
+		*p.running = slices.DeleteFunc(*p.running, func(job agentrun.Job) bool { return job.ID == line.Update.Meta.Job.ID })
+		told := line.Update.Meta.Job
+		job := agentrun.Job{ID: told.ID, Name: told.Name, Quiet: told.Quiet}
+		switch {
+		case told.Untold:
+			job.Untold = func() []acp.ContentBlock {
+				p.asked.Add(1)
+				if text, _ := p.untold.Load().(string); text != "" {
+					return []acp.ContentBlock{acp.TextBlock(text)}
+				}
+				return nil
+			}
+		case !told.Quiet:
+			job.Blocks = []acp.ContentBlock{acp.TextBlock(told.Text)}
+		}
+		return agentrun.Signal{Ended: []agentrun.Job{job}}
+	}
+	if p.silent {
+		return agentrun.Signal{}
+	}
+	return p.Program.Update(update)
+}
+
+func (p jobs) Extension(method string, params json.RawMessage) agentrun.Signal {
+	if p.silent {
+		return agentrun.Signal{}
+	}
+	return p.Program.Extension(method, params)
+}
+
+func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending {
+	if failure != nil && p.took != nil {
+		p.failed.Store(true)
+	}
+	switch {
+	case !p.silent:
+		return p.Program.Ending(response, failure)
+	case failure != nil:
+		return journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Message: failure.Error()}}
+	case response.StopReason == acp.StopReasonCancelled:
+		return journal.Ending{Reason: launcherwire.EndReasonStopped}
+	default:
+		return journal.Ending{Reason: launcherwire.EndReasonCompleted}
+	}
+}
+
+func (p jobs) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+	if p.unread.Load() {
+		return false, errors.New("the disk is away")
+	}
+	return p.Program.Shows(conversation, sought)
+}
+
+func (r *rig) sendJob(job map[string]any) {
+	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"job": job}})
+}
+
+// jobsRun says which jobs of the agent run now.
+func (r *rig) jobsRun(names ...string) {
+	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"runs": append([]string{}, names...)}})
+}
+
+func (r *rig) jobEnds(id, text string) {
+	r.sendJob(map[string]any{"id": id, "name": "command `" + id + "`", "text": text})
+	synctest.Wait()
+}
+
+func withJobs(t *testing.T) *rig {
+	t.Helper()
+	r, _ := scripted(t)
+	return r
+}
+
+func scripted(t *testing.T) (*rig, *script) {
+	t.Helper()
+	r, s := newRig(t), &script{}
+	r.wrap = func(program agentrun.Program) agentrun.Program { return jobs{program, s, new([]agentrun.Job)} }
+	return r, s
+}
+
+// wantHeld checks the jobs that a launcher after this one would find in the journal.
+func wantHeld(t *testing.T, r *rig, want ...string) {
+	t.Helper()
+	kept, err := r.readJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = kept.Close() }()
+	var got []string
+	for _, held := range kept.Held() {
+		got = append(got, held.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the journal holds the jobs %q, want %q", got, want)
+	}
+}
+
+func wantShown(t *testing.T, r *rig, text string, want int) {
+	t.Helper()
+	shown := r.agent.Shown(r.opened)
+	if got := len(shown) - len(slices.DeleteFunc(slices.Clone(shown), func(message string) bool { return message == text })); got != want {
+		t.Fatalf("the conversation shows the message %d times, want %d: %q", got, want, shown)
+	}
+}
+
+const (
+	result  = "The background command `sleep 30; echo BGW7A3F` ended after your turn, with exit code 0. Its output:\n\nBGW7A3F"
+	stopped = ", so it does not run any more and gives no result."
+)
+
+func (r *rig) stopEnds(name string) {
+	r.sendJob(map[string]any{"id": "job:" + name, "name": "subagent " + name, "quiet": true})
+}
+
+// stopped runs the turn of a message, which a person stops. Before its end the stop ends the subagent One.
+func (r *rig) stoppedTurn() {
+	r.t.Helper()
+	play := r.agent.Play
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Show()
+		outcome := turn.Hold()
+		r.stopEnds("One")
+		return outcome
+	}
+	turn := r.turn("m-stopped", "Do it.").next().(launcherwire.TurnStarted).Turn
+	r.agent.Play = play
+	wantStop(r.t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+}
+
+// The stop of a turn also ends the subagents of Codex, and Codex does not tell the model.
+func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const one, two = "The stop ended your background subagent One" + stopped, "The stop ended your background subagent Two" + stopped
+		r := withJobs(t)
+		r.settings.NewTries = 0
+		r.agent.Refuse = func(prompt string) *acp.RequestError {
+			if strings.HasSuffix(prompt, "Refused.") {
+				return agentruntest.Overloaded().Error
+			}
+			return nil
+		}
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if strings.HasSuffix(turn.Text(), "Fail.") {
+				turn.Show()
+				return agentruntest.Overloaded()
+			}
+			return turn.Reply("Done.")
+		}
+		v := r.view("watch")
+		r.stoppedTurn()
+		r.stopEnds("Two")
+		pass(time.Hour)
+		wantHeld(t, r, "job:One", "job:Two")
+		for i, text := range []string{"/status", "Refused.", "Fail.", "Go on."} {
+			r.turn("m-"+strconv.Itoa(i), text)
+			if synctest.Wait(); text != "Fail." { // The next message comes before the runner looks for the lines.
+				pass(time.Minute)
+			}
+		}
+		want := []string{"Do it.", "/status", one + "\n" + two + "\nRefused.", one + "\n" + two + "\nFail.", "Go on."}
+		if got := r.prompts(); !slices.Equal(got, want) {
+			t.Fatalf("the prompts are %q, want %q", got, want)
+		}
+		wantHeld(t, r)
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		for _, line := range []string{one, two} {
+			if told := len(v.lines) - len(slices.DeleteFunc(slices.Clone(v.lines), func(seen string) bool { return seen == "in from legion: "+line })); told != 1 {
+				t.Errorf("the client sees %d times what the agent was told, %q, want once: %q", told, line, v.lines)
+			}
+		}
+	})
+}
+
+func TestAQuietJobIsForgottenWhenNoPersonStoppedTheTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "End it." {
+				r.stopEnds("One")
+				time.Sleep(time.Second)
+			}
+			return turn.Reply("Done.")
+		}
+		r.turn("m-1", "End it.").next()
+		pass(time.Minute)
+		r.stopEnds("Two")
+		r.turn("m-2", "Go on.").next()
+		pass(time.Minute)
+		if got, want := r.prompts(), []string{"End it.", "Go on."}; !slices.Equal(got, want) {
+			t.Fatalf("the prompts are %q, want %q", got, want)
+		}
+		wantHeld(t, r)
+	})
+}
+
+func TestAQuietJobOutlastsTheLauncher(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.stoppedTurn()
+		pass(time.Second)
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.")
+		r.turn("m-1", "Go on.").next()
+		pass(time.Minute)
+		if got, want := r.prompts()[1], "The stop ended your background subagent One"+stopped+"\nGo on."; got != want {
+			t.Fatalf("the prompt after the restart is %q, want %q", got, want)
+		}
+		r.dies()
+		r.turn("m-2", "And on.").next()
+		pass(time.Minute)
+		if got := r.prompts()[2]; got != "And on." {
+			t.Fatalf("the prompt after the second restart is %q, and the agent knows of the subagent already", got)
+		}
+	})
+}
+
+func TestAJobThatEndsWhileTheAgentIsIdleStartsATurnWithItsResult(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("BGW7A3F") }
+		v := r.view("watch")
+		r.jobEnds("job:call_1", result)
+		pass(time.Second)
+		wantPrompts(t, r, "BGW7A3F")
+		if got := r.prompts()[0]; got != result {
+			t.Fatalf("the prompt is %q, want the job's result %q", got, result)
+		}
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		turn := r.daemon.ends()[0].Turn
+		v.wants("session_info_update", `begins `+turn+` for "job:call_1"`, "in from legion: "+result, "out: BGW7A3F", "ends "+turn+" with end_turn")
+	})
+}
+
+func TestAJobThatEndsInATurnGoesIntoIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering = true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			select {
+			case steered := <-turn.Steers():
+				time.Sleep(time.Second)
+				turn.Say("got " + steered[len(steered)-7:])
+			case <-turn.Done():
+				return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+			}
+			return agentruntest.Outcome{}
+		}
+		v := r.view("watch")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		r.jobEnds("job:call_1", result)
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.")
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		v.wants(`begins `+turn+` for "m-1"`, "in: Do it.", "session_info_update", "in from legion: "+result, "out: got BGW7A3F", "ends "+turn+" with end_turn")
+	})
+}
+
+func TestAJobThatEndsInATurnThatTakesNoMessageWaitsForItsEnd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				turn.Show()
+				turn.Until(finish)
+				return agentruntest.Outcome{}
+			}
+			return turn.Reply("BGW7A3F")
+		}
+		r.turn("m-1", "Do it.").next()
+		r.jobEnds("job:call_1", result)
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.")
+		close(finish)
+		pass(time.Second)
+		wantPrompts(t, r, "Do it.", result)
+		wantReasons(t, r, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
+	})
+}
+
+func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
+	t.Parallel()
+	for name, during := range map[string]bool{"after the stop": false, "in the turn, before the stop": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Do it." {
+						turn.Show()
+						return turn.Hold()
+					}
+					return turn.Reply("BGW7A3F")
+				}
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				if during {
+					r.jobEnds("job:call_1", result)
+				}
+				wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+				if !during {
+					r.jobEnds("job:call_1", result)
+				}
+				pass(time.Second)
+				wantPrompts(t, r, "Do it.", result)
+				wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted)
+			})
+		})
+	}
+}
+
+func TestEachJobGoesInOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("BGW7A3F") }
+		r.jobEnds("job:call_1", result)
+		r.jobEnds("job:call_1", result)
+		pass(time.Second)
+		r.jobEnds("job:call_1", result)
+		pass(time.Second)
+		wantPrompts(t, r, result)
+		r.dies()
+		r.jobEnds("job:call_1", result)
+		pass(time.Second)
+		wantPrompts(t, r, result)
+		r.jobEnds("job:call_2", strings.ReplaceAll(result, "BGW7A3F", "BGW8B4C"))
+		pass(time.Second)
+		wantPrompts(t, r, result, "BGW8B4C")
+	})
+}
+
+func TestAJobStartsNoTurnAfterTheLastNewTry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.settings.NewTries = 0
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Fail." {
+				turn.Show()
+				return agentruntest.Overloaded()
+			}
+			return turn.Reply("Done.")
+		}
+		r.turn("m-1", "Fail.").next()
+		pass(time.Second)
+		r.jobEnds("job:call_1", result)
+		pass(time.Hour)
+		wantPrompts(t, r, "Fail.")
+		r.turn("m-2", "Go on.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Fail.", "Go on.", result)
+	})
+}
+
+// A launcher that dies loses the results that it holds. One message names all their jobs, so that a restart
+// does not start a turn for each.
+func TestTheResultsThatADeadLauncherHeldAreToldAsLostOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.settings.NewTries = 0
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Fail." {
+				turn.Show()
+				return agentruntest.Overloaded()
+			}
+			return turn.Reply("Done.")
+		}
+		r.turn("m-1", "Fail.").next()
+		pass(time.Second)
+		r.jobEnds("job:call_1", result)
+		r.jobEnds("job:call_2", result)
+		pass(time.Second)
+		r.dies()
+		pass(time.Second)
+		r.turn("m-2", "Go on.").next()
+		pass(time.Minute)
+		wantPrompts(t, r, "Fail.", "Go on.", "- command `job:call_1`\n- command `job:call_2`\n")
+		if lost := r.prompts()[2]; strings.Contains(lost, "BGW7A3F") {
+			t.Errorf("the turn after the restart has the job's result %q, which the launcher did not keep", lost)
+		}
+		wantHeld(t, r)
+		r.dies()
+		pass(time.Second)
+		r.turn("m-3", "And on.").next()
+		pass(time.Minute)
+		wantPrompts(t, r, "Fail.", "Go on.", "job:call_1", "And on.")
+	})
+}
+
+// The launcher can die after it began the turn of a result and before the program has its prompt.
+func TestAResultWhoseTurnBeganWhenTheLauncherDiedIsToldAsLost(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == result {
+				return turn.Hold()
+			}
+			return turn.Reply("Done.")
+		}
+		r.turn("m-0", "Begin.").next() // The program has no conversation on the disk before that.
+		pass(time.Second)
+		r.jobEnds("job:call_1", result)
+		pass(time.Second)
+		wantHeld(t, r, "job:call_1")
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Begin.", result, "was interrupted", "- command `job:call_1`\n")
+		wantHeld(t, r)
+	})
+}
+
+// The launcher holds a result until the conversation shows it: the start of its turn and the program's
+// answer to a steer say only that the program will take it.
+func TestAResultGoesInAgainWhenItsOwnTurnDidNotShowIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		refuse func(string) *acp.RequestError
+	}{
+		"the program refused the prompt":                   {refusesResult()},
+		"a person stopped the turn before it had a result": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.silent = true
+				r.settings.NewTries = 0
+				r.agent.Refuse = tc.refuse
+				r.launch()
+				hold := tc.refuse == nil
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if hold && turn.Text() == result {
+						hold = false
+						return turn.Hold()
+					}
+					time.Sleep(time.Second) // A conversation tells two turns apart by their milliseconds.
+					return turn.Reply("Done.")
+				}
+				r.turn("m-0", "Begin.").next()
+				pass(time.Second)
+				r.jobEnds("job:call_1", result)
+				if tc.refuse == nil {
+					wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+				}
+				pass(time.Hour)
+				wantPrompts(t, r, "Begin.", result)
+				wantHeld(t, r, "job:call_1")
+				r.turn("m-1", "Go on.").next()
+				pass(time.Minute)
+				wantPrompts(t, r, "Begin.", result, "Go on.", result)
+				wantShown(t, r, result, 1)
+				wantHeld(t, r)
+			})
+		})
+	}
+}
+
+// A program can write a prompt in another way than the runner gave it. The model has answered it all the same.
+func TestAnItemThatTheModelAnsweredGoesInOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, s := scripted(t)
+		s.silent = true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			time.Sleep(time.Second)
+			switch turn.Text() {
+			case "Begin.":
+				turn.Show()
+			case "Do it.":
+				turn.Show()
+				return turn.Hold()
+			}
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-0", "Begin.").next()
+		pass(time.Minute)
+		r.jobEnds("job:call_1", result)
+		pass(time.Minute)
+		wantPrompts(t, r, "Begin.", result)
+		wantHeld(t, r)
+		wantStop(t, r.stopTurn(r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn).next(), launcherwire.StopOutcomeStopped)
+		r.stopEnds("One")
+		pass(time.Minute)
+		r.turn("m-2", "Go on.")
+		pass(time.Minute)
+		r.turn("m-3", "And on.")
+		pass(time.Minute)
+		want := []string{"Begin.", result, "Do it.", "The stop ended your background subagent One" + stopped + "\nGo on.", "And on."}
+		if got := r.prompts(); !slices.Equal(got, want) {
+			t.Fatalf("the prompts are %q, want %q", got, want)
+		}
+		wantHeld(t, r)
+	})
+}
+
+func refusesResult() func(string) *acp.RequestError {
+	refused := false
+	return func(prompt string) *acp.RequestError {
+		if refused || prompt != result {
+			return nil
+		}
+		refused = true
+		return agentruntest.Overloaded().Error
+	}
+}
+
+func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		outcome      string
+		writes, stop bool
+		again        bool
+		later        bool
+	}{
+		"the next request takes it":                          {legionacp.OutcomeInjected, true, false, false, false},
+		"a person stops the turn before the next request":    {legionacp.OutcomeInjected, false, true, true, false},
+		"the turn ends without it":                           {legionacp.OutcomeInjected, false, false, true, false},
+		"an answer that does not say it, and it went in":     {"queuedForLater", true, false, false, false},
+		"an answer that does not say it, and it went not in": {"queuedForLater", false, false, true, false},
+		"the program did not take it":                        {"failed", false, false, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				r.agent.Steering = true
+				r.agent.Steered = func(string) string { return tc.outcome }
+				r.launch()
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						return turn.Reply("Done.")
+					}
+					turn.Show()
+					steered := <-turn.Steers()
+					select {
+					case <-finish:
+					case <-turn.Done():
+						return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+					}
+					if tc.writes {
+						turn.Write(steered)
+						time.Sleep(time.Second)
+					}
+					return agentruntest.Outcome{}
+				}
+				v := r.view("watch")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				r.jobEnds("job:call_1", result)
+				pass(10 * time.Minute)
+				wantPrompts(t, r, "Do it.")
+				wantHeld(t, r, "job:call_1")
+				if tc.stop {
+					wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+				} else {
+					close(finish)
+				}
+				pass(time.Minute)
+				if tc.again {
+					wantPrompts(t, r, "Do it.", result)
+				} else {
+					wantPrompts(t, r, "Do it.")
+				}
+				wantShown(t, r, result, 1)
+				wantHeld(t, r)
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				over := slices.IndexFunc(v.lines, func(line string) bool { return strings.HasPrefix(line, "ends "+turn) })
+				if got := slices.Index(v.lines, "in from legion: "+result) > over; got != tc.later {
+					t.Errorf("the client sees the result after that turn: %t, want %t: %q", got, tc.later, v.lines)
+				}
+			})
+		})
+	}
+}
+
+// A program can start a turn of its own for a steered message, also when it was asked not to. The end of the
+// turn that ran then says nothing of it.
+func TestASteeredResultThatTheProgramTakesIntoAnotherTurnGoesInOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering = true
+		r.agent.Steered = func(string) string { return legionacp.OutcomeStartedNewTurn }
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			<-turn.Steers()
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-1", "Do it.").next()
+		r.jobEnds("job:call_1", result)
+		pass(time.Minute)
+		wantHeld(t, r, "job:call_1")
+		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Write(result)
+			return agentruntest.Outcome{}
+		})
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.")
+		wantShown(t, r, result, 1)
+		wantHeld(t, r)
+	})
+}
+
+func TestAResultIsHeldWhileNobodyCanReadTheConversation(t *testing.T) {
+	t.Parallel()
+	for name, steering := range map[string]bool{"in a turn of its own": false, "in a turn that ran": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.silent = true
+				r.agent.Steering = steering
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Do it." {
+						turn.Show()
+						<-turn.Steers()
+						return agentruntest.Outcome{}
+					}
+					return turn.Reply("Done.")
+				}
+				want := result
+				if steering {
+					want = "Do it."
+					r.turn("m-1", want).next()
+				}
+				s.unread.Store(true)
+				r.jobEnds("job:call_1", result)
+				pass(time.Hour)
+				wantPrompts(t, r, want)
+				wantHeld(t, r, "job:call_1")
+				s.unread.Store(false)
+				pass(time.Minute)
+				wantPrompts(t, r, want)
+				wantShown(t, r, result, 1)
+				wantHeld(t, r)
+			})
+		})
+	}
+}
+
+// Codex itself brings the result of a subagent to the model, but starts no turn for it.
+func TestAJobWhoseResultTheProgramBringsStartsATurnOnlyWhenTheModelLacksIt(t *testing.T) {
+	t.Parallel()
+	const line = "Your background subagent One ended."
+	for name, untold := range map[string]string{"the model has it": "", "the model lacks it": line} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.untold.Store(line)
+				r.agent.Steering = true
+				r.launch()
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Do it." {
+						turn.Show()
+						turn.Until(finish)
+						return agentruntest.Outcome{}
+					}
+					return turn.Reply("Done.")
+				}
+				r.turn("m-1", "Do it.").next()
+				r.sendJob(map[string]any{"id": "job:One", "name": "subagent One", "untold": true})
+				pass(time.Minute)
+				if asked := s.asked.Load(); asked != 0 {
+					t.Errorf("the runner asked %d times what the model lacks while a turn ran, which can still bring it", asked)
+				}
+				for _, request := range r.agent.Requests() {
+					if strings.Contains(request.Method, "steering") {
+						t.Errorf("the turn that ran got %s", request.Params)
+					}
+				}
+				wantShown(t, r, line, 0)
+				wantHeld(t, r, "job:One")
+				s.untold.Store(untold)
+				close(finish)
+				pass(time.Hour)
+				if untold == "" {
+					wantPrompts(t, r, "Do it.")
+				} else {
+					wantPrompts(t, r, "Do it.", line)
+					wantHeld(t, r, "job:One")
+					r.turn("m-2", "Go on.").next()
+					pass(time.Minute)
+					wantHeld(t, r, "job:One")
+					s.untold.Store("")
+					r.turn("m-3", "And on.").next()
+					pass(time.Minute)
+					wantPrompts(t, r, "Do it.", line, "Go on.", "And on.")
+				}
+				wantHeld(t, r)
+			})
+		})
+	}
+}
+
+type subagents struct{ agentrun.Program }
+
+func (subagents) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
+}
+
+func TestTheProgramGetsItsCapabilities(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.wrap = func(program agentrun.Program) agentrun.Program { return subagents{program} }
+		r.launch()
+		var initialized acp.InitializeRequest
+		if err := json.Unmarshal(r.agent.Requests()[0].Params, &initialized); err != nil {
+			t.Fatal(err)
+		}
+		if initialized.ClientCapabilities.Subagents == nil {
+			t.Fatalf("the program was told %+v, without the program's capabilities", initialized.ClientCapabilities)
+		}
+	})
+}

@@ -10,6 +10,11 @@ import (
 // the programs that it starts beside the agent.
 const SocketVariable = "AGENT_ACP_SOCKET"
 
+// StateVariable names the environment variable with a directory for the files of those programs, one
+// for each agent. It is on the same volume as the agent's conversation, and the agent can read and
+// change it.
+const StateVariable = "AGENT_ACP_STATE_DIR"
+
 // Legion's launcher runs an agent program and lets more ACP clients join it on a local socket. The
 // names below are of that connection. Those without Namespace and without "_" are of ACP's draft for
 // joining a session (https://github.com/agentclientprotocol/agent-client-protocol/pull/533).
@@ -45,7 +50,26 @@ const (
 	// the fields that the lines of that kind set last. The number is that of the newest one. Of the
 	// subagents that ended, the oldest are left out where there are many.
 	KeyState = Namespace + "/state"
+	// KeySources is how the conversation began, as Sources. It stays the same for the conversation's
+	// whole life.
+	KeySources = Namespace + "/sources"
 )
+
+// The kinds of Sources. SourcesNone: a launcher of Legion opened the conversation new, with nothing
+// carried over. SourcesSessions: it carries over the words of other sessions. SourcesIncomplete: the
+// launcher does not know.
+const (
+	SourcesNone       = "none"
+	SourcesSessions   = "sessions"
+	SourcesIncomplete = "incomplete"
+)
+
+// Sources is KeySources' value. Sessions are all the sessions whose words the conversation has, the
+// nearest first. It is empty for SourcesIncomplete, and nil for SourcesNone.
+type Sources struct {
+	Kind     string   `json:"kind"`
+	Sessions []string `json:"sessions,omitzero"`
+}
 
 // ActorLegion is KeyActingFor on a message of Legion itself. Each other value begins with "person:" or
 // "agent:".
@@ -67,6 +91,7 @@ const (
 	UpdateTurnComplete = "turn_complete"
 	UpdateSessionEnded = "_session_ended"
 	UpdateProgramState = "_program_state"
+	UpdateMessageState = "_message_state"
 )
 
 // The states of UpdateProgramState: the program does not answer the launcher's own question, and it
@@ -75,6 +100,19 @@ const (
 	ProgramSilent  = "silent"
 	ProgramAnswers = "answers"
 )
+
+// The states of a message in UpdateMessageState. MessageSaved: the conversation shows it, and it never
+// goes in again. MessageDropped: a stop ended the turn before the model read it, and nothing has it.
+// MessageRefused: it never goes in.
+const (
+	MessageSaved   = "saved"
+	MessageDropped = "dropped"
+	MessageRefused = "refused"
+)
+
+// ReasonPlanMode is why a message or a setting is refused that would bring the program into plan mode:
+// no tool of an agent of Legion leaves it.
+const ReasonPlanMode = "plan_mode"
 
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
 // of the program.
@@ -114,8 +152,8 @@ type AttachParams struct {
 	Meta          acp.Meta            `json:"_meta,omitempty"`
 }
 
-// AttachResult answers MethodAttach. Its _meta has KeyLog, KeyLogStart, KeyFirst, KeyLast and KeyState,
-// and KeyTurn while a turn runs. Each line after KeyLast comes live.
+// AttachResult answers MethodAttach. Its _meta has KeyLog, KeyLogStart, KeyFirst, KeyLast, KeyState and
+// KeySources, and KeyTurn while a turn runs. Each line after KeyLast comes live.
 type AttachResult struct {
 	SessionID     string   `json:"sessionId"`
 	HistoryPolicy string   `json:"historyPolicy"`
@@ -160,6 +198,17 @@ type ProgramState struct {
 	SessionUpdate string    `json:"sessionUpdate"`
 	State         string    `json:"state"`
 	Since         time.Time `json:"since"`
+}
+
+// MessageState is the update UpdateMessageState. Message is the KeyDeliveryID of the message. A refused
+// one also has the reason, the message itself and, in _meta, its KeyActingFor.
+type MessageState struct {
+	SessionUpdate string             `json:"sessionUpdate"`
+	Message       string             `json:"messageId"`
+	State         string             `json:"state"`
+	Reason        string             `json:"reason,omitempty"`
+	Prompt        []acp.ContentBlock `json:"prompt,omitempty"`
+	Meta          acp.Meta           `json:"_meta,omitempty"`
 }
 
 // SessionEnded is the update UpdateSessionEnded, the last line of a log.

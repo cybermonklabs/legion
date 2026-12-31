@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 go_library(
     name = "event-jobs_lib",
     srcs = [
+        "actionsscan.go",
         "codesurvival.go",
         "codesurvival_github.go",
         "codesurvival_store.go",
@@ -31,6 +32,7 @@ go_library(
     deps = [
         "//packages/envoy/commitid",
         "//packages/envoy/internal/codesurvival",
+        "//packages/envoy/internal/dispatch/joblogrefusals",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/procgroup",
         "@com_github_google_go_containerregistry//pkg/name",
@@ -115,10 +117,8 @@ LEAN_TEST_PARTS = {
     "mergeproofs_cli_imports_uncertain_side_test": ["TestUncertainSideIsNullNotZero"],
     "mergeproofs_cli_lemma_option_test": ["TestLeanReadLemmaOptionOff"],
     "mergeproofs_cli_notation_test": ["TestLeanHiddenPlaceholdersNotation"],
-    "mergeproofs_cli_package_pins_test": [
-        "TestEnvKeyIncludesPackagePins",
-        "TestLakePackagesMaterializedBeforeBuild",
-    ],
+    "mergeproofs_cli_package_materialize_test": ["TestLakePackagesMaterializedBeforeBuild"],
+    "mergeproofs_cli_package_pins_test": ["TestEnvKeyIncludesPackagePins"],
     "mergeproofs_cli_packages_test": [
         "TestLeanCheckoutPreservesPinnedPackage",
         "TestMissingLakePackageIsEnvironmentUnavailable",
@@ -186,9 +186,12 @@ go_test(
     embed = [":event-jobs_lib"],
     shards = 3,
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/procgroup",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_google_go_github_v93//github",
     ],
