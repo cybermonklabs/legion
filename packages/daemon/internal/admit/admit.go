@@ -3410,9 +3410,6 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		if err != nil {
 			return err
 		}
-		if err := a.rememberWithdrawals(ctx, tx, withdrawals, unrecorded); err != nil {
-			return err
-		}
 		for _, summary := range parentsFirst(held) {
 			var outcome summaryOutcome
 			if applied, found := unrecorded[summary.Key]; found && !summaryNeedsApply(summary) {
@@ -3432,6 +3429,9 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 						"issue", key, "listed", listed)
 				})
 			}
+		}
+		if err := a.rememberWithdrawals(ctx, tx, withdrawals, unrecorded); err != nil {
+			return err
 		}
 	}
 	var admitted int
