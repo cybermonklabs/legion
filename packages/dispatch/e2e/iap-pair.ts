@@ -40,8 +40,8 @@ export async function startIapPair(
   if (binary === "") {
     throw new Error(
       "The signed-IAP account rows need DISPATCH_E2E_IAP_SERVER_BIN: the test-only IAP process " +
-        "entry, `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` from packages/envoy, built " +
-        "remotely beside the server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go)."
+        "entry, `go test -c $(scripts/nats-server-stamp.sh) -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` " +
+        "from packages/envoy, built remotely beside the server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go)."
     );
   }
   const stackDatabase = stackValue(process.env, "DATABASE_URL") ?? "";

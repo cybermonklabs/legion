@@ -6,6 +6,8 @@ Operators read [README.md](README.md), and [docs/nats-hub.md](docs/nats-hub.md) 
 
 ## Rules
 
+- Always plan a change for both clouds, Google and Amazon.
+
 - Work from the repository root or `packages/envoy/infra` using the root `go.work`.
 
 - Change dependencies in this module's `go.mod` and `go.sum`, then run `go work sync` at the repository root and commit what it writes.
