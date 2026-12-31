@@ -241,41 +241,56 @@ func walkTwinTuning(kind store.MeaningGraphKind) store.MeaningGraphKind {
 	return kind
 }
 
-func newWalkTwinWorld(t *testing.T, side string, filled storetest.Filled) *walkTwinWorld {
+type walkTwinServerNeeds struct {
+	lowered, exact, unmerged bool
+}
+
+func newWalkTwinWorld(t *testing.T, side string, filled storetest.Filled, needs walkTwinServerNeeds) *walkTwinWorld {
 	t.Helper()
-	w := walkTwinWorldOn(t, side, storetest.OpenFilled(t, filled))
+	w := walkTwinWorldOn(t, side, storetest.OpenFilled(t, filled), needs)
 	testserver.SeedMember(t, w.database, w.deps, walkTwinCarol, "restricted", "HOME")
 	return w
 }
 
-func walkTwinWorldOn(t *testing.T, side string, database *store.Store) *walkTwinWorld {
+func walkTwinWorldOn(t *testing.T, side string, database *store.Store, needs walkTwinServerNeeds) *walkTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	markMeaningVectorGraphsResident(t, database)
-	return walkTwinServersOn(t, side, database)
+	return walkTwinServersOn(t, side, database, needs)
 }
 
-func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTwinWorld {
+func walkTwinServersOn(t *testing.T, side string, database *store.Store, needs walkTwinServerNeeds) *walkTwinWorld {
 	t.Helper()
-	exactOptions := walkTwinServerOptions(t, database, nil)
-	exactOptions.MeaningVectorExactWindows = 1 << 30
 	production, _, deps, served := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-	lowered, _, _, loweredServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-	exact, _, _, _ := testserver.NewRegisteredTestServer(t, exactOptions)
-	unmerged, _, _, unmergedServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-	served.MeaningGraphTuning, loweredServer.MeaningGraphTuning = walkTwinTuning, walkTwinTuning
-	loweredServer.MeaningWalkSettings, unmergedServer.MeaningWalkSettings = walkTwinWalkLowered, walkTwinWalkLowered
-	unmergedServer.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
-		kind = walkTwinTuning(kind)
-		kind.D = 2 * walkTwinWalkDepth
-		return kind
+	served.MeaningGraphTuning = walkTwinTuning
+	world := &walkTwinWorld{side: side, database: database, deps: deps, served: served, production: production}
+	if needs.lowered {
+		lowered, _, _, loweredServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
+		loweredServer.MeaningGraphTuning = walkTwinTuning
+		loweredServer.MeaningWalkSettings = walkTwinWalkLowered
+		world.lowered = lowered
 	}
-	return &walkTwinWorld{side: side, database: database, deps: deps, served: served, production: production, lowered: lowered, exact: exact, unmerged: unmerged}
+	if needs.exact {
+		exactOptions := walkTwinServerOptions(t, database, nil)
+		exactOptions.MeaningVectorExactWindows = 1 << 30
+		world.exact, _, _, _ = testserver.NewRegisteredTestServer(t, exactOptions)
+	}
+	if needs.unmerged {
+		unmerged, _, _, unmergedServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
+		unmergedServer.MeaningWalkSettings = walkTwinWalkLowered
+		unmergedServer.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+			kind = walkTwinTuning(kind)
+			kind.D = 2 * walkTwinWalkDepth
+			return kind
+		}
+		world.unmerged = unmerged
+	}
+	return world
 }
 
-func (w *walkTwinWorld) beside(t *testing.T) *walkTwinWorld {
+func (w *walkTwinWorld) beside(t *testing.T, needs walkTwinServerNeeds) *walkTwinWorld {
 	t.Helper()
-	own := walkTwinServersOn(t, w.side, w.database)
+	own := walkTwinServersOn(t, w.side, w.database, needs)
 	own.cut, own.hidden = w.cut, w.hidden
 	return own
 }
@@ -296,9 +311,9 @@ func writeWalkTwinKindsTogether(t testing.TB, items int, writes ...func(n int)) 
 	}
 }
 
-func newWalkTwinFixture(t *testing.T) *walkTwinWorld {
+func newWalkTwinFixture(t *testing.T, needs walkTwinServerNeeds) *walkTwinWorld {
 	t.Helper()
-	w := walkTwinWorldOn(t, "fixture", storetest.OpenFilled(t, walkTwinHiddenFilled(t, walkTwinBaseFilled(t))))
+	w := walkTwinWorldOn(t, "fixture", storetest.OpenFilled(t, walkTwinHiddenFilled(t, walkTwinBaseFilled(t))), needs)
 	w.hidden = *walkTwinHiddenItems.Load()
 	var copies string
 	if err := w.database.Pool.QueryRow(t.Context(), `select coalesce(jsonb_object_agg(project_key || ' ' || kind, n), '{}')::text
@@ -309,9 +324,10 @@ func newWalkTwinFixture(t *testing.T) *walkTwinWorld {
 	return w
 }
 
-func newWalkTwinPair(t *testing.T) (fixture, twin *walkTwinWorld) {
+func newWalkTwinPair(t *testing.T, fixtureNeeds, twinNeeds walkTwinServerNeeds) (fixture, twin *walkTwinWorld) {
 	t.Helper()
-	fixture, twin = newWalkTwinFixture(t), newWalkTwinWorld(t, "twin", walkTwinBaseFilled(t))
+	fixture = newWalkTwinFixture(t, fixtureNeeds)
+	twin = newWalkTwinWorld(t, "twin", walkTwinBaseFilled(t), twinNeeds)
 	twin.settle(t)
 	return fixture, twin
 }
@@ -701,10 +717,10 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	compare, wait := walkTwinsSideBySide(t)
 	for _, kind := range store.MeaningGraphKinds {
 		if !slices.Contains(filteredKinds, kind.Key) {
-			compare("present search of "+kind.Key, comparePresentWalkTwins(kind))
+			compare("present search of "+kind.Key, walkTwinServerNeeds{lowered: true, exact: true, unmerged: true}, comparePresentWalkTwins(kind))
 		}
 	}
-	compare("the related-item check", func(t *testing.T, fixture, twin *walkTwinWorld) {
+	compare("the related-item check", walkTwinServerNeeds{lowered: true, exact: true}, func(t *testing.T, fixture, twin *walkTwinWorld) {
 		var lowered walkTwinAnswer
 		for _, settings := range walkTwinSettings {
 			what := fmt.Sprintf("the check of HOME at %s", settings.name)
@@ -742,10 +758,10 @@ func TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk(t *test
 	compare, wait := walkTwinsSideBySide(t)
 	for _, kind := range store.MeaningGraphKinds {
 		if slices.Contains(filteredKinds, kind.Key) {
-			compare("present search of "+kind.Key, comparePresentWalkTwins(kind))
+			compare("present search of "+kind.Key, walkTwinServerNeeds{lowered: true, exact: true, unmerged: true}, comparePresentWalkTwins(kind))
 		}
 	}
-	compare("filtered slices beside a hidden project past R", func(t *testing.T, fixture, twin *walkTwinWorld) {
+	compare("filtered slices beside a hidden project past R", walkTwinServerNeeds{}, func(t *testing.T, fixture, twin *walkTwinWorld) {
 		fixtureReads, twinReads := newWalkTwinFiltered(t, fixture), newWalkTwinFiltered(t, twin)
 		pairWalkTwinFilteredBounds(t, fixtureReads, twinReads)
 		for _, kind := range filteredKinds {
@@ -783,7 +799,7 @@ func TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk(t *test
 func TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
-	compare("search at a past time", func(t *testing.T, fixture, twin *walkTwinWorld) {
+	compare("search at a past time", walkTwinServerNeeds{lowered: true, exact: true}, func(t *testing.T, fixture, twin *walkTwinWorld) {
 		for _, kind := range []string{"issue", "ask", "message"} {
 			approximate := false
 			query := "/api/v1/search/results?q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
@@ -846,14 +862,17 @@ func comparePresentWalkTwins(kind store.MeaningGraphKind) func(t *testing.T, fix
 	}
 }
 
-func walkTwinsSideBySide(t *testing.T) (compare func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)), wait func()) {
+func walkTwinsSideBySide(t *testing.T) (compare func(name string, fixtureNeeds walkTwinServerNeeds, read func(t *testing.T, fixture, twin *walkTwinWorld)), wait func()) {
 	t.Helper()
-	fixture, twin := newWalkTwinPair(t)
+	fixture, twin := newWalkTwinPair(t, walkTwinServerNeeds{}, walkTwinServerNeeds{})
 	fixture.takeCut(t)
 	twin.takeCut(t)
 	run, wait := apitest.SideBySide(t)
-	return func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
-		run(name, func(t *testing.T) { read(t, fixture.beside(t), twin.beside(t)) })
+	return func(name string, fixtureNeeds walkTwinServerNeeds, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
+		run(name, func(t *testing.T) {
+			twinNeeds := walkTwinServerNeeds{lowered: fixtureNeeds.lowered}
+			read(t, fixture.beside(t, fixtureNeeds), twin.beside(t, twinNeeds))
+		})
 	}, wait
 }
 
@@ -862,7 +881,8 @@ func walkTwinsSideBySide(t *testing.T) (compare func(name string, read func(t *t
 // are deleted, before VACUUM removes their vectors from the graphs and after it.
 func TestHiddenVectorsChangeNoMeaningResultAfterADelete(t *testing.T) {
 	t.Parallel()
-	fixture, twin := newWalkTwinPair(t)
+	needs := walkTwinServerNeeds{lowered: true}
+	fixture, twin := newWalkTwinPair(t, needs, needs)
 	fixture.takeCut(t)
 	twin.takeCut(t)
 	for _, w := range []*walkTwinWorld{fixture, twin} {
@@ -917,7 +937,7 @@ func compareWalkTwinsAfterDeletes(t *testing.T, fixture, twin *walkTwinWorld) {
 // time and in the related-item check.
 func TestHiddenVectorsMadeReadableAppearInEachMeaningResult(t *testing.T) {
 	t.Parallel()
-	fixture := newWalkTwinFixture(t)
+	fixture := newWalkTwinFixture(t, walkTwinServerNeeds{})
 	fixture.takeCut(t)
 	apitest.AccessWrite(t, fixture.database, "make PRIV public", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, fixture.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
@@ -1016,7 +1036,7 @@ func TestHiddenVectorsChangeNoFilteredCommentMeaningResult(t *testing.T) {
 
 func testHiddenVectorsChangeNoFilteredMeaningResult(t *testing.T, kind string) {
 	t.Helper()
-	fixture, twin := newWalkTwinPair(t)
+	fixture, twin := newWalkTwinPair(t, walkTwinServerNeeds{exact: true}, walkTwinServerNeeds{})
 	fixtureReads, twinReads := newWalkTwinFiltered(t, fixture), newWalkTwinFiltered(t, twin)
 	pairWalkTwinFilteredBounds(t, fixtureReads, twinReads)
 	fixtureReads.served.MeaningGraphTuning, twinReads.served.MeaningGraphTuning = walkTwinTuning, walkTwinTuning
