@@ -48,7 +48,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
 	podConfig, err := config.LoadForValidation(configPath, nil)

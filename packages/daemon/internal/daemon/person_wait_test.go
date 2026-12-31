@@ -278,7 +278,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	var foreign struct {
 		ID string `json:"id"`
 	}
-	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+other+"/asks", map[string]string{"question": "Who should release?"}, &foreign, asSession)
+	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v2/issues/"+other+"/asks", map[string]string{"question": "Who should release?"}, &foreign, asSession)
 	closed := openForOrdinaryWake()
 	r.resolveAsk(closed.ID, asPerson)
 	takeOrdinaryWake(closed)
@@ -325,7 +325,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	takeOrdinaryWake(side)
 	unresolved("the ordinary wake for ask " + side.ID)
 	t.Logf("wait %s stayed unresolved after %s moved to %s at %d and ask %s's answer %d woke architect %s", old.ID, other, moved.Status, moved.LastSeq, side.ID, sideAnswer.ID, owner.session)
-	if status, raw := asOwner(http.MethodPatch, "/api/v1/asks/"+standing.ID, map[string]any{"question": "Which revised release should ship?"}); status != http.StatusOK {
+	if status, raw := asOwner(http.MethodPatch, "/api/v2/asks/"+standing.ID, map[string]any{"question": "Which revised release should ship?"}); status != http.StatusOK {
 		t.Fatalf("edit the open ask = %d %s", status, raw)
 	}
 	standing.Revision = r.newestEvent(issue, "ask.edited", nil).Seq

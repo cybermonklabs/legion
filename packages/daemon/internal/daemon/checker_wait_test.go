@@ -73,12 +73,12 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			parentSlot = checkerWaitSlot(t, r, r.issues[0])
 		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
 		for _, issue := range r.issues {
 			var made struct {
 				Key string `json:"key"`
 			}
-			dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
+			dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues", map[string]any{
 				"project": r.cfg.Project, "title": issue.name, "spec": issue.name + "\n", "force": true,
 			}, &made, asPerson)
 			if made.Key != issue.key {
@@ -374,7 +374,7 @@ func checkerWaitReport(t *testing.T, r *idleWakeRig, issue idleRigIssue, check r
 
 func checkerWaitClaimDispatch(t *testing.T, d *scratchDispatch, issue, session string) {
 	t.Helper()
-	status, answer := dispatchAnswerWith(t, d.base, http.MethodPost, "/api/v1/issues/"+issue+"/claim",
+	status, answer := dispatchAnswerWith(t, d.base, http.MethodPut, "/api/v2/issues/"+issue+"/claim",
 		map[string]any{"actor": map[string]string{"kind": "session", "id": session}}, bearing(scratchAgentToken))
 	if status != http.StatusOK && status != http.StatusCreated {
 		t.Fatalf("claim %s as its checking session = %d %s", issue, status, answer)
@@ -393,7 +393,7 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 		status, body = r.listener.send(map[string]any{"target_session": r.session(issue), "message": message,
 			"source": "agent", "source_session": idleRigSender, "idempotency_key": message})
 	case "dispatch":
-		dispatchCallAs(t, d.base, http.MethodPost, "/api/v1/issues/"+issue.key+"/comments", map[string]any{
+		dispatchCallAs(t, d.base, http.MethodPost, "/api/v2/issues/"+issue.key+"/comments", map[string]any{
 			"anchor": map[string]string{"artifact": "spec", "quote": issue.name}, "body": message,
 		}, nil, asPerson)
 		return
