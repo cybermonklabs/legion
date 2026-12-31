@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -462,7 +461,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
 	}
 	run, ordered := runs.AgentRun(token)
-	if !ordered || run.PodUID != podUID {
+	if ordered && run.PodUID != podUID {
 		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
 	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
@@ -471,6 +470,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	}
 	if agents, _, _ := t.held(); agents != nil {
 		agents.Ended(token, ended.Generation, ended.End.Turn)
+	}
+	if !ordered {
+		t.toldEndAfterExit(token, podUID)
 	}
 	if shorten != nil {
 		shorten(token)
@@ -528,8 +530,9 @@ func (t *taskwayRuns) Ordered(ctx context.Context, token claim.Token, podUID str
 
 // Forgot drops a claim that no longer runs this way, so that its connection is its own again. A claim
 // whose process ended while its run owed the end of a turn, and that goes on, keeps the pod of that run
-// (endAtExit): its launcher keeps that turn's report on the pod's disk, and the claim's next run in that
-// pod sends it, and says so in its state. The claim's next run, its end and its failure drop that.
+// (endAtExit): its launcher keeps that turn's report on the pod's disk, and sends the report and that end
+// without an agent, or with the claim's next run in that pod. That end drops this, and so do the claim's
+// next run, its end and its failure.
 func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	t.telling.Lock()
 	defer t.telling.Unlock()
@@ -561,6 +564,16 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	}
 }
 
+// toldEndAfterExit frees the pod of a run whose process ended while it owed the end of a turn: its
+// launcher has sent an end since, which it does only after each report of that turn has its answer.
+func (t *taskwayRuns) toldEndAfterExit(token claim.Token, podUID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.endsAtExit[token] == podUID {
+		delete(t.endsAtExit, token)
+	}
+}
+
 // endAtExit says whether the claim's last run ended its process in that pod while it owed the end of
 // a turn there.
 func (t *taskwayRuns) endAtExit(token claim.Token, podUID string) bool {
@@ -580,11 +593,10 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 	living := map[claim.Token]taskway.Run{}
 	for _, c := range claims {
 		loc := c.Locator
-		if loc == nil || !c.ProcessEndedAt().IsZero() || supervise.ClaimOver(&c) ||
-			loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
+		if loc == nil || !c.ProcessEndedAt().IsZero() || supervise.ClaimOver(&c) || loc.LauncherID() == "" {
 			continue
 		}
-		living[c.Token] = taskway.Run{Generation: c.Generation, PodUID: loc.Sandbox.PodUID}
+		living[c.Token] = taskway.Run{Generation: c.Generation, PodUID: loc.LauncherID()}
 	}
 	if len(living) == 0 {
 		return nil

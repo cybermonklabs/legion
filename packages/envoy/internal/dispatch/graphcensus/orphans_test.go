@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -353,6 +354,7 @@ func TestTheStaleLensSweepTakesNoOwnerLockOfAKeyNoIssueHas(t *testing.T) {
 
 func TestTheObjectPassStopsAtItsBatchBound(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, backfillBatch+1)
 	first, err := WriteOwedObjectNodes(ctx, database, 1)
@@ -368,6 +370,7 @@ func TestTheObjectPassStopsAtItsBatchBound(t *testing.T) {
 
 func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, 1)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -546,6 +549,7 @@ func (*beginCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEnd
 
 func TestAFailingKindHoldsBackNoOtherKind(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, 1)
 	const message = "33333333-3333-4333-8333-0000000000aa"

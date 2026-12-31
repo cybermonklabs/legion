@@ -636,6 +636,9 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if cacheErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, cacheErr)
 		}
+		if unsent := s.unsentReports(issue, pod); unsent != "" {
+			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
+		}
 		return due(ctx)
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
@@ -661,6 +664,14 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	s.roundReplaced(ctx, replace, group, recorded, !asked)
+}
+
+func (s *supervision) unsentReports(issue, pod string) string {
+	reader, ok := s.runtime.(runtime.UnsentReportReader)
+	if !ok {
+		return ""
+	}
+	return reader.UnsentReports(issue, pod).Keeps(pod)
 }
 
 func (s *supervision) overtakenByLaunch(ctx context.Context, recorded store.PodReplacement, round string, asked bool, which string) bool {
@@ -967,6 +978,9 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	held.deciding = nil
 	if held.hold() {
 		return s.keepAtLaunch(issue, round, token, held.refusal())
+	}
+	if unsent := s.unsentReports(issue, podUID); unsent != "" {
+		return s.keepAtLaunch(issue, round, token, unsent)
 	}
 	reasons := s.roundTerms(group, round)
 	caches, _ := s.runtime.(runtime.RepositoryCacheGate)

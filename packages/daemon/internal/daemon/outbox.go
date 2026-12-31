@@ -134,6 +134,7 @@ type outbox struct {
 	unheldWarned          sync.Map
 	controllerLaunched    bool
 	marks                 runtime.GatewayClassWriter
+	callers               callerNotes
 	runs                  func(record.OutboxLane) bool
 	mu                    sync.Mutex
 	running               bool
@@ -1150,7 +1151,14 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 
 const gatewayClassPace = 5 * time.Second
 
+type callerNotes interface {
+	Wake()
+}
+
 func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
+	if r.callers != nil {
+		r.callers.Wake()
+	}
 	if r.marks == nil {
 		r.finishGatewayClass(ctx, row, nil)
 		return nil
