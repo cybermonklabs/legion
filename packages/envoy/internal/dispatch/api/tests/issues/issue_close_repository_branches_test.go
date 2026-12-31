@@ -5,6 +5,7 @@ package issues_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,7 @@ import (
 
 func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 	t.Parallel()
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
 	for _, tc := range []struct {
 		name, projectRepo, issueRepo, mergeRepo string
 		status                                  int
@@ -81,6 +83,12 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 			rig := testserver.VerifiedCloseRig{RouteTour: &testserver.RouteTour{Handler: handler, Database: database, Served: served}, Project: project, Issue: issue}
 			if tc.status == http.StatusOK && tc.projectRepo == tc.mergeRepo && reads.Load() == 0 {
 				t.Fatal("setting the project's default repository did not try the GitHub read")
+			}
+			requestClose := func() *httptest.ResponseRecorder {
+				t.Helper()
+				response := rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t))
+				contract.HoldStatusOrDefault(t, route, response)
+				return response
 			}
 			if tc.window {
 				apitest.SeedExec(t, database, "the merge window's existing default branch record",
@@ -179,7 +187,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				ageBranch()
 				pass()
 				wantFinalized(true, false)
-				testserver.WantCloseRefused(t, rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, tc.mergeRepo+"#71")
+				testserver.WantCloseRefused(t, requestClose(), apicode.CloseDeliveryMissing, tc.mergeRepo+"#71")
 				pass()
 				wantFinalized(true, false)
 				alternateBranch.Store(false)
@@ -189,7 +197,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				pass()
 				wantFinalized(true, false, true)
 			}
-			response := rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t))
+			response := requestClose()
 			if tc.status == http.StatusOK || tc.window {
 				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			} else {
