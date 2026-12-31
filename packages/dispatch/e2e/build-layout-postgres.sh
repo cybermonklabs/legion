@@ -32,6 +32,11 @@ env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=d
   DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
   HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
+self_dated=$("${psql[@]}" -At -d dispatch_e2e -c "select count(*) from public.archive_clock_migration_probe, public.schema_migrations where recorded_at = timestamptz '2026-12-31 19:05:58+00' and version = 20261231190558")
+if [[ "$self_dated" != 1 ]]; then
+  echo 'archive clock probe did not find its applied self-dating migration' >&2
+  exit 1
+fi
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
 printf '%s\n%s\n' "$built_from" "$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)" \
