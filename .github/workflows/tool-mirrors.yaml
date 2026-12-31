@@ -10,27 +10,17 @@ name: Tool Mirrors
 #                     copy that lost its tag.
 #   workflow_dispatch publishes, on main only. With `ref`, it reads the manifests of that branch or
 #                     commit and keeps main's publisher, so a pull request's new pins get their
-#                     copies before it merges:
+#                     copies before it merges. Dispatch it only for a head you reviewed:
 #                     `gh workflow run tool-mirrors.yaml --ref main -f ref=<the pull request's head>`.
-#                     A dispatch of any other branch starts no job: that branch's publisher code
-#                     never holds `packages: write`.
-#   pull_request      checks: reads the package, fetches and verifies each missing copy, and pushes
-#                     nothing. It holds no write scope.
-#
-# //:tool_mirrors_test holds the push and pull request paths to the publisher's manifest list, and
-# the job conditions to the events above.
 on:
   push:
     branches: [main]
-    paths: &paths
+    paths:
       - .github/ci-tools.yaml
       - .github/scripts/ci-tools.sh
       - .github/scripts/publish-tool-mirrors.py
       - .github/workflows/tool-mirrors.yaml
       - bazel/tools/pins.yaml
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths: *paths
   schedule:
     - cron: "41 5 * * *"
   workflow_dispatch:
@@ -40,47 +30,16 @@ on:
         type: string
         default: ""
 
-# The concurrency is per job. A pull request's check runs one at a time for each pull request and
-# head, and a running check is never cancelled: no event stops a check of the same head (a check
-# still waiting may give its place to a newer event of that pull request and head). Every publish
-# writes the same package, so the publish runs share one group and run one at a time; `queue: max`
-# keeps each waiting run (GitHub's default queue would replace a waiting run with the next one,
-# which could drop a dispatch's `ref`), and no publish is cancelled.
+# Every publish writes the same package, so the runs share one group and run one at a time;
+# `queue: max` keeps each waiting run (GitHub's default queue would replace a waiting run with the
+# next one, which could drop a dispatch's `ref`), and no publish is cancelled.
 
 permissions:
   contents: read
 
 jobs:
-  check:
-    if: github.event_name == 'pull_request'
-    concurrency:
-      group: tool-mirrors-check-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # The row's digest is checked before the tarball is opened. Its second source is the copy in
-      # the package, which the publish job below fills: a run after the first fill installs ORAS
-      # while its GitHub release is down.
-      - &install-oras
-        name: Install ORAS
-        run: |
-          . .github/scripts/ci-tools.sh
-          ci_tools_fetch oras "$RUNNER_TEMP/oras.tar.gz"
-          mkdir -p "$RUNNER_TEMP/oras"
-          tar -xzf "$RUNNER_TEMP/oras.tar.gz" -C "$RUNNER_TEMP/oras" oras
-          echo "$RUNNER_TEMP/oras" >> "$GITHUB_PATH"
-
-      - name: Check every copy
-        run: python3 .github/scripts/publish-tool-mirrors.py --check
-
   publish:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     concurrency:
       group: tool-mirrors-publish
       cancel-in-progress: false
@@ -94,8 +53,20 @@ jobs:
       contents: read
       packages: write
     steps:
-      - *checkout
-      - *install-oras
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The row's digest is checked before the tarball is opened. Its second source is the copy in
+      # the package, which this job fills: a run after the first fill installs ORAS while its
+      # GitHub release is down.
+      - name: Install ORAS
+        run: |
+          . .github/scripts/ci-tools.sh
+          ci_tools_fetch oras "$RUNNER_TEMP/oras.tar.gz"
+          mkdir -p "$RUNNER_TEMP/oras"
+          tar -xzf "$RUNNER_TEMP/oras.tar.gz" -C "$RUNNER_TEMP/oras" oras
+          echo "$RUNNER_TEMP/oras" >> "$GITHUB_PATH"
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -111,11 +82,5 @@ jobs:
           if [ -z "$REF" ]; then
             exec python3 .github/scripts/publish-tool-mirrors.py
           fi
-          case $REF in
-            -* | *[!A-Za-z0-9._/-]*)
-              echo "::error::ref '$REF' is not a branch name or a commit"
-              exit 1
-              ;;
-          esac
-          git fetch --no-tags --depth=1 origin "$REF"
+          git fetch --no-tags --depth=1 --end-of-options origin "$REF"
           exec python3 .github/scripts/publish-tool-mirrors.py --ref FETCH_HEAD

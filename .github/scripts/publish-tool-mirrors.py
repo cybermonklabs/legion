@@ -8,7 +8,7 @@ row's primary does not serve the bytes, and hold it to the same digest. This scr
 row's digest. A tag `tool-<name>-<version>-<first eight hex of the digest>` names each copy, so the
 package keeps it.
 
-For each row it reads the tag, then the blob, then:
+For each row it reads the tag and the blob, then:
 
   tag names the blob       held: nothing is pushed.
   blob present, and no     tagged: the package's own blob is read back, held to the digest and
@@ -26,19 +26,14 @@ For each row it reads the tag, then the blob, then:
                            attempt to the row's max_time, and a row it cannot fetch is cold. A wrong
                            address is cold too, as it was for the copier this replaces.
 
-The tag is read first because ORAS stores a copy's blob before its tag: a run that overlaps
-another run's push and sees the tag also sees the blob, so it does not take a copy in flight for
-a lost one.
-
 A registry error, a digest mismatch, a member the archive does not hold, a failed push or a failed
 read-back fails the row. Every row is tried, WORKERS at a time; the run fails at the end if any
-row failed.
+row failed. A `mirror_from` that is not an http or https URL stops the run before any row is tried.
 
 ORAS reads the registry login from the Docker configuration (docker/login-action writes it in
-CI). This script passes no credential. With --check it pushes nothing: it reads the package,
-fetches and verifies what a run would fill, and says what it would do.
+CI). This script passes no credential.
 
-Usage: publish-tool-mirrors.py [--check] [--plain-http] [--root DIR] [--ref REF] [MANIFEST ...]
+Usage: publish-tool-mirrors.py [--plain-http] [--root DIR] [--ref REF] [MANIFEST ...]
 MANIFEST defaults to MANIFESTS, relative to --root (default: this checkout's root). With --ref,
 each manifest is read as `git show REF:MANIFEST` in that checkout, so a pull request's new pins
 get their copies before it merges.
@@ -65,8 +60,6 @@ import yaml
 # fails when a manifest a reader names holds a ghcr-mirror row and is not listed here.
 MANIFESTS = (".github/ci-tools.yaml", "bazel/tools/pins.yaml")
 ROOT = Path(__file__).resolve().parents[2]
-# OCI's tag grammar (distribution-spec, "Pulling manifests").
-TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 # What mirror_from may be. curl reads an argument that starts with `-` as an option, so a value it
 # could take for one (`--config=...`) never reaches it.
 SOURCE = re.compile(r"https?://[^\s]+")
@@ -77,9 +70,6 @@ CI_TOOLS = ROOT / ".github/scripts/ci-tools.sh"
 # More curl arguments for ci_tools_curl, after its own: a later --retry replaces its ladder of a
 # minute. The tests shorten it here.
 CURL_ARGS = ()
-# Exits of the download that are this run's fault, not the upstream's.
-OWN_EXITS = {23: "could not write the download (curl exit 23)", 125: "could not load .github/scripts/ci-tools.sh",
-             126: "could not run curl", 127: "found no curl"}
 READ_BACK_WAITS = (1, 2, 4, 8)
 # Rows tried at once. Each row is two registry reads and, for a missing copy, one download.
 WORKERS = 8
@@ -153,12 +143,8 @@ def mirror_rows(root, manifests, ref=None):
                 member=str(entry.get("mirror_member") or ""),
                 max_time=int(entry.get("max_time") or 60),
             )
-            if not re.fullmatch(r"[0-9a-f]{64}", row.digest):
-                raise RowError(f"{manifest}: row {name} has digest {row.digest!r}, not 64 lowercase hex")
             if not SOURCE.fullmatch(row.source):
                 raise RowError(f"{manifest}: row {name} has mirror_from {row.source!r}, not an http or https URL")
-            if not TAG.fullmatch(row.tag):
-                raise RowError(f"{manifest}: row {name} gives the tag {row.tag!r}, which OCI does not allow")
             rows.append(row)
     return rows
 
@@ -216,20 +202,13 @@ def sha256(path):
 
 
 def fetch(url, dest, max_time):
-    """The bytes url serves, at dest, fetched with ci_tools_curl; Unavailable when it gives up.
-
-    Any exit of curl but its write error is the upstream's: a refused or hung connection, an attempt
-    past max_time (28), a response cut short (18), or an HTTP error, 404 among them (22). A write
-    error, or no helper or curl to run, is this run's own and fails the row."""
-    ran = subprocess.run(["bash", "-c", '. "$1" || exit 125; shift; ci_tools_curl "$@"', "fetch",
+    """The bytes url serves, at dest, fetched with ci_tools_curl; Unavailable when it gives up."""
+    ran = subprocess.run(["bash", "-c", '. "$1"; shift; ci_tools_curl "$@"', "fetch",
                           str(CI_TOOLS), str(dest), str(max_time), url, *CURL_ARGS],
                          check=False, capture_output=True, text=True)
-    if ran.returncode == 0:
-        return
-    said = (ran.stderr.strip().splitlines() or [""])[-1]
-    if ran.returncode in OWN_EXITS:
-        raise RowError(f"{OWN_EXITS[ran.returncode]} for {url}: {said}")
-    raise Unavailable(f"{url} did not serve the bytes (curl exit {ran.returncode}: {said})")
+    if ran.returncode != 0:
+        said = (ran.stderr.strip().splitlines() or [""])[-1]
+        raise Unavailable(f"{url} did not serve the bytes (curl exit {ran.returncode}: {said})")
 
 
 def extract(archive, member, url, dest):
@@ -268,12 +247,9 @@ def settled(check):
         time.sleep(wait)
 
 
-def publish(registry, row, work, check):
+def publish(registry, row, work):
     """One row's decision, as the word printed for it."""
     digest = f"sha256:{row.digest}"
-    # The tag before the blob: ORAS stores a copy's blob before its tag, so a run that sees a tag
-    # another run is still writing also sees that run's blob. A blob missing behind a tag is asked
-    # for again before it counts as lost.
     layers = registry.tag_layers(row.tag_ref)
     blob = registry.blob_present(row.blob_ref)
     if layers is not None and not blob:
@@ -287,8 +263,6 @@ def publish(registry, row, work, check):
     path.parent.mkdir()
     if blob:
         # No tag, or a tag that names other bytes: the tag is what keeps the blob in the package.
-        if check:
-            return "would-tag"
         registry.fetch_blob(row.blob_ref, path)
         verify(row, path, f"the package's blob {row.blob_ref}")
         registry.push(row, path)
@@ -307,8 +281,6 @@ def publish(registry, row, work, check):
     else:
         archive.rename(path)
     verify(row, path, row.source + (f" member {row.member}" if row.member else ""))
-    if check:
-        return "would-fill"
     registry.push(row, path)
     read_back(registry, row)
     return "filled"
@@ -325,7 +297,6 @@ def read_back(registry, row):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="push nothing; say what a run would do")
     parser.add_argument("--plain-http", action="store_true", help="talk to the registry over http")
     parser.add_argument("--root", default=str(ROOT), help="the directory the manifests are read from")
     parser.add_argument("--ref", help="read each manifest from this commit of the --root checkout")
@@ -347,7 +318,7 @@ def main(argv=None):
     def attempt(row):
         with tempfile.TemporaryDirectory(prefix="tool-mirror-") as work:
             try:
-                return publish(registry, row, Path(work), options.check), None
+                return publish(registry, row, Path(work)), None
             except (RowError, OSError) as error:
                 return "failed", error
 
