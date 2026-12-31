@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,10 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -270,6 +273,97 @@ func (r *leftIssueRig) releaseBeforeTask() string {
 	}
 	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. Step %d of %d: %s. Steps: %s then Legion's retro and merge. Resume the existing phase work.",
 		claim.IssueBranch(r.key), dir, releaseTitle, r.key, left.stands(), left.task, left.place, len(left.steps), left.role(), strings.Join(steps, ", "))
+}
+
+// nextStep takes the first step a resumed agent of the issue is given, as tasksRig.nextStep does, and
+// reads the task engine's brief (importedStepOf) as well as the release before's positional one.
+func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
+	r.t.Helper()
+	for {
+		c, prompt := r.nextPrompt(what)
+		step, ok := taskStepOf(prompt)
+		if !ok {
+			step, ok = r.importedStepOf(prompt)
+		}
+		if !ok {
+			r.passOver(c, prompt)
+			continue
+		}
+		r.take(c, prompt, step)
+		return c, step
+	}
+}
+
+// importedStepOf reads a task brief of the issue's resumed agent. A task brief names its task by the
+// key Dispatch selected and its role (renderTaskLaunchBrief), and ends with the run's report identity.
+// The run must be the attempt the import carried over from the release before, at a launch the import
+// wrote for it (spec R20: "Running agents finish under their original attempts"), and Dispatch must
+// hold that attempt under the brief's key and no attempt of that key the import did not carry over
+// ("Migration does not rerun or readmit work"). The step is the one the carried attempt names as the
+// release before's.
+func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
+	r.t.Helper()
+	first, _, _ := strings.Cut(prompt.Message, "\n")
+	if !strings.HasPrefix(first, "Work on task ") {
+		return taskStep{}, false
+	}
+	key, role, named := strings.Cut(strings.TrimPrefix(first, "Work on task "), " of "+r.key+" as ")
+	role, ended := strings.CutSuffix(role, ".")
+	at := strings.LastIndex(prompt.Message, "\n\nTask report identity: ")
+	if !named || !ended || key == "" || at < 0 {
+		r.t.Fatalf("the task brief of %s names no task, role and report identity: %q", r.key, prompt.Message)
+	}
+	var identity reportTaskIdentity
+	if err := json.NewDecoder(strings.NewReader(prompt.Message[at+len("\n\nTask report identity: "):])).Decode(&identity); err != nil ||
+		identity.Run == "" || identity.Phase == "" || identity.Launch == 0 || identity.BindingID == "" {
+		r.t.Fatalf("the task brief of %s names no run, launch, binding and phase: %+v, %v: %q", r.key, identity, err, prompt.Message)
+	}
+	stage, err := store.ReadTaskWorkflowImport(context.Background(), r.st.Pool(), r.key)
+	if err != nil || stage.ID == "" {
+		r.t.Fatalf("read the staged import of %s: %+v, %v", r.key, stage, err)
+	}
+	var payload struct {
+		Attempts []dispatch.TaskImportAttempt `json:"attempts"`
+	}
+	if err := json.Unmarshal(stage.Payload, &payload); err != nil {
+		r.t.Fatalf("decode the imported attempts of %s: %v", r.key, err)
+	}
+	carried := map[string]bool{}
+	var original *dispatch.TaskImportAttempt
+	for i := range payload.Attempts {
+		carried[payload.Attempts[i].ID] = true
+		if payload.Attempts[i].ID == identity.Run {
+			original = &payload.Attempts[i]
+		}
+	}
+	if original == nil || original.Role != role || !slices.ContainsFunc(original.Launches, func(l dispatch.TaskImportLaunch) bool {
+		return l.Number == identity.Launch && l.BindingID == identity.BindingID
+	}) {
+		r.t.Fatalf("the task brief of %s runs task %s as %s in attempt %s, launch %d, binding %s: want an attempt of that role and a launch the import carried over from the release before: %+v",
+			r.key, key, role, identity.Run, identity.Launch, identity.BindingID, payload.Attempts)
+	}
+	view := readTypedPlan(r.t, typedPlanDispatchClient(r.t, r.cfg), r.key)
+	held := false
+	for _, attempt := range view.Attempts {
+		if attempt.ID == identity.Run && (attempt.TaskKey != key || attempt.Task != original.Task) {
+			r.t.Fatalf("Dispatch holds attempt %s of %s as task %s (key %s), want task %s, the import's, under the brief's key %s",
+				attempt.ID, r.key, attempt.Task, attempt.TaskKey, original.Task, key)
+		}
+		if attempt.TaskKey != key {
+			continue
+		}
+		if !carried[attempt.ID] {
+			r.t.Fatalf("Dispatch holds attempt %s of task %s of %s, which the import did not carry over: the upgrade admitted the step again", attempt.ID, key, r.key)
+		}
+		held = held || attempt.ID == identity.Run
+	}
+	if !held {
+		r.t.Fatalf("Dispatch holds no attempt %s of task %s of %s: %+v", identity.Run, key, r.key, view.Attempts)
+	}
+	if original.LegacyTask == "" || original.LegacyPlace == 0 {
+		r.t.Fatalf("the carried attempt %s of %s names no step of the release before: %+v", original.ID, r.key, *original)
+	}
+	return taskStep{text: prompt.Message, task: original.LegacyTask, phase: string(identity.Phase), place: original.LegacyPlace}, true
 }
 
 func (r *leftIssueRig) watchOutbox() {
