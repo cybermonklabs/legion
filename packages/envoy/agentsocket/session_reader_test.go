@@ -53,14 +53,14 @@ func TestReadSessionPassesTheSocketsErrorThrough(t *testing.T) {
 			t.Fatalf("error = %#v, want the socket's *agentsocket.Error no_session 503", err)
 		}
 	})
-	t.Run("closed", func(t *testing.T) {
+	t.Run("closed, with the caller's deadline before the bound", func(t *testing.T) {
 		fixture := agentsockettest.New(t)
 		fixture.Stop()
 		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 		defer cancel()
 		_, err := agentsocket.ReadSession(ctx, fixture.Path)
-		if e, ok := err.(*agentsocket.Error); !ok || e.Code != "not_connected" {
-			t.Fatalf("error = %#v, want *agentsocket.Error not_connected", err)
+		if e, ok := err.(*agentsocket.Error); !ok || e.Code != "CANCELLED" || e.Applied != "no" || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %#v, want *agentsocket.Error CANCELLED, applied no, that finds context.DeadlineExceeded", err)
 		}
 	})
 }
