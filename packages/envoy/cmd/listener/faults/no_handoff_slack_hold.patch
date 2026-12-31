@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -119,9 +119,6 @@
+ 	}
+ 	current := func() ([]string, bool) { return nil, false }
+ 	if p != nil {
+-		if verdict := privateListVerdict(privateOriginFamily(scope.origin), p.present); verdict.action != framePass {
+-			return verdict
+-		}
+ 		current = p.current
+ 	}
+ 	verdict := privateCutVerdict(mailAccess{known: true}, current, scope, func(reader *privateReader) frameprojects.Reader {
