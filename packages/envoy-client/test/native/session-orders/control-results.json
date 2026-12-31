@@ -2002,6 +2002,22 @@
       "status": "found",
       "statement": "projects: the host hears of a project, and its record is not in the same write",
       "order": "at the start"
+    },
+    {
+      "id": "268",
+      "depth": 4,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a heartbeat-confirmed list was lost, and the host saved no gap",
+      "order": "heartbeat is answered → the newest list in both are restored → heartbeat is answered → the session moves on its path"
+    },
+    {
+      "id": "269",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a heartbeat-confirmed list was lost, and the host saved no gap",
+      "order": "heartbeat is answered → the newest list in both are restored"
     }
   ]
 }
