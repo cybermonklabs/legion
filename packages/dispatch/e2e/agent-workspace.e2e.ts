@@ -1870,6 +1870,37 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
   expect(problems).toEqual([]);
 });
 
+test("the list of slash commands an agent's box holds open lies under the Open agents sheet and its backdrop", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await expectPane(pane(page, "left"), first);
+  const box = pane(page, "left").getByTestId("agent-composer").locator("textarea");
+  await box.fill("/");
+  const list = pane(page, "left").getByRole("listbox", { name: "Slash commands" });
+  await expect(list.getByRole("option").first()).toBeVisible();
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Open agents", exact: true })).toBeVisible();
+  await expect(list).toBeVisible();
+  const over = await settledValue("which slash commands stand over the sheet or its backdrop", () =>
+    list.evaluate((element) => {
+      const options = [...element.querySelectorAll('[role="option"]')];
+      const reached = options.filter((option) => {
+        const { left, right, top, bottom } = option.getBoundingClientRect();
+        return [left + 4, (left + right) / 2, right - 4].some((x) =>
+          element.contains(document.elementFromPoint(x, (top + bottom) / 2))
+        );
+      });
+      return { options: options.length, over: reached.map((option) => option.textContent) };
+    })
+  );
+  expect(over.options).toBeGreaterThan(0);
+  expect(over.over).toEqual([]);
+  await expect(box).toHaveValue("/");
+});
+
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
 test("the row in hand stands above the Open agents sheet it is dragged in, below xl", async ({
   page,
