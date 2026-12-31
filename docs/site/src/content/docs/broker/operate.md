@@ -2509,6 +2509,184 @@ you can count the clients that still send the field. Once none does, set
 `400 GITHUB_APP_FIELD_REMOVED`, whoever sends it, as before this answer. The setting takes `off`
 or nothing; any other value refuses the start.
 
+## Ordinary Linux grades
+
+The broker leaves ordinary Linux grade admission and reads unavailable by default.
+Until it is set, each ordinary grade route answers `503 install_unverified`, "ordinary grade evidence is unavailable".
+Each `503` of these routes, that one included, writes `broker: <operation> failed error=…` at ERROR with the cause that the answer leaves out ([Health and logs](#health-and-logs)).
+Set `BROKER_ORDINARY_GRADE_CONFIG_FILE` to a private JSON file on each broker replica.
+The file names each of these deployment values, and no other field: the broker refuses to start with a file that lacks one of them or has any other field.
+
+| Field | Value |
+| --- | --- |
+| `writer` | The read workload's exact `service`, `issuer` URL and `subject`. Register the service and Kubernetes account in `BROKER_SERVICES`. |
+| `github_installation_id`, `github_owner` | The positive numerical ID of the broker's own GitHub App installation and its lowercase repository owner. |
+| `github_app_secret` | The agent secret name of that App, as a session asks for a secret: uppercase, such as `EXAMPLE_GRADE_APP`, or dotted. The store holds it under `BROKER_SECRETS_PREFIX` and the name's slug (`example-grade-app`). Set its type to `github-app` or `github-app-kms` and leave its `owner` and `tier` tags absent. For Cloud Key Management Service signing, bind the same name in `BROKER_KMS_APP_SECRETS`. |
+| `protected_workflow`, `protected_workflow_ref` | The approved `owner/repository/.github/workflows/file.yml` and its full `refs/tags/…` ref. |
+| `publication_bucket` | The Cloud Storage bucket of the protected publication's retained results, which every roster row names. |
+| `shared_layout_repository` | The one repository, as `owner/name`, whose retained results use the shared layout; GitHub's names are compared without regard to case. |
+| `installers` | The people who may admit an installation: one or more objects, each `{"operator": "<email>"}`, the person's email in lower case, as they sign in and as `BROKER_POD_OPERATORS` names them (such as `operator@example.com`), each named once. |
+
+For example:
+
+```json
+{
+  "writer": {"service": "linux-grade-writer", "issuer": "https://issuer.example", "subject": "system:serviceaccount:example:grade-writer"},
+  "github_installation_id": 12345678,
+  "github_owner": "example",
+  "github_app_secret": "EXAMPLE_GRADE_APP",
+  "protected_workflow": "example/grader/.github/workflows/grade.yml",
+  "protected_workflow_ref": "refs/tags/reviewed",
+  "publication_bucket": "example-grade-copies",
+  "shared_layout_repository": "example/shared-grades",
+  "installers": [{"operator": "operator@example.com"}]
+}
+```
+
+Keep the App secret under administrator write control and grant its installation Actions, Contents and Metadata read.
+The broker reads every fact it needs from GitHub through that installation, with a token it mints for one numerical repository at a time, or from its own PostgreSQL records and this file.
+It reads no Cloud Storage object and needs no Google credential for ordinary grades.
+Its App secret is the broker's own credential, which the policy never serves to a session.
+`broker_unservable_secrets` leaves it out while its missing `owner` tag is the one reason the policy refuses it, so that expected refusal does not page.
+Any other refusal of it, such as for a malformed `owner` tag or for a name that two secrets hold, shows on the gauge as any secret's does.
+The policy load still logs `agent secret policy refused` for it once at start.
+
+**Admission.** `POST /v1/linux/ordinary/installs` takes the installer's authenticated request.
+The request is the authority for the operation: no clearance, lock, maker or launch record is read.
+The broker checks the installer's scope (a configured installer, for a repository of `github_owner`) and then reads, per admission:
+
+- an installation token for the request's numerical repository ID, `POST /app/installations/{github_installation_id}/access_tokens`, whose answer names that repository: the request's `repository` must be that name, ignoring case, because an installation token can also read any public repository. The broker asks for one token before the activity read and another before the caller reads;
+- the ref's activity, `GET /repos/{owner}/{repo}/activity?ref=…&per_page=100`, at most three pages through the answer's next link, for the request's activity ID with the same `before`, `after` and `timestamp`, of type `branch_creation` for a dedicated launch and `push` for a migration;
+- the caller file at the pushed commit, `GET /repos/{owner}/{repo}/contents/{caller path}?ref={after}`, whose path and blob must be the request's;
+- the caller workflow's ID, `GET /repos/{owner}/{repo}/actions/workflows/{file}`, at the same path.
+
+That is five to seven GitHub requests per admission: the two token requests, one to three activity pages, the caller file and the workflow.
+The token requests are signed with the App's key, not the installation token, so they do not spend the installation's allowance.
+The three to five reads spend it, and each takes a lease of the durable budget, as a roster read does (below): it spends the installation allowance (`remaining`) under the same reserve floor of 5,000 calls and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`).
+So, by the budget's count, the 5,000 calls of the reserve floor stay for the installation's other users whatever ordinary grades do: admissions, rosters and forwards.
+When the stored budget has no current rate window, the broker first reads GitHub's rate limit, with one more installation token and `GET /rate_limit`, which spend none of the allowance, and opens the window.
+When the budget refuses a read's lease, for the reserve floor, the in-flight limit or a rate it cannot verify, the broker sends nothing more for the admission, and the admission is `503 install_unverified`, which the installer retries.
+A request that GitHub's decoded answers contradict is `403 install_unverified`: asking again gives the same answer.
+That is the case when the token request answers `422` (the repository ID is not in the installation) or names another repository for the ID, when GitHub answers `404` for the activity or the caller file, when the activity is not in the newest 300 events of the ref, when the caller path holds a directory or any other entry that is not a file, when the workflow is at another path, and when any other fact differs from the request.
+Any other failure is `503 install_unverified`, "ordinary grade evidence is unavailable", and the installer retries it by running the same `experiment.py ci <id> --ordinary` again: a network error, a `5xx`, a rate limit, an answer the broker cannot decode, or any other failed token request.
+A `404` to the token request is one of these: GitHub gives it for an installation ID that the App cannot see, so check `github_installation_id` in the deployment file, not the run's repository.
+A `404` for the workflow is one too: the broker reads the workflow only after GitHub showed the caller file at the pushed commit, so the `404` means that GitHub has not registered the workflow yet.
+The store admits at most one operation of a run at a time: it locks the run's binding row, answers an exact replay of a stored operation with the stored admission, refuses the same operation with other facts, and admits a new operation only when its push is strictly later than every stored admission of the run.
+An equal or earlier push is `403 install_unverified`.
+
+**Who may admit, and what binds.** Only a session that acts for a configured installer may admit. The installer's `experiment.py ci <id> --ordinary` is the approval of the operation.
+
+- The broker compares the person the session acts for now with each entry's `operator`, exactly. That is the `operator` that `agent-secrets whoami` prints for the session: for the person's own session, the person who approved its login; for a person's pod, the person whom `BROKER_POD_OPERATORS` maps its account to, or whom its role namespace's roster group lists, and only while the pod still acts for that person ([Concepts](/legion/broker/concepts/#a-persons-pod)).
+- Any other session is `403 install_unverified` before the broker reads GitHub, and nothing is stored. A session that acts for no person never admits: the writer and every other service's pod, a pod whose account no setting maps to its person any more, and a machine's session, as an experiment pod's session is, whatever account or subject it carries.
+- The admission records the operator it acted for. The roster and every read ignore a stored admission whose operator `installers` does not name now.
+- The request's pins (release, wrapper, release commit, grading image, workflow commit, caller path and blob) are the installer's statement. The broker binds them to GitHub only through the caller file's blob at the pushed commit, and it compares that blob with no approved caller.
+- A dedicated launch's `maker_request_id` and `maker_run_id` are also the installer's statement, and the broker checks neither: the maker request ID is only the operation's key.
+- The first admission of a run binds its run UUID to the repository ID and ref, and no other run can then bind that repository and ref (`unique (repository_id, ref)` on `ordinary_grade_install_bindings`).
+- A later push admitted as a new operation of the same run replaces the current admission.
+
+To undo a wrong binding, first retire each of its admissions through the retire route so that the writer stops at once. Then remove the run's records in one transaction, in this order of foreign keys:
+
+```sql
+\set run '0123456789abcdef0123456789abcdef'
+begin;
+select * from ordinary_grade_install_bindings where run_uuid = :'run' for update;
+create temporary table wrong_admissions on commit drop as
+    select admission_id from ordinary_grade_installs where run_uuid = :'run';
+delete from ordinary_grade_install_retirements where admission_id in (select admission_id from wrong_admissions);
+delete from ordinary_grade_producers where admission_id in (select admission_id from wrong_admissions);
+delete from ordinary_grade_imports where admission_id in (select admission_id from wrong_admissions);
+delete from ordinary_grade_observations where admission_id in (select admission_id from wrong_admissions);
+delete from ordinary_grade_installs where run_uuid = :'run';
+delete from ordinary_grade_install_bindings where run_uuid = :'run';
+commit;
+```
+
+The writer's journal keeps the grades it imported for that run. After the delete, the broker answers `403 install_unverified` for the old admissions, and the right run can be admitted.
+
+**Roster.** `GET /v1/linux/ordinary/installs` lists each current admission in scope with an observation ticket.
+An admission is current while it is the latest of its run and not retired.
+A store read with no current admission is a verified empty population: `200` with `"rows": []` and `pending_evidence_unavailable` false.
+The broker answers `503 population_unknown` only when it cannot read its own store.
+Every row of one roster has the same `cutoff`: the broker's clock at the start of the roster, in whole seconds.
+`caller_blobs` holds the installation push, the pending producer's commit, and the ref's current revision when the caller file exists there.
+The broker reads that tip for each listed row, `GET /repos/{owner}/{repo}/git/ref/heads/{branch}`, and the caller file at the tip when the tip is a revision it has not verified: one or two GitHub requests per row.
+It asks for one installation token per repository for the whole roster, and reads up to four rows at a time.
+GitHub's answer to that token request names the repository it holds for the ID, and the roster reads a repository by the name its admission stored only while the two names are the same, compared without regard to case, as an admission compares them.
+A repository renamed since its admission is not read under its old name, which another repository can hold now: its admissions get no row and set `pending_evidence_unavailable`.
+Each read takes a roster lease of the durable budget: it spends the installation allowance (`remaining`) under the same reserve floor and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`), which stays for the writer's own reads.
+When the in-flight limit refuses that lease, the read waits for a free slot.
+When the budget refuses it for another reason, such as the reserve floor, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
+Every lease of the durable budget, a forward's, a roster read's or an admission read's, ends with its request, at most 30 seconds after the broker took it.
+A broker that dies during the request never settles its lease: 30 seconds past that deadline the lease counts as spent, without refund, and as finished then, so it no longer holds an in-flight slot or keeps the next hour's rate window from opening, and nobody has to clear it.
+The roster's row reads (the tip and caller-file reads above) stop 15 seconds after the roster starts (or after two thirds of the time left, when the request's deadline is nearer than 22.5 seconds), and each row read by then still gets its ticket.
+When the stored budget is unverified, the roster first reads GitHub's rate limit through the repository of its first selected admission: an installation token for that repository, then `GET /rate_limit`.
+When that token or that read fails, the roster reads the rate limit through the next repository of its admissions, so one repository that the App can no longer read does not stop the rows of the others.
+The 15 seconds do not cut the first rate read; its own bounds are 8 seconds for the token and 8 seconds for `/rate_limit`, so it can take up to about 16 seconds.
+A rate read through a later repository starts only inside the 15 seconds and ends with them.
+The rate reads count against the row reads' 15 seconds, so a slow rate read leaves less time, or none, for the row reads, and the answer still arrives inside the writer's 25-second timeout ([Request bounds](#request-bounds)).
+A row whose read was cut or never started is unreached: it has no row, it sets `pending_evidence_unavailable`, and the roster still answers `200`.
+The rows are read in turn: first each admission with no observation ticket, then the others by their newest ticket, oldest first, so the next roster reads first the rows that the last one did not reach.
+`remaining` and `writer_remaining` are read after the tip reads whenever the roster selected an admission, also when none got a row, and are `0` when it selected none.
+`publication_bucket` is the configured bucket, and `publication_layout` is `shared-v1` for the configured `shared_layout_repository` and `ordinary-v1` for any other repository.
+
+`pending_grade` is the newest grading producer a broker observation verified for the admission. It is absent when that newest producer already has an import receipt: an older producer without a receipt never comes back.
+An observation verifies a producer when its successor holds the completed `grade / merge` job of the selected completed run, at a revision with the admitted caller, or, for a publication-only retry, the merge job of the origin attempt; the broker records it in `ordinary_grade_producers` in the transaction that saves the successor.
+Two `grade / merge` jobs in one run make the producer ambiguous: the jobs page that holds both is unknown evidence, and the broker records no producer for that run and permits no read of either job's log.
+A fresh admission has no `pending_grade` and is not an unavailable-evidence case.
+The roster flags `pending_evidence_unavailable` when an admission in scope has no row because the broker could not read its tip or caller from GitHub, its repository was renamed, the roster's time ran out before that read, its producer or scope failed the check, or the forwarding check denied its ticket.
+It keeps the other admissions eligible.
+The broker selects at most 1,000 admissions for a roster, in the order of its reads: first each admission with no observation ticket, then the others by their newest ticket, oldest first, so with more than 1,000 admissions in scope each one still gets its ticket in turn.
+The rows are listed oldest pending producer first.
+`oldest_deferred` names the oldest admission with a pending grade that has no row: the one the budget deferred, the roster's time left unreached or the 1,000-admission limit left out.
+If the broker cannot establish a forwarding budget, it reports any known pending producer without an observation ticket and reads nothing from GitHub.
+If there is no known pending producer to report, it returns `503 install_unverified`.
+`retire_requested` is present on a row when a configured installer stored a retire request for its admission (see **Retire request** below), as `{"push": …, "requested_at": …}`, and absent otherwise.
+
+A push to the ref between a roster's `cutoff` and its read of the tip is a known limit: that commit stays unverified until the next roster, and its grade is unknown, not zero, until then.
+
+**Runs.** The runs route has no feed besides GitHub: for an observation with a target activity, it records an empty feed and the activity as missing, so the observation discovers that activity's runs from GitHub itself.
+
+**Jobs.** A forwarded jobs page holds the `grade / merge`, `grade / publish` and `check-inputs` jobs as GitHub gave them: the writer reads a grade, its publication, or a refusal for changed graded inputs from those three.
+Every other job keeps only its `id`, `run_id`, `run_attempt`, `head_sha`, `name`, `status`, `conclusion` and `completed_at`, with an empty `steps`, so that the page's `total_count`, its rows and its next link stay GitHub's.
+
+**Cutoff.** A ticket reads a run as it stood at the ticket's `cutoff`.
+An attempt that started after the cutoff refuses the run's read, and a completed attempt with a job that completed after the cutoff refuses its jobs page, so the ticket reads no grade of that attempt, and the grade is unknown, not zero, until a later roster's ticket reads it.
+A job that completed after the cutoff in a run that is still active is read, since its attempt has not ended.
+
+**Downloads.** A forwarded artifact or log read follows GitHub's redirect only to `https://productionresultssa<N>.blob.core.windows.net/actions-results/…` with a query, no port and no user, where `<N>` is 0-19, 30-49 or 100-199 with no leading zero: the results storage accounts that GitHub lists under `actions` at `https://api.github.com/meta`. A redirect to any other host leaves the read unknown, so its grade is unknown, never zero; when GitHub lists a new account there, add it to the pattern in `forward_download.go`.
+
+**Reads.** A forwarded read answers GitHub's status as GitHub gave it, with the header `Cipher-Upstream: github`: a `404` of a deleted ref or a missing artifact and a `410` of an expired one among them.
+Such an answer is GitHub's and no refusal of the broker: `broker_answers_total` counts it `served` under `HTTP_<status>`, and it writes no `broker: answer refused` line, so it raises no alert on refusals.
+Only the broker's own refusal of a read, such as `403 install_unverified`, counts as `refused`.
+
+**Import.** `POST …/observations/{observation}/import` records the writer's receipt after it commits the journal decision and tracking publication.
+The same receipt again is `204`.
+A receipt with another journal sequence, generation or digest for a producer that already has one is `409 import_conflict` and changes nothing.
+
+**Retirement.** `POST /v1/linux/ordinary/installs/{admission}/retire`, with no query and no body, retires a stored admission once its run has ended.
+Only the writer may call it.
+It answers `204` for a stored admission, also when it is already retired, and `403 install_unverified` for an unknown one.
+A retired admission is recorded in `ordinary_grade_install_retirements` and is never current again: it gets no roster row, ticket, resume, import or read.
+A newer admission of the same run is current and listed.
+
+**Retire request.** `POST /v1/linux/ordinary/installs/retire-request` stores a configured installer's request that the writer retire an admission. Only an installer can make it, so an experiment cannot change the state of its own grade.
+Its body is `{"run_uuid": "<32 lower-case hex digits>", "push": "<the install push's after revision, 40 lower-case hex digits>"}`, and it takes no query.
+
+- Only a session that acts for a configured installer may ask, as for an admission. Any other session, the writer and an experiment pod among them, is `403 install_unverified` before the broker reads the body, and nothing is stored.
+- The broker finds the run's stored admission whose install push has that `after`, current or not. Exactly one match stores the request with the operator the session acts for and the time in whole seconds, on that admission's row of `ordinary_grade_installs`.
+- The answer is `200` with `{"admission_id": …, "retire_requested": {"push": …, "requested_at": "<RFC 3339, UTC>"}}`. The same request again is `200` with the stored request unchanged. A stored request is never changed or withdrawn, whoever asks.
+- No match is `404 install_unknown`. A broker without this route answers `404` with no `code`, so the installer can tell the two apart.
+- More than one match, such as the same commit pushed again after a force-push, is `409 install_ambiguous`, and nothing is stored.
+- A body that is not exactly those two members, or a value that is not lower-case hex of that length, is `400 invalid_install_request`. A store that cannot be read is `503 install_unverified`.
+
+The roster shows the stored request on the admission's row as `retire_requested`. The request retires nothing: the writer retires the admission through the retire route above once it has published the admission's block.
+
+**Retention.** At each run, every `BROKER_SWEEP_SECONDS`, the broker's sweeper deletes up to 100 expired observations that no route can use any more, oldest first.
+A superseded or retired admission is never current again, so each of its expired observations goes.
+An expired observation of a current admission goes unless it is the admission's newest ticket, which orders the roster, it holds a closure, which the writer can still resume from, or it holds a pending grade, whose import the writer can still acknowledge.
+So a current admission keeps its closures and pending grades until a later push supersedes it or the writer retires it.
+A ticket that has not expired always stays.
+
 ## Approval sign-in
 
 A person approves or denies a secret request on the broker's own page,
@@ -4060,7 +4238,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: a machine-login route holds the person to their own logins, since Dispatch could not say whether the person is a restricted member route=<list or revoke> person=<email> error=…` | At WARN, at most once a minute for each person: Dispatch's machine-login page listed, or revoked, a machine login while Dispatch did not answer what kind of member the person is, or answered what the broker cannot read. The broker then holds the person to their own machines' and pods' logins, as it holds a restricted member: they still list and end those, and a service's login is off their list and `404 NOT_FOUND` to their revoke until Dispatch answers. What remains meanwhile for a service's login is cluster access: delete the service's pods, or remove its account from `BROKER_SERVICE_LOGINS` and redeploy the broker. |
 | `approval page: Dispatch could not say whether the person may decide secret requests login=<email> error=…` | At WARN: the broker's approval page answered `503`, showing no request, because Dispatch did not say what kind of member the signed-in person is within the 2 seconds the page waits for it. It shows requests again once Dispatch answers. |
 | `broker sweeper: ended an enrollment whose lease lapsed enrollment_id=… kind=… runtime_id=… slot=… lease_expired_at=… grants_revoked=… requests_cancelled=… left_dormant=… handed_to=…` | A session stopped renewing (a pod that is gone, a box whose `agent-secrets renew` stopped) while a broker was serving; the sweep ended it, revoking its grants and cancelling its pending requests. `left_dormant=true` says it left them for the session's next enrollment instead, and a non-empty `handed_to` that it handed them to that enrollment, a running pod of the same Legion claim ([Concepts](/legion/broker/concepts/#requests-and-grants)). A lease that ran out while no broker was serving is not ended ([when no broker is serving](/legion/broker/concepts/#when-no-broker-is-serving)). |
-| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the nine other sweeps | At WARN, when one of the ten sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off` and at the committed policy head, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`: also when the database cannot keep what an expired token was issued for, an error that names `oauth_token_facts`; no such token is deleted until it can), `broker sweeper: retire unused issuer keys` (`retire-issuer-keys`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`), `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`), `broker sweeper: delete expired Google service account token records` (`expired-google-tokens`) and `broker sweeper: send the wakes that sessions are owed` (`owed-wakes`: the notices of expired and denied requests, whose failure names the first session and request it could not tell). A sweep the broker's shutdown cuts short logs nothing. |
+| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the ten other sweeps | At WARN, when one of the eleven sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off` and at the committed policy head, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`: also when the database cannot keep what an expired token was issued for, an error that names `oauth_token_facts`; no such token is deleted until it can), `broker sweeper: retire unused issuer keys` (`retire-issuer-keys`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`), `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`), `broker sweeper: delete expired Google service account token records` (`expired-google-tokens`), `broker sweeper: delete the ordinary grade observations that no reader can use` (`ordinary-grade-observations`) and `broker sweeper: send the wakes that sessions are owed` (`owed-wakes`: the notices of expired and denied requests, whose failure names the first session and request it could not tell). A sweep the broker's shutdown cuts short logs nothing. |
 | `broker sweeper: a sweep that failed succeeded again sweep=<sweep>` | At INFO: the first run of that sweep that succeeds after its failure line. `sweep` names it as that line did. After a send that failed, `owed-wakes` writes it once a later notice is stored: a run with no notice due shows nothing about the path, and writes nothing. |
 | `broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head requests=<n> detail=…` | At INFO, from a pod with `BROKER_SIGNIN=off`, once for each sweep that found `requests` pending requests to deny while this pod's policy is behind the committed head, or of a profile generation or configuration that cannot reach it ([The revision fence](#the-revision-fence)); `detail` is the head check's answer. That sweep's denial wrote nothing, took no policy load and added no failure of `pending-requests`. The requests stay pending: a pod at the head with `BROKER_SIGNIN=off` denies them at its sweep, and one with sign-in on lists them for their approvers. Through a roll to sign-in on, a pod of the old setting logs it at each sweep that finds a pending request to deny, until it stops ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)). |
 | `broker: gave back the time no broker was serving to every lease still running when the last broker served gap=… last_serving_at=… enrollments=…` | At INFO, on the first beat after more than three sweeps in which no broker beat: every broker process was down, or none could reach the database. Each enrollment not revoked whose lease was still running at `last_serving_at` had its lease moved on by `gap`, but no further than `BROKER_LEASE_SECONDS` from now; `enrollments` counts them. Their sessions renew as before. |
@@ -4096,7 +4274,8 @@ broker's own failure while its caller still waits: the route writes its
 `broker: <operation> failed` line ([Health and logs](#health-and-logs)) and its answer is counted
 `failed` ([Metrics](#metrics)). A caller that gives up first ends the request as its leaving,
 which writes no line and is counted `cancelled`, so without these bounds a store that stalled on
-every request would leave no line at all.
+every request would leave no line at all. The roster of ordinary grades bounds its GitHub reads
+below its caller's timeout too (the last row).
 
 | Routes | Bound | Their callers' timeouts |
 | --- | --- | --- |
@@ -4104,12 +4283,18 @@ every request would leave no line at all.
 | `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
 | The airlock's grant reads and hold check: those of each request on its proxy port, and those of each watch read of a grant that carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
+| `GET /v1/linux/ordinary/installs` with no query, the roster of [ordinary Linux grades](#ordinary-linux-grades): its row reads, and its rate read when the stored budget is unverified | Row reads: 15 seconds after the roster starts; the tickets of the rows read by then and the answer follow. Rate read: 8 seconds for its installation token and 8 seconds for `/rate_limit`, about 16 seconds at most, counted in the row reads' 15 seconds, so a rate read of 15 seconds or more leaves no time for row reads | 25 seconds: the ordinary grade writer, its one caller |
 
 A route's bound covers its authentication, its hold check and its handler, on the edge as on the
 API port. The reread a call with no proof is answered `202` for runs after that answer, under its
 own 45 seconds. A caller whose own timeout is shorter than its route's bound still gives up
 first: its request ends as its leaving, writes no line and is counted `cancelled`, as every
 request whose caller went away is.
+
+The roster's 15-second bound is on its row reads, not on the whole request: a roster whose row
+reads run out of time stops reading and answers `200`, and each admission it did not reach has no
+row and sets `pending_evidence_unavailable`. Its rate read ends by its own bounds above, and its
+store reads and tickets still end at the request's 45 seconds.
 
 Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
 leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
@@ -4921,7 +5106,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_mint_attempts_total` | counter | `type`, `app` on a GitHub App's mint, `outcome`, `attempt` | Each attempt of each call a minter makes to GitHub, Google, Tailscale or the cluster's Kubernetes API ([the mint retry](#the-mint-retry)). `type` is the secret's type. `app` is the GitHub App's id for a `github-app` or `github-app-kms` mint, and absent on every other attempt, a give-back's revoke among them. `outcome` is `ok`, `upstream` (an answer of 500 or above, a `408`, no answer, an answer it could not use, or no answer before the caller's deadline, such as the broker's bound on the request, [Request bounds](#request-bounds)), `rate_limited`, `refused` (a `4xx` that is no `408` and no rate limit) or `cancelled` (the caller went away). `attempt` is `1`, `2` or `3`. An App's `rate_limited` series are served at 0 from its first mint, so a rate-limited attempt counts in `increase()` once a scrape has read that 0; one before that scrape, such as an attempt of the first mint itself, starts its series above 0 and does not count. A rate limit GitHub answers with a `403` or a `429` also writes a `github_quota_refusal` line, which has no such gap, and also a `github_quota_inspection_gap` line where the broker could not read the body ([Health and logs](#health-and-logs)); a `422` naming a wait, and a rate limit of Google or of the Kubernetes API, count here and write neither line. |
 | `broker_scope_token_releases_total` | counter | `profile`, `outcome` | Each read the airlock's proxy makes of a grant's GitHub `"value": "token"` profile. `outcome` is `hit` for a shared token or `miss` for a mint. A hit makes no attempt in `broker_mint_attempts_total`. A read whose mint failed is not counted, nor is a read of a `github-installations` profile, whose token is stored and not minted. |
 | `broker_scope_token_checks_total` | counter | `result` | Each check of a scope's token after GitHub answered 401 to a call the proxy carried with it, one `GET /installation/repositories?per_page=1` to GitHub each, which no proxy call line records. `result` is `live` (GitHub honours the token), `ended` (GitHub refused it too, and the broker dropped it) or `error` (any other answer, or none). A check GitHub refuses for a rate limit is an `error` here and writes a `github_quota_refusal` line, and also a `github_quota_inspection_gap` line where the broker could not read the body ([Health and logs](#health-and-logs)). |
-| `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles. |
+| `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles, nor the ordinary grades' GitHub App secret while its missing `owner` tag is the one reason it is refused ([Ordinary Linux grades](#ordinary-linux-grades)). |
 | `broker_airlock_value_entries` | gauge | | The grant entries whose real values the airlock's proxy holds on this pod now ([The airlock's value cache](#the-airlocks-value-cache)). An access token the proxy exchanged for an `azure-login` name is part of its grant's entry and does not count on its own. It falls by the count each `Cipher-Proxy-Values-Removed` header of this pod reports, and it is 0 on a pod that holds no grant's values. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_calls` | gauge | | The calls to a bound host that the airlock's proxy carries on this pod now ([The watch of carried calls](#the-watch-of-carried-calls)): each call while it runs, a WebSocket the proxy joined, a streamed answer and a long poll among them. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_grants` | gauge | | The grants that the calls this pod carries now depend on, one watch for each, which begins at most one read of its grant in each of its 13-second intervals for all of its calls ([The watch of carried calls](#the-watch-of-carried-calls)). A call handled for another grant of its session depends on two grants and counts for each. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
