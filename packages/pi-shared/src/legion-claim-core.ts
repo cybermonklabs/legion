@@ -221,7 +221,6 @@ export async function claimRoleAgainOnBusy(
     readonly firstDelayMs?: number | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly maxAttempts?: number | undefined;
-    readonly claimAgain?: (error: unknown) => boolean;
   }
 ): Promise<void> {
   const retryState: RoleClaimRetryState = { conditioned: false, legacy: false };
@@ -231,8 +230,7 @@ export async function claimRoleAgainOnBusy(
       await claim(retryState);
       return;
     } catch (error) {
-      const reason =
-        options.claimAgain?.(error) === true ? "did not land" : claimAgainReason(error);
+      const reason = claimAgainReason(error);
       if (reason === undefined || options.signal?.aborted) throw error;
       if (options.maxAttempts !== undefined && attempt >= options.maxAttempts) throw error;
       retryState.conditioned = !retryState.legacy;

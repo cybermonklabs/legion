@@ -4,6 +4,7 @@ import { type EnvoyClient, isBusUnanswered, stopHandBack } from "@legion/envoy-c
 import { listenerRoleKey } from "./listener-role-name";
 
 export interface HandBackLedger {
+  readonly handBack: (topic: string, id: string) => Promise<void>;
   readonly handBackOrAbandon: (
     topic: string,
     id: string,
@@ -58,6 +59,8 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
   };
 
   return {
+    handBack,
+
     handBackOrAbandon: (topic, id, logFields) =>
       handBack(topic, id).catch((error: unknown) => {
         abandoned.set(keyOf(topic, id), { topic, id });
