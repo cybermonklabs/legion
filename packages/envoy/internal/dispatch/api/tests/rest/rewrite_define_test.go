@@ -1883,12 +1883,21 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 // A Define answers at once with the definition read from the record, records the use as the
 // person's word question with source define, and sends the live writer session one side question
 // as a frame from Dispatch carrying the definition's id. The session's answer is kept with the
-// definition and writes no message row and no event; another session's answer is refused. Each
-// 202 carries the answer the definition keeps: empty on an error report, and the first answer on
-// every answer after it.
+// definition and writes no message row and no event; another session's answer is refused, on
+// /api/v2 as an answer to an id that names nothing. Each 202 carries the answer the definition
+// keeps: empty on an error report, and the first answer on every answer after it.
 // If this test fails because it is brittle, delete it.
 func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	t.Parallel()
+	for _, version := range definitionReplyVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			testDefinitionKeepsTheAgentsAnswer(t, version)
+		})
+	}
+}
+
+func testDefinitionKeepsTheAgentsAnswer(t *testing.T, version string) {
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	messagesBefore := apitest.CountRows(t, rig.Database, `select count(*) from messages`)
@@ -1905,10 +1914,18 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	if !contracts.DispatchPayloadIsEvent([]byte(frames[0].Payload)) {
 		t.Fatalf("the listener and its clients take no event from the side question's frame %s", frames[0].Payload)
 	}
-	if other := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+defined.ID+"/reply", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s-other"}, "attempt": 1, "body": "Not mine.",
-	}, "agent-token"); other.Code != http.StatusForbidden {
-		t.Fatalf("another session's answer: %d %s, want 403", other.Code, other.Body.String())
+	notMine := map[string]any{"actor": map[string]any{"kind": "session", "id": "s-other"}, "attempt": 1, "body": "Not mine."}
+	other := apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, defined.ID), notMine)
+	if version == "v1" {
+		if other.Code != http.StatusForbidden || apitest.ResponseCode(t, other) != "REPLY_FORBIDDEN" {
+			t.Fatalf("another session's answer: %d %s, want 403 REPLY_FORBIDDEN", other.Code, other.Body.String())
+		}
+	} else {
+		nobodys := apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, nobodysMessage), notMine)
+		if code := apitest.ResponseCode(t, nobodys); code != "MESSAGE_NOT_FOUND" {
+			t.Fatalf("an answer to an id that names nothing: %d %s, want 404 MESSAGE_NOT_FOUND", nobodys.Code, nobodys.Body.String())
+		}
+		apitest.RequireNobodysAnswer(t, "another session's answer", other, nobodys, defined.ID, nobodysMessage)
 	}
 	reply := func(extra map[string]any) conversations.DefinitionAnswerReadForTest {
 		t.Helper()
@@ -1916,7 +1933,7 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 		for k, v := range extra {
 			payload[k] = v
 		}
-		answered := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+defined.ID+"/reply", payload, "agent-token")
+		answered := apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, defined.ID), payload)
 		if answered.Code != http.StatusAccepted {
 			t.Fatalf("the writer's reply %v: %d %s, want 202", extra, answered.Code, answered.Body.String())
 		}
@@ -2489,6 +2506,15 @@ func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 // even once an answer came after it, and an answer is replayed answered with it.
 func TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer(t *testing.T) {
 	t.Parallel()
+	for _, version := range definitionReplyVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			testKeyedRepeatOfADefinitionsReply(t, version)
+		})
+	}
+}
+
+func testKeyedRepeatOfADefinitionsReply(t *testing.T, version string) {
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
@@ -2498,7 +2524,7 @@ func TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer(t *testing.T) {
 		for name, value := range extra {
 			payload[name] = value
 		}
-		response := apitest.KeyedSessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+defined.ID+"/reply", payload, key)
+		response := apitest.KeyedSessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, defined.ID), payload, key)
 		if response.Code != http.StatusAccepted || apitest.Replayed(response) != repeat {
 			t.Fatalf("the writer's reply %v under %s: %d %s (replayed %v), want 202 (replayed %v)",
 				extra, key, response.Code, response.Body.String(), apitest.Replayed(response), repeat)
