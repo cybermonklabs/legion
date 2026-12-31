@@ -40,6 +40,7 @@ paths:
   - packages/envoy/internal/contracts/github_authority_event.go
   - packages/envoy/internal/contracts/github_authority_event_test.go
   - packages/envoy/internal/contracts/github_snippet_event_compatibility_test.go
+  - packages/envoy/cmd/dispatch/boot_config_delivery.go
   - packages/envoy/cmd/dispatch/merge_window_tail.go
   - packages/envoy/cmd/dispatch/merge_window_tail_test.go
   - packages/envoy/cmd/dispatch/settings_merge_window.go
