@@ -75,6 +75,11 @@ func readPrivacy(ctx context.Context, q store.Queryer, named map[string]int64, w
 	return projects, nil
 }
 
+func newestSwitchSays(ctx context.Context, tx pgx.Tx, key, state string) (bool, error) {
+	projects, err := readPrivacy(ctx, tx, map[string]int64{key: 0}, `named.key is not null`)
+	return cmp.Or(projects[key].NewestState, switchCancelled) == state, err
+}
+
 const revisionsAhead = 1_000_000
 
 func addSwitch(ctx context.Context, tx pgx.Tx, key, state string, by model.Actor) error {
