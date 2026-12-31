@@ -569,10 +569,16 @@ test("the stand-in answers a Markdown round trip, an upload and a document's blo
 test("a document's blocks under /api/v2 are the capture of the same encoded address under /api/v1", async () => {
   const path = "/api/v1/artifacts/notes%2Fart/blocks";
   const blocks = [{ id: "p-1", type: "paragraph" }];
-  const document = leastAnswerFor("GET", "/api/v2/artifacts/art-1")?.body;
+  const document = {
+    ...z
+      .record(z.string(), z.unknown())
+      .parse(leastAnswerFor("GET", "/api/v2/artifacts/art-1")?.body),
+    id: "notes/art",
+    kind: "doc",
+  };
   const reads = [
     ...capture,
-    capturedAnswer("/api/v1/artifacts/notes%2Fart", { ...document, id: "notes/art" }),
+    capturedAnswer("/api/v1/artifacts/notes%2Fart", document),
     capturedAnswer(path, blocks),
   ];
   const server = await dispatchReplayStandIn(fresh(), {
