@@ -1,13 +1,13 @@
 kind: Added
 body: |-
-  A person turns on a check-in for a comment thread of an issue with `PUT
-  /api/v2/comments/{id}/check-in`, and its owner changes its agent, pauses, resumes or removes it
-  (`DELETE /api/v2/comments/{id}/check-in`). An owner of a check-in on the issue sets the issue's
-  prompt and interval with `PUT /api/v2/issues/{key}/check-in-settings`. Each reader reads a
-  thread's check-in and reminders with `GET /api/v2/comments/{id}/check-in`, and the check-ins of an
-  issue with `GET /api/v2/issues/{key}/check-ins`. Agents change nothing. New refusal codes:
-  `CHECK_IN_THREAD_KIND`, `CHECK_IN_INPUT`, `CHECK_IN_NOT_OWNER`, `CHECK_IN_EXISTS` and
-  `CHECK_IN_NOT_FOUND`.
+  An issue has at most one check-in at a time. A reader of the issue reads it, and the newest
+  reminders of the issue's check-ins, with `GET /api/v2/issues/{key}/check-in`. A person turns it
+  on for a comment thread of the issue with `PUT /api/v2/issues/{key}/check-in`, with the default
+  prompt and a two-hour interval unless the body names others. With the same route its owner
+  changes its agent, prompt or interval, pauses or resumes it, or moves it to another thread of the
+  issue, which removes the old check-in and starts a new one. The owner removes it with `DELETE
+  /api/v2/issues/{key}/check-in`. Agents change nothing. New refusal codes:
+  `CHECK_IN_THREAD_KIND`, `CHECK_IN_INPUT`, `CHECK_IN_NOT_OWNER` and `CHECK_IN_NOT_FOUND`.
 time: 2026-12-30T20:12:10Z
 custom:
   Issue: INFRA-10248

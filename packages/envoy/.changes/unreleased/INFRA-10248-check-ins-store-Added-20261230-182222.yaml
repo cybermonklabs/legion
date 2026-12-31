@@ -1,12 +1,12 @@
 kind: Added
 body: |-
-  Dispatch stores check-ins of comment threads: the tables `issue_check_in_settings` (one prompt
-  and one interval of 1, 2, 4, 12 or 24 hours for each issue), `check_ins` (at most one check-in
-  for each thread that is not removed) and `check_in_reminders` (at most one reminder for each due
-  time). Two event types come with them. `check_in.changed` reaches the agent session that the
-  check-in names and the session that it named before, also when that session made the change, and
-  no other session. `check_in.reminded` reaches no session and no person. An event of either type
-  is for the readers of its issue's project. No route writes the tables yet.
+  Dispatch stores check-ins of comment threads: the tables `check_ins` (at most one check-in that is
+  not removed for each issue, in one thread of the issue, with its own prompt of 1 to 4000
+  characters and an interval of 1, 2, 4, 12 or 24 hours) and `check_in_reminders` (at most one
+  reminder for each due time). Two event types come with them. `check_in.changed` reaches only the
+  agent session that the check-in names and the session that it named before, also when that
+  session made the change, as a direct copy on no topic of the issue. `check_in.reminded` reaches
+  no session and no person. An event of either type is for the readers of its issue's project.
 time: 2026-12-30T18:22:22Z
 custom:
   Issue: INFRA-10248

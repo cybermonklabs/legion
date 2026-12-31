@@ -549,8 +549,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   holder.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
-- A `check_in.changed` event goes to the sessions that its payload names, `session_id` and `previous_session_id`, on each one's own inbox topic.
-  The agent's Dispatch plugin reads it, and it shows no card.
+- A `check_in.changed` event goes only to the sessions that its payload names, `session_id` and `previous_session_id`, on each one's own inbox topic, and on no topic of the issue.
+  It shows no card and starts no agent turn, also for a Legion controller.
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
