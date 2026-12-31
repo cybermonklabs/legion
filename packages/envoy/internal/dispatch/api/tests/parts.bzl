@@ -396,6 +396,11 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
+    "issue_list_native_steps_test": _part(
+        ["issue_list_native_steps"],
+        check = _SKIPS_CHECK,
+        plain = True,
+    ),
     "issue_list_reads_test": _part(
         ["issue_list_reads"],
         check = _SKIPS_CHECK,
