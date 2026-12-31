@@ -51,7 +51,7 @@ func TestTheStopWalkKeepsAnIssueThatMovedWithinTheStoppedTreeAfterTheStop(t *tes
 	board.reparent(smwMoved, smwBranch)
 	board.reparent(smwOutside, smwBranch)
 	board.reparent(smwThrough, smwBranch)
-	targets, _, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, move.Event)
+	targets, _, joined, _, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, move.Event)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When an issue is stopped (moved to Backlog, parked, or its legion label removed), the daemon no longer stops the work of an issue beneath it, or of a member of the stopped issue's own tree, that Dispatch had already closed when the stop committed and whose close the daemon had not yet read. Before, that work could lose its claim and session to the stop instead of closing. The daemon now judges each issue beneath the stop by its status when the stop committed, so a close or reopen after the stop no longer changes what the stop reaches.
+time: 2026-12-31T03:27:50Z
+custom:
+  Issue: INFRA-9179
