@@ -616,29 +616,28 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 	withdrawn := make(map[string]bool)
 	indexesUnavailable := len(order) != 0
 	for _, bucket := range order {
-		index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, repositoryID, engine)
+		index, _, partial, readErr := c.readConsumerIndex(ctx, bucket, repo, repositoryID, engine, "")
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return Prepared{}, ctxErr
 		}
-		indexesUnavailable = indexesUnavailable && err != nil && bucketUnavailable(err)
-		if err != nil {
-			if !errors.Is(err, storage.ErrObjectNotExist) {
-				failure := fmt.Errorf("read index for %s from %s: %w", repo, bucket, err)
-				c.log("%v", failure)
-				failures = append(failures, failure)
-			}
-			continue
-		}
-		if !complete {
-			failure := fmt.Errorf("read index for %s from %s: %w: incomplete entries", repo, bucket, ErrObjectIntegrity)
+		indexesUnavailable = indexesUnavailable && readErr != nil && bucketUnavailable(readErr)
+		if partial != nil {
+			failures = append(failures, partial)
+		} else if readErr != nil && !errors.Is(readErr, storage.ErrObjectNotExist) {
+			failure := fmt.Errorf("read index for %s from %s: %w", repo, bucket, readErr)
 			c.log("%v", failure)
 			failures = append(failures, failure)
 		}
-		if err := c.markFromIndex(ctx, repo, repositoryID, engine, index, nil); err != nil {
+		if readErr != nil && partial == nil {
+			continue
+		}
+		if err := c.markFromIndex(ctx, bucket, repo, repositoryID, engine, index); err != nil {
 			return Prepared{}, err
 		}
-		indices[bucket] = index
 		addIndexWithdrawals(withdrawn, index)
+		if readErr == nil {
+			indices[bucket] = index
+		}
 	}
 	var remote []candidate
 	for _, bucket := range order {
@@ -739,8 +738,25 @@ func addIndexWithdrawals(withdrawn map[string]bool, index Index) {
 	}
 }
 
-func (c Consumer) markFromIndex(ctx context.Context, repo string, repositoryID int64, engine string, index Index, recorded func(generation string)) error {
-	repoDir := filepath.Join(c.Root, engine, repo)
+func (c Consumer) readConsumerIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine, requiredGeneration string) (index Index, complete bool, partial, err error) {
+	object, err := IndexObjectName(repo, repositoryID, engine)
+	if err != nil {
+		return Index{}, false, nil, err
+	}
+	index, _, complete, err = c.Objects.readIndex(ctx, bucket, repo, repositoryID, engine, indexConsumer, requiredGeneration)
+	if !errors.Is(err, ErrIndexPartial) && (err != nil || complete) {
+		return index, complete, nil, err
+	}
+	cause := err
+	if cause == nil {
+		cause = fmt.Errorf("%w: skipped index entries", ErrObjectIntegrity)
+	}
+	reason := &indexPartialReason{bucket: bucket, object: object, err: cause}
+	c.log("%s", reason.typed())
+	return index, complete, reason, err
+}
+
+func (c Consumer) markFromIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine string, index Index) error {
 	withdrawn := make(map[string]bool)
 	addIndexWithdrawals(withdrawn, index)
 	var failures []error
@@ -755,21 +771,27 @@ func (c Consumer) markFromIndex(ctx context.Context, repo string, repositoryID i
 			}
 			ready = true
 		}
-		prior, err := storeRegularFile(repositoryWithdrawalPath(repoDir, id, repositoryID))
-		if err == nil {
-			err = markWithdrawal(repoDir, repo, engine, id, repositoryID)
-		}
-		if err == nil && prior == nil && recorded != nil {
-			recorded(id)
-		}
-		failures = append(failures, err)
+		failures = append(failures, c.markWithdrawal(bucket, repo, repositoryID, engine, id))
 	}
 	return errors.Join(failures...)
 }
 
-func markWithdrawal(repoDir, repo, engine, generation string, repositoryID int64) error {
-	if err := writeWithdrawalTombstone(repoDir, repositoryWithdrawalPath(repoDir, generation, repositoryID)); err != nil {
+func (c Consumer) markWithdrawal(bucket, repo string, repositoryID int64, engine, generation string) error {
+	object, err := IndexObjectName(repo, repositoryID, engine)
+	if err != nil {
 		return err
+	}
+	repoDir := filepath.Join(c.Root, engine, repo)
+	scoped := repositoryWithdrawalPath(repoDir, generation, repositoryID)
+	prior, err := storeRegularFile(scoped)
+	if err != nil {
+		return err
+	}
+	if err := writeWithdrawalTombstone(repoDir, scoped); err != nil {
+		return err
+	}
+	if prior == nil {
+		c.log("recorded withdrawal of generation %s listed by gs://%s/%s", generation, bucket, object)
 	}
 	legacy := filepath.Join(repoDir, "withdrawn", generation)
 	base := filepath.Join(repoDir, "bases", generation)

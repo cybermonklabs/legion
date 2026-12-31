@@ -255,11 +255,16 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 				continue
 			}
 			readAt := time.Now().UnixMilli()
-			index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, id, engine)
+			index, complete, _, err := c.readConsumerIndex(ctx, bucket, repo, id, engine, "")
 			if errors.Is(err, storage.ErrObjectNotExist) && !buckets[bucket] {
 				continue
 			}
 			if err != nil {
+				if errors.Is(err, ErrIndexPartial) {
+					if markErr := c.markFromIndex(ctx, bucket, repo, id, engine, index); markErr != nil {
+						failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, markErr))
+					}
+				}
 				failure := fmt.Errorf("UNKNOWN: read index for %s engine %s from %s: %w", repo, engine, bucket, err)
 				c.log("%v", failure)
 				unavailable = append(unavailable, failure)
@@ -278,13 +283,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 					failures = append(failures, failure)
 				}
 			}
-			object, err := IndexObjectName(repo, id, engine)
-			if err == nil {
-				err = c.markFromIndex(ctx, repo, id, engine, index, func(generation string) {
-					c.log("recorded withdrawal of generation %s listed by gs://%s/%s", generation, bucket, object)
-				})
-			}
-			if err != nil {
+			if err := c.markFromIndex(ctx, bucket, repo, id, engine, index); err != nil {
 				failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, err))
 				continue
 			}

@@ -70,6 +70,7 @@ go_test(
         "model_test.go",
         "narrow_audit_test.go",
         "objects_test.go",
+        "partial_index_test.go",
         "prepare_contract_test.go",
         "prepare_integration_test.go",
         "prepare_marker_race_test.go",

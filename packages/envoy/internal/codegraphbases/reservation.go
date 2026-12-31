@@ -339,15 +339,17 @@ func (c Consumer) tryRemoteLocked(ctx context.Context, checkout, repo string, re
 	if err != nil {
 		return Prepared{}, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded), err
 	}
-	index, _, complete, err := c.Objects.readIndex(ctx, best.bucket, repo, repositoryID, engine, indexConsumer, best.id)
-	if err != nil {
-		if ctx.Err() != nil {
-			return Prepared{}, false, ctx.Err()
-		}
-		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, initializedIndexError(err))
+	index, complete, _, err := c.readConsumerIndex(ctx, best.bucket, repo, repositoryID, engine, best.id)
+	if err != nil && ctx.Err() != nil {
+		return Prepared{}, false, ctx.Err()
 	}
-	if err := c.markFromIndex(ctx, repo, repositoryID, engine, index, nil); err != nil {
-		return Prepared{}, false, err
+	if err == nil || errors.Is(err, ErrIndexPartial) {
+		if markErr := c.markFromIndex(ctx, best.bucket, repo, repositoryID, engine, index); markErr != nil {
+			return Prepared{}, false, markErr
+		}
+	}
+	if err != nil {
+		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, initializedIndexError(err))
 	}
 	withdrawn, err := withdrawalStatus(repoDir, best.id, repositoryID)
 	if err != nil {
@@ -509,7 +511,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	var candidates []candidate
 	indexReads := make(map[string]error, len(order))
 	for _, bucket := range order {
-		index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, source.RepositoryID, engine)
+		index, complete, _, err := c.readConsumerIndex(ctx, bucket, repo, source.RepositoryID, engine, "")
 		indexReads[bucket] = err
 		if err != nil {
 			switch {
@@ -520,20 +522,16 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 			case !errors.Is(err, storage.ErrObjectNotExist):
 				failures = append(failures, err)
 			}
+			if errors.Is(err, ErrIndexPartial) && indexWithdraws(index, generation) {
+				if markErr := c.recordFetchWithdrawal(ctx, bucket, repo, source.RepositoryID, engine, generation); markErr != nil {
+					return Prepared{}, errors.Join(err, markErr)
+				}
+			}
 			continue
 		}
 		if indexWithdraws(index, generation) {
 			withdrawnErr := fmt.Errorf("%w: generation %s is withdrawn in %s", ErrBaseMissing, generation, bucket)
-			fetchLock, err := lockRepo(ctx, c.Root, repo)
-			if err != nil {
-				return Prepared{}, errors.Join(withdrawnErr, err)
-			}
-			defer fetchLock.Close()
-			if err := c.ensureRepositoryDirectory(ctx, engine, repo); err != nil {
-				return Prepared{}, errors.Join(withdrawnErr, err)
-			}
-			err = markWithdrawal(filepath.Join(c.Root, engine, repo), repo, engine, generation, source.RepositoryID)
-			return Prepared{}, errors.Join(withdrawnErr, err)
+			return Prepared{}, errors.Join(withdrawnErr, c.recordFetchWithdrawal(ctx, bucket, repo, source.RepositoryID, engine, generation))
 		}
 		if !complete {
 			incomplete = append(incomplete, fmt.Errorf("%w: incomplete index for %s in %s", ErrObjectIntegrity, repo, bucket))
@@ -577,6 +575,18 @@ func repositoryWithdrawalPath(repoDir, generation string, repositoryID int64) st
 	return filepath.Join(repoDir, "withdrawn", "by-repository", strconv.FormatInt(repositoryID, 10), generation)
 }
 
+func (c Consumer) recordFetchWithdrawal(ctx context.Context, bucket, repo string, repositoryID int64, engine, generation string) error {
+	lock, err := lockRepo(ctx, c.Root, repo)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := c.ensureRepositoryDirectory(ctx, engine, repo); err != nil {
+		return err
+	}
+	return c.markWithdrawal(bucket, repo, repositoryID, engine, generation)
+}
+
 func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositoryID int64, engine string, entry Entry, indexReads map[string]error) (Prepared, error) {
 	store := filepath.Join(c.Root, engine)
 	repoDir := filepath.Join(store, repo)
@@ -608,7 +618,7 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		if err := verifyFetchedBase(ctx, base, repo, repositoryID, engine, entry); err != nil {
 			return Prepared{}, err
 		}
-		if err := c.verifyInstalledSupplier(ctx, repoDir, base, repo, repositoryID, engine, entry.Generation, indexReads); err != nil {
+		if err := c.verifyInstalledSupplier(ctx, base, repo, repositoryID, engine, entry.Generation, indexReads); err != nil {
 			return Prepared{}, err
 		}
 		if err := syncInstalledBase(base); err != nil {
@@ -636,12 +646,16 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 	if err != nil {
 		return Prepared{}, err
 	}
-	index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, repositoryID, engine)
+	index, complete, _, err := c.readConsumerIndex(ctx, bucket, repo, repositoryID, engine, "")
 	if err != nil {
-		return Prepared{}, fmt.Errorf("recheck generation %s in %s: %w", entry.Generation, bucket, err)
+		recheckErr := fmt.Errorf("recheck generation %s in %s: %w", entry.Generation, bucket, err)
+		if errors.Is(err, ErrIndexPartial) && indexWithdraws(index, entry.Generation) {
+			return Prepared{}, errors.Join(recheckErr, c.markWithdrawal(bucket, repo, repositoryID, engine, entry.Generation))
+		}
+		return Prepared{}, recheckErr
 	}
 	if indexWithdraws(index, entry.Generation) {
-		err := markWithdrawal(repoDir, repo, engine, entry.Generation, repositoryID)
+		err := c.markWithdrawal(bucket, repo, repositoryID, engine, entry.Generation)
 		return Prepared{}, errors.Join(fmt.Errorf("%w: %w: generation %s was withdrawn during download from %s", ErrBaseMissing, errNamedWithdrawal, entry.Generation, bucket), err)
 	}
 	if !complete {
@@ -659,7 +673,7 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 	return Prepared{Generation: entry.Generation, Store: store, DownloadedBytes: count}, nil
 }
 
-func (c Consumer) verifyInstalledSupplier(ctx context.Context, repoDir, base, repo string, repositoryID int64, engine, generation string, indexReads map[string]error) error {
+func (c Consumer) verifyInstalledSupplier(ctx context.Context, base, repo string, repositoryID int64, engine, generation string, indexReads map[string]error) error {
 	path := filepath.Join(base, "source-bucket")
 	supplier, err := readSourceBucket(path)
 	if err != nil {
@@ -671,12 +685,16 @@ func (c Consumer) verifyInstalledSupplier(ctx context.Context, repoDir, base, re
 		}
 		return nil
 	}
-	index, _, complete, err := c.Objects.readIndex(ctx, supplier, repo, repositoryID, engine, indexConsumer, generation)
+	index, complete, _, err := c.readConsumerIndex(ctx, supplier, repo, repositoryID, engine, generation)
 	if err != nil {
-		return fmt.Errorf("recheck installed supplier %s for generation %s: %w", supplier, generation, initializedIndexError(err))
+		recheckErr := fmt.Errorf("recheck installed supplier %s for generation %s: %w", supplier, generation, initializedIndexError(err))
+		if errors.Is(err, ErrIndexPartial) && indexWithdraws(index, generation) {
+			return errors.Join(recheckErr, c.markWithdrawal(supplier, repo, repositoryID, engine, generation))
+		}
+		return recheckErr
 	}
 	if indexWithdraws(index, generation) {
-		err := markWithdrawal(repoDir, repo, engine, generation, repositoryID)
+		err := c.markWithdrawal(supplier, repo, repositoryID, engine, generation)
 		return errors.Join(fmt.Errorf("%w: %w: generation %s is withdrawn in installed supplier %s", ErrBaseMissing, errNamedWithdrawal, generation, supplier), err)
 	}
 	if !complete {
