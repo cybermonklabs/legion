@@ -18,6 +18,7 @@ go_library(
         "legion_refusals.go",
         "outside_task_grants.go",
         "plans.go",
+        "production_task_checks.go",
         "project_controller.go",
         "project_refusals.go",
         "qualified_need_fleet.go",
