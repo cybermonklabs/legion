@@ -31,7 +31,7 @@ func NewNearestAsks(server *Server) NearestAsks { return NearestAsks{server: ser
 
 // nearestLimit is how many reads of the nearest questions a server process runs at one time. Each
 // reads every stored vector of its project, so many beside each other slow the creates of questions.
-const nearestLimit = 2
+const nearestLimit = 1
 
 // nearestWait is how long a read waits for its turn. A read that began later would leave the model
 // too little of the comparison's time, and would hold up the reads behind it for nothing.
