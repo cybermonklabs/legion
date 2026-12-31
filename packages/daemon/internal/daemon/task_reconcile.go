@@ -366,14 +366,16 @@ type provenHold struct {
 // existingHoldOf reads, where key's record names no event that holds it (StopSeq 0), that event
 // from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
 // notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
-// event (a move to a parked status or the removal of the Legion label) where key holds itself, else
-// key's newest issue.stopped notice of the stop of the issue that holds it, or one that names no
-// source where that issue is of another project. Where key holds itself and the log read shows no
-// such event, the record applied its own stop at or before its own cursor (LastDispatchSeq, read here
-// before the todo is applied), unless the stop is an own move to a parked status that is not Parked
-// (the daemon's own write) and that the record has not read yet. The hold's sequence is then the later
-// of that cursor and key's newest own move to a parked status by any actor. A zero sequence says none
-// of these shows one: the hold stays, and its notice records the sequence when it is applied.
+// event (a move into a parked status from a status outside them, or the removal of the Legion label)
+// where key holds itself, else key's newest issue.stopped notice of the stop of the issue that holds
+// it, or one that names no source where that issue is of another project. A move between two parked
+// statuses is no stop event (Dispatch's stopCauseOf), so it never stands in for the park before it.
+// Where key holds itself and the log read shows no such event, the record applied its own stop at or
+// before its own cursor (LastDispatchSeq, read here before the todo is applied), unless the stop is an
+// own move to a parked status that is not Parked (the daemon's own write) and that the record has not
+// read yet. The hold's sequence is then the later of that cursor and key's newest own move into a
+// parked status by any actor. A zero sequence says none of these shows one: the hold stays, and its
+// notice records the sequence when it is applied.
 func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (provenHold, error) {
 	current, err := store.ReadOnly(ctx, q.work.pool, "read the hold of "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, key)
@@ -387,6 +389,7 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 	}
 	hold := provenHold{by: current.StoppedBy}
 	ownPark := int64(0)
+	prior := ""
 	for i, raw := range log {
 		var head struct {
 			ID   int64  `json:"id"`
@@ -409,19 +412,84 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 			if err != nil {
 				return provenHold{}, err
 			}
-			holds = change.Parked || change.RemovedLabel
-			if moved.StatusChanged && (dispatch.Parked(moved.Status) || moved.Status == "triage") {
+			into := !intake.TaskIssueParked(prior)
+			holds = change.Parked && into || change.RemovedLabel
+			if into && moved.StatusChanged && (dispatch.Parked(moved.Status) || moved.Status == "triage") {
 				ownPark = max(ownPark, head.Seq)
 			}
 		}
 		if holds && head.Seq > hold.seq {
 			hold.seq = head.Seq
 		}
+		if head.Type == "issue.created" || head.Type == "issue.updated" || head.Type == "issue.closed" {
+			var issue struct {
+				Payload struct {
+					Status string `json:"status"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(raw, &issue) == nil && issue.Payload.Status != "" {
+				prior = issue.Payload.Status
+			}
+		}
 	}
 	if hold.by == key && hold.seq == 0 {
 		hold.seq = max(current.LastDispatchSeq, ownPark)
 	}
 	return hold, nil
+}
+
+// parkProof reads the move into a parked status that fact's park stands on, where fact may carry a
+// park the record has not seen: it sets fact.ParkSeq, and where that move is not fact's own, gives
+// change and fact that move's actor, role and sequence. It returns the sequence the stop holds at
+// and the id of the park's own event, which the stop's walk reads Dispatch's subtree at; the id is
+// zero where it read no park, and the walk then reads it at the event being applied.
+func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, change *intake.TaskIssueLifecycle, fact *intake.DispatchIssue) (int64, int64, error) {
+	runs := intake.TaskIssueParked(current.DispatchStatus) && !intake.TaskIssueParked(current.Status)
+	if fact.Seq <= current.LastDispatchSeq+1 && !runs {
+		return fact.Seq, 0, nil
+	}
+	events, err := q.work.dispatch.EventsAfter(ctx, current.Key, current.LastDispatchSeq)
+	if err != nil {
+		return 0, 0, fmt.Errorf("read the event log of %s after %d for the move into the parked status of its event at %d: %w",
+			current.Key, current.LastDispatchSeq, fact.Seq, err)
+	}
+	park, stored, err := intake.NewestParkUpTo(events, current.DispatchStatus, fact.Seq)
+	if err == nil && park == nil && runs {
+		if events, err = q.work.dispatch.EventsAfter(ctx, current.Key, 0); err != nil {
+			return 0, 0, fmt.Errorf("read the event log of %s for the park its record's copy of Dispatch's status shows: %w", current.Key, err)
+		}
+		park, stored, err = intake.NewestParkUpTo(events, "", fact.Seq)
+	}
+	if err != nil || park == nil {
+		return fact.Seq, 0, err
+	}
+	fact.ParkSeq = park.Seq
+	if park.Seq <= current.LastDispatchSeq && intake.TaskIssueParked(current.Status) {
+		return fact.Seq, 0, nil
+	}
+	var head struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(stored, &head); err != nil {
+		return 0, 0, fmt.Errorf("read the event of the park of %s at %d: %w", current.Key, park.Seq, err)
+	}
+	if park.Seq == fact.Seq {
+		return fact.Seq, head.ID, nil
+	}
+	read := func(context.Context, string, int64) (json.RawMessage, bool, error) { return stored, true, nil }
+	parked, moved, err := intake.ReadTaskIssueLifecycle(ctx, read,
+		intake.IssueHint{Issue: current.Key, Kind: head.Type, Event: head.ID, Revision: park.Seq, Lifecycle: true})
+	if err != nil {
+		return 0, 0, err
+	}
+	change.Actor, change.ParentParked = parked.Actor, parked.ParentParked
+	fact.PersonActor, fact.ActorSession, fact.StatusRole, fact.Requester = moved.PersonActor, moved.ActorSession, moved.StatusRole, moved.Requester
+	fact.ControllerStatusMove, fact.ManagingParentPark = moved.ControllerStatusMove, moved.ManagingParentPark
+	fact.StatusMoveSeq = park.Seq
+	q.work.log.Info("issue worker: a park the record did not take is taken at its own event", "issue", current.Key,
+		"seq", park.Seq, "actor", parked.Actor, "carried_by", fact.Seq, "recorded", current.LastDispatchSeq)
+	return park.Seq, head.ID, nil
 }
 
 func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.IssueHint, readEvent taskIssueEventRead) error {
@@ -1183,18 +1251,27 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	var stoppedSources map[string][]string
 	var resumedSources []string
 	var existing provenHold
+	// stopAt and move are the sequence and the event of the stop's own move: the event applied here,
+	// or an earlier park it carries, whose event the walk reads Dispatch's subtree at.
+	stopAt, move := fact.Seq, hint.Event
 	if stop && change.Parked {
-		closed, err := store.ReadOnly(ctx, q.work.pool, "read whether a parked issue was closed here", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			issue, err := q.work.records.Issue(ctx, tx, hint.Issue)
-			return issue != nil && workflow.ClosedHere(*issue), err
-		})
+		current, err := q.readTaskIssue(ctx, "read whether a parked issue was closed or parked here", hint.Issue)
 		if err != nil {
 			return false, err
 		}
-		stop = !closed
+		if current != nil && !workflow.ClosedHere(*current) {
+			var parkEvent int64
+			if stopAt, parkEvent, err = q.parkProof(ctx, *current, &change, &fact); err != nil {
+				return false, err
+			}
+			if parkEvent != 0 {
+				move = parkEvent
+			}
+		}
+		stop = current == nil || !workflow.ClosedHere(*current) && !workflow.ParkCarried(*current, fact)
 	}
 	if stop {
-		targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, hint.Event)
+		targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, move)
 		if err != nil {
 			return false, err
 		}
@@ -1247,23 +1324,24 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil {
 				return err
 			}
-			if current != nil && current.ReadmittedSeq > fact.Seq {
+			if current != nil && current.ReadmittedSeq > stopAt {
 				return errTaskStopOutdated
 			}
 			var marking []string
-			if marking, _, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, fact.Seq); err != nil {
+			if marking, _, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, stopAt); err != nil {
 				return err
 			}
 			changed, err = records.MarkStoppedBy(ctx, tx, marking, hint.Issue, change.Actor)
-			if err == nil && fact.Seq > 0 {
-				_, err = records.HoldStopSeq(ctx, tx, hint.Issue, hint.Issue, fact.Seq)
+			if err == nil && stopAt > 0 {
+				_, err = records.HoldStopSeq(ctx, tx, hint.Issue, hint.Issue, stopAt)
 			}
 			if err == nil && change.Parked && slices.Contains(changed, hint.Issue) {
 				stoppedBeforeBind, err = store.EndUnstartedOutsideTaskLaunches(ctx, tx, hint.Issue)
 			}
 		} else if resumeStopped && ownResume && !change.Resumed {
-			// A session's todo clears only the stop that session made on that child itself (R35, R36).
-			changed, err = records.ResumeOwnStop(ctx, tx, hint.Issue, change.Actor)
+			// A session's todo clears only the stop that session made on that child itself (R35, R36),
+			// and only one older than the todo: a late todo leaves a newer stop in the same name.
+			changed, err = records.ResumeOwnStop(ctx, tx, hint.Issue, change.Actor, hint.Revision)
 		} else if resumeStopped {
 			issue, _ := settled.(intake.DispatchIssue)
 			// Own-write attribution has settled the fact: only the write a person asked for clears the stop.
@@ -1319,7 +1397,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		var seeds []string
 		if seeds, err = store.ReadOnly(ctx, q.work.pool, "read which descendants took the stop of "+hint.Issue,
 			func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-				notTaken, spared, err := stopNotTakenYet(ctx, tx, walked, hint.Issue, fact.Seq)
+				notTaken, spared, err := stopNotTakenYet(ctx, tx, walked, hint.Issue, stopAt)
 				return append(notTaken, spared...), err
 			}); err != nil {
 			return false, err
