@@ -862,7 +862,8 @@ The model gateway reads the class of a model call from this record.
 
 The record is one ConfigMap for each project:
 
-- Name: `<project>-callers`. `<project>` is the project key in lower case, as the `legion.dev/project` label of the project's Sandboxes holds it (for example, `legion-callers`).
+- Name: `<project>-callers`.
+  `<project>` is the project key in lower case, as the `legion.dev/project` label of the project's Sandboxes holds it (for example, `legion-callers`).
 
 - Namespace: `model-gateway-callers`.
 
@@ -870,7 +871,8 @@ The record is one ConfigMap for each project:
 
 - Data: exactly two keys, `callers` and `writtenAt`.
 
-The name and the namespace are fixed, because the gateway reads that object alone. The block has no key to change them.
+The name and the namespace are fixed, because the gateway reads that object alone.
+The block has no key to change them.
 The deployment makes the object (agent-infra cluster-grants), with `callers: []` and no `writtenAt`.
 The daemon does not make the object, and it does not delete it.
 
@@ -884,7 +886,8 @@ Each entry has these fields:
 
 - `class`: `high` for the controller and for an issue that is P0 (its own priority or a parent's), and `normal` for all other issues;
 
-- `issue`: the issue key. The entry of the controller has no `issue`.
+- `issue`: the issue key.
+  The entry of the controller has no `issue`.
 
 `writtenAt` is the time of the last write of the daemon, in RFC 3339 format and in UTC.
 
@@ -897,8 +900,10 @@ The Sandbox template's gateway-class mark is still written beside the record ([T
 The daemon writes the full record at each pass, also when no entry changed.
 A pass starts at boot, when a pod starts, is replaced or ends, when the class of an issue changes, and once each minute.
 The pass reads the object, lists the callers, reads their classes, and updates the object at the `resourceVersion` that it read.
-If the update gets a conflict, the pass starts again from a new read and a new list of the callers. It does not send the same object again.
-After a failed pass, the next pass starts after 5 seconds. Each failed pass in a sequence doubles this time, up to one minute.
+If the update gets a conflict, the pass starts again from a new read and a new list of the callers.
+It does not send the same object again.
+After a failed pass, the next pass starts after 5 seconds.
+Each failed pass in a sequence doubles this time, up to one minute.
 
 The grant that the daemon needs is get, watch and update on this one ConfigMap ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 Without the object or the grant, the daemon still boots and runs its pods.
@@ -929,7 +934,8 @@ The gateway counts the entries of a record only for 3 minutes after its `written
 Thus, when the daemon stops writing the record, its entries stop counting within 3 minutes.
 
 To remove the block, remove it from `legion.yaml` and restart the daemon.
-No other step is necessary. Without the block, the daemon does not read or write the record, and the gateway stops counting the record within 3 minutes.
+No other step is necessary.
+Without the block, the daemon does not read or write the record, and the gateway stops counting the record within 3 minutes.
 
 A release before this block refuses the key `caller_records`.
 Before you roll back to such a release, remove the block from `legion.yaml`.
