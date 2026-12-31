@@ -35,6 +35,26 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual([], ROUTER['plan'](packages - {missing}))
         self.assertEqual(['tools', 'other'], ROUTER['plan'](packages | {'', 'scripts'}))
 
+    def test_contracts_with_shared_server_packages_split_without_the_dispatch_command(self):
+        contracts = '//packages/contracts:bun_test'
+        delivery = '//packages/envoy/internal/dispatch/delivery:delivery_test'
+        load = '//packages/envoy/loadtest:loadtest_test'
+        search = '//packages/envoy/internal/dispatch/api/tests/search:search_test'
+        store = '//packages/envoy/internal/dispatch/store:store_test'
+        telemetry = '//packages/envoy/internal/dispatch/telemetry:telemetry_test'
+        text = '//packages/envoy/internal/dispatch/text:text_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(client=[store, load], tools=[contracts], events=[telemetry], vets=[vet],
+                          other=[search, delivery, text])
+        packages = {label[2:].partition(':')[0]
+                    for label in (contracts, delivery, load, search, store, telemetry, text, vet)}
+        for missing in ('packages/contracts', 'packages/envoy/internal/dispatch/text',
+                        'packages/envoy/internal/dispatch/telemetry'):
+            with self.subTest(missing=missing):
+                self.assertEqual([], ROUTER['plan'](packages - {missing}))
+                self.assertEqual([], ROUTER['plan'](packages - {missing} | {missing + '-old'}))
+        self.assertNotIn('client', ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch'}))
+
     def test_programs_shares_api_when_load_and_store_run_together(self):
         load = '//packages/envoy/loadtest:cluster_test'
         store = '//packages/envoy/internal/dispatch/store:store_test'
