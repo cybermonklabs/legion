@@ -302,6 +302,46 @@ func TestADocumentWhoseIssueCannotBeReadIsArmedAgain(t *testing.T) {
 	}
 }
 
+func TestAProcessSettlesItsEditAfterACloseInAnotherProcess(t *testing.T) {
+	t.Parallel()
+	for _, news := range []struct {
+		name  string
+		pair  func(t *testing.T) *lostSignalRig
+		close func(t *testing.T, rig *lostSignalRig)
+	}{
+		{"heard on the room bus", newLiveSignalRig, func(t *testing.T, rig *lostSignalRig) {
+			if err := rig.setIssueClosedOnTaskB(true); err != nil {
+				t.Fatalf("close the issue in the other process: %v", err)
+			}
+		}},
+		{"found by the reread of the stored state", func(t *testing.T) *lostSignalRig {
+			return &lostSignalRig{processPair: newBusProcessPair(t)}
+		}, func(t *testing.T, rig *lostSignalRig) {
+			storeIssueClosed(t, rig.database, "DOC-1", true)
+		}},
+	} {
+		t.Run(news.name, func(t *testing.T) {
+			t.Parallel()
+			rig := news.pair(t)
+			editing := rig.taskA
+			editAsBrowserPeer(t, editing, rig.artifactID, 1, model.Actor{Kind: "user", ID: "typing-author"}, appendBlocks(t, "Typed just before the close.\n"))
+			waitForLandedAppends(t, editing, rig.artifactID)
+			state := editing.lockState(rig.artifactID)
+			armed := editing.isSettleTimerArmed(state.settle)
+			editing.settle = lineSettle
+			editing.unlockState(rig.artifactID, state)
+			if !armed {
+				t.Fatal("the edit armed no settlement before the close")
+			}
+			news.close(t, rig)
+			awaitSettled(t, editing, "the document whose settlement the close stopped", rig.artifactID)
+			if markdown := storedMarkdown(t, rig.database, rig.artifactID); !strings.Contains(markdown, "Typed just before the close.") {
+				t.Errorf("the settled document reads %q, want the edit in it", markdown)
+			}
+		})
+	}
+}
+
 func peakConnections(service *Service) (most func() int32) {
 	stop, peak := make(chan struct{}), make(chan int32, 1)
 	go func() {
