@@ -425,10 +425,6 @@ func sendRead[T any](waiting context.Context, answers chan<- sentRead[T], over <
 }
 
 func refusedInReconnect(err error) bool {
-	var named reconnectingSend
-	if errors.As(err, &named) {
-		return refusedUnsent(err)
-	}
 	return errors.Is(Reconnecting(err), ErrReconnecting)
 }
 
