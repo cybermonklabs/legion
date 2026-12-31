@@ -1638,6 +1638,14 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 		migration:        "20261228224100_graph_tuples_requirement_check_in.up.sql",
 		aheadOfItsReader: "graph_edges' arm of requirements and checks, which the next change of INFRA-1253 adds",
 	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_person_nodes_in", table: "graph_tuples",
+			keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
+			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind = 'authored_by')",
+		},
+		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
+	},
 }
 
 // declaredIndex is one create index a migration file holds, with the statement that declares

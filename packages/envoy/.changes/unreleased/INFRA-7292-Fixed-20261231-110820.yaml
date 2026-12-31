@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes` and
+  `GET /api/v2/nodes?person=`) answers again for a person with thousands of agent sessions, where it
+  ran past the database's 30-second limit. It no longer reads each repeated tie of a session to its
+  person. It takes the person's sessions from `session_owners`, so it leaves out what was delivered to
+  a session that has no row there; every other answer is the same as before. A new partial index on
+  the tuple log, `graph_tuples_person_nodes_in` (migration 20261231110458), holds the deliveries to
+  sessions and what people wrote. Build it concurrently before the deploy that applies the
+  migration; until it is built, the list reads the table and is slower.
+time: 2026-12-31T11:08:20Z
+custom:
+    Issue: INFRA-7292

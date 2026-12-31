@@ -83,6 +83,7 @@ go_library(
         "status_comments.go",
         "target_prefixes.go",
         "target_texts.go",
+        "testhooks_stored_comments.go",
         "typed_facts.go",
         "version_nodes.go",
         "version_texts.go",

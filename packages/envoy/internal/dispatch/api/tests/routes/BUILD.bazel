@@ -58,6 +58,7 @@ go_test(
         "openapi_skip_test.go",
         "openapi_test.go",
         "person_nodes_replaced_test.go",
+        "person_nodes_ties_test.go",
         "private_project_document_owner_kind_test.go",
         "read_check_hook_test.go",
         "read_class_drive_continuation_test.go",
