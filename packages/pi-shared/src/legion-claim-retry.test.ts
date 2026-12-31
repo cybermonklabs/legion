@@ -1,8 +1,12 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { messageFor } from "@legion/envoy-client/errors";
 import { NoRelaySubjectError } from "@legion/envoy-client/relay-registration";
 import {
   createEnvoyClient,
   EnvoyApiError,
+  EnvoyCredentialError,
+  EnvoyUnansweredError,
+  EnvoyUnreachedError,
   type RoleClaimRetryState,
 } from "@legion/envoy-client/transport";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -180,6 +184,16 @@ const DID_NOT_LAND: readonly (readonly [string, () => Promise<Error>])[] = [
     async () => new NoRelaySubjectError("this session has no relay subject"),
   ],
   ["a registration answered 503", async () => claimAnswered503()],
+  [
+    "a refused connection that carries its cause",
+    async () =>
+      new EnvoyUnreachedError("the listener was not reached", { cause: refusedConnection() }),
+  ],
+  [
+    "a request that timed out and carries its cause",
+    async () =>
+      new EnvoyUnansweredError("the listener did not answer", { cause: timedOutRequest() }),
+  ],
 ];
 
 for (const [cause, failureOf] of DID_NOT_LAND) {
@@ -382,6 +396,32 @@ for (const { earlier, asksForTheRole } of [
     });
     expect(ended).toBe("refused");
     expect(tries).toBe(2);
+  });
+}
+
+const brokerRefusal = new Error("the secrets broker refused this session");
+for (const [where, refused] of [
+  [
+    "beside a pi-envoy that names the failure as an unanswered request",
+    new EnvoyUnansweredError(messageFor(brokerRefusal), { cause: brokerRefusal }),
+  ],
+  [
+    "where that refusal is the cause of a connection failure",
+    new EnvoyUnreachedError("the listener was not reached", {
+      cause: new EnvoyCredentialError(messageFor(brokerRefusal), { cause: brokerRefusal }),
+    }),
+  ],
+] as const) {
+  test(`a claim whose credential the broker refuses ends at its first try ${where}`, async () => {
+    let tries = 0;
+    await claimRoleAgainOnBusy(
+      async () => {
+        if (++tries === 1) throw refused;
+      },
+      roleClaimWords(claimToken),
+      { log: () => {}, firstDelayMs: 1 }
+    ).catch((error: unknown) => expect(error).toBe(refused));
+    expect(tries).toBe(1);
   });
 }
 
