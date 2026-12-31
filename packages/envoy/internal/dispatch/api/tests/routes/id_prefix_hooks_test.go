@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -32,7 +31,7 @@ import (
 // is wrong fails by its own name. The route that answers no 404 for an id it does not hold
 // (NoNotFound) is held to that: its answer is anything but a 404.
 func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.ApiRouteForTest) {
-	handler, database := testserver.NewTestHandlerWithTestHooks(t)
+	handler, _ := testserver.NewTestHandlerWithTestHooks(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := apitest.ChosenID("e0000009", 7)
 	fill := func(pattern, id, blockID string) string {
@@ -64,9 +63,6 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 				probes = append(probes, idProbe{"a block id", fill(route.Pattern, issue.PrimaryArtifactID, unknown), entry.BlockNotFound, false})
 			}
 			for _, each := range probes {
-				if probe.at != nil {
-					probe.body = probe.at(t, database.Pool)
-				}
 				answer := unknownIDRouteRequest(t, handler, route.Method, each.path, probe, testserver.RouteProbeBody(route))
 				if each.none {
 					if answer.Code == http.StatusNotFound {
@@ -160,18 +156,14 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 
 type unknownIDRouteProbe struct {
 	body   any
-	at     func(t *testing.T, database core.QueryerForTest) any
 	bearer bool
 }
 
 var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
-	"PATCH /api/v1/asks/{id}":         {body: map[string]any{"question": "Which way?"}},
-	"PUT /api/v1/asks/{id}/asked-of":  {body: map[string]any{"asked_of": "alice"}},
-	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
-	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
-	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database core.QueryerForTest) any {
-		return map[string]any{"snoozed_until": testserver.DatabaseNow(t, database).Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}
-	}},
+	"PATCH /api/v1/asks/{id}":                                {body: map[string]any{"question": "Which way?"}},
+	"PUT /api/v1/asks/{id}/asked-of":                         {body: map[string]any{"asked_of": "alice"}},
+	"PUT /api/v1/asks/{id}/agreement":                        {body: map[string]any{"answer_event_id": 1, "agreed": true}},
+	"POST /api/v1/asks/{id}/resolve":                         {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
 	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
 	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": apitest.SessionActor(), "delivery": "btw"}},
 	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": apitest.SessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},

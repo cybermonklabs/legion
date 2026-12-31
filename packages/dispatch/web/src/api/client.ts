@@ -1645,10 +1645,6 @@ export class DispatchApiClient {
     );
   }
 
-  getAsksWaitingCount() {
-    return this.read("/api/v2/me/asks/waiting-count", {});
-  }
-
   getProjectAsksWaitingCount(key: string) {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }

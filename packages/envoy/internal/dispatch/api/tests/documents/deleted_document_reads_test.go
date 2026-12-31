@@ -473,12 +473,7 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded?"})),
 	"PATCH /api/v2/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask },
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
-	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
-	"POST /api/v1/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v1/asks/" + s.ask + "/instructed-rewrites"
-	},
-		fixed(map[string]any{"instructions": "Make it shorter."})),
 	"POST /api/v2/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/asks/" + s.ask + "/instructed-rewrites"
 	},

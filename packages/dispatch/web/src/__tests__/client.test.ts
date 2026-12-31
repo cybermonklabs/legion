@@ -1824,7 +1824,6 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.createIssue({ project: "CORE", title: "Ship it" }, keyed("write-1"));
   await api.getIssue("CORE-1");
   await api.getInbox();
-  await api.getAsksWaitingCount();
   await api.getProjectAsksWaitingCount("CORE");
   await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
@@ -1910,7 +1909,6 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
-    ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],

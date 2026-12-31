@@ -108,8 +108,6 @@
     "AskOption": "type",
     "AskRead": "type",
     "AskResolution": "type",
-    "AskSnooze": "type",
-    "AskSnoozeInput": "type",
     "AskThread": "type",
     "AskTurn": "type",
     "AskUrgency": "type",

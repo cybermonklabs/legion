@@ -14,7 +14,7 @@ var instructedRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteIns
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +

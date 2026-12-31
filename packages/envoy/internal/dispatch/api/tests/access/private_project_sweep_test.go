@@ -170,8 +170,6 @@ var sweepLeftOut = []struct {
 			"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
 			"POST /api/v1/asks/{id}/answer",
 			"POST /api/v1/asks/{id}/decline",
-			"POST /api/v1/asks/{id}/instructed-rewrites",
-			"POST /api/v1/asks/{id}/rewrites",
 			"POST /api/v2/artifacts/{id}/rebuilds",
 			"POST /api/v2/artifacts/{id}/reviews",
 			"POST /api/v2/asks/{id}/instructed-rewrites",

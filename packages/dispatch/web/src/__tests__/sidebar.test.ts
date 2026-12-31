@@ -17,6 +17,7 @@ import type {
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { answerMyInbox } from "./network";
 
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   const workspace = useAgentWorkspace(props.user.login, false);
@@ -107,12 +108,12 @@ function renderSidebar(
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount");
-  railSpies.push(getAsksWaitingCount);
+  const getMyInbox = spyOn(api, "getMyInbox");
+  railSpies.push(getMyInbox);
   if (waiting instanceof Error) {
-    getAsksWaitingCount.mockRejectedValue(waiting);
+    getMyInbox.mockRejectedValue(waiting);
   } else {
-    getAsksWaitingCount.mockResolvedValue({ count: waiting });
+    getMyInbox.mockImplementation((query) => answerMyInbox(query, waiting));
   }
   const getCredentialPending = spyOn(api, "getCredentialPending");
   if (pending === "unreadable") {
@@ -158,8 +159,8 @@ function renderSidebar(
   );
   return {
     getCredentialPending,
-    getAsksWaitingCount,
     getIssue,
+    getMyInbox,
     listIssues,
     listPriorities,
     listProjects,
@@ -484,7 +485,7 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
 
   try {
     await screen.findByRole("link", { name: /CORE.*Core/ });
-    await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
+    await waitFor(() => expect(sidebar.getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
     await waitFor(() =>
       expect(sidebar.queryClient.getQueryState(myInboxCountQuery().queryKey)?.status).toBe("error")
     );

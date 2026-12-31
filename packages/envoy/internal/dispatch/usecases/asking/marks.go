@@ -11,30 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Snooze puts an ask off for a person until a time, or no longer where until is nil. It returns the
-// time as stored, with the event to publish, or none where nothing changed.
-func (a *Asks) Snooze(ctx context.Context, askID string, until *time.Time, who model.Actor) (time.Time, []model.Event, error) {
-	tx, err := a.Server.Begin(ctx)
-	if err != nil {
-		return time.Time{}, nil, err
-	}
-	defer tx.Rollback(ctx)
-	stored, change, err := a.SnoozeIn(ctx, tx, askID, until, who)
-	if err != nil {
-		return time.Time{}, nil, err
-	}
-	var events []model.Event
-	if change != nil {
-		event, err := a.Events.Append(ctx, tx, *change)
-		if err != nil {
-			return time.Time{}, nil, err
-		}
-		events = append(events, event)
-	}
-	return stored, events, tx.Commit(ctx)
-}
-
-// SnoozeIn is Snooze in the transaction of a larger change, which appends the event that it returns.
+// SnoozeIn puts an ask off for a person until a time, or no longer where until is nil, in the
+// transaction of a larger change. It returns the time as stored, with the event for that change to
+// append, or none where nothing changed.
 func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *time.Time, who model.Actor) (stored time.Time, change *model.Event, err error) {
 	target, err := asks.SnoozeTargetUnchecked(ctx, tx, askID, until)
 	switch {

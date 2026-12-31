@@ -32,8 +32,8 @@ import (
 const MaxInstructions = 2_000
 
 const (
-	rewriteRoute    = "/api/v1/asks/{id}/rewrites"
-	instructedRoute = "/api/v1/asks/{id}/instructed-rewrites"
+	rewriteRoute    = "/api/v2/asks/{id}/rewrites"
+	instructedRoute = "/api/v2/asks/{id}/instructed-rewrites"
 )
 
 // AskRewriteInput are a person's instructions to the model that rewords an ask.

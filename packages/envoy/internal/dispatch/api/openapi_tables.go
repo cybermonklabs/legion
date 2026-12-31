@@ -43,7 +43,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.AcceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(core.AcceptedDelivery{}):         "AcceptedMessageDelivery",
 	reflect.TypeOf(core.AgentResponse{}):            "Agent",
-	reflect.TypeOf(askroutes.UserAskSnooze{}):       "AskSnooze",
 	reflect.TypeOf(core.ClaimAnswer{}):              "ClaimedIssue",
 	reflect.TypeOf(core.CommentInput{}):             "CreateCommentInput",
 	reflect.TypeOf(core.CreateAgentTokenResponse{}): "CreatedAgentToken",
