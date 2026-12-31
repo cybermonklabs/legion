@@ -1072,6 +1072,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 
 	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, scratchDispatchOptions{
 		root: r.root, natsURL: nats, log: evidenceFile(t, r.evidenceFileAt("dispatch.log")),
+		env: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
 	}), client: &http.Client{Timeout: 10 * time.Second}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
