@@ -50,7 +50,7 @@ type PlacePart struct {
 // some of the stretch has no mark and no other such stretch holds all the marked text of this one.
 // A stretch over several textblocks begins and ends in one that holds marked text of it. It takes no words of a textblock
 // without the mark between them while other marked words, which are no copy of the ones it holds, are left outside it, in
-// the named block where that holds the stretch.
+// the named block where that holds the stretch. An end of a stretch that has no mark is no place inside a word.
 type PlaceFinder struct {
 	text   *QuoteFinder
 	marks  map[MarkRef][]MarkFound
@@ -432,7 +432,7 @@ func (f *PlaceFinder) places(row PlaceRow, runs []MarkFound, parts []markedPart)
 	}
 	texts := f.textsOf(row, pieces)
 	for _, stretch := range stretches {
-		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces, texts) {
+		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces, texts) || f.text.cutsAWord(stretch, pieces) {
 			continue
 		}
 		run := runs[pieces[stretch.first].run]
@@ -662,6 +662,21 @@ func (f *QuoteFinder) clearStretches(quote string, pieces []markedPart) ([]clear
 		clear = append(clear, clearStretch{Range: match, first: first, last: last})
 	}
 	return clear, nil
+}
+
+func (f *QuoteFinder) cutsAWord(stretch clearStretch, pieces []markedPart) bool {
+	return stretch.From < pieces[stretch.first].From && f.insideAWord(stretch.From) ||
+		pieces[stretch.last].To < stretch.To && f.insideAWord(stretch.To)
+}
+
+func (f *QuoteFinder) insideAWord(position int) bool {
+	units := f.text.units16()
+	at, _ := slices.BinarySearch(f.text.positions, position)
+	if at == 0 || at == len(units) {
+		return false
+	}
+	before, after := utf16.Decode(units[max(at-2, 0):at]), utf16.Decode(units[at:min(at+2, len(units))])
+	return isWordRune(before[len(before)-1]) && isWordRune(after[0])
 }
 
 type placeText struct {

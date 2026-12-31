@@ -159,6 +159,39 @@ func TestNoWordsOfTheNextParagraphAreTheComments(t *testing.T) {
 	})
 }
 
+func TestAnAcceptCutsNoWordInTwo(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	const text = "Intro.\n\nA blue sky skyline.\n\nTail.\n"
+	for _, kind := range []struct {
+		onePlaceKind
+		left string
+	}{
+		{onePlaceReplace, "Intro. | A green skyline. | Tail."},
+		{onePlaceDelete, "Intro. | A  skyline. | Tail."},
+	} {
+		for _, settled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, settled before the accept %t", kind.name, settled), func(t *testing.T) {
+				d := newOnePlaceDocument(t, service, text, "blue sky", kind.onePlaceKind)
+				d.peerEdits(t, deleteWords(1, " sky"))
+				if settled {
+					d.settle(t)
+				}
+				if err := d.accept(bob); err != nil {
+					t.Fatalf("accept %s: %v", kind.name, err)
+				}
+				d.requireDrawnUntilSettled(t, "after the accept", kind.left)
+			})
+		}
+	}
+	t.Run("comments and asks", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceOpenComment, onePlaceOpenAsk)
+		d.run(t, []onePlaceStep{{[]onePlaceEdit{deleteWords(1, " sky")},
+			onePlaceWant{drawn: "Intro. | A [blue] skyline. | Tail.", quote: "blue"}}})
+	})
+}
+
 func TestACopyBetweenTheHalvesOfASplitParagraphIsNotTheComments(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
