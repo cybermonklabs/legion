@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -649,10 +650,12 @@ func replayStoreRecord(line string) bool {
 
 const replayFieldValue = `(?:"(?:[^"\\]|\\.)*"|[^\s"=]+)`
 
+var replayFieldShapes = map[string]string{"transaction": `[1-9][0-9]*`, "hooks": `(?:0|[1-9][0-9]*)`}
+
 func replayKeyed(message string, keys ...string) *regexp.Regexp {
 	pattern := "^" + regexp.QuoteMeta(message)
 	for _, key := range keys {
-		pattern += " " + key + "=" + replayFieldValue
+		pattern += " " + key + "=" + cmp.Or(replayFieldShapes[key], replayFieldValue)
 	}
 	return regexp.MustCompile(pattern + "$")
 }
