@@ -295,6 +295,8 @@ func TestAResultThatOnlyTheProgramHadIsToldAsLostAfterADeath(t *testing.T) {
 					pass(time.Minute)
 					if turn := r.daemon.last().Turn; turn != "" {
 						wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+						pass(time.Hour)
+						r.turn("m-2", "Go on.").next()
 					}
 					pass(time.Hour)
 					got := r.prompts()

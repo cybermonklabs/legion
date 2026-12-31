@@ -107,7 +107,7 @@ func (r row) is(sought agentrun.Sought) bool {
 	}
 	want, held := written(sought.Blocks), r.Payload.Content
 	return begins(held, want, sought.More) ||
-		len(held) > 0 && strings.HasPrefix(held[0].Text, agentrun.StoppedNote) && begins(held[1:], want, sought.More)
+		len(held) > 0 && agentrun.IsNote(held[0].Text) && begins(held[1:], want, sought.More)
 }
 
 func begins(held, want []part, more bool) bool {

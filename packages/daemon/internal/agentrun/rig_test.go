@@ -297,7 +297,8 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix), data, 0o600); err != nil {
+	path := filepath.Join(r.settings.Saved, key)
+	if err := errors.Join(os.WriteFile(path+".tmp", data, 0o600), os.Rename(path+".tmp", path+launcherwire.SavedRequestSuffix)); err != nil {
 		r.t.Fatal(err)
 	}
 	return key

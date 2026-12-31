@@ -247,6 +247,18 @@ func TestConversationShowsAMessage(t *testing.T) {
 	}
 }
 
+func TestAMessageIsFoundBehindEachNoteOfTheLauncher(t *testing.T) {
+	t.Parallel()
+	for begins, want := range map[string]bool{agentrun.StoppedNote: true, agentrun.UnreadNote: true, "A person wrote this about the ": false} {
+		program, settings := prepare(t)
+		keep(t, settings, second, strings.Replace(noted, agentrun.StoppedNote, begins, 1))
+		found, err := program.Shows(conversation, agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Does it run?")}})
+		if found != want || err != nil {
+			t.Errorf("behind a text that begins with %q: shown %t (%v), want %t", begins, found, err, want)
+		}
+	}
+}
+
 func TestTheQuestionAsksForTheConversationsOfTheDirectory(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)

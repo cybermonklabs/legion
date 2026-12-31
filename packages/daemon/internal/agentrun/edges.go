@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -255,9 +256,9 @@ func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
 // after each later turn.
 //
 // A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
-// prompt, and starts no turn. Shows and Place find the message of that prompt all the same: what the runner
-// puts before it is one text that begins with StoppedNote. When no person stopped the turn, the model
-// itself ended the job, and hears nothing.
+// prompt, and starts no turn. A result in Blocks goes there too when a person stopped the last turn. Shows and
+// Place find the message of that prompt all the same: what the runner puts before it is one text, which IsNote
+// knows. When no person stopped the turn, the model itself ended a Quiet job, and hears nothing.
 type Job struct {
 	ID     string
 	Name   string
@@ -266,8 +267,17 @@ type Job struct {
 	Quiet  bool
 }
 
-// StoppedNote begins what the model gets, before the next prompt, about the jobs that a stop ended.
-const StoppedNote = "The stop ended your background "
+// The first words of what the model gets before the next prompt: about a job that a stop ended, and a result
+// that waited after a stop.
+const (
+	StoppedNote = "The stop ended your background "
+	UnreadNote  = "You have not read this yet: "
+)
+
+// IsNote says whether the runner put this text before a prompt.
+func IsNote(text string) bool {
+	return strings.HasPrefix(text, StoppedNote) || strings.HasPrefix(text, UnreadNote)
+}
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
 // took under this ID, or for Place the row of this ID. With Blocks, it is a message with exactly this

@@ -18,7 +18,8 @@ import (
 // item is what goes into the conversation like a message, without a request on the agent's socket: the end
 // of a background job (Signal.Ended). The turn of a prompt that runs takes it with a steer. Else it starts
 // a turn of its own, unless the journal counts failed turns in a row: then the launcher's new try, or the
-// next turn that another starts, takes it. A quiet item goes before the next prompt.
+// next turn that another starts, takes it. A quiet item goes before the next prompt, and so does a result that
+// waits because a person stopped the last turn.
 //
 // The journal holds the jobs of an item until the conversation on the disk shows it, because the program's
 // own answer says only that it will take it. Until then the item stays here, and goes in again when the
@@ -31,8 +32,8 @@ import (
 // turn that points to it.
 //
 // A program that dies takes with it the jobs that ran and the results that only it had, and a launcher that
-// dies also the results that it held. One item then names all these jobs. Those that a person's stop ended
-// keep their own.
+// dies also the results that it held, except one that waits for the next turn after a person's stop. One item
+// then names all these jobs. Those that a person's stop ended keep their own.
 type item struct {
 	id     string
 	jobs   []journal.Held
@@ -66,6 +67,8 @@ func (r *runner) heldItems() []*item {
 			items = append(items, quietItem(job))
 		case job.State == journal.HeldEnded && r.journal.Message(job.ID).State == journal.MessageStarted:
 			items = append(items, &item{id: job.ID, jobs: []journal.Held{job}})
+		case job.Result != "":
+			items = append(items, &item{id: job.ID, jobs: []journal.Held{job}, blocks: []acp.ContentBlock{acp.TextBlock(job.Result)}})
 		case job.State == journal.HeldRuns:
 			lost = append(lost, r.cutOff(job)...)
 		default:
@@ -113,10 +116,12 @@ func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }
 
-func (r *runner) hold(jobs ...journal.Held) {
-	if err := r.failure(r.journal.Hold(jobs...)); err != nil {
+func (r *runner) hold(jobs ...journal.Held) bool {
+	err := r.failure(r.journal.Hold(jobs...))
+	if err != nil {
 		r.log.Error("the journal does not hold these jobs, so a restart can lose their ends unsaid", "jobs", jobs, "error", err)
 	}
+	return err == nil
 }
 
 // add keeps the end of a job until it is in the conversation. The runner holds r.mu.
@@ -203,27 +208,40 @@ func (r *runner) personStopped() bool {
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
-// before gives the text of the quiet items that goes before the prompt of this turn. A program reads a
-// command, such as /compact, only at the start of a prompt, so none goes before one. The runner holds r.mu.
+// before gives the text of the quiet items, and of the results that waited after a person's stop, that goes
+// before the prompt of this turn. A program reads a command, such as /compact, only at the start of a prompt,
+// so none goes before one. The runner holds r.mu.
 func (r *runner) before(t *turn) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
 	}
-	var quiet []*item
+	var items []*item
 	var lines []string
 	for _, it := range r.items {
-		if it.quiet && !it.sought {
-			quiet, lines = append(quiet, it), append(lines, it.blocks[0].Text.Text)
+		switch {
+		case it.sought:
+		case it.quiet:
+			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
+		case r.rests() && it.result() != "" && r.journal.Message(it.id).State == journal.MessageUnknown:
+			items, lines = append(items, it), append(lines, UnreadNote+it.result())
 		}
 	}
-	if len(quiet) == 0 {
+	if len(items) == 0 {
 		return nil
 	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
-	for _, it := range quiet {
+	for _, it := range items {
 		r.given(it, t, Sought{Blocks: note, More: true, Since: time.Now().Add(-time.Millisecond)}, true)
 	}
 	return note
+}
+
+// result gives the text of a result that the launcher holds, and nothing for each other item.
+func (it *item) result() string {
+	if job := it.jobs[0]; it.untold != nil || it.id != job.ID || job.State != journal.HeldEnded || len(it.blocks) != 1 || it.blocks[0].Text == nil {
+		return ""
+	}
+	return it.blocks[0].Text.Text
 }
 
 // insert puts each item into the conversation, until ctx ends.
@@ -256,6 +274,9 @@ func (r *runner) nextItem() func() {
 		return func() { r.lose(items) }
 	}
 	for _, it := range items {
+		if r.free() && r.rests() {
+			r.keepResult(it)
+		}
 		t, message := r.turn, r.journal.Message(it.id)
 		if message.State == journal.MessageStarted {
 			r.told(it)
@@ -283,7 +304,26 @@ func (r *runner) nextItem() func() {
 // starts says whether the runner may start a turn for an item now.
 func (r *runner) starts() bool {
 	retry, _ := r.journal.Retry()
-	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0
+	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0 && !r.rests()
+}
+
+// rests says whether a person stopped the last turn that ended. The agent then waits for a turn that begins for
+// another reason than the end of a job. A cancel by the controller is no such wish.
+func (r *runner) rests() bool {
+	last, _ := r.journal.LastEnd()
+	return last.Reason == launcherwire.EndReasonStopped && !last.Cancelled
+}
+
+// keepResult puts the result of a job into the journal. While the agent rests, the item can wait for hours, and the
+// launcher can start again in that time.
+func (r *runner) keepResult(it *item) {
+	job := it.jobs[0]
+	if job.Result != "" || it.result() == "" {
+		return
+	}
+	if job.Result = it.result(); r.hold(job) {
+		it.jobs[0] = job
+	}
 }
 
 // startFor starts the turn of an item, or forgets the item when the model has its result.
@@ -336,7 +376,7 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 		past := r.past
 		r.mu.Unlock()
 		shown, read := r.shows(t.conversation, sought)
-		if shown || over && it.quiet && t.answered() {
+		if shown || over && sought.More && t.answered() {
 			r.mu.Lock()
 			r.went(it)
 			r.mu.Unlock()

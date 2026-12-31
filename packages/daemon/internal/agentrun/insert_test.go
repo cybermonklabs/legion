@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -384,32 +385,66 @@ func TestAJobThatEndsInATurnThatTakesNoMessageWaitsForItsEnd(t *testing.T) {
 }
 
 // A person who stops the agent wants it to rest. So the launcher starts no turn for the end of a job then, and the
-// next turn gets it. The cancel by the controller is no such wish.
+// next prompt brings it. The cancel by the controller is no such wish.
+// The disk can refuse a save and take the next one.
+func TestAResultThatTheDiskRefusedIsSavedLater(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				turn.Show()
+				return turn.Hold()
+			}
+			return turn.Reply("BGW7A3F")
+		}
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+		away := r.settings.Journal + ".away"
+		if err := os.Rename(r.settings.Journal, away); err != nil {
+			t.Fatal(err)
+		}
+		r.jobEnds("job:call_1", result)
+		pass(time.Minute)
+		if err := os.Rename(away, r.settings.Journal); err != nil {
+			t.Fatal(err)
+		}
+		r.jobEnds("job:call_2", "The second one ended.")
+		pass(time.Minute)
+		r.dies()
+		pass(time.Hour)
+		r.turn("m-2", "Go on.").next()
+		pass(time.Minute)
+		if got := r.prompts(); len(got) != 2 || !strings.Contains(got[1], agentrun.UnreadNote+result) || !strings.Contains(got[1], agentrun.UnreadNote+"The second one ended.") {
+			t.Fatalf("the prompts are %q, want both results in front of the second one", got)
+		}
+		wantHeld(t, r)
+	})
+}
+
 func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ during, dies, steers, cancel bool }{
-		"after the stop": {steers: true},
-		"after the stop, and the next turn takes no message": {},
-		"in the turn, before the stop":                       {during: true},
-		"after the stop, and the launcher dies":              {dies: true, steers: true},
-		"after the cancel":                                   {steers: true, cancel: true},
-		"in the turn, before the cancel":                     {during: true, cancel: true},
-		"after the cancel, and the launcher dies":            {dies: true, steers: true, cancel: true},
+	for name, tc := range map[string]struct{ during, dies, command, cancel bool }{
+		"after the stop": {},
+		"after the stop, and a command comes next":          {command: true},
+		"in the turn, before the stop":                      {during: true},
+		"after the stop, and the launcher dies":             {dies: true},
+		"in the turn, and the launcher dies after the stop": {during: true, dies: true},
+		"after the cancel":                                  {cancel: true},
+		"in the turn, before the cancel":                    {during: true, cancel: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := withJobs(t)
-				r.agent.Steering = tc.steers
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() == "Do it." {
 						turn.Show()
 						return turn.Hold()
 					}
-					outcome := turn.Reply("BGW7A3F")
-					time.Sleep(time.Second)
-					return outcome
+					return turn.Reply("BGW7A3F")
 				}
 				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
 				if tc.during {
@@ -425,27 +460,25 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 				if !tc.during {
 					r.jobEnds("job:call_1", result)
 				}
-				told := result
-				if tc.dies {
-					told = "- command `job:call_1`"
-					r.dies()
-				}
 				pass(time.Hour)
 				if tc.cancel {
-					wantPrompts(t, r, "Do it.", told)
+					wantPrompts(t, r, "Do it.", result)
 					return
+				}
+				if tc.dies {
+					r.dies()
+					pass(time.Hour)
 				}
 				wantPrompts(t, r, "Do it.")
 				wantHeld(t, r, "job:call_1")
-				r.turn("m-2", "Go on.").next()
-				pass(time.Hour)
-				if tc.steers {
-					wantPrompts(t, r, "Do it.", "Go on.")
-				} else {
-					wantPrompts(t, r, "Do it.", "Go on.", told)
+				next, want := "Go on.", []string{"Do it.", agentrun.UnreadNote + result + "\nGo on."}
+				if tc.command {
+					next, want = "/status", []string{"Do it.", "/status", result}
 				}
-				if shown := strings.Join(r.agent.Shown(r.opened), "\n"); strings.Count(shown, told) != 1 {
-					t.Errorf("the agent wants the end of the job once, and its conversation is %q", shown)
+				r.turn("m-2", next).next()
+				pass(time.Hour)
+				if got := r.prompts(); !slices.Equal(got, want) {
+					t.Fatalf("the prompts are %q, want %q", got, want)
 				}
 				wantHeld(t, r)
 			})
@@ -704,16 +737,24 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 				wantHeld(t, r, "job:call_1")
 				if tc.stop {
 					wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+					pass(time.Hour)
+					wantPrompts(t, r, "Do it.")
+					r.turn("m-2", "Go on.").next()
 				} else {
 					close(finish)
 				}
 				pass(time.Minute)
-				if tc.again {
+				shown := result
+				switch {
+				case tc.stop:
+					shown = agentrun.UnreadNote + result + "\nGo on."
+					wantPrompts(t, r, "Do it.", shown)
+				case tc.again:
 					wantPrompts(t, r, "Do it.", result)
-				} else {
+				default:
 					wantPrompts(t, r, "Do it.")
 				}
-				wantShown(t, r, result, 1)
+				wantShown(t, r, shown, 1)
 				wantHeld(t, r)
 				v.mu.Lock()
 				defer v.mu.Unlock()

@@ -25,7 +25,7 @@
 // calls that an interrupted turn left without an answer, and the names of the background jobs whose end
 // the conversation does not show yet. Such a title or name can be a whole command line, with all that it
 // holds, as in the conversation's own file. The journal holds no text of a message, a prompt or a task,
-// and no result of a job.
+// and the result of a job only while the job waits for the next turn after a person's stop.
 package journal
 
 import (
@@ -186,13 +186,14 @@ func short(title string) string {
 	return title
 }
 
-// Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
-// result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
-// characters.
+// Held is a background job of the agent whose end the conversation does not show yet. Result is there only for a job
+// that waits after a person's stop. Of each other one, a launcher that starts again can only say that the result may
+// be lost. Name is cut at 200 characters.
 type Held struct {
-	ID    string    `json:"id"`
-	Name  string    `json:"name"`
-	State HeldState `json:"state"`
+	ID     string    `json:"id"`
+	Name   string    `json:"name"`
+	State  HeldState `json:"state"`
+	Result string    `json:"result,omitempty"`
 }
 
 // HeldState is where a held job stands.

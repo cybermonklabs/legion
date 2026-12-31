@@ -48,15 +48,16 @@ import (
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
 // most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, of a
 // command while the model writes its last answer, and of a command after a person stopped the turn that started
-// it. Such a stop also ends a subagent, and that starts no turn. The result of a command comes from the
-// launcher, and the one of a subagent from Codex, which must run the second version of its subagents for that,
-// also with a model that has the first by itself.
+// it. Such a stop starts no turn: the result waits for the next one. It also ends a subagent. The result of a
+// command comes from the launcher, and the one of a subagent from Codex, which must run the second version of
+// its subagents for that, also with a model that has the first by itself.
 //
 // When Codex dies, alone or with the launcher, the agent is told once which jobs died with it and which
 // results it may not have.
 func TestOwnTurnsOnCodex(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CODEX_ACP")
 	program := liveProgram{
+		rests:   true,
 		waits:   "Call exec_command with the cmd `%s` and with yield_time_ms 30000. ",
 		writes:  "one call of exec_command with yield_time_ms 30000",
 		results: func(t *testing.T, r *rig, _, output string) int { return len(given(t, rowsOf(t, r, r.opened), output)) },
@@ -104,7 +105,8 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 
 // TestOwnTurnsOnClaudeCode shows the same of Claude Code, which itself starts the turn with the end of a
 // background job. The launcher adds nothing to the conversation, and tells the daemon of that turn while the
-// agent works in it. A stop ends neither a background command nor a background subagent.
+// agent works in it. A stop ends neither a background command nor a background subagent, and Claude Code starts
+// the turn with the end of such a job too.
 //
 // After a death, Claude Code only writes into the conversation which jobs ended with it. The launcher's message
 // about them starts the turn.
@@ -217,11 +219,13 @@ func liveSettings(t *testing.T, adapter string) (install, gateway, token string)
 
 // liveProgram is what the cases need of a program: the words that ask for a command which the turn waits
 // for, how often the conversation on the disk brings the model the result of a job, and the prompts in it.
+// Of a program that rests, no turn starts for the end of a job after a person's stop.
 type liveProgram struct {
 	waits   string
 	writes  string
 	results func(t *testing.T, r *rig, command, output string) int
 	asked   func(t *testing.T, r *rig) []string
+	rests   bool
 }
 
 const (
@@ -293,15 +297,29 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 				t.Errorf("the stop of a turn that is over got the answer %+v", answer)
 			}
 		}
-		working := ""
-		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
-			working = r.daemon.last().Turn
-			got, _ := os.ReadFile(file)
-			made, _ := os.ReadFile(kept)
-			return len(made) > 0 && strings.Contains(string(got), strings.TrimSpace(string(made)))
-		})
-		if working == "" {
-			t.Error("the daemon saw no turn while the agent wrote the output")
+		if tc.ends == afterStop && program.rests {
+			eventually(t, time.Minute, "the job did not end", func() bool { made, _ := os.ReadFile(kept); return len(made) > 0 })
+			time.Sleep(quiet)
+			if got := len(r.daemon.ends()) - before; got != 1 || !free() {
+				t.Errorf("a person stopped the agent, and it began a turn when the job ended: %d turns are over, want 1", got)
+			}
+			r.liveTurn(t, fmt.Sprintf(program.waits, "sleep 10")+"As soon as the output of the job from before reaches you, write it "+
+				"into its file as I asked. End your turn when both are done.")
+		}
+		if tc.ends == afterStop && !program.rests {
+			// After a stop, a model can choose to wait for the person, and then writes nothing.
+			eventually(t, 4*time.Minute, "no turn came with the result", func() bool { return len(r.daemon.ends()) >= before+turns })
+		} else {
+			working := ""
+			eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
+				working = r.daemon.last().Turn
+				got, _ := os.ReadFile(file)
+				made, _ := os.ReadFile(kept)
+				return len(made) > 0 && strings.Contains(string(got), strings.TrimSpace(string(made)))
+			})
+			if working == "" {
+				t.Error("the daemon saw no turn while the agent wrote the output")
+			}
 		}
 		eventually(t, 2*time.Minute, "the turn with the result did not end", free)
 	}
@@ -313,7 +331,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 		t.Logf("the turn %s: %s", end.Turn, end.Reason)
 	}
 	if len(ends) != turns {
-		t.Errorf("%d turns, want %d: the one that started the job, and one more if the job ended by itself", len(ends), turns)
+		t.Errorf("%d turns, want %d: the one that started the job, and one more that got its result if the job ended by itself", len(ends), turns)
 	}
 	made, err := os.ReadFile(kept)
 	if (err == nil) != (tc.ends != byStop) {
