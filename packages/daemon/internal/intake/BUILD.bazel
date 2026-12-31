@@ -143,6 +143,7 @@ go_test(
         "envelope_role_field_test.go",
         "event_lines_test.go",
         "event_log_test.go",
+        "event_not_stored_test.go",
         "fact_issue_test.go",
         "facts_test.go",
         "first_message_wake_test.go",

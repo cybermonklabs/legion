@@ -37,6 +37,16 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("the fake's reads of event %d = %v, want one, under %s", delivered.ID, reads, delivered.Key)
 		}
 	}
+	requireAppliedStop := func(t *testing.T, event busEvent) {
+		t.Helper()
+		root := r.recorded(event.Key)
+		processed := r.processed(event.ID)
+		if !processed || root.LastDispatchSeq != event.Seq || root.DispatchStatus != "backlog" ||
+			root.StoppedBy != event.Key || root.StopSeq != event.Seq {
+			t.Fatalf("dispatch-%d on %s: processed = %t, sequence = %d, Dispatch status = %q, stopped by = %q at %d; want processed and stopped by itself in backlog at sequence %d",
+				event.ID, event.Key, processed, root.LastDispatchSeq, root.DispatchStatus, root.StoppedBy, root.StopSeq, event.Seq)
+		}
+	}
 
 	t.Run("an artifact.approved naming a person", func(t *testing.T) {
 		delivered := r.approval(approved, "spec-"+approved, 1, 2, busPerson)
@@ -63,14 +73,24 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("%s's recorded sequence = %d, want 1: Dispatch stores no event of id %d at sequence 50", sequenced, root.LastDispatchSeq, delivered.ID)
 		}
 		dropped(t, delivered)
-		next := r.issueUpdated(sequenced, "in_progress", 2)
+		next := r.issueUpdated(sequenced, "backlog", 2)
+		r.board.show(sequenced, "backlog")
 		r.store(next)
+		r.board.feed(sequenced, next.Seq)
 		r.handled(r.publish(next))
+		requireAppliedStop(t, next)
 		if lines := r.notStoredLines(dispatchSubject(sequenced, next.Type), next.ID); len(lines) != 0 {
 			t.Fatalf("the drop lines naming %s's next real event dispatch-%d = %v, want none", sequenced, next.ID, lines)
 		}
-		if reads := r.board.idReadsOf(next.ID); len(reads) != 0 {
-			t.Fatalf("the fake's reads of event %d = %v, want none: %s's snapshot at 2 holds it", next.ID, reads, sequenced)
+		edit := r.issueUpdated(sequenced, "backlog", 3).with(map[string]any{
+			"changed": []string{"title"},
+			"title":   "Updated while in backlog",
+		})
+		r.store(edit)
+		r.board.feed(sequenced, edit.Seq)
+		r.handled(r.publish(edit))
+		if reads := r.board.idReadsOf(edit.ID); len(reads) != 0 {
+			t.Fatalf("the fake's reads of the title edit dispatch-%d = %v, want none: %s's snapshot at 3 holds it", edit.ID, reads, sequenced)
 		}
 	})
 
@@ -91,7 +111,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	})
 
 	t.Run("an id stored for another issue", func(t *testing.T) {
-		own := r.issueUpdated(stored, "in_progress", 2)
+		own := r.issueUpdated(stored, "backlog", 2)
 		r.store(own)
 		onOther := r.issueUpdated(other, "in_progress", 9)
 		onOther.ID = own.ID
@@ -101,9 +121,18 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 				other, root.LastDispatchSeq, root.DispatchStatus, own.ID, stored, other)
 		}
 		dropped(t, onOther)
-		r.handled(r.publish(own))
+		if r.processed(own.ID) {
+			t.Fatalf("processed_events holds dispatch-%d before its own notification", own.ID)
+		}
 		if reads := r.board.idReadsOf(own.ID); len(reads) != 1 || reads[0] != (liveDispatchIDRead{Issue: other, ID: own.ID}) {
-			t.Fatalf("the fake's reads of event %d = %v, want the other root's alone: %s's snapshot already holds its own event", own.ID, reads, stored)
+			t.Fatalf("the fake's reads of event %d before its own delivery = %v, want the other root's alone", own.ID, reads)
+		}
+		r.board.show(stored, "backlog")
+		r.board.feed(stored, own.Seq)
+		r.handled(r.publish(own))
+		requireAppliedStop(t, own)
+		if reads := r.board.idReadsOf(own.ID); len(reads) != 2 || reads[1] != (liveDispatchIDRead{Issue: stored, ID: own.ID}) {
+			t.Fatalf("the fake's reads of event %d = %v, want the other root's and then %s's", own.ID, reads, stored)
 		}
 		if lines := r.notStoredLines(dispatchSubject(stored, own.Type), own.ID); len(lines) != 0 {
 			t.Fatalf("the drop lines naming %s's own envelope = %v, want none", stored, lines)
