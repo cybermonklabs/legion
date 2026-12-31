@@ -645,7 +645,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		return names
 	}
 	const needsExclusive = `WARN tree lock: retrying transaction operation=test reason="needs exclusive"`
-	const serialization = `WARN tree lock: retrying transaction operation=claims reason=40001`
+	const serialization = `WARN tree lock: retrying transaction operation=claims reason=aborted`
 	const exclusiveCause = needsExclusive + ` cause="tree lock: the transaction needs the exclusive barrier"`
 	const changedCause = `WARN tree lock: retrying transaction operation=test reason="issue changed" cause="the row of TEST-1 changed after this transaction read its copy"`
 	const otherChangedCause = `WARN tree lock: retrying transaction operation=test reason="issue changed" cause="the row of TEST-2 changed after this transaction read its copy"`
