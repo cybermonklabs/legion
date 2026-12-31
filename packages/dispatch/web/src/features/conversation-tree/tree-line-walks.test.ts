@@ -110,6 +110,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
   let timerId = 0;
   let readAt = 1;
   let refused: string | undefined;
+  let changedNoted = false;
 
   const addRow = (text: string, negative: string): Row => {
     const row = {
@@ -331,6 +332,13 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
   const settled = async () => {
     for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
     const line = lineNow();
+    const noted = line?.failed === TREE_WORDS.notes.textChanged;
+    if (noted && !changedNoted && !rows.some((row) => row.othersUnseen)) {
+      faults.push(
+        "a note says that somebody changed the row, which holds no words the person has not seen"
+      );
+    }
+    changedNoted = noted;
     if (line?.failed === TREE_WORDS.notes.textChanged) {
       for (const row of rows) row.othersUnseen = false;
     }
@@ -493,6 +501,66 @@ const CASES: readonly {
     sent: [{ body: "T1" }, { body: "T2" }, { body: "T2" }],
     steps: ["type:T1", "leave", "reopen", "answer", "type:T2", "leave", "cut", "wait", "answer"],
     what: "a send lost before the tree is read again does not say that somebody changed the row",
+  },
+  {
+    kind: "requirement",
+    row: { text: "T1" },
+    sent: [
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T1" }] },
+    ],
+    steps: [
+      "type:T2",
+      "leave",
+      "reopen",
+      "type:T1",
+      "leave",
+      "lose",
+      "remount",
+      "lose",
+      "wait",
+      "answer",
+    ],
+    what: "words written over an edit whose answers were lost go out at the revision of the read that shows that edit stored, and no note says that somebody changed the row",
+  },
+  {
+    kind: "requirement",
+    row: { text: "T2" },
+    sent: [
+      {
+        ops: [
+          {
+            after: "dispatch://requirement/r",
+            kind: "requirement",
+            op: "create",
+            text: "T0",
+            under: "dispatch://requirement/r",
+          },
+        ],
+      },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T2" }] },
+    ],
+    start: "new",
+    steps: [
+      "type:T0",
+      "leave",
+      "answer",
+      "reopen",
+      "type:T1",
+      "leave",
+      "reopen",
+      "type:T2",
+      "leave",
+      "lose",
+      "remount",
+      "lose",
+      "wait",
+      "answer",
+    ],
+    what: "words written over an edit of a new row whose answers were lost go out at the revision of the read that shows that edit stored, and no note says that somebody changed the row",
   },
   {
     kind: "requirement",

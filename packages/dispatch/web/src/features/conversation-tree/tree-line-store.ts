@@ -343,7 +343,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     const row = line.stored === undefined ? undefined : treeOf().rows.get(storedRowId(line.stored));
     if (row === undefined || edit.over.some((words) => rowHolds(row, words))) return true;
     if (rowHolds(row, edit)) {
-      patch(line.key, { edit: undefined, failed: undefined, ...savedAs(edit) });
+      patch(line.key, ({ stored }) => ({
+        edit: undefined,
+        failed: undefined,
+        ...(stored === undefined ? {} : { stored: { id: stored.id, kind: stored.kind } }),
+        ...savedAs(edit),
+      }));
       goOn(line.key, false);
       return false;
     }
