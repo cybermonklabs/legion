@@ -323,6 +323,53 @@ test("a line of search with hits puts the first hit on top, with Ask, Do and Fil
   }
 });
 
+const tenHits: readonly SearchResult[] = Array.from({ length: 10 }, (_, place) => {
+  const key = `DEMO-${place + 40}`;
+  const title = `Board: column work ${place + 1}`;
+  return {
+    href: `/issues/${key}`,
+    id: key,
+    kind: "issue",
+    owner: { key, kind: "issue", status: "todo", title },
+    rank: place + 1,
+    snippet: title,
+  };
+});
+
+for (const [line, top] of [
+  ["do", DO_ROW],
+  ["search", "search-option-issue-DEMO-40"],
+] as const) {
+  test(`words that may be a new issue keep File as the second line below ${line}, however many hits there are`, async () => {
+    const bar = openBar({ asks: true, hits: [...tenHits] });
+    bar.lineAnswer.current = () => Promise.resolve({ decided: true, file_second: true, line });
+    try {
+      await typeWords(bar, "Board: export the board as a CSV file");
+      await flush();
+      expect(rowIds().slice(0, 2)).toEqual([top, FILE_ROW]);
+      expect(box().getAttribute("aria-activedescendant")).toBe(top);
+      await bar.user.keyboard("{ArrowDown}");
+      expect(box().getAttribute("aria-activedescendant")).toBe(FILE_ROW);
+    } finally {
+      bar.restore();
+    }
+  });
+}
+
+test("words the server does not read as a new issue keep File below the hits", async () => {
+  const bar = openBar({ asks: true, hits: [...tenHits] });
+  bar.lineAnswer.current = () => Promise.resolve({ decided: true, file_second: false, line: "do" });
+  try {
+    await typeWords(bar, CHANGE_WORDS);
+    await flush();
+    const ids = rowIds();
+    expect(ids[0]).toBe(DO_ROW);
+    expect(ids.indexOf(FILE_ROW)).toBeGreaterThan(tenHits.length);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("words that are exactly an item's title put its hit on top, with no Do line above it", async () => {
   const bar = await barWithLine("do");
   try {

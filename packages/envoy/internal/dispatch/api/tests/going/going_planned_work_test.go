@@ -61,9 +61,9 @@ func (w *plannedWork) read(ctx context.Context, path string, query url.Values, i
 	}
 	call := goingapi.Call{Method: http.MethodGet, Path: path}
 	if len(query) != 0 {
-		call.Query = make(map[string]string, len(query))
-		for key := range query {
-			call.Query[key] = query.Get(key)
+		call.Query = make(map[string]goingapi.QueryValues, len(query))
+		for key, sent := range query {
+			call.Query[key] = sent
 		}
 	}
 	arguments, err := call.Raw()

@@ -78,7 +78,7 @@ type filler struct {
 	page      going.Page
 	asks      chooser
 	path      map[string]string
-	query     map[string]string
+	query     map[string]goingapi.QueryValues
 	body      map[string]any
 	issues    map[string]*Issue
 	projects  []string
@@ -91,27 +91,40 @@ type filler struct {
 	eachOf    []string
 	found     map[string]*finding
 	shown     map[string]string
+	more      []map[string]any
+	row       string
 }
 
 func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) (agentwire.PlanChange, string, error) {
+	changes, said, err := fillOperations(ctx, source, catalogue, operation, request)
+	if err != nil {
+		return agentwire.PlanChange{}, "", err
+	}
+	return changes[0], said, nil
+}
+
+func fillOperations(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) ([]agentwire.PlanChange, string, error) {
 	words, said, _ := request.whole()
 	latest := issueKeys(request.Words)
 	request.Words = words
 	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "write": operation.Description})
 	if err != nil {
-		return agentwire.PlanChange{}, "", err
+		return nil, "", err
 	}
 	f := &filler{ctx: ctx, source: source, writes: source, catalogue: catalogue, operation: operation, request: request, said: said, latest: latest, page: page,
-		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]string{}, body: map[string]any{}, issues: map[string]*Issue{}}
+		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]goingapi.QueryValues{}, body: map[string]any{}, issues: map[string]*Issue{}}
 	if err := f.fill(); err != nil {
-		return agentwire.PlanChange{}, "", err
+		return nil, "", err
 	}
-	return f.change()
+	return f.changes()
 }
 
 func (f *filler) fill() error {
 	f.byOps()
+	if err := f.bySuggestion(); err != nil {
+		return err
+	}
 	maps.Copy(f.body, f.operation.Picks)
 	fields := f.fillable(f.fields())
 	slots := f.pathSlots()
@@ -148,7 +161,7 @@ func (f *filler) fill() error {
 	if err := f.readRecords(slots); err != nil {
 		return err
 	}
-	if err := f.edit(); err != nil {
+	if done, err := f.edit(); err != nil || done {
 		return err
 	}
 	var prose []field
@@ -722,7 +735,7 @@ func (f *filler) settle(s slot, found answers) {
 	}
 	switch {
 	case s.query:
-		f.query[s.name] = answer.Choice
+		f.query[s.name] = goingapi.QueryValues{answer.Choice}
 	case s.member:
 		f.body[s.name] = answer.Choice
 	default:
@@ -747,14 +760,26 @@ func (f *filler) put(field field, value any) {
 		f.body[field.name] = value
 		return
 	}
+	each, list := value.([]any)
+	if !list {
+		f.query[field.name] = goingapi.QueryValues{queryText(value)}
+		return
+	}
+	sent := make(goingapi.QueryValues, 0, len(each))
+	for _, item := range each {
+		sent = append(sent, queryText(item))
+	}
+	f.query[field.name] = sent
+}
+
+func queryText(value any) string {
 	switch typed := value.(type) {
 	case string:
-		f.query[field.name] = typed
+		return typed
 	case bool:
-		f.query[field.name] = strconv.FormatBool(typed)
-	default:
-		f.query[field.name] = fmt.Sprint(typed)
+		return strconv.FormatBool(typed)
 	}
+	return fmt.Sprint(value)
 }
 
 func (f *filler) readRecords(slots []slot) error {
@@ -1036,23 +1061,31 @@ func (f *filler) call() (goingapi.Call, error) {
 	return call, nil
 }
 
-func (f *filler) change() (agentwire.PlanChange, string, error) {
-	call, err := f.call()
-	if err != nil {
-		return agentwire.PlanChange{}, "", err
+func (f *filler) changes() ([]agentwire.PlanChange, string, error) {
+	var changes []agentwire.PlanChange
+	for _, body := range append([]map[string]any{f.body}, f.more...) {
+		f.body = body
+		call, err := f.call()
+		if err != nil {
+			return nil, "", err
+		}
+		arguments := map[string]any{"method": call.Method, "path": call.Path}
+		if call.Query != nil {
+			arguments["query"] = call.Query
+		}
+		if call.Body != nil {
+			arguments["body"] = call.Body
+		}
+		raw, err := json.Marshal(arguments)
+		if err != nil {
+			return nil, "", err
+		}
+		changes = append(changes, agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: raw})
 	}
-	arguments := map[string]any{"method": call.Method, "path": call.Path}
-	if call.Query != nil {
-		arguments["query"] = call.Query
+	if f.row != "" {
+		return changes, f.row, nil
 	}
-	if call.Body != nil {
-		arguments["body"] = call.Body
-	}
-	raw, err := json.Marshal(arguments)
-	if err != nil {
-		return agentwire.PlanChange{}, "", err
-	}
-	return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: raw}, f.summary(), nil
+	return changes, f.summary(), nil
 }
 
 func (f *filler) summary() string {

@@ -70,14 +70,12 @@ func TestAQuestionsReadIsOneDispatchCallOfItsPath(t *testing.T) {
 		"https://example.com/api/v2/issues",
 		"//example.com/api/v2/issues",
 		"/web/issues/DEMO-1",
-		"/api/v2/issues?limit=5&limit=6",
 		"/api/v2/issues?q=%zz",
 		"%zz",
 	} {
-		_, err := asked.Get(t.Context(), label, refused)
-		var refusal *agentwire.Error
-		if !errors.As(err, &refusal) || refusal.Code != apicode.AgentBadRequest.FrameName() {
-			t.Errorf("a read of %q = %v, want BAD_REQUEST", refused, err)
+		read, err := asked.Get(t.Context(), label, refused)
+		if err != nil || read.Unread != "Dispatch refused it" || read.Step != 0 || len(read.Body) != 0 {
+			t.Errorf("a read of %q = %+v, %v, want a read that did not answer, unsent, and the run going on", refused, read, err)
 		}
 	}
 	if after := wire.seen(); len(after) != before {
@@ -85,7 +83,7 @@ func TestAQuestionsReadIsOneDispatchCallOfItsPath(t *testing.T) {
 	}
 }
 
-func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunOrOfNoRouteEndsIt(t *testing.T) {
+func TestARefusedReadIsASavedStepThatSaysWhyAndOnlyARefusalOfTheRunEndsIt(t *testing.T) {
 	t.Parallel()
 	const label = "Read the saved views"
 	for _, c := range []struct {
@@ -98,6 +96,8 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunOrOfNoRouteEndsIt
 		{name: "an answer too large to keep", code: apicode.AgentTooLarge.FrameName(), unread: "its answer is too large to read"},
 		{name: "a call that failed", code: apicode.AgentCallFailed.FrameName(), unread: "Dispatch could not answer it now"},
 		{name: "a call that was refused", code: apicode.AgentCallRefused.FrameName(), unread: "Dispatch refused it"},
+		{name: "a call the server does not take", code: apicode.AgentBadRequest.FrameName(), unread: "Dispatch refused it"},
+		{name: "a tool the server does not have", code: apicode.AgentUnknownTool.FrameName(), unread: "Dispatch refused it"},
 		{name: "an answer cut short", answer: agentwire.CallAnswer{Status: 200, Body: []byte(`{"items":[`), Cut: true}, unread: "its answer is too large to read", status: 200},
 		{name: "a fault of the server", answer: agentwire.CallAnswer{Status: 500, Body: []byte(`{"code":"INTERNAL"}`)}, unread: "Dispatch could not answer it now", status: 500},
 		{name: "no status", answer: agentwire.CallAnswer{}, unread: "Dispatch could not answer it now"},
@@ -155,8 +155,7 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunOrOfNoRouteEndsIt
 			}
 		}
 	}
-	for _, code := range []string{apicode.AgentGrantEnded.FrameName(), apicode.AgentStaleLease.FrameName(), apicode.AgentCallBudget.FrameName(),
-		apicode.AgentUnknownTool.FrameName(), apicode.AgentBadRequest.FrameName()} {
+	for _, code := range []string{apicode.AgentGrantEnded.FrameName(), apicode.AgentStaleLease.FrameName(), apicode.AgentCallBudget.FrameName()} {
 		wire := &fakeWire{}
 		wire.answer = func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
 			return agentwire.CallAnswer{}, &agentwire.Error{Code: code, Message: "refused for the test"}
@@ -170,6 +169,37 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunOrOfNoRouteEndsIt
 			if e.step != nil && e.step.Kind == agentwire.StepTool {
 				t.Errorf("a read refused with %s saved the step %s", code, e.step.Note)
 			}
+		}
+	}
+}
+
+func TestReadsOfEachRecordThatAreRefusedDoNotEndTheAnswerAndTheOthersAreRead(t *testing.T) {
+	t.Parallel()
+	paths := []string{"/api/v2/projects/P1/access", "/web/projects/P2", "/api/v2/projects/P3/access", "/api/v2/projects/P4/access"}
+	labels := []string{"Read who may see P1", "Read who may see P2", "Read who may see P3", "Read who may see P4"}
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		if readOf(request) == paths[2] {
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: "refused for the test"}
+		}
+		return agentwire.CallAnswer{Status: 200, Body: []byte(`{"read":"` + readOf(request) + `"}`)}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-refused-each", LeaseToken: "lease-refused-each", History: []agentwire.SavedStep{{Step: 4, Kind: agentwire.StepModel}}}
+	reads, err := NewWork(&Agent{Wire: wire}, run).Question().GetEach(t.Context(), labels, paths)
+	if err != nil {
+		t.Fatalf("a refused read ended the answer: %v", err)
+	}
+	want := []string{`6 200 {"read":"/api/v2/projects/P1/access"} ""`, `0 0  "Dispatch refused it"`, `7 0  "Dispatch refused it"`, `8 200 {"read":"/api/v2/projects/P4/access"} ""`}
+	var got []string
+	for _, read := range reads {
+		got = append(got, fmt.Sprintf("%d %d %s %q", read.Step, read.Status, read.Body, read.Unread))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the reads answered\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, e := range wire.seen() {
+		if e.call != nil && strings.Contains(string(e.call.Arguments), "/web/") {
+			t.Errorf("a path that is no read of the server was sent: %s", e.call.Arguments)
 		}
 	}
 }
@@ -458,5 +488,37 @@ func TestReadsOfEachRecordGoSideBySideAndAreSavedInTheirOrder(t *testing.T) {
 	}
 	if !slices.Equal(running, wantRunning) || !slices.Equal(saved, wantSaved) {
 		t.Errorf("the reads showed\n%s\nand saved\n%s\nwant\n%s\nand\n%s", strings.Join(running, "\n"), strings.Join(saved, "\n"), strings.Join(wantRunning, "\n"), strings.Join(wantSaved, "\n"))
+	}
+}
+
+func TestAQuestionsReadOfSeveralIdsSendsAndSavesEachOfThem(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/agents/states?id=session-impl-01&id=session-impl-02"
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		return agentwire.CallAnswer{Status: 200, Body: []byte(`{"read":"` + readOf(request) + `"}`)}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-ids", LeaseToken: "lease-ids", History: []agentwire.SavedStep{{Step: 4, Kind: agentwire.StepModel}}}
+	read, err := NewWork(&Agent{Wire: wire}, run).Question().Get(t.Context(), "Read the states of the sessions", path)
+	if err != nil {
+		t.Fatalf("a read of two ids of a key that takes a list was refused: %v", err)
+	}
+	if read.Status != 200 || string(read.Body) != `{"read":"`+path+`"}` {
+		t.Errorf("the read answered %d %s, want the answer of %s", read.Status, read.Body, path)
+	}
+	var sent, saved []string
+	for _, e := range wire.seen() {
+		switch {
+		case e.call != nil:
+			sent = append(sent, string(e.call.Arguments))
+		case e.step != nil && e.step.Kind == agentwire.StepTool:
+			saved = append(saved, string(e.step.Body))
+		}
+	}
+	if len(sent) != 1 || !strings.Contains(sent[0], `"id":["session-impl-01","session-impl-02"]`) {
+		t.Errorf("the server was sent %v, want one call with both ids in order", sent)
+	}
+	if len(saved) != 1 || !strings.Contains(saved[0], "session-impl-01") || !strings.Contains(saved[0], "session-impl-02") {
+		t.Errorf("the run saved %v, want one read step with both ids", saved)
 	}
 }

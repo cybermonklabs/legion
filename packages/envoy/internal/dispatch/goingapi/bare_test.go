@@ -44,7 +44,7 @@ func TestACallKeepsOnlyTheStringsItsRoutesSchemaFixesWhereverTheyStand(t *testin
 	t.Parallel()
 	catalogue, comment := bareCatalogue(t)
 	call := Call{Method: http.MethodPost, Path: "/api/v2/issues/FERRY-1/comments",
-		Query: map[string]string{"limit": "20", "q": "SECRET query"},
+		Query: map[string]QueryValues{"limit": {"20"}, "q": {"SECRET query"}},
 		Body: map[string]any{
 			"body": "SECRET body", "kind": "note", "due": "2026-12-31", "assignee": "ana@example.com",
 			"blocked_by": []any{"SECRET-1"}, "reply_to": "c-1", "owner": "bob@example.com", "count": json.Number("3"),
@@ -96,7 +96,7 @@ func TestACallKeepsOnlyTheStringsItsRoutesSchemaFixesWhereverTheyStand(t *testin
 func TestACallTheCatalogueDoesNotHoldKeepsNoStringOfItsBody(t *testing.T) {
 	t.Parallel()
 	catalogue, _ := bareCatalogue(t)
-	call := Call{Method: http.MethodPost, Path: "/api/v2/nowhere", Query: map[string]string{"limit": "20"},
+	call := Call{Method: http.MethodPost, Path: "/api/v2/nowhere", Query: map[string]QueryValues{"limit": {"20"}},
 		Body: map[string]any{"kind": "note", "body": "SECRET"}}
 	raw, err := catalogue.Bare(call, bareHidden).Raw()
 	if err != nil {

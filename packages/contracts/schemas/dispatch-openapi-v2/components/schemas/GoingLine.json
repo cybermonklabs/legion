@@ -4,6 +4,9 @@
     "decided": {
       "type": "boolean"
     },
+    "file_second": {
+      "type": "boolean"
+    },
     "line": {
       "enum": [
         "search",
@@ -16,7 +19,8 @@
   },
   "required": [
     "line",
-    "decided"
+    "decided",
+    "file_second"
   ],
   "type": "object"
 }
