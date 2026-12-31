@@ -65,8 +65,6 @@ type CapabilityCheckAnswerForTest = capabilityCheckAnswer
 
 func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
 
-type CommentBodyBlockV2ForTest = commentBodyBlockV2
-
 type CommentRelayFieldsForTest struct {
 	Actor   model.Actor
 	Comment model.Comment

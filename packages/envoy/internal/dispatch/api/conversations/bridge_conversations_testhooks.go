@@ -36,6 +36,8 @@ func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyFo
 
 func AttemptClaimClaimedAtForTest(v *AttemptClaim) *time.Time { return &v.claimedAt }
 
+type CommentBodyBlockV2ForTest = commentBodyBlockV2
+
 type CommentListWarmPlanFieldsForTest struct {
 	Active      time.Duration
 	Lists       int
