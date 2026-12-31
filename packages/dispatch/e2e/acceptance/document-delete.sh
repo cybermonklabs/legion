@@ -797,7 +797,7 @@ keyword_finds() {
 search_at() {
   local deadline=$((SECONDS + 30))
   while :; do
-    get "/api/v1/search?q=$(q "$1")&project=$project&as_of=$(q "$2")"
+    get "/api/v2/search-results?q=$(q "$1")&project=$project&as_of=$(q "$2")"
     [[ "$status" == 409 && "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" == AS_OF_SEARCH_NOT_FILLED ]] || return 0
     ((SECONDS < deadline)) || return 0
     sleep 0.5
@@ -808,14 +808,14 @@ cut_finds() {
   search_at "$1" "$3"
   [[ "$status" == 200 ]] || return 1
   jq -e --arg d "$2" '((.degraded // "") == "") and
-    any(.results[]; .kind == "document" and .id == $d and .block_id == null)' "$work/body" >/dev/null
+    any(.items[]; .kind == "document" and .id == $d and .block_id == null)' "$work/body" >/dev/null
 }
 
 cut_leaves_out() {
   search_at "$1" "$3"
   want_status 200 "$row" "search at a cut after the mark"
   expect "$row" "the search at a cut after the mark leaves the marked document out" false \
-    --arg d "$2" 'any(.results[]; .kind == "document" and .id == $d)'
+    --arg d "$2" 'any(.items[]; .kind == "document" and .id == $d)'
   get "/api/v2/search-results?q=$(q "$1")&project=$project"
   want_status 200 "$row" "search /api/v2 at the present after the mark"
   expect "$row" "the /api/v2 search at the present leaves the marked document out" false \

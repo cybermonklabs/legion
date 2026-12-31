@@ -30,7 +30,7 @@ import {
   pageOf,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-as-of-calls");
@@ -507,14 +507,9 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["results: an issue named owner/repo#n"],
   },
   {
-    routes: ["GET /api/v1/search/results"],
-    kind: "answers",
-    calledAtACutBy: ["search: a query", "search: --kind"],
-  },
-  {
     routes: ["GET /api/v2/search-results"],
-    kind: "present only",
-    calledAtThePresentBy: ["search: a query", "search: --kind"],
+    kind: "answers",
+    calledBy: ["search: a query", "search: --kind"],
   },
   {
     routes: ["GET /api/v1/agents/{session_id}/answers"],
@@ -882,8 +877,6 @@ function answerFor(
       return Response.json(issueResultsBody());
     case "GET /api/v2/issues/{key}/checks":
       return Response.json(checksPage(issueResultsBody()));
-    case "GET /api/v1/search/results":
-      return Response.json(fakeSearchResponse([]));
     case "GET /api/v2/search-results":
       return Response.json(fakeSearchPage([]));
     case "GET /api/v1/agents/{session_id}/answers":

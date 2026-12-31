@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch search --as-of` searches at `GET /api/v2/search-results`, in place of
+  `GET /api/v1/search/results`, and so does a search with a token that reads a past time. What it
+  prints is the same. Where a Dispatch server does not take `as_of` on that route yet, the refusal
+  says that the server is older and that it read nothing.
+time: 2026-12-31T18:05:00Z
+custom:
+  Issue: INFRA-10465
