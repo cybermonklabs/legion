@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
@@ -91,8 +92,10 @@ func TestStoreContract(t *testing.T) {
 		}
 		rig.Barriers = func(t *testing.T) {
 			for n := range topology.RoleMailStreams {
-				if _, err := cluster.JetStream(t).Publish(n.HoldBarrier(), nil); err != nil {
-					t.Fatal(err)
+				for _, subject := range []string{n.HoldBarrier(), contracts.RoleMailboxCutoffSubject(uint64(n), contracts.CutoffSmall, 0, 1)} {
+					if _, err := cluster.JetStream(t).Publish(subject, nil); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 		}
