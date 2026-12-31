@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/known-sessions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/agents/known"),
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
 			"Dispatch holds any record of, so a page links a dispatch://agent/<session "+

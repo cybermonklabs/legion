@@ -9,7 +9,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/marks", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message " +
 			"or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names " +

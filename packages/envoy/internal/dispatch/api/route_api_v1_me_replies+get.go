@@ -11,7 +11,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/me/replies",
 	Caller:  core.CallerRule{Kind: core.CallerPersonForAPI},
-	Sight:   core.SightUntilPrivateForAPI,
+	Sight:   core.SightOpenOnlyForAPI,
 	Description: "The caller's Inbox threads, of the kinds ?kind= names: reply (the default) lists the threads they take part in by writing or being mentioned, in projects they can read. " +
 		"It leaves out an open ask waiting on the caller, except that state=dismissed keeps its muted thread so the caller can restore it. " +
 		"agent lists their direct messages to an agent session holding a reply, including those taken as a turn except / or ! commands taken as a turn; reply,agent lists both in one order. " +
