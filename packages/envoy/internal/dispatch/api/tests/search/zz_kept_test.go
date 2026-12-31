@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -107,8 +108,8 @@ func (r *keptRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatc
 func (r *keptRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 type keptForm struct {
-	name                    string
-	prepared, kept, rewrite bool
+	name                          string
+	prepared, kept, rewrite, open bool
 }
 
 var keptForms = []keptForm{
@@ -118,10 +119,28 @@ var keptForms = []keptForm{
 	{name: "sent-new", rewrite: true},
 	{name: "named-new", prepared: true, rewrite: true},
 	{name: "kept-new", prepared: true, kept: true, rewrite: true},
+	{name: "sent-open", prepared: true, open: true},
+	{name: "kept-open", prepared: true, kept: true, open: true},
 }
 
 func keptRewrite(text string) string {
 	return strings.ReplaceAll(text, `to_bm25query($1 || '', `, `to_bm25query(case when true then $1 end, `)
+}
+
+const (
+	keptPageFilters = `$13::text as status_filter, $14::text as author_filter, $15::timestamptz as updated_since`
+	keptPageNone    = `''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since, $13::text as given_status, $14::text as given_author, $15::timestamptz as given_since`
+)
+
+// keptOpen is the page of a search without a filter on a status, an author or a time: its text says so.
+func keptOpen(statement keptStatement) (string, bool) {
+	if len(statement.args) != 27 || !strings.Contains(statement.sql, keptPageFilters) || fmt.Sprint(statement.args[12]) != "" || fmt.Sprint(statement.args[13]) != "" {
+		return statement.sql, false
+	}
+	if since := fmt.Sprint(statement.args[14]); since != "<nil>" {
+		return statement.sql, false
+	}
+	return strings.Replace(statement.sql, keptPageFilters, keptPageNone, 1), true
 }
 
 type keptTimes struct {
@@ -215,6 +234,9 @@ func (r *keptReplay) play(t *testing.T, ops []keptOp, at int, form keptForm, exp
 	big := ops[at].statements[len(ops[at].statements)-1]
 	if form.rewrite {
 		big.sql = keptRewrite(big.sql)
+	}
+	if form.open {
+		big.sql, _ = keptOpen(big)
 	}
 	if form.kept {
 		if _, err := r.conn.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
@@ -387,7 +409,7 @@ func seedKept(t *testing.T, database *store.Store) {
 			select 'issue' as kind, key as id, null::text[] as covers, project_key from issues
 			union all select 'document_block', a.id || '#b' || w, array['b' || w], a.project_key from (select * from artifacts where kind = 'doc' order by md5(id::text) limit 3000) a cross join generate_series(1, 2) w
 			union all select 'comment_block', 'comment/' || c.id || '#b1', array['b1'], split_part(c.issue_key, '-', 1) from (select * from comments order by md5(id::text) limit 8000) c
-			union all select 'message_block', 'message/' || m.id || '#b1', array['b1'], split_part(m.issue_key, '-', 1) from (select * from messages order by md5(id::text) limit 8000) m
+			union all select 'message_block', 'message/' || m.id || '#b1', array['b1'], split_part(m.issue_key, '-', 1) from (select * from messages order by md5(id::text) limit `+cmp.Or(os.Getenv("ZZ_MESSAGES"), "8000")+`) m
 			union all select 'ask_part', 'ask/' || q.id || '#b1', array['b1'], split_part(q.issue_key, '-', 1) from (select * from asks order by md5(id::text) limit 5000) q) o
 		on conflict do nothing`)
 	t.Logf("SEED vectors %.1f s", time.Since(started).Seconds())
@@ -397,6 +419,16 @@ func seedKept(t *testing.T, database *store.Store) {
 		t.Logf("SEED %.60s %.1f s", index, time.Since(started).Seconds())
 	}
 	apitest.DrainThenAnalyze(t, t.Context(), database, "vacuum (analyze)")
+}
+
+func TestZZKeptTexts(t *testing.T) {
+	into := os.Getenv("ZZ_OUT")
+	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME"}}.parameters(t, oneList)
+	for name, text := range core.SearchKeptTextsForZZ(parameters) {
+		if err := os.WriteFile(filepath.Join(into, "text-"+name+".sql"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestZZKept(t *testing.T) {
@@ -550,7 +582,7 @@ func measureKept(t *testing.T, replay *keptReplay, ops []keptOp, at int, name st
 	t.Helper()
 	var forms []keptForm
 	for _, form := range keptForms {
-		if (form.rewrite && !rewritten) || (form.name == "sent-new" || form.name == "named") && !unnamed {
+		if _, opens := keptOpen(ops[at].statements[len(ops[at].statements)-1]); (form.open && !opens) || (form.rewrite && !rewritten) || (form.name == "sent-new" || form.name == "named") && !unnamed {
 			continue
 		}
 		forms = append(forms, form)
