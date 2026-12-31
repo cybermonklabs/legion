@@ -88,13 +88,14 @@ type Groups struct {
 
 // Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
 // group that does not move. StartedAt is when a move that is not finished yet began, zero for none: the side
-// can have changed already.
+// can have changed already. Number is higher at each write of the record, 0 for a record that states none.
 type Group struct {
 	Side         Side
 	From         Side
 	StartedAt    time.Time
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
+	Number       uint64
 }
 
 // Presence says when a process of a session was last seen. Known lists the processes that have a record, and
