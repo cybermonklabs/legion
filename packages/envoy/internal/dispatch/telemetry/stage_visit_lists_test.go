@@ -47,6 +47,7 @@ func TestTheVisitListsGiveTheFormerViewsRows(t *testing.T) {
 		}
 	}
 	fixture := timelineIssues(t)
+	fixture.state("TL-5", "2026-12-12T20:12:00Z", change("claim", nil, "working", "implementer"))
 	atBoundary := fixture.result("TL-5", "TL-5", "2026-12-12T20:20:00.000Z", "ses_impl5", "implementer", "at-boundary", "aaaaaaaa", "pass")
 	afterBoundary := fixture.result("TL-5", "TL-5", "2026-12-12T20:20:00.001Z", "ses_impl5", "implementer", "after-boundary", "aaaaaaaa", "pass")
 	fixture.send(store)
@@ -84,10 +85,10 @@ func TestTheVisitListsGiveTheFormerViewsRows(t *testing.T) {
 	} else {
 		t.Logf("stage_visits returned the same %d rows as the former view at %s", len(got), at)
 	}
-	boundary := "SELECT age_minutes, has(checks.id, '" + atBoundary + "'), has(checks.id, '" + afterBoundary + "')" +
+	boundary := "SELECT age_minutes, working_minutes, has(checks.id, '" + atBoundary + "'), has(checks.id, '" + afterBoundary + "')" +
 		" FROM events.stage_visits_after WHERE project = 'TL' AND issue_key = 'TL-5' AND slug = 'tl-5-implementer'"
-	if got, want := store.Query(t, telemetrytest.Admin, boundary), "10\t1\t0"; got != want {
-		t.Errorf("open visit at the lists' as_of, age and checks at and after the boundary: got %q, want %q", got, want)
+	if got, want := store.Query(t, telemetrytest.Admin, boundary), "10\t8\t1\t0"; got != want {
+		t.Errorf("open visit at the lists' as_of, age, working time and checks at and after the boundary: got %q, want %q", got, want)
 	}
 	intervals()
 	pinnedView(t, store, migrationStatement(t, visitListsBeforeVisits, start("stage_visits")), "stage_visits", "_before", at)
