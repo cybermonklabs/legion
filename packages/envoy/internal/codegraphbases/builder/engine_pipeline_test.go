@@ -69,6 +69,12 @@ type pipelineFixture struct {
 
 func newPipelineFixture(t *testing.T) *pipelineFixture {
 	t.Helper()
+	return newPipelineFixtureWithEngine(t, pipelineEngine)
+}
+
+// newPipelineFixtureWithEngine is newPipelineFixture with runtime as the engine's Node runtime.
+func newPipelineFixtureWithEngine(t *testing.T, runtime string) *pipelineFixture {
+	t.Helper()
 	origin, _, commit, _ := sourceFixture(t)
 	root := t.TempDir()
 	staged := filepath.Join(root, "staged")
@@ -84,7 +90,7 @@ func newPipelineFixture(t *testing.T) *pipelineFixture {
 	fake, store := newPublicationStore(t)
 	const bundleBucket, bundleObject = "example-source", "codegraph-source/pipeline.bundle"
 	fake.put(bundleBucket, bundleObject, bundle, fake.now())
-	archive := writeReleaseArchive(t, pipelineEngine, "")
+	archive := writeReleaseArchive(t, runtime, "")
 	engine := engineFixtureInputs(t, archive, fmt.Sprintf("%x", sha256.Sum256(archive)))
 
 	j := testBuildJob(jobspec.Full)
