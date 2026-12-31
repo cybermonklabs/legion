@@ -312,8 +312,8 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 }
 
 // TestALockedSearchQueueHoldsNoEventBackFromTheOutbox locks the search queue in a session of its own, as a
-// vacuum full of it does, and commits events that queue no search item. The outbox publishes each
-// within a second of its commit.
+// vacuum full of it does, and commits events that queue no search item, each while the reads of the
+// queue of both processes wait for that lock. The outbox publishes each within a second of its commit.
 func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1)
@@ -324,6 +324,7 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 			return err
 		}
 		for n := range 5 {
+			awaitQueueReadsAtALock(t, rig.database, 2)
 			written := rig.committing(t, func() {
 				if err := rig.commit(ctx, func(tx pgx.Tx) error {
 					_, err := appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
