@@ -1,5 +1,6 @@
 import {
   isAnswerBeingSaved,
+  isOfKnownTopic,
   isRemovalBeingSaved,
   type NewsQueue,
   type TopicChange,
@@ -82,3 +83,19 @@ export function readyChanges(state: ChangeQueue, now: number): readonly PendingC
       !isHeldByRemoval(state, word)
   );
 }
+
+export const ownFollow = (list: string, topic: string): TopicChange => ({
+  id: `${list}/${topic}`,
+  topic,
+  kind: "follow",
+});
+
+const isOwnFollow = ({ id, kind }: Omit<TopicChange, "topic">, topic: string): boolean =>
+  kind === "follow" && id.endsWith(`/${topic}`);
+
+export const followsOfKnownTopics = (state: ChangeQueue): readonly PendingChange[] =>
+  readyChanges(state, Infinity).filter(({ topic }) => {
+    const words = wordsOnceSaved(state, topic);
+    const newest = words.slice(words.map(({ kind }) => kind).lastIndexOf("unfollow") + 1);
+    return newest.some((word) => isOfKnownTopic(word) || isOwnFollow(word, topic));
+  });

@@ -25,6 +25,8 @@ export const STATEMENTS = {
   gap: "9a: rule 9: a saved gap is never told again, and none is confirmed before its save",
   gapAgain: "9b: rule 9 and sentence 9: a saved gap that a page names again is confirmed once more",
   gapOpen: "9c: rule 9: a page gives no gap again that the host has open or is saving",
+  gapNew: "9d: rule 9: a gap with a new id reaches the host, however like another one it is",
+  gapName: "9e: rule 9: a receipt names a gap by its session and its id alone",
   wait: "11a: rule 11 and sentences 2, 7: every page wait holds for its named mailbox",
   unread: "11b: rule 11 and RD3: a page that says more without a higher number counts for nothing",
   rest: "1 to 5: section 5 statements 1, 4, 6: healing finishes all that was heard, without spin",

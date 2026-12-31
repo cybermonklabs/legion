@@ -17,7 +17,7 @@ import { heartbeatFence, status } from "../native/session";
 
 const HOUR = 3_600_000;
 const lacks = { projects: ["ACME"], others: true };
-const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [] };
+const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [] };
 const foreign = { status: "changed", context_id: other, list: { ...list, list_seq: 2n }, lacks };
 const ours = { ...foreign, context_id: under.context_id };
 const options = { changes: [], isNew: false, savedList };
@@ -87,7 +87,7 @@ test("projects P2: same-rights changed ends lacks in its save without another li
 test("projects P3: no_list carries lacks into the whole list's save", () => {
   const rig = withOptions({ ...options, listConfirmedAt: 5 });
   rig.now = 100;
-  up(rig).answer("list", { status: "no_list", lacks });
+  up(rig).answer("list", { status: "no_list", last_write: null, lacks });
   expect(news(rig).some((entry) => entry.projectRecord !== undefined)).toBe(false);
   saveAll(rig);
   rig.answer("list", stored(3n));
@@ -119,7 +119,7 @@ test("projects P6: restart restores an open loss with its start", () => {
   const rig = up(withOptions({ ...options, listConfirmedAt: 1 })).answer("list", foreign);
   const projectRecord = news(rig).at(-1)?.projectRecord;
   if (projectRecord === undefined) throw new Error("no record");
-  const at = { logId: "l1", listSeq: 2n };
+  const at = { logId: "l1", listSeq: 2n, write: list.write };
   const restarted = withOptions({
     ...options,
     savedList: { at, topics: [] },
@@ -202,7 +202,7 @@ test("projects P10: a loss leaves the record 72 hours after its end", () => {
 });
 
 test("projects P11: a lower list keeps what it lacks for the save of the recovered list", () => {
-  const at = { logId: "l1", listSeq: 9n };
+  const at = { logId: "l1", listSeq: 9n, write: list.write };
   const rig = withOptions({ ...options, savedList: { at, topics: [] }, listConfirmedAt: 3 });
   rig.now = 50;
   up(rig).answer("list", ours);

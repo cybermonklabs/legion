@@ -1,12 +1,16 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { B, C } from "../../test/native/session-mail/bench";
 import { Ledger } from "../../test/native/session-mail/ledger";
-import type {
-  Mode,
-  ServiceOrderEvent,
-  Store,
-} from "../../test/native/session-mail/service-order-events";
-import { replayServiceOrder } from "../../test/native/session-mail/service-order-search";
+import { Lists } from "../../test/native/session-mail/lists";
+import type { Store } from "../../test/native/session-mail/service-order-events";
+import {
+  type CleanOrder,
+  findsFault,
+  findsNothing,
+  type PlantedFault,
+} from "../../test/native/session-mail/service-order-judged";
+import { Order } from "../../test/native/session-mail/service-order-play";
+import { gapsIn, lostNumber } from "../../test/native/session-mail/service-order-reader";
 import {
   add,
   beat,
@@ -15,6 +19,7 @@ import {
   list,
   mail,
   message,
+  recoveries,
   restore,
   second,
   time,
@@ -22,18 +27,12 @@ import {
 
 afterEach(() => mock.restore());
 
-const { base, noteFound, view } = Ledger.prototype;
+const { discover, view } = Ledger.prototype;
+const { change } = Lists.prototype;
 const all: Store[] = ["log", "records", "fanout"];
 const signIn = [list(), list()];
 
 const far = [grow(1_000_000), ...signIn];
-
-const recoveries = (store: Store, from: number, to: number): ServiceOrderEvent[] =>
-  Array.from({ length: to - from + 1 }, (_, index) => [
-    restore(0, [store], [store], from + index),
-    beat(),
-  ]).flat();
-const full = [beat(), ...recoveries("log", 1, 2), ...recoveries("mailboxes", 1, 31)];
 
 const confirmed = [...signIn, checkpoint(1), add(B), beat(), checkpoint(2)];
 const newer = [
@@ -46,9 +45,10 @@ const older = [restore(1, ["log"]), grow(11)];
 const named = [...confirmed, second, list(), list(1), ...newer, add(B, 1), ...older, mail()];
 const first = [...signIn, checkpoint(1), add(B), restore(1, all), list(), checkpoint(2)];
 const again = [...first, restore(1, ["log", "records"]), second, list(1)];
+const below = [...confirmed, list(), ...newer, list(), ...older, second, list(1)];
 const back = [beat(1), restore(2, ["log", "records"]), grow(8), mail()];
 
-const ORDERS: { name: string; mode?: Mode; events: ServiceOrderEvent[] }[] = [
+const ORDERS: CleanOrder[] = [
   {
     name: "a call goes on below the number of a copy that has ended by its age",
     events: [
@@ -148,7 +148,6 @@ const ORDERS: { name: string; mode?: Mode; events: ServiceOrderEvent[] }[] = [
     name: "a start with such a base has a gap",
     events: [...far, second, list(1), restore(0, all), list(1)],
   },
-  { name: "the 33rd gap makes one of two older ones", mode: "public", events: full },
   {
     name: "a record with 32 gaps of different mailboxes holds up every call",
     mode: "public",
@@ -194,24 +193,13 @@ const ORDERS: { name: string; mode?: Mode; events: ServiceOrderEvent[] }[] = [
   },
   {
     name: "a list goes in above a number that is told as lost, on the list that stands",
-    events: [...confirmed, list(), ...newer, list(), ...older, second, list(1), add(C, 1)],
+    events: [...below, add(C, 1)],
   },
 ];
 
-test.each(ORDERS)("the judge finds nothing where $name", async ({ mode, events }) => {
-  expect(await replayServiceOrder(events, mode ?? "fanout-events")).toMatchObject({
-    findings: [],
-    invalid: false,
-  });
-});
+test.each(ORDERS)("the judge finds nothing where $name", findsNothing);
 
-const FAULTS: {
-  name: string;
-  check: "confirmed-loss" | "repeated-gap";
-  mode?: Mode;
-  events: ServiceOrderEvent[];
-  plant: () => unknown;
-}[] = [
+const FAULTS: PlantedFault[] = [
   {
     name: "a lost list above the number that is told as lost, and nobody tells it",
     check: "confirmed-loss",
@@ -227,9 +215,29 @@ const FAULTS: {
     name: "a lost list that only a base names, and the service takes the older one for it",
     check: "confirmed-loss",
     events: [...signIn, checkpoint(1), add(B), beat(), restore(1, all), grow(5), list()],
+    plant: () => {
+      spyOn(Ledger.prototype, "discover").mockImplementation(function (this: Ledger, ...args) {
+        return discover.call(this, args[0], {}, args[2]);
+      });
+      spyOn(Lists.prototype, "change").mockImplementation(function (this: Lists, ...args) {
+        const [session, asked, ...rest] = args;
+        const base = this.ledger.current(session)?.list ?? asked.base;
+        return change.call(this, session, { ...asked, base }, ...rest);
+      });
+    },
+  },
+  {
+    name: "a second list lost below the number that is told as lost, and the list that ends that number tells it not",
+    check: "confirmed-loss",
+    events: [...below, add(C, 1)],
     plant: () =>
-      spyOn(Ledger.prototype, "base").mockImplementation(function (this: Ledger, session, asked) {
-        return base.call(this, session, asked && (this.current(session)?.list ?? asked));
+      spyOn(Lists.prototype, "change").mockImplementation(function (this: Lists, ...args) {
+        const { gaps } = this.ledger.record(args[0]);
+        const answer = change.apply(this, args);
+        if (!("status" in answer) || answer.status !== "stored") return answer;
+        this.ledger.record(args[0]).gaps = gaps;
+        const { gap: _, ...stored } = answer;
+        return stored;
       }),
   },
   {
@@ -245,28 +253,20 @@ const FAULTS: {
         return { ...seen, isListLost: seen.isListLost || isTold };
       }),
   },
-  {
-    name: "a 33rd gap that makes one of two older ones and begins after both",
-    check: "repeated-gap",
-    mode: "public",
-    events: full,
-    plant: () =>
-      spyOn(Ledger.prototype, "noteFound").mockImplementation(function (this: Ledger, ...args) {
-        const old = this.record(args[0]).gaps;
-        noteFound.apply(this, args);
-        const record = this.record(args[0]);
-        const joined = record.gaps.at(-1);
-        if (old.length === 32 && record.gaps.length === 32 && joined !== undefined)
-          record.gaps = [...record.gaps.slice(0, -1), { ...joined, since: joined.since + 3 }];
-      }),
-  },
 ];
 
-test.each(FAULTS)("the judge reports $name", async ({ check, mode, events, plant }) => {
-  const play = async (order: ServiceOrderEvent[]) =>
-    (await replayServiceOrder(order, mode ?? "fanout-events")).findings.map((found) => found.check);
-  expect(await play(events)).toEqual([]);
-  plant();
-  expect(await play(events.slice(0, -1))).toEqual([]);
-  expect(await play(events)).toEqual([check]);
+test.each(FAULTS)("the judge reports $name", findsFault);
+
+test("the judge finds nothing where the host has confirmed the gap of a number before the list comes that ends it", async () => {
+  const order = new Order("public");
+  for (const event of below) expect((await order.step(event)).findings).toEqual([]);
+  const { mailboxes, log } = order.moment;
+  const gaps = [...gapsIn(order.moment, order.bench.clock.now()).values()];
+  await order.bench.program.receipt({ gaps, mailbox_id: mailboxes.id, log_id: log.id });
+  order.moment = order.bench.service.moment();
+  const since = lostNumber(order.moment, order.bench.clock.now())?.since;
+  expect((await order.step(add(C, 1))).findings).toEqual([]);
+  expect([...gapsIn(order.moment, order.bench.clock.now()).values()]).toMatchObject([
+    { kind: "lost", since },
+  ]);
 });

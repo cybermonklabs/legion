@@ -1,13 +1,19 @@
 import type { SessionHandled, SessionMailPage } from "@legion/contracts/envoy-native";
 import { isHostAsked } from "../../src/native/follows";
 import { status } from "../../src/native/session";
-import type { SessionNews, SessionWord, TopicChange } from "../../src/native/session-news";
+import type {
+  SessionGap,
+  SessionNews,
+  SessionWord,
+  TopicChange,
+} from "../../src/native/session-news";
 import type { SessionUnder } from "../../src/native/session-rights";
 import { ack, currentReceipt, type Rig, type RigOptions, withOptions } from "./session-bench";
 
 export class SessionRecord {
   readonly saved: SessionNews[] = [];
   readonly handled = new Set<string>();
+  readonly gaps: SessionGap[] = [];
   owed: readonly SessionWord[] = [];
   confirmed?: number;
   nothingMissingAt: ReadonlyMap<string, number> = new Map();
@@ -80,6 +86,7 @@ export class SessionRecord {
       answered,
       changes: made = [],
       followsGone,
+      gap,
       list,
       listWasAsked,
       listAskIsOver,
@@ -113,10 +120,11 @@ export class SessionRecord {
             },
           }),
       ...(listWasAsked ? { listWasAsked } : {}),
-      ...(listAskIsOver ? { listWasAsked: false } : {}),
+      ...(listAskIsOver || gap?.followsSlept ? { listWasAsked: false } : {}),
       ...(projectRecord === undefined ? {} : { projectRecord }),
     };
     this.owed = [...this.owed, ...notices];
+    if (gap !== undefined) this.gaps.push(gap);
     this.saved.push(news);
     return news;
   }

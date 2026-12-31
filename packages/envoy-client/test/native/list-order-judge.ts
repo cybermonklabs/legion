@@ -3,8 +3,15 @@ import type { ListCall } from "../../src/native/follows";
 import type { NewsEntry, TopicChange } from "../../src/native/session-news";
 import { CallJudge, isFollowAlone } from "./list-order-call";
 import { Debts } from "./list-order-debts";
-import type { OpenCall, Outside, Place, Sent, Taking } from "./list-order-facts";
-import type { ListHost } from "./list-order-host";
+import {
+  type Held,
+  heldAs,
+  type OpenCall,
+  type Outside,
+  type Sent,
+  type Taking,
+} from "./list-order-facts";
+import { isEndOfMark, type ListHost } from "./list-order-host";
 import { MarkJudge } from "./list-order-marks";
 import type { Answer, KnownMail } from "./list-order-service";
 import { TopicJudge } from "./list-order-topics";
@@ -24,9 +31,10 @@ export class ListJudge {
   #isRunning = false;
   #startAt?: number;
   #isQuestion = false;
-  #first?: Place;
+  #first?: Held;
   #isGone = false;
   #given: ReadonlySet<string> = new Set();
+  #saves: readonly NewsEntry[] = [];
 
   constructor(host: ListHost) {
     const fault = (what: string): void => this.#fault(what);
@@ -39,8 +47,11 @@ export class ListJudge {
   get answers(): number {
     return this.#answers;
   }
-  get given(): ReadonlySet<string> {
-    return this.#given;
+
+  carries(call: ListCall, last: Sent | undefined): Pick<Sent, "given" | "wishes" | "newer"> {
+    const { isGiven = false, topics: saved = [] } = this.#debts.lost ?? {};
+    const given = call.whole && isGiven ? { given: this.#given } : {};
+    return { ...given, ...this.topics.wishes.carries(call, last, { ...given, saved }) };
   }
 
   get canRead(): boolean {
@@ -61,6 +72,7 @@ export class ListJudge {
 
   begins(now: number, clock: number): void {
     this.topics.begins(now, clock);
+    this.marks.begins();
     this.#isGone = false;
     this.#isAnswer = false;
     this.#isQuestion = false;
@@ -92,8 +104,7 @@ export class ListJudge {
     this.#startAt = answer.status === "stored" && sent.call.start ? sent.since : undefined;
     if (answer.status === "ended") return;
     if (answer.status === "no_list") {
-      this.marks.hasNoList();
-      this.#debts.hasNoList(sent.call, this.topics.known?.topics ?? []);
+      this.marks.hasNoList(this.#debts.hasNoList(sent.call, answer, this.topics.known));
     } else this.#hearsList(sent, answer);
   }
 
@@ -109,35 +120,44 @@ export class ListJudge {
     sent: Sent,
     answer: Extract<SessionListResult, { readonly status: "stored" | "changed" }>
   ): void {
-    const { base, start, whole } = sent.call;
-    const { list } = answer;
+    const { base, start, whole, came_by } = sent.call;
+    const { list, gap } = answer;
+    const named = { sent, ...(gap === undefined ? {} : { gap }) };
     this.#debts.hearsList(list, sent.since);
     if (answer.status === "stored") {
       this.#debts.isStored(sent, list.log_id);
-      this.#takesIn(list, { sent, stored: answer });
+      this.#takesIn(list, { ...named, stored: answer });
       return;
     }
     const isOther = base === null || base.log_id !== list.log_id;
     const isLower = !isOther && list.list_seq < base.list_seq;
-    const isByMark = isOther && !whole && start && this.#host.disk.listWasAsked;
-    const isAddBack = isLower || (isOther && whole) || isByMark;
-    if (!isAddBack || (whole && base === null)) {
-      this.#takesIn(list, { sent, isAddBack });
+    const known = this.topics.known;
+    const isUnproved = isOther || (known !== undefined && known.cameBy !== list.came_by);
+    const isByMark = isUnproved && !isLower && !whole && start && this.#host.disk.listWasAsked;
+    const isAddBack = isLower || (isUnproved && whole) || isByMark;
+    const isGiven = whole && sent.given !== undefined && came_by === (list.came_by ?? null);
+    if (!isAddBack || isGiven) {
+      this.#takesIn(list, { ...named, isAddBack: isAddBack || isGiven });
       return;
     }
     const saving = this.#host.saving;
+    const endOut = this.#saves.find(
+      ({ id, news }) => isEndOfMark(news) && (id === saving?.id || !news.listAskIsOver)
+    );
     this.#debts.question = {
-      waiting: { list, sent, isAddBack },
-      ...(isByMark && saving?.news.listAskIsOver ? { endOut: saving.id } : {}),
+      waiting: { list, ...named, isAddBack },
+      ...(isByMark && endOut !== undefined ? { endOut: endOut.id } : {}),
     };
   }
 
   #takesIn(list: SessionList, how: Taking): void {
-    const isOtherLog = this.topics.known !== undefined && this.topics.known.log !== list.log_id;
-    const place = { log: list.log_id, seq: list.list_seq };
+    const { known } = this.topics;
+    const isOtherLog = known !== undefined && known.log !== list.log_id;
+    const place = heldAs(list);
     this.#isAnswer = true;
     this.#isRunning = true;
     this.#isQuestion = how.isAddBack === true;
+    this.marks.takesIn(how.gap);
     this.topics.takesIn(list, how);
     if (how.stored !== undefined) {
       if (this.#first?.log !== place.log) this.#first = place;
@@ -158,8 +178,9 @@ export class ListJudge {
       this.#takesIn(question.waiting.list, { ...question.waiting, isUnknown });
     else if (this.#debts.lost !== undefined) {
       this.#debts.lost.topics = known.map(({ topic }) => topic);
+      this.#debts.lost.isGiven = true;
       this.#isGone = isUnknown;
-      if (isUnknown) this.topics.forgetsAll();
+      if (isUnknown) this.topics.forgetsAll(this.#debts.lost.cameBy);
     }
   }
 
@@ -169,11 +190,13 @@ export class ListJudge {
     const question = this.#debts.question;
     if (question?.waiting === undefined || question.endOut !== entry.id) return;
     this.#debts.question = undefined;
-    this.#takesIn(question.waiting.list, { sent: question.waiting.sent });
+    const { list, isAddBack, ...named } = question.waiting;
+    this.#takesIn(list, named);
   }
 
-  saveFailed({ id }: NewsEntry): void {
-    if (this.#debts.question?.endOut === id) this.#debts.question.endOut = undefined;
+  saveFailed({ id, news }: NewsEntry): void {
+    if (news.listAskIsOver && this.#debts.question?.endOut === id)
+      this.#debts.question.endOut = undefined;
   }
 
   isPastGaps(): boolean {
@@ -204,6 +227,7 @@ export class ListJudge {
   }
 
   sees(outside: Outside): void {
+    this.#saves = outside.saves;
     this.#hears(outside.saves);
     this.marks.asksHost(outside);
     this.#calls.goes(outside);
@@ -231,6 +255,7 @@ export class ListJudge {
     list:
       | {
           readonly seq: bigint;
+          readonly write: string;
           readonly topics: readonly string[];
           readonly off: readonly string[];
         }
@@ -238,7 +263,7 @@ export class ListJudge {
     when: string
   ): void {
     const { at } = this.#host.disk.savedList ?? {};
-    if (at?.logId !== log || at.listSeq !== list?.seq)
+    if (at?.logId !== log || at.listSeq !== list?.seq || at.write !== list.write)
       this.#fault(`rule 13: the host's saved list is not the one in force ${when}`);
     this.topics.agrees(list ?? { topics: [], off: [] }, when);
   }

@@ -66,6 +66,10 @@ export const EVENTS = {
   "a second heartbeat answer arrives": (one) => one.repeatsBeat(),
   "a move adds t": (one) => one.service.moves(T),
   "a move adds u": (one) => one.service.moves(U),
+  "the session comes back by a new move": (one) => one.service.comesBack(),
+  "another program ends the whole list": (one) => one.service.isEnded(),
+  "the log goes back by one list and gives its number again": (one) =>
+    one.service.goesBackToItsNumbers(),
   "the log goes back unnoticed": (one) => one.service.goesBackUnnoticed(),
   "the next whole list is refused": (one) => one.service.refusesWhole(),
   "a topic has to wait a second": (one) => one.service.waits(1_000),

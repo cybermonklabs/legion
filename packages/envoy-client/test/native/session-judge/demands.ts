@@ -4,6 +4,7 @@ import { isNumberAhead, isReadingHeld, type ObservedCopy } from "./dropped";
 import { elsewhereUntil, noListUntil } from "./elsewhere";
 import { endDemands } from "./ending";
 import { type Facts, PUT_OFF_MS } from "./facts";
+import { fullDemands } from "./full-page";
 import type { Seen } from "./judge";
 import { isUnread } from "./mailbox";
 import { mayWait, overtakenDemands } from "./overtaken";
@@ -73,6 +74,8 @@ export function demandFaults(facts: Facts, seen: Seen): readonly string[] {
     !isReset(facts)
   )
     faults.push(...receiptDemands(facts, now), ...gapDemands(facts));
+  if (facts.pageThrough === undefined && !paused("receipt") && !isOut("receipt") && !isOut("mail"))
+    faults.push(...fullDemands(facts));
   faults.push(...overtakenDemands(facts, seen));
   if (startOwed(facts)) {
     const isHeld =

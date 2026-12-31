@@ -2,6 +2,7 @@ import type { SessionMailCopy } from "@legion/contracts/envoy-native";
 import { decodeSessionListAnswer, decodeSessionMailAnswer } from "@legion/contracts/envoy-native";
 import { rightsAt, SESSION, sees } from "../session-judge/context";
 import type { Frame } from "../session-mail/types";
+import { noList } from "../session-mail/view";
 import { observesLists } from "./list-stores";
 import { heartbeatOf, requestOf } from "./wire";
 import type { World } from "./world";
@@ -30,6 +31,7 @@ export function anotherProgramStores(
   change?: { readonly add: readonly string[]; readonly remove: readonly string[] }
 ): boolean {
   const list = world.service.list(SESSION);
+  const { last_write, came_by = null } = noList(world.own.plain, SESSION, world.now);
   let isStored = false;
   another(
     world,
@@ -37,8 +39,12 @@ export function anotherProgramStores(
       verb: "list",
       request: {
         start: true,
-        whole: list === undefined,
-        base: list === undefined ? null : { log_id: list.log_id, list_seq: list.list_seq },
+        ...(list === undefined
+          ? { whole: true, base: null, last_write, came_by }
+          : {
+              whole: false,
+              base: { log_id: list.log_id, list_seq: list.list_seq, write: list.write },
+            }),
         add: change?.add ?? list?.topics ?? world.host.topics,
         remove: change?.remove ?? [],
         saved: [],

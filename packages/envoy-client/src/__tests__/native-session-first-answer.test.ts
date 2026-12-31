@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { agentInputSubject, type SessionMailCopy } from "@legion/contracts/envoy-native";
 import {
   copy,
   idle,
@@ -13,7 +14,12 @@ import {
   session,
   textOf,
 } from "../../test/native/session-bench";
-import { heartbeatFence, openCalls, type SessionEvent } from "../native/session";
+import {
+  heartbeatFence,
+  openCalls,
+  type SessionAnswer,
+  type SessionEvent,
+} from "../native/session";
 
 for (const first of ["page", "unavailable"] as const) {
   test(`RD10.${first === "page" ? "2" : "3"}: the first ${first} answer alone controls its request`, () => {
@@ -287,4 +293,98 @@ test("RD10.2: a second answer to an answered read does not hold back the read th
   expect(textOf(rig.state)).toBe(state);
   rig.answer("mail", page([copy(2)], 2n));
   expect(messages(rig)).toEqual(["m1", "m2"]);
+});
+
+describe("the first answer to a call counts, and a different one after it changes nothing", () => {
+  const unavailable = { refusal: { code: "unavailable", retry_after_ms: 60_000 } };
+  const later = { ...list, list_seq: 2n, topics: ["A"] };
+  const places = (seq: bigint, mailbox_id = "m1") => ({
+    result: {
+      mailbox_id,
+      log_id: "l1",
+      places: new Map([[session, { seq, log_seq: seq * 10n, log_id: "l1" }]]),
+    },
+  });
+  const bad = copy(1, { origin_subject: agentInputSubject("acme", "another", "instruction") });
+  const reads = (...copies: readonly SessionMailCopy[]): Rig =>
+    idle()
+      .event({ kind: "heartbeat", fence: heartbeatFence(idle().state, 0), mail: known(1n) })
+      .run()
+      .answer("mail", page(copies));
+  type Answer =
+    | Pick<Extract<SessionAnswer, { readonly refusal: object }>, "refusal">
+    | Pick<Extract<SessionAnswer, { readonly result: object }>, "result">;
+  const calls: readonly {
+    readonly verb: "list" | "mail" | "receipt" | "refuse";
+    readonly asks: () => Rig;
+    readonly answers: Readonly<Record<string, Answer>>;
+  }[] = [
+    {
+      verb: "list",
+      asks: () => {
+        const rig = idle();
+        saveAll(rig);
+        return rig
+          .event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] })
+          .run();
+      },
+      answers: {
+        stored: { result: { status: "stored", list: later, added: [], refused: [] } },
+        changed: { result: { status: "changed", context_id: "c", list: { ...later, topics: [] } } },
+        no_list: { result: { status: "no_list", last_write: null } },
+        list_too_large: { refusal: { code: "list_too_large" } },
+        unavailable,
+      },
+    },
+    {
+      verb: "mail",
+      asks: () =>
+        idle()
+          .event({ kind: "heartbeat", fence: heartbeatFence(idle().state, 0), mail: known(2n) })
+          .run(),
+      answers: {
+        "a page": { result: page([copy(1), copy(2)]) },
+        "a page of another mailbox": { result: page([], 0n, { mailbox_id: "m2" }) },
+        no_list: { refusal: { code: "no_list" } },
+        unavailable,
+      },
+    },
+    {
+      verb: "receipt",
+      asks: () => reads(copy(1)).word("m1", "handled"),
+      answers: {
+        "its place": places(1n),
+        "a lower place": places(0n),
+        "a place in another mailbox": places(1n, "m2"),
+        unavailable,
+      },
+    },
+    {
+      verb: "refuse",
+      asks: () => reads(bad),
+      answers: {
+        refused: { result: { status: "refused" } },
+        not_here: { result: { status: "not_here" } },
+        other_mailbox: { refusal: { code: "other_mailbox", mailbox_id: "m2" } },
+        unavailable,
+      },
+    },
+  ];
+  for (const { verb, asks, answers } of calls)
+    for (const [first, one] of Object.entries(answers))
+      for (const [second, other] of Object.entries(answers).filter(([name]) => name !== first))
+        test(`${verb}: ${first}, then ${second}`, () => {
+          const rig = asks();
+          const { call } = rig.last(verb);
+          const hears = (answer: Answer) =>
+            rig.event({ kind: "answer", call, answer: { request_id: "same", ...answer } }).run();
+          const before = textOf(rig.state);
+          hears(one);
+          const after = textOf(rig.state);
+          expect(after).not.toBe(before);
+          const acts = rig.acts.length;
+          hears(other);
+          expect(textOf(rig.state)).toBe(after);
+          expect(rig.acts).toHaveLength(acts);
+        });
 });

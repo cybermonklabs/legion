@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   answerTo,
@@ -191,7 +192,7 @@ test("LV11: a live gap is read and its notice precedes the following copy", () =
     expect.objectContaining({
       request: expect.objectContaining({
         places: new Map([[session, { seq: 42n, log_seq: 420n, log_id: "l1" }]]),
-        gaps: [gap()],
+        gaps: [gapIdOf(gap())],
       }),
     })
   );

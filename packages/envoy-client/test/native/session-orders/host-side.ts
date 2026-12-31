@@ -128,19 +128,20 @@ export function says(
   const { call, name, item } = open;
   const isUnfitNow = world.copies.some((copy) => copy.id === name && isUnfit(copy, world.host));
   const isRefused = word === "never" || (word === "not-now" && isUnfitNow);
-  let { handled, refused, gaps } = world.host;
+  let { handled, refused, gaps, gapStores } = world.host;
   if (isRefused) refused = withOne(refused, name);
   else if (word === "handled" && item.kind === "gap") {
     gaps = withOne(gaps, name);
+    gapStores = withOne(gapStores, item.gap.mailbox_id);
   } else if (word === "handled") {
     handled = withOne(handled, name);
   }
   world.host = {
     ...world.host,
-
     handled,
     refused,
     gaps,
+    gapStores,
     open: world.host.open.filter((other) => other !== open),
   };
   if (!isRefused) {

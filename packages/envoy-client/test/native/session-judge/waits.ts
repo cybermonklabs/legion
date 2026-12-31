@@ -1,3 +1,4 @@
+import type { SessionMailPage } from "@legion/contracts/envoy-native";
 import type { Facts } from "./facts";
 import type { Moment } from "./removals";
 
@@ -101,5 +102,21 @@ export function endsWaits(facts: Facts, store: string, sent: Moment): Facts {
           !key.startsWith(PAGE) || isPageOf(key, store) || nth === undefined || nth > sent.waits
       )
     ),
+  };
+}
+
+/** @internal The wait of a page counts also where the page gives nothing. It belongs to the mailbox that the page
+ * names, also while none is known. */
+export function namedWait(
+  { namedWaits, waits }: Facts,
+  call: number,
+  { mailbox_id, retry_after_ms: ms }: SessionMailPage,
+  now: number
+): Pick<Facts, "namedWaits" | "waits"> {
+  if (ms === undefined) return { namedWaits, waits };
+  const nth = namedWaits + 1;
+  return {
+    namedWaits: nth,
+    waits: withPage(waits, mailbox_id, { call, at: now, ms, nth }),
   };
 }

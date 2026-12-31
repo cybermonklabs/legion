@@ -1,13 +1,13 @@
 import type { SessionList } from "@legion/contracts/envoy-native";
 import type { Facts } from "./facts";
 import type { Host } from "./host";
-import type { SessionNews, SessionRequest } from "./types";
+import { atOf, isAt, type ListAt, type SessionNews, type SessionRequest } from "./types";
 
 export interface ListObservation {
   readonly call: number;
   readonly request: Extract<SessionRequest, { verb: "list" }>["request"];
   readonly list: SessionList;
-  readonly host: Pick<Host, "changes" | "topics" | "isAsked">;
+  readonly host: Pick<Host, "at" | "changes" | "topics" | "isAsked">;
   readonly needsStart: boolean;
   readonly wasSaved: boolean;
   /** @internal The topics whose removal the host had heard of when the list was taken in. */
@@ -30,6 +30,10 @@ export function needsStart(facts: Facts): boolean {
   );
 }
 
+/** @internal A list of another stay on the path proves nothing about the saved one. */
+export const isOfOtherStay = (at: ListAt | undefined, { came_by }: SessionList): boolean =>
+  at !== undefined && at.cameBy !== came_by;
+
 /** @internal Whether the answer to this request asks for what the host alone has: after a loss, or at a marked start. */
 export function addsBack({
   request,
@@ -38,8 +42,9 @@ export function addsBack({
 }: Pick<ListObservation, "request" | "list" | "host">): boolean {
   if ("end" in request) return false;
   const { base, start, whole } = request;
-  const isOther = base?.log_id !== list.log_id;
-  const isLower = !isOther && base !== null && base.list_seq > list.list_seq;
+  const isOtherLog = base?.log_id !== list.log_id;
+  const isOther = isOtherLog || isOfOtherStay(host.at, list);
+  const isLower = !isOtherLog && base !== null && base.list_seq > list.list_seq;
   return isLower || (isOther && (whole || (start && host.isAsked)));
 }
 
@@ -60,16 +65,13 @@ export function restoredTopics({
         word.kind === "follow" &&
         !list.topics.includes(word.topic) &&
         !removed.has(word.topic) &&
-        (word.wasFollowed || host.topics.includes(word.topic))
+        (word.wasFollowed || (!isOfOtherStay(host.at, list) && host.topics.includes(word.topic)))
     )
     .map(({ topic }) => topic);
 }
 
 export function matches(news: SessionNews, observation: ListObservation): boolean {
-  return (
-    news.list?.at.logId === observation.list.log_id &&
-    news.list.at.listSeq === observation.list.list_seq
-  );
+  return isAt(news.list?.at, atOf(observation.list));
 }
 
 /** @internal Where the host has saved this very list already, the notice of its restored topics comes without it. */

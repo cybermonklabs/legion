@@ -1,4 +1,4 @@
-import type { SessionList } from "@legion/contracts/envoy-native";
+import type { SessionList, SessionListBase } from "@legion/contracts/envoy-native";
 import { scatteredBits } from "../random";
 import { A, B, C, HOUR, type Program } from "./bench";
 
@@ -32,6 +32,8 @@ export interface ServiceOrderFinding {
     | "repeated-gap"
     | "pending-absent"
     | "write-before"
+    | "last-write"
+    | "closed-topic"
     | "execution";
   detail: string;
 }
@@ -58,8 +60,13 @@ export interface ServiceAnswer {
   readonly gives: boolean;
   readonly absent: boolean;
   readonly waits: boolean;
+  /** @internal The call waits for room in a full record. That says nothing of a list: a page with these gaps alone also stands in for
+   * the answer that no list is there. */
+  readonly isFull?: boolean;
   readonly isStored?: boolean;
-  readonly confirmed?: bigint;
+  /** @internal Topics that this call has judged and that its answer says are followed. */
+  readonly follows?: readonly string[];
+  readonly confirmed?: SessionListBase;
 }
 
 export const isListCall = (event: ServiceOrderEvent): event is ServiceCall =>
@@ -95,8 +102,12 @@ export async function askService(
   const { program, saved } = caller;
   if (event.kind === "heartbeat") {
     const { mail } = await program.beat();
-    if (mail?.state !== "known") return { gives: false, absent: false, waits: true };
-    const isOwn = saved?.log_id === mail.log_id && saved.list_seq === mail.list_seq;
+    if (mail?.state !== "known")
+      return { gives: false, absent: false, waits: true, isFull: mail?.gaps_full === true };
+    const isOwn =
+      saved?.log_id === mail.log_id &&
+      saved.list_seq === mail.list_seq &&
+      saved.write === mail.list_write;
     if (saved !== undefined && saved.log_id !== mail.log_id) {
       caller.nullBase = true;
       caller.start = true;
@@ -106,26 +117,32 @@ export async function askService(
       gives: mail.list_seq !== null,
       absent: mail.list_seq === null,
       waits: false,
-      ...(isOwn && mail.list_read ? { confirmed: saved.list_seq } : {}),
+      ...(isOwn && mail.list_read && !mail.gaps ? { confirmed: saved } : {}),
     };
   }
   if (event.kind === "mail") {
     const answer = await program.mail();
-    const code = "code" in answer ? answer.code : undefined;
+    if (!("code" in answer)) {
+      const isFull = answer.gaps_full === true;
+      return { gives: !isFull, absent: false, waits: isFull, isFull };
+    }
+    const waits = answer.code === "unavailable";
     return {
-      gives: code === undefined,
-      absent: code === "no_list",
-      waits: code === "unavailable",
+      gives: false,
+      absent: answer.code === "no_list",
+      waits,
+      isFull: waits && answer.gaps_full === true,
     };
   }
   const whole = event.kind === "list" && caller.whole;
   const added = event.kind === "add-topic" ? [event.topic] : [];
+  const add = whole ? (saved?.topics ?? [A]) : added;
   const answer = await program.list({
     start: caller.start || whole,
     base: caller.nullBase ? null : (saved ?? null),
     whole,
     new_session: caller.fresh,
-    add: whole ? (saved?.topics ?? [A]) : added,
+    add,
     remove: event.kind === "remove-topic" ? [event.topic] : [],
   });
   const absent = "status" in answer && answer.status === "no_list";
@@ -139,7 +156,15 @@ export async function askService(
     caller.start = false;
     caller.fresh = false;
   }
-  return { gives: true, absent, waits: false, isStored: answer.status === "stored" };
+  const isStored = answer.status === "stored";
+  const { topics } = answer.list;
+  return {
+    gives: true,
+    absent,
+    waits: false,
+    isStored,
+    follows: isStored ? add.filter((topic) => topics.includes(topic)) : [],
+  };
 }
 
 export function random(seed: number) {

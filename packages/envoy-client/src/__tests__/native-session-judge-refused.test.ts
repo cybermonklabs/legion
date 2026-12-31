@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, NOW, page, read, receipt } from "../../test/native/session-judge/cases";
+import { Bench, copy, list, NOW, page, read, receipt } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
 import type { SessionRequest } from "../../test/native/session-judge/types";
 
@@ -104,7 +104,7 @@ test("a list that only a change of a topic waits for is no standstill of the mai
     verb: "list",
     request: {
       start: false,
-      base: { log_id: "log-1", list_seq: 1n },
+      base: { log_id: "log-1", list_seq: 1n, write: list.write },
       add: ["T"],
       remove: [],
       saved: [],

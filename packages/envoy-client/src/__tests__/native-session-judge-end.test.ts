@@ -101,7 +101,7 @@ test("the end waits for an older sign-in after try again to the newer one, and n
     const newer = b.send(start);
     ends(b);
     if (code === "unavailable") b.refuse(newer, code);
-    else b.answer(newer, { status: "no_list" });
+    else b.answer(newer, { status: "no_list", last_write: null });
     b.send(end);
     expect(b.judge.faults.includes(signIn)).toBe(isEarly);
   }

@@ -2,6 +2,7 @@ import { SESSION } from "../session-judge/context";
 import { DEEP_STARTS, deepStart } from "./deep-starts";
 import { type OrderEvent, played } from "./events";
 import { changes, hostAnswers, isLateWith } from "./host-side";
+import { LOSS_STARTS, lossStart } from "./loss-starts";
 import { MAIL_STARTS, mailStart } from "./mail-starts";
 import { REVIEW_STARTS, reviewStart } from "./review-starts";
 import { SILENCE_STARTS, silenceStart } from "./silence-starts";
@@ -31,6 +32,7 @@ export const STARTS = [
   "a long wait beside a later try",
   ...SILENCE_STARTS,
   ...DEEP_STARTS,
+  ...LOSS_STARTS,
 ] as const;
 export type StartName = (typeof STARTS)[number];
 
@@ -185,6 +187,7 @@ function made(name: StartName): World {
         reviewStart(name) ??
         mailStart(name) ??
         silenceStart(name) ??
+        lossStart(name, () => made("idle")) ??
         deepStart(name, made) ??
         topicStart(name, () => made("idle"));
       if (world === undefined) throw new Error(`no start is ${name}`);

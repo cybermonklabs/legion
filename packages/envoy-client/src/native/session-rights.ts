@@ -4,6 +4,7 @@ import type {
   SessionListChange,
   SessionListResult,
 } from "@legion/contracts/envoy-native";
+import { isSameBase, listAt, listBase } from "./session-news";
 import { repeatPause } from "./wait";
 
 const BRAKE_MS = 10 * 60_000;
@@ -38,21 +39,15 @@ export interface ListSending {
   readonly over?: string;
 }
 
-const isSame = (one: SessionListBase, other: SessionListBase): boolean =>
-  one.log_id === other.log_id && one.list_seq === other.list_seq;
-
 const pair = (own: string, other: string): string => [own, other].sort().join("/");
 
 export function isForeign({ own, list }: ListRights): boolean {
   return own !== undefined && list !== undefined && list.context_id !== own.context_id;
 }
 
-export function holdOtherList(
-  state: ListRights,
-  { list: { log_id, list_seq }, context_id, own }: HeardList
-): ListRights {
+export function holdOtherList(state: ListRights, { list, context_id, own }: HeardList): ListRights {
   const needsSignIn = context_id !== own?.context_id;
-  return { ...state, list: { at: { log_id, list_seq }, context_id, needsSignIn } };
+  return { ...state, list: { at: listBase(listAt(list)), context_id, needsSignIn } };
 }
 
 export function lapse(state: ListRights): ListRights {
@@ -76,7 +71,7 @@ export function heardChanged(
 
 export function holdOwnList(
   { retry, lapsed, ...state }: ListRights,
-  { log_id, list_seq }: SessionListBase,
+  list: SessionListBase,
   { sentAt, over, start, saved }: ListSending & Pick<SessionListChange, "start" | "saved">
 ): ListRights {
   if (state.own === undefined) return state;
@@ -84,7 +79,8 @@ export function holdOwnList(
   const stored = new Map([...state.stored].filter(([, since]) => since + BRAKE_MS > sentAt));
   if (over !== undefined && over !== context_id && !start && saved.length === 0)
     stored.set(pair(context_id, over), sentAt);
-  return { ...state, stored, list: { at: { log_id, list_seq }, context_id, needsSignIn: false } };
+  const at = listBase(listAt(list));
+  return { ...state, stored, list: { at, context_id, needsSignIn: false } };
 }
 
 export function needsSignIn(state: ListRights, isPassive: boolean): boolean {
@@ -103,7 +99,11 @@ export function askSignIn(state: ListRights, now: number): ListRights {
 }
 
 export function signedIn({ signingIn, ...state }: ListRights): ListRights {
-  if (signingIn === undefined || state.list === undefined || !isSame(state.list.at, signingIn.at))
+  if (
+    signingIn === undefined ||
+    state.list === undefined ||
+    !isSameBase(state.list.at, signingIn.at)
+  )
     return state;
   return { ...state, list: { ...state.list, needsSignIn: false } };
 }

@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { envelopeText } from "../../test/native/envelope-text";
 import { A, at, B, bench, digest, SESSION } from "../../test/native/session-mail/bench";
 
-/** @internal The table of `native-session-service-orders.test.ts`, for copies, gap entries and what one list says. */
 const ORDERS = [
   {
     name: "a hidden later-kind copy has no live body, but its reduced name still comes on the page",

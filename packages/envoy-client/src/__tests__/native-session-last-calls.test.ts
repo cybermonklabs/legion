@@ -189,7 +189,7 @@ test("rule 14: an end waits for no page that a no_list of the list has made wort
   const first = rig.last("mail");
   refuses(rig.advance(5_000), rig.last("mail"), { code: "unavailable", retry_after_ms: 60_000 });
   rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   rig.answer("list", STORED);
   saveAll(rig);

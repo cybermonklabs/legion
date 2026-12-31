@@ -1,7 +1,7 @@
 import type { SessionMailPage } from "@legion/contracts/envoy-native";
+import { isToldByList } from "./answer-gaps";
 import type { Facts } from "./facts";
 import { gapName } from "./host";
-import { joinedLosses } from "./list-loss";
 
 const receiptsOf = ({ open }: Pick<Facts, "open">) =>
   [...open].flatMap(([call, { again, request }]) =>
@@ -10,7 +10,7 @@ const receiptsOf = ({ open }: Pick<Facts, "open">) =>
 
 /** @internal A page that names a saved gap leaves it owed, a dropped page too, and also where a receipt has crossed the page:
  * the service may have judged either of the two first. */
-export function crossesGaps(facts: Facts, call: number, page: SessionMailPage): Facts {
+export function crossesGaps(facts: Facts, page: SessionMailPage): Facts {
   const named = new Set(page.gaps.map(gapName).filter((name) => facts.gaps.has(name)));
   if (named.size === 0) return facts;
   const gaps = new Map(facts.gaps);
@@ -19,7 +19,6 @@ export function crossesGaps(facts: Facts, call: number, page: SessionMailPage): 
   return {
     ...facts,
     gaps,
-    lostLists: joinedLosses(facts.lostLists, call, named),
     open: new Map(
       [...facts.open].map(([other, asked]) => {
         const names = crossed.get(other)?.gaps.filter((name) => named.has(name)) ?? [];
@@ -34,7 +33,7 @@ export function crossesGaps(facts: Facts, call: number, page: SessionMailPage): 
 
 /** @internal A gap that the host has saved goes out with the next receipt, and that one goes at once. */
 export function gapDemands(facts: Facts): readonly string[] {
-  return [...facts.gaps.values()].includes(false)
+  return [...facts.gaps].some(([name, isOver]) => !isOver && !isToldByList(facts, name))
     ? ["receipts: a gap that the host has saved does not go at once"]
     : [];
 }

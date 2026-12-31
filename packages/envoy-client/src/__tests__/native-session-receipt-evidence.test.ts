@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   copy,
@@ -70,7 +71,7 @@ test("RC4.2: unavailable retains places saved gaps and handled evidence until su
   expect(currentReceipt(rig)).toEqual(
     expect.objectContaining({
       places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
-      gaps: [gap()],
+      gaps: [gapIdOf(gap())],
       handled: expect.objectContaining({ message_id: "m1" }),
     })
   );
@@ -85,7 +86,7 @@ test("RC4.2: unavailable retains places saved gaps and handled evidence until su
     })
     .run();
   expect(rig.state.mailbox.answered?.seq).toBe(0n);
-  expect(rig.state.mailbox.savedGaps).toEqual([gap()]);
+  expect(rig.state.mailbox.savedGaps).toEqual([gapIdOf(gap())]);
   expect(isComplete(rig.state.mailbox, "m1")).toBe(true);
   rig.advance(2999);
   expect(rig.last("receipt").call).toBe(request.call);
@@ -101,7 +102,7 @@ test("HB12.3: a saved gap receipt omits the first open copy's unknown place", ()
   const rig = new Rig().start().answer("mail", page([copy(1)], 1n, { gaps: [gap()] }));
   giveGap(rig, "handled");
   expect(currentReceipt(rig)).toEqual(
-    expect.objectContaining({ places: new Map(), handled: null, gaps: [gap()] })
+    expect.objectContaining({ places: new Map(), handled: null, gaps: [gapIdOf(gap())] })
   );
   expect(messages(rig)).toEqual(["m1"]);
   ack(rig).word("m1", "handled");

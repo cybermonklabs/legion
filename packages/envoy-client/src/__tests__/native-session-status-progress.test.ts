@@ -99,7 +99,7 @@ test("LO10: a late answer from the old log cannot raise the new log's lower firs
   rig.advance(5000);
   rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 3n } });
   saveAll(rig);
-  expect(rig.state.follows.firstList).toEqual({ log_id: "l2", list_seq: 3n });
+  expect(rig.state.follows.firstList).toEqual({ log_id: "l2", list_seq: 3n, write: list.write });
   const state = textOf(rig.state);
   rig
     .event({

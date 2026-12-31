@@ -67,7 +67,7 @@ const orders = [
     name: "the end waits before any page for the receipt of what the host has handled",
     start: "a remembered list beside two unsaved ones",
     order:
-      "the host follows its topic once more → list is answered, and its first topic is refused → a new connection takes the place of the old one → mail is answered → the host ends the session → the rights shrink → the host puts off the oldest → all is healed",
+      "the host has saved → the host follows its topic once more → list is answered, and its first topic is refused → a new connection takes the place of the old one → mail is answered → the host ends the session → the rights shrink → all is healed",
   },
   {
     name: "a heartbeat after the end that names another log makes no end go before the receipt",

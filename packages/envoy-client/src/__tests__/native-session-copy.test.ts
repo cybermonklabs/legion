@@ -260,6 +260,21 @@ for (const source of ["page", "live"] as const) {
 }
 
 for (const source of ["page", "live"] as const) {
+  test(`a message of a private project keeps the name that it has in the log, in a ${source} copy`, () => {
+    const stored = { origin_subject: "private.ACME.notifications.topic", origin_project: "ACME" };
+    const rig = new Rig().start();
+    if (source === "page") rig.answer("mail", page([copy(1, stored)]));
+    else {
+      rig.answer("mail", page());
+      ack(rig);
+      rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1, stored) } });
+      rig.run();
+    }
+    expect(rig.given().map(({ item }) => item)).toEqual([
+      expect.objectContaining({ kind: "message", mail: expect.objectContaining(stored) }),
+    ]);
+  });
+
   for (const [name, origin_subject, reason] of subjects) {
     test(`NF3: ${source} ${name} instruction is judged alone between ordinary messages`, () => {
       const copies = [copy(1), copy(2, { origin_subject }), copy(3)];

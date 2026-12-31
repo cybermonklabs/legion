@@ -52,6 +52,48 @@ const nothingMore = (rig: Rig): void => {
 };
 
 describe("FO18: the end of a session waits for a sign-in that is out, and names the list of its answer", () => {
+  const noList = { result: { status: "no_list", last_write: null } };
+  const beforeAPage = (): Rig => {
+    const rig = comes(idle(), copy(1));
+    rig.event({ kind: "down" }).run();
+    return rig.word("m1", "handled").event({ kind: "up" }).run();
+  };
+
+  test("an older list that is refused as too large does not end the wait for a sign-in that is out", () => {
+    const rig = idle();
+    const changes = ["X", "Y"].map((topic) => ({ id: topic, topic, kind: "unfollow" as const }));
+    rig.event({ kind: "changes", changes }).run();
+    const older = rig.last("list");
+    comes(rig, copy(3));
+    answerTo(rig, rig.last("mail"), { refusal: { code: "no_list" } });
+    const mail = { ...known(), replaces_wanted: true };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+    const newer = rig.advance(rig.now + 5_000).last("list");
+    expect(newer.request).toMatchObject({ request: { start: true, whole: false } });
+    answerTo(end(rig), older, { refusal: { code: "list_too_large" } });
+    expect([presences(rig), ends(rig)]).toEqual([0, []]);
+    answerTo(rig, newer, { result: named("new") });
+    expect([presences(rig), ends(rig)]).toEqual([1, ["new"]]);
+  });
+
+  test("a follow that is out before the first page signs nothing in, so no receipt is waited for", () => {
+    const rig = beforeAPage();
+    rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
+    answerTo(rig, rig.last("mail"), { refusal: { code: "no_list" } });
+    const receipts = rig.calls("receipt").length;
+    expect([presences(end(rig)), ends(rig)]).toEqual([1, ["list1"]]);
+    expect(rig.calls("receipt")).toHaveLength(receipts);
+  });
+
+  test("a sign-in that hears no_list after the host's word leaves no receipt to wait for before the first page", () => {
+    const rig = signIn(beforeAPage());
+    answerTo(rig, rig.last("mail"), { refusal: { code: "no_list" } });
+    expect([presences(end(rig)), ends(rig)]).toEqual([0, []]);
+    answerTo(rig, rig.last("list"), noList);
+    expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+    nothingMore(rig);
+  });
+
   test("the first list of a program", () => {
     const rig = end(new Rig().event({ kind: "up" }).run());
     expect([presences(rig), ends(rig)]).toEqual([0, []]);
@@ -70,12 +112,12 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
   test("a whole list that is answered no_list leaves the newest name, and no other list goes", () => {
     const rig = idle();
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     saveAll(rig);
     expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: true } });
     end(rig);
     expect(ends(rig)).toEqual([]);
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
     nothingMore(rig);
   });
@@ -85,7 +127,7 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
     const mail = { ...known(), log_id: "l2", list_seq: null, replaces_wanted: true };
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
     expect(rig.last("list").request).toMatchObject({ request: { start: true, base: null } });
-    end(rig).answer("list", { status: "no_list" });
+    end(rig).answer("list", { status: "no_list", last_write: null });
     expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
     nothingMore(rig);
   });
@@ -107,7 +149,7 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
       changes: [],
       isNew: false,
       listWasAsked: true,
-      savedList: { at: { logId: "l1", listSeq: 9n }, topics: ["T"] },
+      savedList: { at: { logId: "l1", listSeq: 9n, write: list.write }, topics: ["T"] },
     });
     rig.event({ kind: "up" }).run();
     end(rig);
@@ -133,7 +175,10 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
     expect(ends(end(rig))).toEqual(["lower"]);
   });
 
-  for (const savedList of [undefined, { at: { logId: "l1", listSeq: 9n }, topics: ["T"] }])
+  for (const savedList of [
+    undefined,
+    { at: { logId: "l1", listSeq: 9n, write: list.write }, topics: ["T"] },
+  ])
     test(`without an answer until the bound only the presence ends, with a saved list: ${savedList !== undefined}`, () => {
       const options = { changes: [], isNew: false, ...(savedList ? { savedList } : {}) };
       const rig = end(withOptions(options).event({ kind: "up" }).run());

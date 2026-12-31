@@ -10,7 +10,7 @@ import {
 import { newsFaults } from "../../test/native/session-judge/news";
 import type { SessionNews } from "../../test/native/session-judge/types";
 
-const at = { logId: "log-1", listSeq: 1n };
+const at = { logId: "log-1", listSeq: 1n, write: "write-1" };
 const adopted: SessionNews = {
   answered: [],
   refused: [],

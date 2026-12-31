@@ -9,13 +9,14 @@ import type { HostWord } from "./host";
 import {
   complete,
   endWait,
-  gapKey,
   hasPassed,
+  hasSavedGap,
   isComplete,
   isNext,
   otherMailbox,
   reread,
   saveGap,
+  shownAt,
 } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
 import {
@@ -32,6 +33,7 @@ import {
   reached,
   takeWord,
 } from "./row";
+import { isGapBeingSaved } from "./session-news";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, outdate, type Queued, type Session, type Turn, update } from "./session-state";
 
@@ -88,21 +90,19 @@ function refuse(
   store: string,
   reason: SessionRefuseReason
 ): void {
-  let refusals = remember(turn.state.refusals, mail.message_id, store, mail, reason, turn.now);
-  if (store !== turn.state.mailbox.store) {
-    refusals = restoreRefusals(refusals, turn.state.mailbox.store ?? "", turn.now);
-    const current = turn.state.mailbox.passed
-      .filter(({ message_id }) => message_id === mail.message_id)
-      .at(-1);
-    if (current !== undefined && turn.state.mailbox.store !== undefined)
-      refusals = seen(refusals, mail.message_id, turn.state.mailbox.store, current, turn.now);
+  const { mailbox } = turn.state;
+  let refusals = remember(turn.state.refusals, mail.message_id, store, reason, turn.now);
+  if (store !== mailbox.store) {
+    refusals = restoreRefusals(refusals, mailbox.store ?? "", turn.now);
+    if (shownAt(mailbox, mail.message_id) !== undefined && mailbox.store !== undefined)
+      refusals = seen(refusals, mail.message_id, mailbox.store, turn.now);
   }
   update(turn, { refusals });
 }
 
 function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
   if (!isComplete(turn.state.mailbox, mail.message_id))
-    update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail, turn.now) });
+    update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, turn.now) });
 }
 
 function queue(turn: Turn, items: readonly Extract<Queued, { readonly mail: unknown }>[]): void {
@@ -135,10 +135,20 @@ export function queueGaps(
 ): void {
   for (const item of items) {
     update(turn, {
-      row: putNext(turn.state.row, { key: gapKey(item.gap), item }, (other) => "gap" in other),
+      row: putNext(turn.state.row, { key: item.gap.gap_id, item }, (other) => "gap" in other),
     });
   }
   update(turn, { row: gapsFirst(turn.state.row) });
+}
+
+export function dropToldGaps(turn: Turn): void {
+  const { follows, mailbox, row } = turn.state;
+  const isTold = (gap: SessionMailPageGap): boolean =>
+    isGapBeingSaved(follows, gap) || hasSavedGap(mailbox, gap);
+  const entries = row.entries.filter(
+    ({ item, place }) => !("gap" in item) || place.kind === "open" || !isTold(item.gap)
+  );
+  update(turn, { row: { ...row, entries } });
 }
 
 function turnAway(

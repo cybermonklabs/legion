@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionMailPage } from "@legion/contracts/envoy-native";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   askNow,
   askUnnamed,
@@ -475,7 +476,7 @@ test("a confirmed gap stays known: a page that names it much later tells nothing
   state = confirmed(numbered(state, [copy(41)], 41).state, spot(40));
   const next = numbered(state, [], 41, { gaps: [gap] });
   expect(next.gaps).toEqual([]);
-  expect(next.state.savedGaps).toEqual([gap]);
+  expect(next.state.savedGaps).toEqual([gapIdOf(gap)]);
 });
 
 test("rule 8: a refused message stays known, also once both places have passed it", () => {
@@ -506,6 +507,17 @@ describe("the end of a recovery: a page is past the gaps of the own mailbox", ()
     expect(short.state.hasMore).toBe(true);
     expect(short.isPastGaps).toBe(false);
     expect(page(state, [], 50).isPastGaps).toBe(true);
+  });
+  test("but not where the record has no room for a gap: that page is read, though it ends below the number that its read named", () => {
+    const asked = askNow(hearReach(ready(), "m1", 50n));
+    const full = { gaps: [gap], gaps_full: true } as const;
+    expect(take(asked, mailPage([], spot(40), full))).toMatchObject({
+      kind: "page",
+      gaps: [gap],
+      state: { hasMore: true },
+      isPastGaps: false,
+    });
+    expect(take(asked, mailPage([], spot(40), { gaps: [gap] })).kind).toBe("unreadable");
   });
   test("but not with none of these", () => {
     expect(numbered(ready(), [], 40, wait).isPastGaps).toBe(false);

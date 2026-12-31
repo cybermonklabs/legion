@@ -6,7 +6,7 @@ test("LO12.2: a null heartbeat queries the saved base without start before no_li
   const rig = withOptions({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 90211n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 90211n, write: list.write }, topics: ["T"] },
   })
     .event({ kind: "up" })
     .run();
@@ -27,7 +27,7 @@ test("LO12.2: a null heartbeat queries the saved base without start before no_li
       remove: [],
     },
   });
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: {

@@ -1,6 +1,7 @@
 import type {
   SessionList,
   SessionListResult,
+  SessionMailPageGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
@@ -11,7 +12,7 @@ export type Owed = "no" | "may" | "yes";
 export type Stored = Extract<SessionListResult, { readonly status: "stored" }>;
 
 export interface Sent extends Carried {
-  readonly given: ReadonlySet<string>;
+  readonly given?: ReadonlySet<string>;
   readonly call: ListCall;
   readonly at: number;
   readonly since: number;
@@ -36,6 +37,7 @@ export interface Adds {
 export interface Taking {
   readonly sent: Sent;
   readonly stored?: Stored;
+  readonly gap?: SessionMailPageGap;
   readonly isAddBack?: boolean;
   readonly isUnknown?: boolean;
 }
@@ -59,6 +61,21 @@ export interface Place {
   readonly log: string;
   readonly seq: bigint;
 }
+
+export interface Held extends Place {
+  readonly write: string;
+  readonly cameBy?: bigint;
+}
+
+export const heldAs = ({ log_id, list_seq, write, came_by: cameBy }: SessionList): Held => ({
+  log: log_id,
+  seq: list_seq,
+  write,
+  ...(cameBy === undefined ? {} : { cameBy }),
+});
+
+export const isSameHeld = (one: Held | undefined, other: Held): boolean =>
+  one?.log === other.log && one.seq === other.seq && one.write === other.write;
 
 export interface Due {
   list?: SessionList;
