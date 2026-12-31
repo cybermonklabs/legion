@@ -205,6 +205,12 @@ func writeTwoBuildSnapshot(t *testing.T, dump string) {
 	ctx := testwait.Context(t)
 	config := database.Pool.Config()
 	dsn := config.ConnString()
+	if os.Getenv(twoBuildSnapshotEnv) == "1" {
+		changed, err := database.Pool.Exec(ctx, `update projects set name = name || ' (changed in restore)' where key = (select min(key) from projects)`)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("change one restored project: %v", err)
+		}
+	}
 	command := exec.CommandContext(ctx, "pg_dump", "--restrict-key=twobuild", "--file="+dump, dsn)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("dump the two-build template database: %v\n%s", err, output)
