@@ -201,7 +201,7 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 		"a run planned for its values from one under the generic plan", generic, func(tb testing.TB) {
 			requireLexemeCutsReadTheirValues(tb, "the generic plan", generic)
 		})
-	for run, plan := range picks(t, 7) {
+	for run, plan := range picks(t, 7, "set plan_cache_mode = force_generic_plan") {
 		requireLexemeCutsReadTheirValues(t, fmt.Sprintf("run %d of the set statement on a connection as the server's pool keeps it", run+1), plan)
 	}
 }
