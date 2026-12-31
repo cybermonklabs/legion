@@ -1,7 +1,6 @@
 import { Button, CONTROL_GAP, Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { useUserPreference } from "../shell/userPreference";
 
 const folded = (stored: string | null) => stored === "true";
 
@@ -31,7 +30,7 @@ export function NavSection({
   region?: RefObject<HTMLElement | null>;
   next?: RefObject<HTMLElement | null>;
 }) {
-  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, folded, String);
+  const [stored, store] = useState(() => folded(null));
   const [unstored, setUnstored] = useState<{ closed: boolean; over: boolean }>();
   if (unstored !== undefined && unstored.over !== stored) setUnstored(undefined);
   const closed = unstored?.closed ?? stored;
