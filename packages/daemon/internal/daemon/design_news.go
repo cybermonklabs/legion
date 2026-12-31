@@ -408,7 +408,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if err != nil {
 				return err
 			}
-			waits, err := r.newsWaits(ctx, tx, start.Issue.Key, start.Token)
+			waits, err := r.newsWaits(ctx, tx, start.Issue.Key, start.Role, named)
 			if err != nil {
 				return err
 			}

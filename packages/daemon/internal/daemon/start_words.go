@@ -87,11 +87,7 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 		return &finishedWith{successor: message}
 	}
 	return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
-		token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
-		if err != nil {
-			return err
-		}
-		waits, err := r.newsWaits(ctx, tx, row.Issue, token)
+		waits, err := r.newsWaits(ctx, tx, row.Issue, payload.Role, payload.Claim)
 		if err != nil {
 			return err
 		}
@@ -282,30 +278,13 @@ func (r *outbox) newsReplaced(ctx context.Context, tree, issue string, message r
 	return "", nil
 }
 
-func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error) {
-	rows, err := tx.Query(ctx, `select distinct payload->>'role', coalesce(payload->>'claim', '') from outbox
-		where issue = $1 and kind = $2 and payload->'holds' ? 'news'`, issue, string(record.OutboxKindAgentMessage))
-	if err != nil {
-		return false, fmt.Errorf("read which messages with news wait for the agents of %s: %w", issue, err)
+func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, named claim.Token) (waits bool, err error) {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2 and payload->>'role' = $3
+		and coalesce(payload->>'claim', '') = $4 and payload->'holds' ? 'news')`,
+		issue, string(record.OutboxKindAgentMessage), string(role), string(named)).Scan(&waits); err != nil {
+		return false, fmt.Errorf("read whether news waits in a message for the %s of %s: %w", role, issue, err)
 	}
-	type named struct {
-		Role  claim.Role
-		Claim claim.Token
-	}
-	agents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[named])
-	if err != nil {
-		return false, fmt.Errorf("read which messages with news wait for the agents of %s: %w", issue, err)
-	}
-	for _, agent := range agents {
-		waiting, _, err := claim.ResolveSlot(r.project, issue, agent.Role, agent.Claim)
-		if err != nil {
-			return false, err
-		}
-		if waiting == token {
-			return true, nil
-		}
-	}
-	return false, nil
+	return waits, nil
 }
 
 func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) string {
