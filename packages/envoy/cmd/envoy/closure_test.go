@@ -5,11 +5,13 @@ import (
 	"debug/elf"
 	"debug/gosym"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -116,4 +118,71 @@ func linkedPackages(t *testing.T, binary string) []string {
 
 func linksPackage(packages []string, path string) bool {
 	return slices.ContainsFunc(packages, func(pkg string) bool { return pkg == path || strings.HasPrefix(pkg, path+"/") })
+}
+
+// newPackages are the package paths that the envoy command's change adds. R29 wants each named in
+// the paths of its component's front matter under .dispatch/architecture.
+var newPackages = []string{
+	"packages/envoy/cmd/envoy",
+	"packages/envoy/clikit",
+	"packages/envoy/clikit/compat",
+	"packages/envoy/clikit/problem",
+	"packages/envoy/agentsession",
+	"packages/envoy/agentsession/agentsessiontest",
+	"packages/envoy/agentsocket",
+	"packages/envoy/agentsocket/agentsockettest",
+	"packages/envoy/envoyops",
+	"packages/envoy/envoyops/envoyopstest",
+	"packages/envoy/envoyops/envoyopstest/seam",
+	"packages/envoy/envoysettings",
+	"packages/envoy/listenerclient/listenerclienttest",
+	"packages/envoy/slackpost",
+}
+
+func TestNewPackagesNameTheirArchitectureComponent(t *testing.T) {
+	dir := testcheckout.In(t, "../../../../.dispatch/architecture")
+	named := architecturePaths(t, dir)
+	if !named["packages/envoy/cmd/listener"] {
+		t.Fatalf("control: the notes in %s name %d paths and not packages/envoy/cmd/listener, which envoy-listener.md names: UNKNOWN", dir, len(named))
+	}
+	for _, path := range newPackages {
+		if !named[path] {
+			t.Errorf("no component note in %s names %s in its paths", dir, path)
+		}
+	}
+}
+
+func architecturePaths(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	notes, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil || len(notes) == 0 {
+		t.Fatalf("%s holds no note (%v): UNKNOWN", dir, err)
+	}
+	named := map[string]bool{}
+	for _, note := range notes {
+		data, err := os.ReadFile(note)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		inPaths := false
+		for _, line := range lines[1:] {
+			if line == "---" {
+				break
+			}
+			switch {
+			case strings.HasPrefix(line, "paths:"):
+				inline := strings.TrimSpace(strings.TrimPrefix(line, "paths:"))
+				inPaths = inline == ""
+				for _, path := range strings.Split(strings.Trim(inline, "[]"), ",") {
+					named[strings.TrimSpace(path)] = true
+				}
+			case inPaths && strings.HasPrefix(strings.TrimSpace(line), "- "):
+				named[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))] = true
+			default:
+				inPaths = false
+			}
+		}
+	}
+	return named
 }
