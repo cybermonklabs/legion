@@ -36,6 +36,11 @@ groups:
         for: 0s
         annotations:
           summary: A role message was stored whose projects cannot be read, so nobody gets it.
+      - alert: envoy_role_group_stores_differ
+        expr: max(envoy_role_service_group_stores_differ) > 0
+        for: 5m
+        annotations:
+          summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
       - alert: envoy_catchup_away
         expr: time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 90
         for: 0s
