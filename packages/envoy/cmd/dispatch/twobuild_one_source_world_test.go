@@ -260,7 +260,7 @@ func (w *oneSourceWorld) send(p *dispatchProcess, header http.Header, method, pa
 	if answer.status != status {
 		err := fmt.Errorf("the %s answered %s %s %s, want %d", w.servers.builds.buildName(p), method, path, answer, status)
 		if answer.status >= http.StatusInternalServerError {
-			err = fmt.Errorf("%w\nits log has the errors\n%s", err, strings.Join(p.logLines("level=ERROR"), "\n"))
+			err = fmt.Errorf("%w\nits log has the errors\n%s", err, rawLines(p.linesMatching(logLineStarting("").at("ERROR"))))
 		}
 		return nil, err
 	}
