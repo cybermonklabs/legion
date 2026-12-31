@@ -30,6 +30,8 @@ import { TREE_WORDS } from "./tree-words";
 
 export const POST_PAUSE_MS = 10_000;
 
+export const NEW_POST_PAUSE_MS = 120_000;
+
 const RETRY_MS = [2_000, 5_000, 10_000, 30_000] as const;
 
 export interface LinePlace {
@@ -97,6 +99,8 @@ export function useTreeLines({
   const client = useQueryClient();
   const left = useRef(false);
   const linesNow = useRef(lines);
+  const liveNow = useRef(live);
+  liveNow.current = live;
   const flying = useRef(new Set<string>());
   const again = useRef(new Set<string>());
   const pauses = useRef(new Map<string, number>());
@@ -264,26 +268,14 @@ export function useTreeLines({
           if (held.stored !== undefined) {
             for (const child of linesNow.current) {
               const waits = child.parent === key || child.after === key;
-              if (waits && child.key !== live && child.stored === undefined) {
+              if (waits && child.key !== liveNow.current && child.stored === undefined) {
                 save(child.key);
               }
             }
           }
         });
     },
-    [
-      client,
-      flight,
-      issueKey,
-      lineOf,
-      live,
-      login,
-      onCreated,
-      parentRowOf,
-      patch,
-      readAgain,
-      treeNow,
-    ]
+    [client, flight, issueKey, lineOf, login, onCreated, parentRowOf, patch, readAgain, treeNow]
   );
 
   const saveNow = useRef(save);
@@ -335,7 +327,10 @@ export function useTreeLines({
       if (line?.kind !== "post") return;
       pauses.current.set(
         key,
-        window.setTimeout(() => saveNow.current(key), POST_PAUSE_MS)
+        window.setTimeout(
+          () => saveNow.current(key),
+          line.stored === undefined ? NEW_POST_PAUSE_MS : POST_PAUSE_MS
+        )
       );
     },
     [lineOf, patch]
