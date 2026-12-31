@@ -93,6 +93,8 @@ pub struct World {
     /// link is removed says nothing of the removal. [`World::seen`] has the last stamp, which says nothing of a moment
     /// before it.
     first: RefCell<HashMap<(u64, u64), (Stamp, u64)>>,
+    /// The path by which each directory on the way of another path was met first, by device and inode ([`World::met_as`]).
+    met: RefCell<HashMap<(u64, u64), PathBuf>>,
     accepted: Vec<String>,
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     given: Option<Vec<String>>,
@@ -277,12 +279,20 @@ pub struct Way {
     ups: Vec<PathBuf>,
     /// Where the path ends, without a link and without `..`.
     end: PathBuf,
+    /// The path by which this process met the same place first, where that is another one: a mount leads there too, and the
+    /// text of no path says so ([`World::met_as`]).
+    met: Option<PathBuf>,
 }
 
 impl Way {
     /// Where the path ends, without a link and without `..`.
     pub fn end(&self) -> &Path {
         &self.end
+    }
+
+    /// The same, and the path by which that place was met first.
+    fn ends(&self) -> impl Iterator<Item = &Path> {
+        [self.end.as_path()].into_iter().chain(self.met.as_deref())
     }
 }
 
@@ -302,9 +312,9 @@ impl At {
     /// link.
     pub fn places(&self) -> impl Iterator<Item = (&Path, bool)> {
         let way = self.way.as_deref();
-        let end = way.map(|way| (way.end.as_path(), self.has_below));
+        let ends = way.into_iter().flat_map(Way::ends).map(|end| (end, self.has_below));
         let links = way.into_iter().flat_map(|way| &way.links).map(|link| (link.as_path(), false));
-        [(self.path.as_path(), self.has_below)].into_iter().chain(end).chain(links)
+        [(self.path.as_path(), self.has_below)].into_iter().chain(ends).chain(links)
     }
 
     /// The directories out of which the path goes up again: it needs them, though it does not end in one of them.
@@ -314,7 +324,13 @@ impl At {
 
     /// The path of an output as it is written, and where it is where that is not the same.
     pub fn as_output(&self) -> impl Iterator<Item = &Path> {
-        [self.path.as_path()].into_iter().chain(self.way.as_deref().map(|way| way.end.as_path()))
+        [self.path.as_path()].into_iter().chain(self.way.as_deref().into_iter().flat_map(Way::ends))
+    }
+
+    /// Where an output is, without a link on the way, by each path that is known of that.
+    pub fn without_links(&self) -> impl Iterator<Item = &Path> {
+        let text = self.way.is_none().then_some(self.path.as_path());
+        text.into_iter().chain(self.way.as_deref().into_iter().flat_map(Way::ends))
     }
 
     /// The same question with what is below its path: a directory is there once something is in it.
@@ -328,10 +344,14 @@ impl At {
         match &self.way {
             None => output.as_output().any(|output| self.path.starts_with(output)),
             Some(way) => {
-                let is_there = [&self.path, &way.end].into_iter().chain(&way.links).any(|path| {
-                    let goes_up = path.components().any(|part| part == Component::ParentDir);
-                    !goes_up && output.as_output().any(|output| path.starts_with(output))
-                });
+                let is_there = [self.path.as_path()]
+                    .into_iter()
+                    .chain(way.ends())
+                    .chain(way.links.iter().map(PathBuf::as_path))
+                    .any(|path| {
+                        let goes_up = path.components().any(|part| part == Component::ParentDir);
+                        !goes_up && output.as_output().any(|output| path.starts_with(output))
+                    });
                 is_there && way.links.iter().all(is_at_or_above)
             }
         }
@@ -397,27 +417,39 @@ impl<'w> Ways<'w> {
             );
             ups.push(end.clone());
             let end = end.parent().map(Path::to_owned).unwrap_or(end);
-            return Some(Rc::new(Way { links, ups, end }));
+            return Some(Rc::new(Way { links, ups, end, met: None }));
         };
         let at = above.as_ref().map(|above| above.end.join(name));
         let there = at.as_deref().unwrap_or(path);
-        let is_link =
-            to_the_end && self.left > 0 && self.world.there(there, false).is_ok_and(|there| there.is_symlink());
+        let found = if to_the_end && self.left > 0 { self.world.there(there, false).ok() } else { None };
+        let is_link = found.as_ref().is_some_and(Metadata::is_symlink);
         let to = if is_link { self.world.read_link(there) } else { None };
-        let (mut links, mut ups) = above.map(|above| (above.links.clone(), above.ups.clone())).unwrap_or_default();
-        let Some(to) = to else { return at.map(|end| Rc::new(Way { links, ups, end })) };
+        let (mut links, mut ups) =
+            above.as_ref().map(|above| (above.links.clone(), above.ups.clone())).unwrap_or_default();
+        let Some(to) = to else {
+            // What is not there yet is below the nearest directory that is.
+            let met = above.and_then(|above| Some(above.met.as_ref()?.join(name)));
+            let met = match found.filter(Metadata::is_dir) {
+                Some(found) => self.world.met_as(there, met, &found),
+                None => met,
+            };
+            if at.is_none() && met.is_none() {
+                return None;
+            }
+            return Some(Rc::new(Way { links, ups, end: there.to_owned(), met }));
+        };
         self.left -= 1;
         links.push(there.to_owned());
         let to: PathBuf = there.parent().unwrap_or(there).join(to).components().collect();
-        let end = match self.follow(&to, true).as_deref() {
-            None => to,
+        let (end, met) = match self.follow(&to, true).as_deref() {
+            None => (to, None),
             Some(rest) => {
                 links.extend(rest.links.iter().cloned());
                 ups.extend(rest.ups.iter().cloned());
-                rest.end.clone()
+                (rest.end.clone(), rest.met.clone())
             }
         };
-        Some(Rc::new(Way { links, ups, end }))
+        Some(Rc::new(Way { links, ups, end, met }))
     }
 
     fn dir(&mut self, path: &Path) -> Option<Rc<Way>> {
@@ -433,6 +465,21 @@ impl<'w> Ways<'w> {
         }
         way
     }
+}
+
+/// Device and inode of the directory at this path.
+#[cfg(not(test))]
+fn dir_number(_: &Path, found: &Metadata) -> (u64, u64) {
+    (found.dev(), found.ino())
+}
+
+/// The same, but for a directory of which a test says that it is another one, as a mount would make it: most systems let no test
+/// mount anything.
+#[cfg(test)]
+fn dir_number(path: &Path, found: &Metadata) -> (u64, u64) {
+    let other = tests::MOUNTED.with_borrow(|mounted| mounted.get(path).cloned());
+    let found = other.and_then(|other| fs::symlink_metadata(other).ok()).unwrap_or_else(|| found.clone());
+    (found.dev(), found.ino())
 }
 
 /// What a look at a path found, with the time right before it, and the time right before the last look that found the same.
@@ -918,6 +965,7 @@ impl World {
             moves: Cell::new(0),
             is_after: Cell::new(false),
             first: RefCell::default(),
+            met: RefCell::default(),
             accepted: Vec::new(),
             given: None,
             command: Vec::new(),
@@ -1305,6 +1353,29 @@ impl World {
             }
         }
         found.map(|there| (there, at))
+    }
+
+    /// The path by which this directory was met first, where that is another one. A place is a name in a directory, and a mount
+    /// gives a directory a second path of which nothing in its text says that it leads to the same: only device and inode do.
+    /// `found` is what a look at it found, and `above` its path by the directory above it, where that one was met by another.
+    ///
+    /// A file system gives the number of a directory that is gone to a new one. So where two paths have the same, both are
+    /// looked at once more.
+    fn met_as(&self, dir: &Path, above: Option<PathBuf>, found: &Metadata) -> Option<PathBuf> {
+        let mut met = self.met.borrow_mut();
+        let number = dir_number(dir, found);
+        let first = met.entry(number).or_insert_with(|| above.unwrap_or_else(|| dir.to_owned()));
+        if first == dir {
+            return None;
+        }
+        let is_still = |path: &Path| {
+            fs::symlink_metadata(path).is_ok_and(|there| there.is_dir() && dir_number(path, &there) == number)
+        };
+        if is_still(first) && is_still(dir) {
+            return Some(first.clone());
+        }
+        dir.clone_into(first);
+        None
     }
 
     /// Where a link leads.
@@ -3145,8 +3216,82 @@ fn whose_rights() -> Option<String> {
 mod tests {
     use super::*;
     use crate::apart::{Opens, set};
+    use crate::makers::Makers;
     use crate::start::tests::{NOBODY_STANDS, NOBODY_TELLS};
     use std::os::fd::AsRawFd as _;
+
+    thread_local! {
+        /// The directories of which a test says that they are another one ([`dir_number`]).
+        pub static MOUNTED: RefCell<BTreeMap<PathBuf, PathBuf>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    /// `way` is the directory `out` once more, as over a mount: no text says so. Whoever makes something there by the one path is
+    /// found by the other, whichever was met first and however much is there by then.
+    #[test]
+    fn a_place_over_a_mount_is_found_by_each_path_to_it() {
+        let mut wrong = Vec::new();
+        for (case, there, one, other, is_same) in [
+            ("a file", "", "x", "x", true),
+            ("another file", "", "x", "y", false),
+            ("a directory that is not there yet", "", "d/x", "d/x", true),
+            ("a directory that is there", "d", "d/x", "d/x", true),
+            ("in a whole directory", "d", "d", "d/x", true),
+            ("in a whole directory that is not there yet", "", "d", "d/sub/x", true),
+            ("around a file", "d/sub", "d/sub/x", "d", true),
+            ("beside a directory", "d", "d", "e/x", false),
+        ] {
+            for [first, second] in [["out", "way"], ["way", "out"]] {
+                // What else was asked before: nothing, the first one's own directory, or that of the other path.
+                for before in [None, Some(first), Some(second)] {
+                    let root = std::env::temp_dir().join(format!("incremental-mounted-{}", std::process::id()));
+                    let twins = [["way", "out"], ["way/d", "out/d"], ["way/d/sub", "out/d/sub"]];
+                    MOUNTED.set(twins.map(|[way, out]| (root.join(way), root.join(out))).into());
+                    ["out", "way"].iter().for_each(|dir| fs::create_dir_all(root.join(dir).join(there)).unwrap());
+                    let world = World::new(&root);
+                    let (mut ways, mut makers) = (Ways::new(&world), Makers::default());
+                    if let Some(before) = before {
+                        ways.of_output(root.join(before).join(there).join("before"));
+                    }
+                    let made = ways.of_output(root.join(first).join(one));
+                    made.as_output().for_each(|at| makers.insert(at, &"one".into()));
+                    let at = ways.of_output(root.join(second).join(other));
+                    let output = at.as_output().any(|at| makers.other(at, "two") == Some("one"));
+                    let question = Question::File(format!("{second}/{other}"));
+                    let is_read = ways.of(&question).unwrap().is_in(&made);
+                    // Nobody who reads a directory reads what is made in it, by this alone.
+                    let reads = is_same && one != "d/sub/x";
+                    if (output, is_read) != (is_same, reads) {
+                        wrong.push(format!("{case}, {first} first, {before:?} before: {output} {is_read}"));
+                    }
+                    fs::remove_dir_all(&root).unwrap();
+                }
+            }
+        }
+        MOUNTED.set(BTreeMap::new());
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The number of a directory that is gone goes to a new one. The two are not one place, and the new one is found by its own
+    /// path from then on.
+    #[test]
+    fn a_directory_with_the_number_of_one_that_is_gone_is_another_place() {
+        let root = std::env::temp_dir().join(format!("incremental-again-{}", std::process::id()));
+        fs::create_dir_all(root.join("old")).unwrap();
+        fs::create_dir_all(root.join("new")).unwrap();
+        MOUNTED.set([(root.join("new"), root.join("old"))].into());
+        let world = World::new(&root);
+        let mut ways = Ways::new(&world);
+        let mut paths = |of: &str| ways.of_output(root.join(of)).as_output().map(Path::to_owned).collect::<Vec<_>>();
+        assert_eq!(paths("old/x"), [root.join("old/x")]);
+        // As the file system would do it: `old` is another one now, and `new` has its number.
+        let number = root.join("number");
+        fs::rename(root.join("old"), &number).unwrap();
+        fs::create_dir_all(root.join("old")).unwrap();
+        MOUNTED.set([(root.join("new"), number)].into());
+        assert_eq!(paths("new/x"), [root.join("new/x")]);
+        MOUNTED.set(BTreeMap::new());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A write can go on behind the time that the file got when it began. The kernel tells who writes only to the owner of a
     /// file, so what is read of a file of somebody else that has just changed is no digest for its stamp.

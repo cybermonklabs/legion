@@ -5292,7 +5292,7 @@ impl<'a> Engine<'a> {
     fn note_put(&mut self, unit: &str, at: &Path) {
         if self.races.is_open() {
             let at = Ways::new(&self.world).of_output(at.to_owned());
-            at.as_output().last().into_iter().for_each(|at| self.races.puts(unit, at));
+            at.without_links().for_each(|at| self.races.puts(unit, at));
         }
     }
 
@@ -5675,7 +5675,7 @@ impl<'a> Engine<'a> {
             Vec::new()
         } else {
             let ats = self.ats_of(&outputs);
-            let real = ats.iter().flatten().filter_map(|at| at.as_output().last()).map(Path::to_owned);
+            let real = ats.iter().flatten().flat_map(At::without_links).map(Path::to_owned);
             let root = self.world.root();
             // The host names real paths, so the root has to be one too.
             let has_own = !(own.changed.is_empty() && own.seen.is_empty() && own.listed.is_empty());

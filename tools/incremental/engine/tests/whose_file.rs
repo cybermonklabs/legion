@@ -2920,7 +2920,7 @@ fn a_file_that_somebody_has_over_a_mount_stays() {
     mount(&scratch, "real/out", "mnt");
     let says = Says { needs: [("read", "a")].into(), ..Says::new(&scratch) };
     says.drive(&[("a", "far/c"), ("b", "mnt/x"), ("free", "far/f1"), ("read", "read 1 reads real/out/x")], &[]);
-    let now = |b, free, read| [("a", "real/: out/x"), ("b", b), ("free", free), ("read", read)];
+    let now = |b, free, read| [("a", "waits, real/: out/x"), ("b", b), ("free", free), ("read", read)];
     says.drive(&now("far/b", "far/f1", "read 1 reads real/out/x"), &[]);
     fs::remove_file(scratch.path("far/b")).unwrap();
     let ends = says.drive(&now("far/b", "far/f2", "read 2 reads real/out/x"), &[]);
@@ -2962,6 +2962,49 @@ fn a_file_stays_where_nobody_can_tell_what_is_mounted() {
     let says =
         "out/b, which a result of one left, stays: nobody can tell whether something is mounted on the way to it";
     assert!(line.starts_with(says), "{line}");
+}
+
+/// Two units that name one place are refused, in the same words over a mount as through a link. What a unit makes is found by
+/// whoever reads it by the other path, and what is put back stays.
+#[test]
+#[ignore = "it mounts directories, which few machines allow"]
+fn a_place_over_a_mount_is_one_place() {
+    if !can_mount("a_place_over_a_mount_is_one_place") {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for paths in [["out/a", "way/a"], ["way/a", "out/a"], ["out/d/: a b", "way/d/a"], ["way/d/a", "out/d/: a b"]] {
+        let [by_link, by_mount] = [false, true].map(|mounts| {
+            let scratch = Scratch::new();
+            fs::create_dir_all(scratch.path("out")).unwrap();
+            if mounts {
+                mount(&scratch, "out", "way")
+            } else {
+                symlink("out", scratch.path("way")).unwrap()
+            }
+            let says = Says::new(&scratch);
+            let ends = [(); 2].map(|()| says.drive(&[("one", paths[0]), ("two", paths[1])], &[]));
+            ends.map(|ends| format!("{ends:?}"))
+        });
+        if by_link != by_mount || !by_mount[0].contains("Failed") {
+            wrong.push(format!("{paths:?}: {by_link:#?} {by_mount:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for paths in [["out/a", "way/a"], ["way/a", "out/a"]] {
+        let scratch = Scratch::new();
+        mount(&scratch, "out", "way");
+        let says = Says { needs: [("read", "make")].into(), ..Says::new(&scratch) };
+        let drive = |read: &str| {
+            let read = format!("{read} reads {}", paths[1]);
+            words(&says.drive(&[("make", paths[0]), ("read", &read)], &[]))
+        };
+        drive("read 1");
+        fs::remove_file(scratch.path("out/a")).unwrap();
+        let ends = [drive("read 2"), drive("read 2")];
+        assert_eq!(ends, ["make restored, read ran", "make kept, read kept"], "{paths:?}");
+        assert_eq!(scratch.read("found"), "there", "{paths:?}");
+    }
 }
 
 /// `copy` has a result from when the file of `make` was not there, though it belongs there. That result does not hold once the
