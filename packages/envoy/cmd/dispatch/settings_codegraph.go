@@ -87,66 +87,54 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 		return codegraphConfig{}
 	}
 	get := func(name string) string { return strings.TrimSpace(env.get(codegraphSetting + name)) }
-	require := func(name string) string {
-		value := get(name)
-		if value == "" {
-			name = codegraphSetting + name
-			problems.add(name, "required", fmt.Errorf("%s is required for codegraph-bases", name))
-		}
-		return value
-	}
-	switch get("DISCOVERY_ONLY") {
-	case "":
-	case "1":
-		for _, name := range []string{
-			"MANAGER_KUBECONFIG_FILE", "MANAGER_CONTEXT", "NAMESPACE", "BUILDER_IMAGE", "BUILDER_SERVICE_ACCOUNT",
-			"DISK_PROFILES",
-			"BUILDER_GOOGLE_ACCOUNT", "QUEUE", "SPOT_CLASS", "ON_DEMAND_CLASS", "BUCKETS", "TEST_BUCKETS", "TEST_ONLY",
-			"BROKER_URL", "BROKER_PROFILE", "BROKER_EGRESS_LABEL", "PROBE_WORKERS", "PRIVATE_SOURCES", "SOURCE_BUNDLE_BUCKET", "SOURCE_BUNDLE_FALLBACK",
-			"GITHUB_READ_BROKER_PROFILES", "GITHUB_READ_BROKER_SERVICE",
-		} {
-			if get(name) != "" {
-				problems.invalid(codegraphSetting+name, fmt.Errorf("%s%s cannot be set in discovery-only mode", codegraphSetting, name))
-			}
-		}
-		return codegraphConfig{
-			discoveryOnly:  true,
-			managerProject: require("MANAGER_PROJECT"), managerLocation: require("MANAGER_LOCATION"), managerCluster: require("MANAGER_CLUSTER"),
-		}
-	default:
-		problems.invalid(codegraphSetting+"DISCOVERY_ONLY", fmt.Errorf("%sDISCOVERY_ONLY must be 1 or unset", codegraphSetting))
+	discoveryOnly, err := readprofiles.Mode(readprofiles.DiscoveryOnlySetting, env.get(readprofiles.DiscoveryOnlySetting))
+	if err != nil {
+		problems.invalid(readprofiles.DiscoveryOnlySetting, err)
 		return codegraphConfig{}
 	}
+	if discoveryOnly {
+		for _, name := range readprofiles.DiscoveryOnlyRefused() {
+			if strings.TrimSpace(env.get(name)) != "" {
+				problems.invalid(name, fmt.Errorf("%s cannot be set in discovery-only mode", name))
+			}
+		}
+	}
+	for _, name := range readprofiles.Required(discoveryOnly, env.get(readprofiles.ManagerKubeconfigSetting)) {
+		if strings.TrimSpace(env.get(name)) == "" {
+			problems.add(name, "required", fmt.Errorf("%s is required for codegraph-bases", name))
+		}
+	}
+	if discoveryOnly {
+		return codegraphConfig{
+			discoveryOnly:  true,
+			managerProject: get("MANAGER_PROJECT"), managerLocation: get("MANAGER_LOCATION"), managerCluster: get("MANAGER_CLUSTER"),
+		}
+	}
 	config := codegraphConfig{
-		namespace: require("NAMESPACE"), image: require("BUILDER_IMAGE"), serviceAccount: require("BUILDER_SERVICE_ACCOUNT"),
-		googleAccount: require("BUILDER_GOOGLE_ACCOUNT"), queue: require("QUEUE"), spotClass: require("SPOT_CLASS"),
-		onDemandClass: require("ON_DEMAND_CLASS"), brokerURL: require("BROKER_URL"), kubeconfig: get("MANAGER_KUBECONFIG_FILE"),
-		brokerProfile:     require("BROKER_PROFILE"),
+		namespace: get("NAMESPACE"), image: get("BUILDER_IMAGE"), serviceAccount: get("BUILDER_SERVICE_ACCOUNT"),
+		googleAccount: get("BUILDER_GOOGLE_ACCOUNT"), queue: get("QUEUE"), spotClass: get("SPOT_CLASS"),
+		onDemandClass: get("ON_DEMAND_CLASS"), brokerURL: get("BROKER_URL"), kubeconfig: get("MANAGER_KUBECONFIG_FILE"),
+		brokerProfile:     get("BROKER_PROFILE"),
 		brokerEgressLabel: get("BROKER_EGRESS_LABEL"),
 	}
 	if config.kubeconfig == "" {
-		config.managerProject = require("MANAGER_PROJECT")
-		config.managerLocation = require("MANAGER_LOCATION")
-		config.managerCluster = require("MANAGER_CLUSTER")
+		config.managerProject = get("MANAGER_PROJECT")
+		config.managerLocation = get("MANAGER_LOCATION")
+		config.managerCluster = get("MANAGER_CLUSTER")
 	} else {
-		config.managerContext = require("MANAGER_CONTEXT")
+		config.managerContext = get("MANAGER_CONTEXT")
 	}
-	config.production = codegraphBucketPair("BUCKETS", require("BUCKETS"), problems)
-	config.test = codegraphBucketPair("TEST_BUCKETS", require("TEST_BUCKETS"), problems)
+	config.production = codegraphBucketPair("BUCKETS", get("BUCKETS"), problems)
+	config.test = codegraphBucketPair("TEST_BUCKETS", get("TEST_BUCKETS"), problems)
 	validateCodegraphBucketPairs(config.production, config.test, problems)
-	config.diskProfiles = codegraphDiskProfiles(require("DISK_PROFILES"), problems)
-	switch get("TEST_ONLY") {
-	case "":
-	case "1":
-		config.testOnly = true
-	default:
-		problems.invalid(codegraphSetting+"TEST_ONLY", fmt.Errorf("%sTEST_ONLY must be 1 or unset", codegraphSetting))
-	}
+	config.diskProfiles = codegraphDiskProfiles(get("DISK_PROFILES"), problems)
+	config.testOnly, err = readprofiles.Mode(readprofiles.TestOnlySetting, env.get(readprofiles.TestOnlySetting))
+	problems.invalid(readprofiles.TestOnlySetting, err)
 	if config.brokerURL != "" {
 		_, err := httpURLSetting(codegraphSetting+"BROKER_URL", "builder broker", config.brokerURL)
 		problems.invalid(codegraphSetting+"BROKER_URL", err)
 	}
-	if value := require("PROBE_WORKERS"); value != "" {
+	if value := get("PROBE_WORKERS"); value != "" {
 		var err error
 		config.probeWorkers, err = parseCodegraphProbeWorkers(value)
 		if err == nil {
@@ -221,6 +209,11 @@ func refuseCodegraphGitHubRead(env settingValues, raw string, config codegraphCo
 	for _, name := range []string{"DISPATCH_AGENT_SECRETS_URL", cipher.TokenFileSetting, "DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"} {
 		if strings.TrimSpace(env.get(name)) == "" {
 			problems.add(name, "required", fmt.Errorf("%s is required with %s: the scheduler logs in with its own pod identity and reads through the airlock proxy", name, profiles))
+		}
+	}
+	if raw := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/"); raw != "" && agentSecretsURLRefusal(raw) == nil {
+		if err := cipherclient.PodBrokerURLRefusal(raw); err != nil {
+			problems.invalid("DISPATCH_AGENT_SECRETS_URL", fmt.Errorf("DISPATCH_AGENT_SECRETS_URL %w with %s (not echoed)", err, profiles))
 		}
 	}
 	if base := strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")); base != "" && !cipherclient.TrustedBrokerURL(base) {

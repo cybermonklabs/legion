@@ -707,6 +707,8 @@ Add an entry whose only role is `codegraph-bases`, with `replicas: 1`, a `servic
 The `serviceAccount` fields are `name` and `googleServiceAccount`. The component creates the named Kubernetes ServiceAccount and sets its Workload Identity annotation. The deployment supplies the Google account's binding and grants. `poolSizes.codegraphBases` configures `DISPATCH_POOL_SIZE_CODEGRAPH_BASES`. The default is 2 and the minimum is 1. At the default the scheduler reserves five database connections, including one for its lease and two for health.
 
 Use the scheduler entry's `env` to set its non-secret `DISPATCH_CODEGRAPH_*` values. Set `DISPATCH_CODEGRAPH_BROKER_URL` and `DISPATCH_CODEGRAPH_BROKER_PROFILE` for repository-scoped private source access. The API uses `codegraphOwnerProject` for its owner-project setting and `codegraphApiEnv` for its regional buckets, release-gate identity, and source authorization settings.
+The component refuses, as Dispatch refuses at startup, a scheduler entry that lacks a setting the scheduler requires: the build manager's project, location and cluster, or `DISPATCH_CODEGRAPH_MANAGER_CONTEXT` with `DISPATCH_CODEGRAPH_MANAGER_KUBECONFIG_FILE`, and, unless `DISPATCH_CODEGRAPH_DISCOVERY_ONLY` is 1, each builder setting that Dispatch's configuration reference marks as required when scheduling builder Jobs.
+It also refuses a `DISPATCH_CODEGRAPH_DISCOVERY_ONLY` or `DISPATCH_CODEGRAPH_TEST_ONLY` value other than 1 or unset.
 
 The scheduler keeps the Cloud SQL Proxy sidecar and runs without the serving role's credential volumes, NATS credentials, or event-store settings.
 The scheduler reads GitHub only with a credential: the primary GitHub App, or broker read profiles selected by the owner of each repository.
@@ -720,6 +722,7 @@ Each owner is a GitHub login in lower case and is named once.
 The scheduler asks for each grant with no target, and the broker refuses that for a token profile that names more than one account, so give each owner a profile of that owner's account alone: one profile named for two owners is refused.
 Each repository in `DISPATCH_CODEGRAPH_PRIVATE_SOURCES` must be a normalized `github.com/<owner>/<name>`, in lower case and with no `.git` suffix, and needs an entry for its owner.
 The component refuses, as Dispatch refuses at startup, a malformed entry, an owner in upper case or named twice, a profile named for two owners, a reserved profile name, the builder's profile, a private source that is not normalized or whose owner no entry names, and a missing service.
+Both also refuse an `agentSecretsUrl` (`DISPATCH_AGENT_SECRETS_URL`) that contains Kubernetes expansion syntax, names no DNS host or IP address, or names a port outside 1 to 65535, with one shared rule.
 The scheduler pod then gets `DISPATCH_AGENT_SECRETS_URL`, `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL`, a token projected for its own ServiceAccount (`DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`) and the airlock's certificate (`DISPATCH_BROKER_CA_FILE`).
 It gets no GitHub App key.
 In `BROKER_SERVICE_LOGINS`, assign the service to the scheduler entry's Kubernetes ServiceAccount alone. Do not use `shared`, `person` or the API reader's service.
@@ -730,7 +733,7 @@ With the read profiles set, the scheduler reads every repository only through th
 A repository whose owner no entry names is source-unreadable, and the scheduler makes no call for it.
 
 With `DISPATCH_CODEGRAPH_TEST_ONLY`, the scheduler pod gets the same credential as the real scheduler: the App's settings, or the read profiles with the airlock settings.
-With `DISPATCH_CODEGRAPH_DISCOVERY_ONLY`, the scheduler reads no GitHub: its pod gets no GitHub App key, no broker token and no airlock settings, and the component refuses the read profiles and the service on the entry.
+With `DISPATCH_CODEGRAPH_DISCOVERY_ONLY`, the scheduler reads no GitHub: its pod gets no GitHub App key, no broker token and no airlock settings, and the component refuses, as Dispatch refuses at startup, every builder setting, `DISPATCH_CODEGRAPH_TEST_ONLY`, the read profiles and the service on the entry.
 
 The scheduler's startup and liveness probes use `/livez`. Its readiness probe uses `/readyz` and includes build manager admission. The scheduler rolls out independently of the API.
 Budget for the longer of the scheduler's wait and the worker and API waits in sequence.

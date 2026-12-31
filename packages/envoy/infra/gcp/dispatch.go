@@ -2144,7 +2144,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
 		}
 		if githubRead.profile != "" {
-			if err := refuseDispatchGitHubReadBrokerURL(agentSecretsURL, parsed); err != nil {
+			if err := refuseDispatchGitHubReadBrokerURL(agentSecretsURL); err != nil {
 				return dispatchSettings{}, err
 			}
 		}

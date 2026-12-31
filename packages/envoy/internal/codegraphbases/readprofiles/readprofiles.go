@@ -1,7 +1,8 @@
 // Package readprofiles parses the CodeGraph scheduler's GitHub read profiles: for each GitHub
 // owner, the broker profile, held behind the airlock proxy, through which the scheduler reads that
-// owner's repositories. It also holds the form of a source repository the profiles cover. Dispatch's
-// startup and the deployment component hold the setting and the sources to these rules.
+// owner's repositories. It also holds the form of a source repository the profiles cover, the
+// scheduler's two mode settings, and the settings each mode requires and refuses. Dispatch's
+// startup and the deployment component hold the settings and the sources to these rules.
 package readprofiles
 
 import (
@@ -13,6 +14,63 @@ import (
 
 // Setting is the scheduler setting that holds the profiles.
 const Setting = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES"
+
+// The scheduler's mode settings, each 1 or unset (Mode).
+const (
+	DiscoveryOnlySetting = "DISPATCH_CODEGRAPH_DISCOVERY_ONLY"
+	TestOnlySetting      = "DISPATCH_CODEGRAPH_TEST_ONLY"
+)
+
+// ManagerKubeconfigSetting is the scheduler setting that names a kubeconfig for the build manager.
+const ManagerKubeconfigSetting = "DISPATCH_CODEGRAPH_MANAGER_KUBECONFIG_FILE"
+
+// Mode reads value, the value of the mode setting named setting: unset is false, 1 is true, and
+// any other value is refused. Spaces around the value do not count.
+func Mode(setting, value string) (bool, error) {
+	switch strings.TrimSpace(value) {
+	case "":
+		return false, nil
+	case "1":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be 1 or unset", setting)
+}
+
+// DiscoveryOnlyRefused is the settings that discovery-only mode refuses: there the scheduler
+// reads no GitHub and schedules no builder Job, so each setting of either, and test-only mode, must
+// be unset.
+func DiscoveryOnlyRefused() []string {
+	return []string{
+		ManagerKubeconfigSetting, "DISPATCH_CODEGRAPH_MANAGER_CONTEXT", "DISPATCH_CODEGRAPH_NAMESPACE",
+		"DISPATCH_CODEGRAPH_BUILDER_IMAGE", "DISPATCH_CODEGRAPH_BUILDER_SERVICE_ACCOUNT", "DISPATCH_CODEGRAPH_DISK_PROFILES",
+		"DISPATCH_CODEGRAPH_BUILDER_GOOGLE_ACCOUNT", "DISPATCH_CODEGRAPH_QUEUE", "DISPATCH_CODEGRAPH_SPOT_CLASS",
+		"DISPATCH_CODEGRAPH_ON_DEMAND_CLASS", "DISPATCH_CODEGRAPH_BUCKETS", "DISPATCH_CODEGRAPH_TEST_BUCKETS", TestOnlySetting,
+		"DISPATCH_CODEGRAPH_BROKER_URL", "DISPATCH_CODEGRAPH_BROKER_PROFILE", "DISPATCH_CODEGRAPH_BROKER_EGRESS_LABEL",
+		"DISPATCH_CODEGRAPH_PROBE_WORKERS", "DISPATCH_CODEGRAPH_PRIVATE_SOURCES", "DISPATCH_CODEGRAPH_SOURCE_BUNDLE_BUCKET",
+		"DISPATCH_CODEGRAPH_SOURCE_BUNDLE_FALLBACK", Setting, "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE",
+	}
+}
+
+// Required is the settings the scheduler needs, each set to more than spaces: in discovery-only
+// mode the build manager's project, location and cluster; otherwise the builder Jobs' settings and
+// the build manager, named by a context of kubeconfig, the value of ManagerKubeconfigSetting, when
+// that is set, and by its project, location and cluster when it is not.
+func Required(discoveryOnly bool, kubeconfig string) []string {
+	manager := []string{"DISPATCH_CODEGRAPH_MANAGER_PROJECT", "DISPATCH_CODEGRAPH_MANAGER_LOCATION", "DISPATCH_CODEGRAPH_MANAGER_CLUSTER"}
+	if discoveryOnly {
+		return manager
+	}
+	if strings.TrimSpace(kubeconfig) != "" {
+		manager = []string{"DISPATCH_CODEGRAPH_MANAGER_CONTEXT"}
+	}
+	return append([]string{
+		"DISPATCH_CODEGRAPH_NAMESPACE", "DISPATCH_CODEGRAPH_BUILDER_IMAGE", "DISPATCH_CODEGRAPH_BUILDER_SERVICE_ACCOUNT",
+		"DISPATCH_CODEGRAPH_BUILDER_GOOGLE_ACCOUNT", "DISPATCH_CODEGRAPH_QUEUE", "DISPATCH_CODEGRAPH_SPOT_CLASS",
+		"DISPATCH_CODEGRAPH_ON_DEMAND_CLASS", "DISPATCH_CODEGRAPH_BROKER_URL", "DISPATCH_CODEGRAPH_BROKER_PROFILE",
+		"DISPATCH_CODEGRAPH_BUCKETS", "DISPATCH_CODEGRAPH_TEST_BUCKETS", "DISPATCH_CODEGRAPH_DISK_PROFILES",
+		"DISPATCH_CODEGRAPH_PROBE_WORKERS",
+	}, manager...)
+}
 
 // Entry is one owner=PROFILE entry of the setting and its position in the setting, from 1.
 type Entry struct {

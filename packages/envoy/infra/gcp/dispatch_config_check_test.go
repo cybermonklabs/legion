@@ -160,8 +160,13 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 
 func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
 	t.Parallel()
-	const sources = "DISPATCH_CODEGRAPH_PRIVATE_SOURCES"
-	readSettings := []string{schedulerReadProfilesEnv, schedulerReadServiceEnv, sources, "DISPATCH_APP_PEM_B64"}
+	const sources, discoveryOnly, testOnly, brokerURL = "DISPATCH_CODEGRAPH_PRIVATE_SOURCES", "DISPATCH_CODEGRAPH_DISCOVERY_ONLY", "DISPATCH_CODEGRAPH_TEST_ONLY", "DISPATCH_AGENT_SECRETS_URL"
+	readSettings := []string{schedulerReadProfilesEnv, schedulerReadServiceEnv, sources, "DISPATCH_APP_PEM_B64", discoveryOnly, testOnly, brokerURL, "DISPATCH_CODEGRAPH_MANAGER_CONTEXT"}
+	readSettings = append(readSettings, slices.Collect(maps.Keys(schedulerBuilderEnv()))...)
+	discovery := func(env map[string]string, value string) {
+		clear(env)
+		maps.Copy(env, discoveryOnlySchedulerEnv(value))
+	}
 	base := func() *gcp.DispatchArgs {
 		args := schedulerAirlockArgs(true)
 		args.AppClientId, args.AppId, args.AppPrivateKeySecretName, args.AppPrivateKeySecretKey = "", "", "", ""
@@ -241,7 +246,34 @@ func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
 		{"no service", schedulerReadServiceEnv, func(env map[string]string) { delete(env, schedulerReadServiceEnv) }},
 		{"a reserved service", schedulerReadServiceEnv, func(env map[string]string) { env[schedulerReadServiceEnv] = "person" }},
 		{"a service that is no broker service", schedulerReadServiceEnv, func(env map[string]string) { env[schedulerReadServiceEnv] = "Not_A_Service" }},
-		{"the profiles in discovery-only mode", schedulerReadProfilesEnv, func(env map[string]string) { env["DISPATCH_CODEGRAPH_DISCOVERY_ONLY"] = "1" }},
+		{"the profiles in discovery-only mode", schedulerReadProfilesEnv, func(env map[string]string) { env[discoveryOnly] = "1" }},
+		{"discovery-only mode", "", func(env map[string]string) { discovery(env, " 1 ") }},
+		{"the private sources in discovery-only mode", sources, func(env map[string]string) {
+			discovery(env, "1")
+			env[sources] = "github.com/example/private"
+		}},
+		{"test-only mode in discovery-only mode", testOnly, func(env map[string]string) {
+			discovery(env, "1")
+			env[testOnly] = "1"
+		}},
+		{"a builder namespace in discovery-only mode", "DISPATCH_CODEGRAPH_NAMESPACE", func(env map[string]string) {
+			discovery(env, "1")
+			env["DISPATCH_CODEGRAPH_NAMESPACE"] = "example-builds"
+		}},
+		{"discovery-only mode with no manager project", "DISPATCH_CODEGRAPH_MANAGER_PROJECT", func(env map[string]string) {
+			discovery(env, "1")
+			delete(env, "DISPATCH_CODEGRAPH_MANAGER_PROJECT")
+		}},
+		{"a manager kubeconfig with no context", "DISPATCH_CODEGRAPH_MANAGER_CONTEXT", func(env map[string]string) {
+			env["DISPATCH_CODEGRAPH_MANAGER_KUBECONFIG_FILE"] = "/etc/dispatch/manager/kubeconfig"
+		}},
+		{"a discovery-only value of 2", discoveryOnly, func(env map[string]string) { env[discoveryOnly] = "2" }},
+		{"a discovery-only value of true", discoveryOnly, func(env map[string]string) { env[discoveryOnly] = "true" }},
+		{"a discovery-only value of 0", discoveryOnly, func(env map[string]string) { env[discoveryOnly] = "0" }},
+		{"test-only mode with spaces", "", func(env map[string]string) { env[testOnly] = " 1 " }},
+		{"a test-only value of true", testOnly, func(env map[string]string) { env[testOnly] = "true" }},
+		{"a test-only value of 0", testOnly, func(env map[string]string) { env[testOnly] = "0" }},
+		{"a test-only value of 2", testOnly, func(env map[string]string) { env[testOnly] = "2" }},
 		{"a GitHub API base over plain http", "DISPATCH_GITHUB_API_BASE", func(env map[string]string) {
 			env["DISPATCH_GITHUB_API_BASE"] = "http://github.example.test"
 		}},
@@ -252,26 +284,72 @@ func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			args := base()
-			row.edit(args.Roles[2].Env)
-			env := maps.Clone(rendered)
-			for name := range base().Roles[2].Env {
-				delete(env, name)
-			}
-			maps.Copy(env, args.Roles[2].Env)
-			_, componentErr := gcp.ResolveDispatch(args)
-			startup := configCheckProblems(t, env)
-			if row.refusedBy == "" {
-				require.NoError(t, componentErr)
-				for _, name := range readSettings {
-					require.NotContains(t, startup, name, "envoy-dispatch config check refuses a scheduler read that the component accepts")
-				}
-				return
-			}
-			requireInputError(t, componentErr, "roles")
-			require.Contains(t, startup, row.refusedBy, "the component refuses this scheduler read (%v), and envoy-dispatch config check does not refuse %s", componentErr, row.refusedBy)
+			requireSchedulerReadParity(t, base, rendered, readSettings, row.refusedBy, "roles", func(a *gcp.DispatchArgs) { row.edit(a.Roles[2].Env) })
 		})
 	}
+	for name := range schedulerBuilderEnv() {
+		t.Run("no "+name, func(t *testing.T) {
+			t.Parallel()
+			requireSchedulerReadParity(t, base, rendered, readSettings, name, "roles", func(a *gcp.DispatchArgs) { delete(a.Roles[2].Env, name) })
+		})
+	}
+	t.Run("a blank builder namespace", func(t *testing.T) {
+		t.Parallel()
+		requireSchedulerReadParity(t, base, rendered, readSettings, "DISPATCH_CODEGRAPH_NAMESPACE", "roles", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env["DISPATCH_CODEGRAPH_NAMESPACE"] = "  "
+		})
+	})
+	for _, row := range []struct{ name, url string }{
+		{"port 0", dispatchBrokerURL + ":0"},
+		{"a port above 65535", dispatchBrokerURL + ":65536"},
+		{"an empty port", dispatchBrokerURL + ":"},
+		{"an IPv6 host with an empty port", "https://[2001:db8::1]:"},
+		{"Kubernetes expansion of the host", "https://$(BROKER_HOST)"},
+		{"Kubernetes expansion in an IPv6 zone", "https://[fe80::1%25eth$$]:443"},
+		{"a bracketed name", "https://[broker.example.invalid]:443"},
+		{"an IPv4 octet out of range", "https://192.0.2.999:443"},
+		{"an all-numeric host", "https://1234"},
+		{"an empty DNS label", "https://broker..example"},
+		{"a soft hyphen that changes the DNS name", "https://\u00adbroker.example"},
+	} {
+		t.Run("a pod identity broker URL with "+row.name, func(t *testing.T) {
+			t.Parallel()
+			requireSchedulerReadParity(t, base, rendered, readSettings, brokerURL, "agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = row.url })
+		})
+	}
+	for _, url := range []string{dispatchBrokerURL + ":1", dispatchBrokerURL + ":65535", "https://[2001:db8::1]", "https://broker_read.internal", "https://BROKER.example.", "https://192.0.2.1:443", "https://bücher.example"} {
+		t.Run("a pod identity broker URL of "+url, func(t *testing.T) {
+			t.Parallel()
+			requireSchedulerReadParity(t, base, rendered, readSettings, "", "", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = url })
+		})
+	}
+}
+
+// requireSchedulerReadParity edits the scheduler deployment that base gives and requires the
+// component and envoy-dispatch config check, run on the environment the component renders for the
+// scheduler, to give the same answer: both accept it, or the component refuses input and config
+// check refuses refusedBy. Of config check's answer, only the settings in judged count.
+func requireSchedulerReadParity(t *testing.T, base func() *gcp.DispatchArgs, rendered map[string]string, judged []string, refusedBy, input string, edit func(*gcp.DispatchArgs)) {
+	t.Helper()
+	args := base()
+	edit(args)
+	env := maps.Clone(rendered)
+	for name := range base().Roles[2].Env {
+		delete(env, name)
+	}
+	maps.Copy(env, args.Roles[2].Env)
+	env["DISPATCH_AGENT_SECRETS_URL"] = args.AgentSecretsUrl
+	_, componentErr := gcp.ResolveDispatch(args)
+	startup := configCheckProblems(t, env)
+	if refusedBy == "" {
+		require.NoError(t, componentErr)
+		for _, name := range judged {
+			require.NotContains(t, startup, name, "envoy-dispatch config check refuses a scheduler read that the component accepts")
+		}
+		return
+	}
+	requireInputError(t, componentErr, input)
+	require.Contains(t, startup, refusedBy, "the component refuses this scheduler read (%v), and envoy-dispatch config check does not refuse %s", componentErr, refusedBy)
 }
 
 // dispatchRoleArgsWithEveryPoolSize sets each pool size on the entry that opens the pool: every

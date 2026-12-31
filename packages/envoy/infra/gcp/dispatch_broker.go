@@ -1,22 +1,12 @@
 package gcp
 
 import (
-	"bufio"
-	"bytes"
-	"context"
-	"errors"
-	"net"
-	"net/http"
-	"net/netip"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
-	"unicode"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-	"golang.org/x/net/http/httpguts"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -29,7 +19,6 @@ import (
 const dispatchBrokerCADir = "/etc/dispatch/broker-ca"
 
 var configMapNameRule = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
-var dispatchGitHubReadBrokerLabel = regexp.MustCompile(`^[a-zA-Z0-9_]([-a-zA-Z0-9_]*[a-zA-Z0-9_])?$`)
 
 type dispatchBroker struct {
 	url, proxyURL, caConfigMap, serviceAccount string
@@ -121,87 +110,11 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	return read, nil
 }
 
-func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
-	if strings.Contains(raw, "$(") || strings.Contains(raw, "$$") {
-		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must not contain Kubernetes environment expansion syntax for broker-backed GitHub reads (not echoed)")
-	}
-	if !validDispatchGitHubReadBrokerHost(parsed) {
-		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address with a consistent HTTP authority for broker-backed GitHub reads (not echoed)")
-	}
-	if !cipherclient.TrustedBrokerURL(raw) {
-		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads (not echoed)")
-	}
-	if port := parsed.Port(); port != "" || strings.HasSuffix(parsed.Host, ":") {
-		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-			return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must omit the port or specify a port from 1 to 65535 for broker-backed GitHub reads (not echoed)")
-		}
+func refuseDispatchGitHubReadBrokerURL(raw string) error {
+	if err := cipherclient.PodBrokerURLRefusal(raw); err != nil {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl %v for broker-backed GitHub reads (not echoed)", err)
 	}
 	return nil
-}
-
-func validDispatchGitHubReadBrokerHost(parsed *url.URL) bool {
-	host := parsed.Hostname()
-	if strings.HasPrefix(parsed.Host, "[") {
-		_, _, err := net.SplitHostPort(net.JoinHostPort(host, "0"))
-		return err == nil && httpguts.ValidHostHeader(parsed.Host) && strings.Count(host, "%") <= 1
-	}
-	if strings.ContainsFunc(host, func(c rune) bool { return c > unicode.MaxASCII }) {
-		host = dispatchGitHubReadBrokerDNSHost(parsed)
-	} else if !httpguts.ValidHostHeader(parsed.Host) {
-		return false
-	}
-	if strings.Trim(host, "0123456789.") == "" {
-		_, err := netip.ParseAddr(host)
-		return err == nil
-	}
-	host = strings.TrimSuffix(host, ".")
-	if len(host) > 253 {
-		return false
-	}
-	for label := range strings.SplitSeq(host, ".") {
-		if len(label) > 63 || !dispatchGitHubReadBrokerLabel.MatchString(label) {
-			return false
-		}
-	}
-	return true
-}
-
-type dispatchBrokerDialAddress string
-
-func (dispatchBrokerDialAddress) Error() string {
-	return "stopped before connecting to the Dispatch broker"
-}
-
-func dispatchGitHubReadBrokerDNSHost(parsed *url.URL) string {
-	request := &http.Request{
-		Method: http.MethodGet,
-		URL:    &url.URL{Scheme: parsed.Scheme, Host: parsed.Host},
-		Header: make(http.Header),
-	}
-	var wire bytes.Buffer
-	if err := request.Write(&wire); err != nil {
-		return ""
-	}
-	written, err := http.ReadRequest(bufio.NewReader(&wire))
-	if err != nil {
-		return ""
-	}
-	wireHost := (&url.URL{Host: written.Host}).Hostname()
-	transport := &http.Transport{
-		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
-			return nil, dispatchBrokerDialAddress(address)
-		},
-	}
-	_, err = transport.RoundTrip(request)
-	dial, ok := errors.AsType[dispatchBrokerDialAddress](err)
-	if !ok {
-		return ""
-	}
-	dialHost, _, err := net.SplitHostPort(string(dial))
-	if err != nil || dialHost != wireHost {
-		return ""
-	}
-	return dialHost
 }
 
 func refuseDispatchGitHubProfile(input, profile string) error {
@@ -263,11 +176,7 @@ func refuseDispatchSchedulerGitHubRead(s dispatchSettings, env map[string]string
 	case s.broker.url == "":
 		return core.InputErrorf("brokerProxyUrl", "brokerUrl, brokerProxyUrl and brokerCaConfigMap are required for %s: the scheduler reads GitHub only through the airlock proxy", profilesEnv)
 	}
-	parsed, err := url.Parse(s.agentSecretsURL)
-	if err != nil {
-		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an absolute URL (not echoed)")
-	}
-	return refuseDispatchGitHubReadBrokerURL(s.agentSecretsURL, parsed)
+	return refuseDispatchGitHubReadBrokerURL(s.agentSecretsURL)
 }
 
 func (r dispatchGitHubRead) env() corev1.EnvVarArray {

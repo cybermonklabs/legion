@@ -98,7 +98,8 @@ const (
 )
 
 func codegraphDiscoveryOnly(env map[string]string) bool {
-	return strings.TrimSpace(env["DISPATCH_CODEGRAPH_DISCOVERY_ONLY"]) == "1"
+	on, _ := readprofiles.Mode(readprofiles.DiscoveryOnlySetting, env[readprofiles.DiscoveryOnlySetting])
+	return on
 }
 
 var dispatchCodegraphEnvName = regexp.MustCompile(`^DISPATCH_CODEGRAPH_[A-Z0-9_]+$`)
@@ -198,19 +199,8 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			}
 		}
 		if r.runsCodegraphBases() {
-			profiles := strings.TrimSpace(entry.Env[readprofiles.Setting])
-			service := strings.TrimSpace(entry.Env[dispatchCodegraphGitHubReadServiceEnv])
-			discoveryOnly := codegraphDiscoveryOnly(entry.Env)
-			switch {
-			case discoveryOnly && (profiles != "" || service != ""):
-				return nil, refuse("%s and %s cannot be set in discovery-only mode: the scheduler reads no GitHub there", readprofiles.Setting, dispatchCodegraphGitHubReadServiceEnv)
-			case discoveryOnly:
-			case profiles != "" || service != "":
-				if err := refuseDispatchSchedulerGitHubRead(s, entry.Env, refuse); err != nil {
-					return nil, err
-				}
-			case s.appClientID == "":
-				return nil, refuse("codegraph-bases reads GitHub only with a credential: set the primary GitHub App (appClientId) or %s on the entry", readprofiles.Setting)
+			if err := refuseDispatchSchedulerSettings(s, entry.Env, refuse); err != nil {
+				return nil, err
 			}
 		}
 		var limit string
@@ -282,6 +272,42 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 		}
 	}
 	return resolved, nil
+}
+
+// refuseDispatchSchedulerSettings holds a scheduler entry's settings to what the scheduler refuses
+// at startup (configureCodegraph in cmd/dispatch): each mode setting 1 or unset, no builder or
+// GitHub read setting in discovery-only mode, every setting the mode requires, and a GitHub read
+// with a credential.
+func refuseDispatchSchedulerSettings(s dispatchSettings, env map[string]string, refuse func(string, ...any) error) error {
+	discoveryOnly, err := readprofiles.Mode(readprofiles.DiscoveryOnlySetting, env[readprofiles.DiscoveryOnlySetting])
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if discoveryOnly {
+		for _, name := range readprofiles.DiscoveryOnlyRefused() {
+			if strings.TrimSpace(env[name]) != "" {
+				return refuse("%s cannot be set in discovery-only mode: the scheduler reads no GitHub and schedules no builder Job there", name)
+			}
+		}
+	}
+	for _, name := range readprofiles.Required(discoveryOnly, env[readprofiles.ManagerKubeconfigSetting]) {
+		if strings.TrimSpace(env[name]) == "" {
+			return refuse("%s is required for codegraph-bases", name)
+		}
+	}
+	if discoveryOnly {
+		return nil
+	}
+	if _, err := readprofiles.Mode(readprofiles.TestOnlySetting, env[readprofiles.TestOnlySetting]); err != nil {
+		return refuse("%v", err)
+	}
+	if strings.TrimSpace(env[readprofiles.Setting]) != "" || strings.TrimSpace(env[dispatchCodegraphGitHubReadServiceEnv]) != "" {
+		return refuseDispatchSchedulerGitHubRead(s, env, refuse)
+	}
+	if s.appClientID == "" {
+		return refuse("codegraph-bases reads GitHub only with a credential: set the primary GitHub App (appClientId) or %s on the entry", readprofiles.Setting)
+	}
+	return nil
 }
 
 const dispatchConnectionsPerPod = 142

@@ -103,6 +103,10 @@ func TestCodegraphGitHubReadSettingsRefuseAnIncompleteAirlockRead(t *testing.T) 
 		{"the shared service", service, func(s map[string]string) { s[service] = "shared" }},
 		{"an unnormalized private source", sources, func(s map[string]string) { s[sources] = "github.com/Example/Sandbox" }},
 		{"no pod identity broker", "DISPATCH_AGENT_SECRETS_URL is required with " + profiles, func(s map[string]string) { delete(s, "DISPATCH_AGENT_SECRETS_URL") }},
+		{"a pod identity broker on port 0", "DISPATCH_AGENT_SECRETS_URL must omit the port", func(s map[string]string) { s["DISPATCH_AGENT_SECRETS_URL"] = "https://secrets.example.test:0" }},
+		{"a pod identity broker named by Kubernetes expansion", "DISPATCH_AGENT_SECRETS_URL must not contain Kubernetes environment expansion", func(s map[string]string) {
+			s["DISPATCH_AGENT_SECRETS_URL"] = "https://$(BROKER_HOST)"
+		}},
 		{"no pod identity token", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE is required with " + profiles, func(s map[string]string) {
 			delete(s, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE")
 		}},

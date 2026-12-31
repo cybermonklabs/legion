@@ -119,6 +119,8 @@ func NewProjectedToken(path string) *ProjectedToken { return internal.NewProject
 
 func TrustedBrokerURL(raw string) bool { return internal.TrustedBrokerURL(raw) }
 
+func PodBrokerURLRefusal(raw string) error { return internal.PodBrokerURLRefusal(raw) }
+
 func WithoutTrailingSlashes(raw string) string { return internal.WithoutTrailingSlashes(raw) }
 
 func ValidService(service string) bool { return record.ValidService(service) }

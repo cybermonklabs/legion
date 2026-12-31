@@ -53,7 +53,42 @@ func withDispatchScheduler(args *gcp.DispatchArgs) {
 	args.Roles = append(args.Roles, gcp.DispatchRoleArgs{
 		Name: dispatchSchedulerName, Roles: []string{"codegraph-bases"}, Replicas: pulumi.IntRef(1),
 		ServiceAccount: &gcp.DispatchRoleServiceAccountArgs{Name: dispatchSchedulerAccount, GoogleServiceAccount: dispatchSchedulerGoogleAccount},
+		Env:            schedulerBuilderEnv(),
 	})
+}
+
+// schedulerBuilderEnv is the env of a scheduler entry that schedules builder Jobs: every setting
+// Dispatch requires at startup for that, with a value startup accepts.
+func schedulerBuilderEnv() map[string]string {
+	return map[string]string{
+		"DISPATCH_CODEGRAPH_NAMESPACE":               "example-builds",
+		"DISPATCH_CODEGRAPH_BUILDER_IMAGE":           "example.invalid/builder:pinned",
+		"DISPATCH_CODEGRAPH_BUILDER_SERVICE_ACCOUNT": "example-builder",
+		"DISPATCH_CODEGRAPH_BUILDER_GOOGLE_ACCOUNT":  "example-builder@example-project.iam.gserviceaccount.com",
+		"DISPATCH_CODEGRAPH_QUEUE":                   "example-queue",
+		"DISPATCH_CODEGRAPH_SPOT_CLASS":              "example-spot",
+		"DISPATCH_CODEGRAPH_ON_DEMAND_CLASS":         "example-full",
+		"DISPATCH_CODEGRAPH_BUCKETS":                 "us-west1=example-west,us-central1=example-central",
+		"DISPATCH_CODEGRAPH_TEST_BUCKETS":            "us-west1=example-test-west,us-central1=example-test-central",
+		"DISPATCH_CODEGRAPH_DISK_PROFILES":           `[{"version":1,"mode":"list","computeClass":"example-spot","requiredBytes":80,"requestBytes":80,"limitBytes":80,"availableBytes":100}]`,
+		"DISPATCH_CODEGRAPH_PROBE_WORKERS":           `[{"worker":"example-worker","cluster":"example-cluster","computeClass":"example-spot"}]`,
+		"DISPATCH_CODEGRAPH_BROKER_URL":              "https://broker.example.invalid",
+		"DISPATCH_CODEGRAPH_BROKER_PROFILE":          "EXAMPLE_BUILDER_GITHUB_READ",
+		"DISPATCH_CODEGRAPH_MANAGER_PROJECT":         "example-manager-project",
+		"DISPATCH_CODEGRAPH_MANAGER_LOCATION":        "us-central1",
+		"DISPATCH_CODEGRAPH_MANAGER_CLUSTER":         "example-manager",
+	}
+}
+
+// discoveryOnlySchedulerEnv is the env of a discovery-only scheduler entry whose mode setting holds
+// value: the mode and the build manager it reads.
+func discoveryOnlySchedulerEnv(value string) map[string]string {
+	return map[string]string{
+		"DISPATCH_CODEGRAPH_DISCOVERY_ONLY":   value,
+		"DISPATCH_CODEGRAPH_MANAGER_PROJECT":  "example-manager-project",
+		"DISPATCH_CODEGRAPH_MANAGER_LOCATION": "us-central1",
+		"DISPATCH_CODEGRAPH_MANAGER_CLUSTER":  "example-manager",
+	}
 }
 
 func TestDispatchRegistersTheAPIWhenTheSchedulerDeploymentFails(t *testing.T) {
@@ -94,11 +129,7 @@ func TestDispatchConstructIsolatesTheSchedulerPod(t *testing.T) {
 			"serviceAccount": prodRenderObject(map[string]property.Value{
 				"name": property.New(dispatchSchedulerAccount), "googleServiceAccount": property.New(dispatchSchedulerGoogleAccount),
 			}),
-			"env": prodRenderObject(map[string]property.Value{
-				"DISPATCH_CODEGRAPH_BROKER_PROFILE": property.New("EXAMPLE_SOURCE_READ"),
-				"DISPATCH_CODEGRAPH_BROKER_URL":     property.New("https://broker.example.invalid"),
-				"DISPATCH_CODEGRAPH_TEST_BUCKETS":   property.New("us-west1=example-test-west,us-central1=example-test-central"),
-			}),
+			"env":       prodRenderObject(constructSchedulerEnv()),
 			"poolSizes": prodRenderObject(map[string]property.Value{"codegraphBases": prodRenderInt(1)}),
 		}),
 	}))
@@ -162,12 +193,23 @@ func TestDispatchConstructIsolatesTheSchedulerPod(t *testing.T) {
 	}
 }
 
+// constructSchedulerEnv is schedulerBuilderEnv, with the builder profile
+// TestDispatchConstructIsolatesTheSchedulerPod looks for, as construct inputs.
+func constructSchedulerEnv() map[string]property.Value {
+	env := map[string]property.Value{}
+	for name, value := range schedulerBuilderEnv() {
+		env[name] = property.New(value)
+	}
+	env["DISPATCH_CODEGRAPH_BROKER_PROFILE"] = property.New("EXAMPLE_SOURCE_READ")
+	return env
+}
+
 func TestDispatchGivesADiscoveryOnlySchedulerNoGitHubCredential(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"1", " 1 "} {
 		t.Run(fmt.Sprintf("%q", value), func(t *testing.T) {
 			args := schedulerAirlockArgs(false)
-			args.Roles[2].Env = map[string]string{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY": value}
+			args.Roles[2].Env = discoveryOnlySchedulerEnv(value)
 			m := renderDispatchRoles(t, args)
 
 			api := dispatchRoleEnv(t, m, roleDispatchName)
@@ -251,7 +293,7 @@ func TestDispatchRefusesASchedulerThatWouldReadGitHubWithNoCredential(t *testing
 		{"the read profiles", func() *gcp.DispatchArgs { return withoutApp(schedulerAirlockArgs(true)) }, false},
 		{"no credential in discovery-only mode", func() *gcp.DispatchArgs {
 			args := withoutApp(schedulerAirlockArgs(false))
-			args.Roles[2].Env = map[string]string{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY": "1"}
+			args.Roles[2].Env = discoveryOnlySchedulerEnv("1")
 			return args
 		}, false},
 	} {
@@ -287,10 +329,7 @@ func schedulerAirlockArgs(withProfiles bool) *gcp.DispatchArgs {
 	args.AgentSecretsAudience = "example-broker-audience"
 	args.BrokerUrl, args.BrokerProxyUrl, args.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
 	withDispatchScheduler(args)
-	args.Roles[2].Env = map[string]string{
-		"DISPATCH_CODEGRAPH_BROKER_PROFILE":  "EXAMPLE_BUILDER_GITHUB_READ",
-		"DISPATCH_CODEGRAPH_PRIVATE_SOURCES": "github.com/example/private,github.com/partner/widgets",
-	}
+	args.Roles[2].Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"] = "github.com/example/private,github.com/partner/widgets"
 	if withProfiles {
 		args.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
 		args.Roles[2].Env[schedulerReadServiceEnv] = "example-scheduler"

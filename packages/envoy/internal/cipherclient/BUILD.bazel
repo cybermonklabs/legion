@@ -14,6 +14,7 @@ go_library(
         "github_repository_grant.go",
         "githubactions.go",
         "lifetimebound.go",
+        "podbrokerurl.go",
         "podsession.go",
         "policy_retry.go",
         "pool.go",
@@ -55,6 +56,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_googleapis_enterprise_certificate_proxy//client/util",
         "@com_google_cloud_go_auth//credentials",
+        "@org_golang_x_net//http/httpguts",
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:aix": [
