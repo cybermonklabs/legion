@@ -526,13 +526,9 @@ func (f bootForecast) starts(token claim.Token) (bool, string) {
 func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (bootForecast, error) {
 	forecast := bootForecast{leaves: map[claim.Token]bool{}, unknown: map[claim.Token]string{}}
 	keys := make([]string, 0, len(stop))
-	var architects []claim.Token
 	for _, c := range stop {
 		if c.Issue != "" {
 			keys = append(keys, c.Issue)
-		}
-		if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-			architects = append(architects, c.Token)
 		}
 	}
 	if len(keys) == 0 {
@@ -553,6 +549,12 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		running, err := record.ReadRunningRoots(ctx, tx, r.records, r.dispatchProject, slices.Collect(maps.Values(issues)), r.gatedSteps)
 		if err != nil {
 			return err
+		}
+		var architects []claim.Token
+		for _, c := range stop {
+			if issue, ok := issues[c.Issue]; ok && claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree) {
+				architects = append(architects, c.Token)
+			}
 		}
 		held, err := r.records.RoleClaims(ctx, tx, architects)
 		if err != nil {
