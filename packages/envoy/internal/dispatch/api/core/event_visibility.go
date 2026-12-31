@@ -259,6 +259,14 @@ func VisibleActor(ctx context.Context, source string, actor model.Actor) model.A
 	return actor
 }
 
+// HideReviewsUnseenParent leaves out of review the key of a parent issue that the request's caller may
+// not read. The approval itself stays: it stands on a document that the caller reads.
+func HideReviewsUnseenParent(ctx context.Context, review *model.ArtifactReview) {
+	if parent := review.ParentIssueKey; parent != nil && !ReferenceSeen(ctx)(LegionProjectOf(*parent)) {
+		review.ParentIssueKey = nil
+	}
+}
+
 func VisibleVersionAuthors(ctx context.Context, source string, authors []model.Actor) []model.Actor {
 	if source == "" || !ViewerHidesRows(ctx) {
 		return authors

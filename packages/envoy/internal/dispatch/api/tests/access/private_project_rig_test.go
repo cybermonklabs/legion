@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -699,9 +701,9 @@ func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 	}
 }
 
-type ownReviews struct{ issue, seen, byParent, hidden string }
+type ownReviews struct{ issue, document, seen, byParent, hidden string }
 
-var hiddenArchitect = model.Actor{Kind: "session", ID: "ses-parent-architect", Project: new(apitest.SightHidden)}
+var hiddenArchitect = model.Actor{Kind: "session", ID: "ses-parent-architect", Project: new(apitest.SightHidden), Proven: true}
 
 func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownReviews {
 	t.Helper()
@@ -712,13 +714,14 @@ func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownR
 	}
 	seen, hidden := filed(apitest.SightSeen), filed(apitest.SightHidden)
 	reviews := ownReviews{
-		issue:  seen.Key,
+		issue: seen.Key, document: seen.PrimaryArtifactID,
 		seen:   apitest.ReviewDocument(t, f.Rig.Handler, seen.PrimaryArtifactID, login, "approved", "").ID,
 		hidden: apitest.ReviewDocument(t, f.Rig.Handler, hidden.PrimaryArtifactID, login, "approved", "").ID,
 	}
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
-		insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key)
-		values ($1, 1, 'approved', 'parent_owner', $3, $2) returning id::text`,
+		insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key, event_seq)
+		select $1, 1, 'approved', 'parent_owner', $3, $2, max(event_seq) + 1 from artifact_reviews where artifact_id = $1
+		returning id::text`,
 		seen.PrimaryArtifactID, f.Hidden.Issue, hiddenArchitect).Scan(&reviews.byParent); err != nil {
 		t.Fatalf("store the approval of HIDDEN's architect: %v", err)
 	}
@@ -785,6 +788,47 @@ func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
 		}
 		if got := listed.Items[0].Actor; !reflect.DeepEqual(got, want.approver) {
 			t.Errorf("SEEN's approval by HIDDEN's architect names %+v as %s, want %+v: %s", got, want.login, want.approver, body)
+		}
+		own := reviews[want.login]
+		parents := func(address string, reviews []model.ArtifactReview) {
+			named := map[string]string{}
+			for _, review := range reviews {
+				named[review.ID] = ""
+				if review.ParentIssueKey != nil {
+					named[review.ID] = *review.ParentIssueKey
+				}
+			}
+			if parents := map[string]string{own.byParent: want.parent, own.seen: ""}; !maps.Equal(named, parents) {
+				t.Errorf("%s of SEEN's document as %s names the parents %v, want %v", address, want.login, named, parents)
+			}
+		}
+		document := func(version string) *httptest.ResponseRecorder {
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, version+"/artifacts/"+own.document+"/reviews", nil, want.login)
+			apitest.RequireTaken(t, version+"'s reviews of a document as "+want.login, response, http.StatusOK)
+			return response
+		}
+		parents("/api/v1", apitest.DecodeBody[[]model.ArtifactReview](t, document("/api/v1")))
+		parents("/api/v2", apitest.DecodeBody[core.PageForTest[model.ArtifactReview]](t, document("/api/v2")).Items)
+		for _, trees := range []string{"", "1"} {
+			target := "/api/v2/issues/" + own.issue + "/workflow"
+			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, want.login)
+			request.Header.Set(texttrees.Header, trees)
+			response := f.Rig.Serve(request)
+			apitest.RequireTaken(t, target+" as "+want.login, response, http.StatusOK)
+			var standing []string
+			for _, approval := range apitest.DecodeBody[struct {
+				People workflowstore.WorkflowPeople `json:"people"`
+			}](t, response).People.Approvals {
+				if approval.Review != nil && approval.Review.ID == own.byParent {
+					standing = append(standing, "")
+					if named := approval.Review.ParentIssueKey; named != nil {
+						standing[len(standing)-1] = *named
+					}
+				}
+			}
+			if !slices.Equal(standing, []string{want.parent}) {
+				t.Errorf("%s with display trees %q as %s names the parents %q of the standing approval, want %q: %s", target, trees, want.login, standing, want.parent, response.Body.String())
+			}
 		}
 	}
 }

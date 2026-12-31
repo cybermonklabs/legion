@@ -44,6 +44,7 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range reviews {
+		core.HideReviewsUnseenParent(r.Context(), &reviews[index].ArtifactReview)
 		reviews[index].Actor = core.VisibleActor(r.Context(), reviews[index].Document.Project, reviews[index].Actor)
 		reviews[index].Shape(reader)
 	}
@@ -53,12 +54,11 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readMyReviews(ctx context.Context, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) ([]core.MyReviewRead, int, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	seen, under, topIssue, parentIssue := "", refs.IssuesUnder, refs.TopIssueOf, "review.parent_issue_key"
+	seen, under, topIssue := "", refs.IssuesUnder, refs.TopIssueOf
 	everyRow := access.SeesEveryRow(viewer)
 	if !everyRow {
 		args = append(args, access.VisibilityArgument(viewer))
 		seen, under, topIssue = " and "+access.DocumentClause("ar", "$4"), refs.IssuesUnderSeen("$4"), refs.TopIssueSeen("$4")
-		parentIssue = "case when " + access.ProjectClause(access.KeyProjectSQL(parentIssue), "$4") + " then " + parentIssue + " end"
 	}
 	where := seen + filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
@@ -89,7 +89,7 @@ func (s *Server) readMyReviews(ctx context.Context, caller model.Actor, viewer m
  )
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
-        review.content_sha256, review.content_sha256_source, `+parentIssue+`,
+        review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
         `+topIssue("ar.issue_key")+`, (select count(*) from mine)
  from mine

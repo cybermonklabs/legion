@@ -61,6 +61,11 @@ func readWorkflowPeopleFor(ctx context.Context, q Queryer, issue string, caller 
 	if err != nil {
 		return workflowstore.WorkflowPeople{}, err
 	}
+	for _, approval := range people.Approvals {
+		if approval.Review != nil {
+			HideReviewsUnseenParent(ctx, approval.Review)
+		}
+	}
 	var person string
 	if caller.Credential.IsPerson() {
 		person = threads.DirectLogin(caller)

@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  `GET /api/v1/me/reviews` finds a person's own reviews by an index, counts them and picks the page
+  `GET /api/v2/me/reviews` finds a person's own reviews by an index, counts them and picks the page
   from their ids and times, and reads the document, the event and the root issue for the page alone.
   Before, it read every review, and the document and event of each one it listed, for each page. The
   answer is the same. Two partial indexes of `artifact_reviews` serve it:
