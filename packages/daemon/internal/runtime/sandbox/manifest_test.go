@@ -2188,8 +2188,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				got     []string
 				carried map[string]bool
 			}{
-				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange, false), volumes},
-				{"legionMountPaths", legionMountPaths(exchange, false), mounts},
+				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange, false, true), volumes},
+				{"legionMountPaths", legionMountPaths(exchange, false, true), mounts},
 			} {
 				listed := map[string]bool{}
 				for _, entry := range list.got {

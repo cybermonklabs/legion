@@ -172,12 +172,11 @@ const sessionProxyAccountFlag = "--session-impersonate-service-account"
 
 const sessionWriterAudienceFlag = "--session-writer-audience"
 
-func legionVolumeNames(roles []claim.Role, exchange, blockWork bool) []string {
+func legionVolumeNames(roles []claim.Role, exchange, blockWork, lattice bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
 		poolTokenVolume, storeTokenVolume,
-		latticeTokenVolume, latticeCAVolume,
 		roleRuntimeVolume, roleSecretsVolume, roleBrokerKeysVolume,
 	}
 	if exchange {
@@ -185,6 +184,9 @@ func legionVolumeNames(roles []claim.Role, exchange, blockWork bool) []string {
 	}
 	if blockWork {
 		names = append(names, workDiskMountVolume, workDiskStateVolume)
+	}
+	if lattice {
+		names = append(names, latticeTokenVolume, latticeCAVolume)
 	}
 	for _, role := range roles {
 		for _, prefix := range claim.SlotVolumePrefixes {
@@ -208,7 +210,7 @@ func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) 
 	return "", ""
 }
 
-func legionMountPaths(exchange, blockWork bool) []string {
+func legionMountPaths(exchange, blockWork, lattice bool) []string {
 	paths := []string{
 		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
@@ -221,7 +223,10 @@ func legionMountPaths(exchange, blockWork bool) []string {
 		paths = append(paths, workDiskPath)
 	}
 	slices.Sort(paths)
-	return append(paths, latticeTokenDir, latticeCADir)
+	if lattice {
+		paths = append(paths, latticeTokenDir, latticeCADir)
+	}
+	return paths
 }
 
 var roleNamespacePaths = []string{"/dev/shm", "/run/lock", "/tmp", "/var/tmp"}
@@ -570,6 +575,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			return launch{}, refuse("a kept issue volume requires a non-virtual microVM")
 		}
 		l.microVM = l.microVM.retainingVolume()
+	}
+	if l.lattice != nil && r.latticePodRefusal != nil {
+		return launch{}, refuse("runtime.kubernetes.sandbox.lattice selects this issue, so its pod carries the Lattice credentials: %v", r.latticePodRefusal)
 	}
 	if l.runsCodex() {
 		codex, err := r.codexInputs(l)
