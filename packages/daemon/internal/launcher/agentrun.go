@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -218,6 +219,23 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	}); err != nil {
 		return fmt.Errorf("%w: %s", err, said.text())
 	}
+	return nil
+}
+
+// modelRoute gives Claude Code the model route of the role. The file of its settings lies in dir, the
+// private directory of the generation, which the next start clears.
+func (h *agentHost) modelRoute(ctx context.Context, claude *claudecode.Settings, dir string) error {
+	run := func(ctx context.Context, argv, env []string) error {
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: claude.Directory})
+	}
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, dir, run)
+	if err != nil {
+		return err
+	}
+	if route.File != "" {
+		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
+	}
+	claude.ModelRoute, claude.Environment = route, env
 	return nil
 }
 
@@ -653,11 +671,14 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err != nil {
 		return err
 	}
+	host := &agentHost{m: m, generation: command.Generation, active: active}
+	if err := host.modelRoute(life, &claude, dir); err != nil {
+		return err
+	}
 	program, err := claudecode.Prepare(claude)
 	if err != nil {
 		return err
 	}
-	host := &agentHost{m: m, generation: command.Generation, active: active}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true

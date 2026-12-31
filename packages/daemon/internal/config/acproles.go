@@ -53,9 +53,6 @@ func checkACPRoles(cfg Config) error {
 		case cfg.Runtime.Kubernetes == nil:
 			return fmt.Errorf("%s needs runtime.kubernetes: the launcher speaks to the agent's program in a pod, and this deployment runs %s",
 				acpRolesKey, cfg.Runtime.Name)
-		case cfg.ModelKeyCommand != "":
-			return fmt.Errorf("%s names %s, and model_key_command does not reach an agent that the launcher starts: name the model key in provider_keys and take model_key_command out",
-				acpRolesKey, role)
 		}
 	}
 	return nil
