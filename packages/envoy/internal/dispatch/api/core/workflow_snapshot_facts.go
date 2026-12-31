@@ -22,7 +22,15 @@ func WorkflowAdmissionEligible(open, handedOver bool, status string, blockedBy [
 // snapshot read and the checked grant. The daemon starts the default task plan if no plan exists.
 func ReadWorkflowAdmissionBlockers(ctx context.Context, q store.Queryer, issue string, plan *workflowstore.Plan) (held, closed []string, err error) {
 	if plan == nil || len(plan.Tasks) == 0 || plan.TaskForm() {
-		return workflowstore.ReadTaskAdmissionBlockers(ctx, q, issue)
+		var closedBeforeCutover []string
+		if err := q.QueryRow(ctx, store.TaskAdmissionBlockersQuery("$1"), issue).Scan(&held, &closed, &closedBeforeCutover); err != nil {
+			return nil, nil, err
+		}
+		if len(closedBeforeCutover) != 0 {
+			held = append(held, closedBeforeCutover...)
+			slices.Sort(held)
+		}
+		return held, closed, nil
 	}
 	err = q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue).Scan(&held)
 	return held, nil, err
