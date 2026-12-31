@@ -21,16 +21,15 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func metricValue(t testing.TB, registry *metrics.Registry, series string) float64 {
@@ -90,7 +89,7 @@ func eventCreated(id int64, at time.Time) *batchEvent {
 }
 
 type heldSender struct {
-	bustest.NoBatches
+	envoybustest.NoBatches
 	mu      sync.Mutex
 	pending map[string]chan error
 	refuse  map[string]bool
@@ -107,7 +106,7 @@ func (s *heldSender) take(subject string) <-chan error {
 	answer := make(chan error, 1)
 	if s.refuse[subject] {
 		delete(s.refuse, subject)
-		answer <- fmt.Errorf("%w: too large", bus.ErrRefused)
+		answer <- fmt.Errorf("%w: too large", envoybustest.ErrRefused)
 		return answer
 	}
 	s.pending[subject] = answer
@@ -133,7 +132,7 @@ func (s *heldSender) PublishStoredAsync(subject string, _ contracts.Envelope, _ 
 	return s.take(subject)
 }
 
-func (s *heldSender) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (s *heldSender) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return s.take(subject)
 }
 
@@ -149,7 +148,7 @@ func awaitObserved(t testing.TB, rig timedRig, destination string, want float64)
 
 var sendKinds = []string{sendOwnerTopic, sendSession, sendTaskDependency, sendRoleForward, sendRoleKept, sendOther}
 
-func runChains(deps Deps, sender bus.Sender, chains []*chain) <-chan struct{} {
+func runChains(deps Deps, sender envoybustest.Sender, chains []*chain) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -197,7 +196,7 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	for _, subject := range append([]string{topic, first, second, wake, holder}, forms...) {
 		sender.answer(t, subject, nil)
 	}
-	sender.answer(t, failing, fmt.Errorf("%w: no", bus.ErrNotAcknowledged))
+	sender.answer(t, failing, fmt.Errorf("%w: no", envoybustest.ErrNotAcknowledged))
 	testwait.Receive(t, "the chains to finish", done)
 	for _, want := range []struct {
 		destination string
@@ -236,7 +235,7 @@ func TestSendsToAnUnknownSubjectAreTimedApartFromSessions(t *testing.T) {
 			}
 			for range 3 {
 				batch := <-sender.batches
-				batch.answer <- bus.BatchOutcome{Sent: len(batch.items), Stored: len(batch.items)}
+				batch.answer <- envoybustest.BatchOutcome{Sent: len(batch.items), Stored: len(batch.items)}
 			}
 		}},
 	} {
@@ -607,7 +606,7 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 		count, sum          float64
 	}{
 		{"a topic send", topic, sendOwnerTopic, destination{subject: topic}, 2, 9},
-		{"a role's kept copy", bus.KeptRoleSubject("reviewer"), sendRoleKept, destination{subject: roleTopic, role: "reviewer", forward: &roleForward{keptFor: "reviewer"}}, 1, 8},
+		{"a role's kept copy", envoybustest.KeptRoleSubject("reviewer"), sendRoleKept, destination{subject: roleTopic, role: "reviewer", forward: &roleForward{keptFor: "reviewer"}}, 1, 8},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -641,9 +640,9 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 		forward := &roleForward{holder: roleHolder, resolvedAt: begin}
 		answer := forward.forward(rig.deps, sender, event.item)
 		subject := testwait.Receive(t, "the holder's forward to be sent", sender.sent)
-		fake.StepWall(roles.ForwardFenceAge + roleForwardAckTimeout + time.Minute)
+		fake.StepWall(roleresolution.ForwardFenceAge + roleForwardAckTimeout + time.Minute)
 		sender.answer(t, subject, nil)
-		if err := testwait.Receive(t, "the late forward's refusal", answer); !errors.Is(err, roles.ErrForwardStoredTooLate) {
+		if err := testwait.Receive(t, "the late forward's refusal", answer); !errors.Is(err, roleresolution.ErrForwardStoredTooLate) {
 			t.Fatalf("the forward answered %v, want the application fence refusal", err)
 		}
 		if count, _, _ := sendSeries(t, rig.registry, sendRoleForward, "1"); count != 1 {

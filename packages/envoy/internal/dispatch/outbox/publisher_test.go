@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func answered(err error) <-chan error {
@@ -42,7 +39,7 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{ bustest.NoBatches }
+type publishOnly struct{ envoybustest.NoBatches }
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
@@ -63,11 +60,11 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
 	if w.passed() {
-		answer := make(chan bus.BatchOutcome, 1)
-		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
-		return bustest.FanOutBatch(len(items), answer)
+		answer := make(chan envoybustest.BatchOutcome, 1)
+		answer <- envoybustest.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
+		return envoybustest.FanOutBatch(len(items), answer)
 	}
 	return w.Sender.PublishBatchAsync(ctx, items)
 }
@@ -99,14 +96,14 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
-	outcome := make(chan bus.BatchOutcome, 1)
+func relayBatch(sends envoybustest.BatchSends, act func(envoybustest.BatchOutcome)) envoybustest.BatchSends {
+	outcome := make(chan envoybustest.BatchOutcome, 1)
 	go func() {
 		answered := <-sends.Outcome
 		act(answered)
 		outcome <- answered
 	}()
-	return bus.BatchSends{Answers: sends.Answers, Outcome: outcome}
+	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: outcome}
 }
 
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)

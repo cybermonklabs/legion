@@ -65,8 +65,7 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/legion",

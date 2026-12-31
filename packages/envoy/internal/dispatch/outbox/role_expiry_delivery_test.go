@@ -12,7 +12,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -160,7 +159,7 @@ func keepDeliveryFor(t *testing.T, rig *roleRig, role string, post listenerwire.
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
 		contracts.RoleTopicPrefix+role, envoybustest.PublishDedupePrefix+uuid.NewString())
 	item.SourceEventID = envoybustest.DispatchPostEventID(post)
-	return keepCopyFor(t, rig, role, item, bus.KeepFor(keepFor, item.DedupeKey))
+	return keepCopyFor(t, rig, role, item, envoybustest.KeepFor(keepFor, item.DedupeKey))
 }
 
 func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) envoybustest.StoredMessage {
@@ -172,7 +171,7 @@ func keepCopyFor(t *testing.T, rig *roleRig, role string, item contracts.Envelop
 	t.Helper()
 	subject := envoybustest.KeptRoleSubject(role)
 	if keep.For > 0 {
-		subject = bus.KeptRoleForSubject(keep.For, role)
+		subject = envoybustest.KeptRoleForSubject(keep.For, role)
 	}
 	ack, err := rig.client.PublishStoredAckKeptFor(testwait.Context(t), subject, item, envoybustest.KeptMsgID(item.DedupeKey, role), keep)
 	if err != nil {
@@ -385,7 +384,7 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 				if expiries := copyExpiryCount(t, rig.database); expiries != 0 {
 					t.Fatalf("the outbox recorded %d copy expiries, want none for a delivery's copy", expiries)
 				}
-				if copies := storedCopies(t, rig.client, envoybustest.KeptRoleSubject(role)) + storedCopies(t, rig.client, bus.KeptRoleForSubjects(role)); copies != 1 {
+				if copies := storedCopies(t, rig.client, envoybustest.KeptRoleSubject(role)) + storedCopies(t, rig.client, envoybustest.KeptRoleForSubjects(role)); copies != 1 {
 					t.Fatalf("role %s's kept lanes hold %d messages, want the delivery's one copy and nothing kept again", role, copies)
 				}
 			})
@@ -597,7 +596,7 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 		}},
 		{"another role's keep-time lane holds the post's copy at the sequence it names", "kept-delivery-other-lane", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
 			copied := envelopeOf(t, kept)
-			expire(t, rig.client, role, keepCopyFor(t, rig, "kept-delivery-elsewhere", copied, bus.KeepFor(2*time.Hour, copied.DedupeKey)))
+			expire(t, rig.client, role, keepCopyFor(t, rig, "kept-delivery-elsewhere", copied, envoybustest.KeepFor(2*time.Hour, copied.DedupeKey)))
 			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 		}},
 	} {
