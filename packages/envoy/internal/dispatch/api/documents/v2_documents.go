@@ -295,27 +295,16 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	if core.AnswerNotModified(w, r, etag) {
-		return
-	}
-	kept := core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
-	if s.ListAnswers.Answer(w, kept) {
-		return
-	}
-	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), trees)
-	reads := texttrees.ShapedComments(listed.Items, reader)
-	reader.Resolve()
-	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
+		if err != nil {
+			return nil, err
+		}
+		reader := s.ReadDisplayTrees(r.Context(), trees)
+		reads := texttrees.ShapedComments(listed.Items, reader)
+		reader.Resolve()
+		return core.NewPage(reads, listed.Total, query), nil
+	})
 }
 
 func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {

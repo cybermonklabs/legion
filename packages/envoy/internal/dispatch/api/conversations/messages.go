@@ -415,21 +415,36 @@ func (s *Server) readMessage(ctx context.Context, who model.Actor, issueKey, id 
 	return reads[0], nil
 }
 
+type messageThreadRows struct {
+	roots      []model.Message
+	deliveries map[string][]model.MessageDelivery
+	replies    map[string][]model.Message
+}
+
+func (s *Server) readMessageThreadRows(ctx context.Context, q core.Queryer, who model.Actor, roots []model.Message) (messageThreadRows, error) {
+	deliveries, replies, err := s.HydrateMessageThreadRows(ctx, q, who, roots)
+	return messageThreadRows{roots: roots, deliveries: deliveries, replies: replies}, err
+}
+
+func (s *Server) shapeMessageThreads(ctx context.Context, rows messageThreadRows, trees bool) []messageRead {
+	reader := s.ReadDisplayTrees(ctx, trees)
+	reads := make([]messageRead, len(rows.roots))
+	for index, root := range rows.roots {
+		root.Deliveries = rows.deliveries[root.ID]
+		reads[index].Message.Message = root
+		reads[index].Message.Shape(reader)
+		reads[index].Replies = core.ShapedMessages(rows.replies[root.ID], reader)
+	}
+	reader.Resolve()
+	return reads
+}
+
 func (s *Server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
-	deliveries, replies, err := s.HydrateMessageThreadRows(ctx, s.Deps.Store.Pool, who, roots)
+	rows, err := s.readMessageThreadRows(ctx, s.Deps.Store.Pool, who, roots)
 	if err != nil {
 		return nil, err
 	}
-	reader := s.ReadDisplayTrees(ctx, trees)
-	reads := make([]messageRead, len(roots))
-	for index, root := range roots {
-		root.Deliveries = deliveries[root.ID]
-		reads[index].Message.Message = root
-		reads[index].Message.Shape(reader)
-		reads[index].Replies = core.ShapedMessages(replies[root.ID], reader)
-	}
-	reader.Resolve()
-	return reads, nil
+	return s.shapeMessageThreads(ctx, rows, trees), nil
 }
 
 var listIssueRootMessagesQuery = `
