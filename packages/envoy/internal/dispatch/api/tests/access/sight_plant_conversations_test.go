@@ -28,7 +28,6 @@ func (p sightPlanter) plantSession() {
 		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 	})
 	p.tour.Listener.Mu.Unlock()
-	// The server shows the messages of a session that is tied to nobody to no reader, the member included.
 	p.exec("the tie of the hidden agent to the member", `insert into session_owners (session_id, login) values ($1, $2)`, session, apitest.SightControl)
 	p.f.Plant("planted05sessiontitle", "the title of the hidden agent's session", "the listener's session list (route_roster)")
 }

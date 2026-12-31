@@ -34,7 +34,6 @@ type sightDecision struct{ lets, link string }
 
 const sightItemKind, sightOpenKind, sightCountedKind = "item", "open", "counted"
 
-// sightTellingKinds are for what an answer as a whole tells, (tells) and (status), and for nothing else.
 var sightTellingKinds = []string{sightOpenKind, sightCountedKind}
 
 var sightDecisions = map[string]sightDecision{

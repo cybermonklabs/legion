@@ -94,9 +94,6 @@ var (
 
 const sightSearchPart, sightOwnPart = sightWalkParts - 2, sightWalkParts - 1
 
-// sightHeldPart is the part that route has whatever its turn: the searches have one of their own,
-// since each takes long, so have the caller's own rows, with the writes that make them, and a heavy
-// row has the one that sightHeavyRows says.
 func sightHeldPart(route core.ApiRouteForTest) (part int, held bool) {
 	switch {
 	case sightOwnRows.MatchString(route.Pattern):
