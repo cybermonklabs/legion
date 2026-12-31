@@ -445,7 +445,17 @@ func (s *Server) GoReadWorker(work func()) {
 	go work()
 }
 
-const MeaningSearchLimit = 4
+// DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
+// is zero.
+const DefaultMeaningSlots = 4
+
+// MinMeaningSlots is the fewest meaning slots with which related checks, which leave one slot to
+// searches, can run.
+const MinMeaningSlots = 2
+
+// MeaningSlotConnections is the most connections of the shared pool that the holder of one meaning
+// slot has at once: a search's own and those of its helpers.
+const MeaningSlotConnections = 1 + meaningQueueHelpers
 
 const SearchBusyRetryAfterSeconds = 1
 
@@ -472,21 +482,45 @@ func (s *Server) MeaningSlotWaitBound() time.Duration {
 // shared slot if one is free, and with none answers by its keyword statement (runSearch). The
 // question answerer waits for a shared slot within its deadline. Related checks also need one of
 // the relatedWork places, so those checks cannot occupy the final shared slot.
+//
+// filtered is the process's one extended-budget place. A search filtered by status, author or a
+// written time whose document or comment slice is above its kind's exact-read bound tries to take
+// it once, without waiting, before its count passes (meaningQueue.build), and gives it back only
+// once its meaning queue has stopped (meaningQueue.stop). Such a search spends up to 1 s on
+// documents and 4 s on comments beside its other slices, while it holds a shared slot and its
+// helpers' connections, so a few of them at once would hold every slot for seconds. A search
+// refused the place runs no count pass: it walks each such slice with the walk's first graph
+// search alone, within the slice's share of the time left, marked filter_budget.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
+	filtered    *semaphore.Weighted
 }
 
 // meaningSearchSlots is the process's one meaningSlots, which every route and direct server
 // caller shares; the first call makes it.
 func (s *Server) MeaningSearchSlots() meaningSlots {
 	s.MeaningSlotsOnce.Do(func() {
+		slots := int64(s.MeaningSlotCount())
 		s.MeaningSlots = meaningSlots{
-			shared:      semaphore.NewWeighted(MeaningSearchLimit),
-			relatedWork: semaphore.NewWeighted(MeaningSearchLimit - 1),
+			shared:      semaphore.NewWeighted(slots),
+			relatedWork: semaphore.NewWeighted(slots - 1),
+			filtered:    semaphore.NewWeighted(1),
 		}
 	})
 	return s.MeaningSlots
+}
+
+func (s *Server) MeaningSlotCount() int {
+	return cmp.Or(s.Deps.MeaningSlots, DefaultMeaningSlots)
+}
+
+func (s meaningSlots) tryFilteredPlace() bool {
+	return s.filtered.TryAcquire(1)
+}
+
+func (s meaningSlots) releaseFilteredPlace() {
+	s.filtered.Release(1)
 }
 
 // errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within its wait
@@ -1739,7 +1773,7 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
-	return tx, nil
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
 // BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
@@ -1751,9 +1785,11 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 	}
 	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
 	if !bounded {
-		return pool.BeginInTurn(ctx, opening)
+		return fencedInTurn(ctx, opening, pool.BeginInTurn)
 	}
-	tx, err := pool.BeginInTurnWithin(ctx, bound.start, opening)
+	tx, err := fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnWithin(ctx, bound.start, opening)
+	})
 	if err != nil && bound.passed {
 		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
 	}
@@ -1767,7 +1803,22 @@ func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, op
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurnLoading(ctx, load, opening)
+	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnLoading(ctx, load, opening)
+	})
+}
+
+type turnOpening = func(ctx context.Context, tx pgx.Tx) error
+
+func fencedInTurn(ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error)) (pgx.Tx, error) {
+	var fenced pgx.Tx
+	if _, err := begin(ctx, func(turn context.Context, tx pgx.Tx) error {
+		fenced = docs.FenceTransactionSchema(ctx, tx)
+		return opening(turn, fenced)
+	}); err != nil {
+		return nil, err
+	}
+	return fenced, nil
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
