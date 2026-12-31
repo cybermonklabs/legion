@@ -39,6 +39,7 @@ When the shutdown budget expires, it stops each signaled process that still runs
 An actor suspended or resumed on another worker since the signal keeps its process.
 Use `serve --termination-budget` to shorten the budget in a test.
 
-A module of the root Go workspace can import `github.com/sjawhar/legion/atefake`, as `packages/daemon` does.
-Its `go.mod` needs the fork replacement from `packages/atefake/go.mod`: Go does not apply a dependency's replacements.
-It also needs `replace github.com/sjawhar/legion/atefake => <path to packages/atefake>`, as `packages/daemon/go.mod` has; without it, `GOWORK=off go mod tidy` fails.
+A module of the root Go workspace can import `github.com/sjawhar/legion/atefake`, as `packages/daemon` does: the workspace includes atefake and applies its fork replacement.
+A standalone module command such as `GOWORK=off go mod tidy` does not read the workspace, so the importing module's `go.mod` needs two `replace` lines for it.
+The first is the fork replacement from `packages/atefake/go.mod`, because Go does not apply a dependency's replacements.
+The second is `replace github.com/sjawhar/legion/atefake => <path to packages/atefake>`, as `packages/daemon/go.mod` has.
