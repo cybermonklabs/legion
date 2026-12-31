@@ -1282,3 +1282,6 @@ html[data-issue-page-drawn]
 .dispatch-doc code::after {
   content: none;
 }
+
+/* INFRA-9347 plant p7-inbox-audit-after-greys: a fault the stub rows must catch. */
+[data-inbox-priority] { margin-left: 13px; }
