@@ -18,9 +18,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"runtime/metrics"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -3187,9 +3189,39 @@ func issueStreamSizesOver(issues int) []issueStreamSizes {
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
+	caseBegan := time.Now()
+	label := func(name string) {
+		pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("phase", name)))
+	}
+	label("setup")
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		if file, err := os.Create(filepath.Join(dir, "streamed-bytes-cpu.pprof")); err != nil {
+			t.Logf("profile: no CPU profile: %v", err)
+		} else if err := pprof.StartCPUProfile(file); err != nil {
+			t.Logf("profile: no CPU profile: %v", err)
+			_ = file.Close()
+		} else {
+			t.Logf("profile: CPU profile to %s", file.Name())
+			defer func() {
+				pprof.StopCPUProfile()
+				_ = file.Close()
+			}()
+		}
+	}
+	phaseBegan := time.Now()
+	phase := func(name string) {
+		t.Logf("profile: setup %s took %s", name, time.Since(phaseBegan).Round(time.Millisecond))
+		phaseBegan = time.Now()
+	}
+	apitest.SeededCorpora.Lock()
+	_, seededBefore := apitest.SeededCorpora.ByProfile[issuelistseed.AccessTree]
+	apitest.SeededCorpora.Unlock()
 	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
+	phase(fmt.Sprintf("openSeededCorpus (the template was made before this case: %v)", seededBefore))
 	attachStreamCorpusComponents(t, database)
+	phase("attachStreamCorpusComponents")
 	fillStreamedIssueFields(t, database)
+	phase("fillStreamedIssueFields")
 
 	var cancelledKey string
 	var cancelledSeq int64
@@ -3206,6 +3238,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		returning e.issue_key, e.seq`, corpus.PublicProject, model.IssueCloseCancelled).Scan(&cancelledKey, &cancelledSeq); err != nil || cancelledSeq <= 0 {
 		t.Fatalf("seed the cancelled close of %s: sequence %d, error %v", cancelledKey, cancelledSeq, err)
 	}
+	phase("the cancelled close")
 
 	if _, err := database.Pool.Exec(t.Context(), `
 		update issues set route = case when listed.place % 23 = 12 then case listed.place % 2 when 0 then 'role:sre' else 'role:unheld' end end
@@ -3216,10 +3249,11 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		where issues.key = listed.key`, corpus.PublicProject); err != nil {
 		t.Fatalf("seed routes on %s: %v", corpus.PublicProject, err)
 	}
+	phase("the routes")
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
 	listenerURL := streamFakeListener(t, roster)
-	trace := &testserver.SpeedTrace{}
+	trace := &streamedBytesTimedTrace{SpeedTrace: &testserver.SpeedTrace{}}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    database,
 		Tracer:   trace,
@@ -3229,6 +3263,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
 	api.ServerDepsForTest(served).Clock = clocktest.New(time.Now())
 	logged := apitest.CaptureLog(t)
+	phase("the listener, the server and the log capture")
 
 	moment := func(at time.Time) string { return url.QueryEscape(at.UTC().Format(time.RFC3339)) }
 	listing := "/api/v1/issues?project=" + corpus.PublicProject
@@ -3268,13 +3303,26 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		}
 		return req
 	}
+	costs := &streamedBytesCosts{}
+	var total streamedBytesCosts
+	serving := "stream"
 	stream := func(t *testing.T, req *http.Request, sizes issueStreamSizes) (*httptest.ResponseRecorder, []byte, int) {
 		t.Helper()
 		setIssueStreamBlocks(served, sizes.first, sizes.largest)
 		setIssueStreamRun(served, sizes.run)
 		mark := logged.Len()
 		streamed := httptest.NewRecorder()
+		label(serving)
+		tookBefore, tripsBefore := trace.read()
+		began := time.Now()
 		handler.ServeHTTP(streamed, req)
+		costs.served += time.Since(began)
+		tookAfter, tripsAfter := trace.read()
+		costs.servedDB += tookAfter - tookBefore
+		costs.trips += tripsAfter - tripsBefore
+		costs.streams++
+		label("test")
+		began = time.Now()
 		if streamed.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%.200s", sizes.name, streamed.Code, streamed.Body.String())
 		}
@@ -3287,12 +3335,17 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			t.Fatalf("%s is not a stream: %s", sizes.name, lines[0])
 		}
 		blocks, _ := strconv.Atoi(fetches)
+		costs.logRead += time.Since(began)
+		label("gunzip")
+		began = time.Now()
 		body := streamed.Body.Bytes()
 		if streamed.Header().Get("Content-Encoding") == "gzip" {
 			body = apitest.Gunzip(t, body)
 		} else if req.Header.Get("Accept-Encoding") == "gzip" && len(body) >= core.CompressibleMinimumForTest {
 			t.Fatalf("%s answered %d bytes that are not compressed to a request that accepts gzip", sizes.name, len(body))
 		}
+		costs.gunzip += time.Since(began)
+		label("test")
 		return streamed, body, blocks
 	}
 
@@ -3304,6 +3357,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				sub += "+trees"
 			}
 			t.Run(sub, func(t *testing.T) {
+				costs = &streamedBytesCosts{}
+				subBegan := time.Now()
+				label("prep")
 				roster.Down.Store(tc.listenerDown)
 				testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
@@ -3312,16 +3368,38 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				if _, err := database.Pool.Exec(t.Context(), `delete from route_roster`); err != nil {
 					t.Fatalf("clear route_roster: %v", err)
 				}
+				costs.prep = time.Since(subBegan)
 
+				began := time.Now()
 				trace.Take()
+				serving = "trace-stream"
 				stream(t, request(tc.target, trees), issueStreamSizes{name: "the read whose keys main's text answers"})
+				serving = "stream"
+				costs.traceServed, costs.traceDB, costs.traceTrips = costs.served, costs.servedDB, costs.trips
 				sent, _ := trace.Take()
 				keys := slices.DeleteFunc(sent, func(statement apitest.SpeedStatement) bool { return !slices.Contains(listingStatements, statement.Sql) })
 				if len(keys) != 1 {
 					t.Fatalf("GET %s (trees=%v) sent %d statements of the listing's keys, want one", tc.target, trees, len(keys))
 				}
-				want := mainWholeAnswer(t, served, keys[0], request(tc.target, trees), corpus.PinnedBy, tc.routeStatus)
+				costs.trace = time.Since(began)
 
+				label("main-scan")
+				began = time.Now()
+				tookBefore, tripsBefore := trace.read()
+				main := mainListing(t, keys[0])
+				mainIssues, _, err := scanMainListing(t.Context(), served, main.Sql, main.Arguments, false)
+				if err != nil {
+					t.Fatalf("read main's listing: %v", err)
+				}
+				tookAfter, tripsAfter := trace.read()
+				costs.mainScan, costs.mainDB, costs.mainTrips = time.Since(began), tookAfter-tookBefore, tripsAfter-tripsBefore
+				label("main-finish")
+				began = time.Now()
+				want := finishMainsAnswer(t, served, mainIssues, request(tc.target, trees), corpus.PinnedBy, tc.routeStatus)
+				costs.mainFinish = time.Since(began)
+
+				label("decode-want")
+				began = time.Now()
 				var answered []any
 				if err := json.Unmarshal(want.Body.Bytes(), &answered); err != nil {
 					t.Fatalf("decode main's GET %s (trees=%v): %v", tc.target, trees, err)
@@ -3330,6 +3408,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 					t.Fatalf("GET %s (trees=%v) answers %d issues, want two or more of every form but the empty list", tc.target, trees, len(answered))
 				}
 				noteSetFields(answered, "", set)
+				costs.decodeWant = time.Since(began)
+				costs.issues, costs.bytes = len(answered), want.Body.Len()
+				label("test")
 				for _, sizes := range issueStreamSizesOver(len(answered)) {
 					for _, coding := range []string{"identity", "gzip"} {
 						req := request(tc.target, trees)
@@ -3342,6 +3423,8 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 							t.Errorf("Content-Type = %q, want %q", gotCT, wantCT)
 						}
 						if tc.name == "project" {
+							label("project-decode")
+							decodeBegan := time.Now()
 							var issues []displaymodel.IssueSummary
 							if err := json.Unmarshal(a, &issues); err != nil {
 								t.Fatalf("decode GET %s (trees=%v) in %s (%s): %v", tc.target, trees, sizes.name, coding, err)
@@ -3351,7 +3434,10 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 								t.Errorf("GET %s (trees=%v) in %s (%s): cancelled issue %s present=%t, close sequence=%d, want %d",
 									tc.target, trees, sizes.name, coding, cancelledKey, found, issue.CancelledCloseSeq, cancelledSeq)
 							}
+							costs.projectDecode += time.Since(decodeBegan)
+							label("test")
 						}
+						compareBegan := time.Now()
 						if b := want.Body.Bytes(); !bytes.Equal(a, b) {
 							at := 0
 							for at < len(a) && at < len(b) && a[at] == b[at] {
@@ -3360,8 +3446,12 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 							t.Fatalf("GET %s (trees=%v) in %s (%s): streamed (%d bytes) differs from main's (%d bytes) at byte %d\nstreamed: %q\nmain's: %q",
 								tc.target, trees, sizes.name, coding, len(a), len(b), at, string(a[max(0, at-40):min(len(a), at+80)]), string(b[max(0, at-40):min(len(b), at+80)]))
 						}
+						costs.compare += time.Since(compareBegan)
 					}
 				}
+				costs.whole = time.Since(subBegan)
+				t.Logf("profile: %s", costs)
+				total.add(*costs)
 			})
 		}
 	}
@@ -3371,6 +3461,94 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			t.Errorf("no streamed answer sets %s, so a stream that dropped them would answer the same bytes", strings.Join(unset, ", "))
 		}
 	})
+	t.Logf("profile: every form: %s", total)
+	t.Logf("profile: the case took %s before its cleanups", time.Since(caseBegan).Round(time.Millisecond))
+}
+
+type streamedBytesCosts struct {
+	forms, issues, bytes, streams, trips, traceTrips, mainTrips int
+	whole, prep, trace, traceServed, traceDB, mainScan, mainDB  time.Duration
+	mainFinish, decodeWant, served, servedDB, logRead, gunzip   time.Duration
+	projectDecode, compare                                      time.Duration
+}
+
+func (c *streamedBytesCosts) add(other streamedBytesCosts) {
+	c.forms++
+	c.issues += other.issues
+	c.bytes += other.bytes
+	c.streams += other.streams
+	c.trips += other.trips
+	c.traceTrips += other.traceTrips
+	c.mainTrips += other.mainTrips
+	c.whole += other.whole
+	c.prep += other.prep
+	c.trace += other.trace
+	c.traceServed += other.traceServed
+	c.traceDB += other.traceDB
+	c.mainScan += other.mainScan
+	c.mainDB += other.mainDB
+	c.mainFinish += other.mainFinish
+	c.decodeWant += other.decodeWant
+	c.served += other.served
+	c.servedDB += other.servedDB
+	c.logRead += other.logRead
+	c.gunzip += other.gunzip
+	c.projectDecode += other.projectDecode
+	c.compare += other.compare
+}
+
+func (c streamedBytesCosts) String() string {
+	round := func(d time.Duration) time.Duration { return d.Round(time.Millisecond) }
+	return fmt.Sprintf("forms=%d issues=%d bytes=%d whole=%s prep=%s trace-phase=%s (its stream served in %s, round trips %s over %d) "+
+		"main-scan=%s (round trips %s over %d) main-finish=%s decode-want=%s streams=%d served=%s (round trips %s over %d; the trace stream included) "+
+		"log-read=%s gunzip=%s project-decode=%s compare=%s",
+		c.forms, c.issues, c.bytes, round(c.whole), round(c.prep), round(c.trace), round(c.traceServed), round(c.traceDB), c.traceTrips,
+		round(c.mainScan), round(c.mainDB), c.mainTrips, round(c.mainFinish), round(c.decodeWant), c.streams, round(c.served), round(c.servedDB), c.trips,
+		round(c.logRead), round(c.gunzip), round(c.projectDecode), round(c.compare))
+}
+
+type streamedBytesTimedTrace struct {
+	*testserver.SpeedTrace
+	mu    sync.Mutex
+	took  time.Duration
+	trips int
+}
+
+type streamedBytesTraceBegan struct{}
+
+func (trace *streamedBytesTimedTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(trace.SpeedTrace.TraceQueryStart(ctx, conn, data), streamedBytesTraceBegan{}, time.Now())
+}
+
+func (trace *streamedBytesTimedTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	trace.ended(ctx)
+	trace.SpeedTrace.TraceQueryEnd(ctx, conn, data)
+}
+
+func (trace *streamedBytesTimedTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return context.WithValue(trace.SpeedTrace.TraceBatchStart(ctx, conn, data), streamedBytesTraceBegan{}, time.Now())
+}
+
+func (trace *streamedBytesTimedTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	trace.ended(ctx)
+	trace.SpeedTrace.TraceBatchEnd(ctx, conn, data)
+}
+
+func (trace *streamedBytesTimedTrace) ended(ctx context.Context) {
+	began, timed := ctx.Value(streamedBytesTraceBegan{}).(time.Time)
+	if !timed {
+		return
+	}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trace.took += time.Since(began)
+	trace.trips++
+}
+
+func (trace *streamedBytesTimedTrace) read() (time.Duration, int) {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	return trace.took, trace.trips
 }
 
 func mainWholeAnswer(t *testing.T, served *api.ServerForTest, keys apitest.SpeedStatement, request *http.Request, login, routeStatus string) *httptest.ResponseRecorder {
