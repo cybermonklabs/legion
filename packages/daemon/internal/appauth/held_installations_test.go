@@ -436,15 +436,27 @@ func (tick heldTick) holds(slot, dir string) bool {
 	return held
 }
 
+func heldImplementWrite() map[string]string {
+	return map[string]string{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"}
+}
+
+func heldReviewWrite() map[string]string {
+	return map[string]string{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"}
+}
+
+func heldRead() map[string]string {
+	return map[string]string{"actions": "read", "attestations": "read", "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}
+}
+
 func heldScopes(rounds int) []heldMint {
 	var scopes []heldMint
 	for range rounds {
 		for _, id := range []string{"201", "202", "203"} {
-			scopes = append(scopes, heldMint{installation: id, permissions: writePermissions[Implement]})
+			scopes = append(scopes, heldMint{installation: id, permissions: heldImplementWrite()})
 		}
 		for _, id := range []string{"301", "302", "303"} {
-			scopes = append(scopes, heldMint{installation: id, permissions: writePermissions[Review]},
-				heldMint{installation: id, permissions: readPermissions})
+			scopes = append(scopes, heldMint{installation: id, permissions: heldReviewWrite()},
+				heldMint{installation: id, permissions: heldRead()})
 		}
 	}
 	return scopes
@@ -509,7 +521,7 @@ func TestANewInstallationIsFoundAtItsFirstNeed(t *testing.T) {
 	if want := (heldCounts{list: 1, mint: 1}); tick.calls != want {
 		t.Errorf("the first need of initech's installation sent %s, want %s: the list read again once and the lease minted on its grant", tick.calls, want)
 	}
-	heldSameMints(t, "the first need", r.github.minted(), []heldMint{{installation: "204", permissions: writePermissions[Implement]}})
+	heldSameMints(t, "the first need", r.github.minted(), []heldMint{{installation: "204", permissions: heldImplementWrite()}})
 
 	next := r.tickAt(4 * time.Minute)
 	next.built(t)
@@ -545,7 +557,7 @@ func TestAnInstallationNoPodNeedsIsFoundWithinFiveMinutes(t *testing.T) {
 		t.Errorf("minutes 1-5 sent %s, want %s: each App's list once, at minute 5, and umbrella's two leases", window, want)
 	}
 	heldSameMints(t, "minutes 1-5", r.github.minted(), []heldMint{
-		{installation: "304", permissions: writePermissions[Review]}, {installation: "304", permissions: readPermissions},
+		{installation: "304", permissions: heldReviewWrite()}, {installation: "304", permissions: heldRead()},
 	})
 }
 
@@ -577,7 +589,7 @@ func TestTheControllerFindsANewInstallationOfItsOwnerAtOnce(t *testing.T) {
 		t.Errorf("at minute 3 the reviewer holds %q, want umbrella from the list the controller read", next.bundles["reviewer acme/widgets"].DirNames())
 	}
 	heldSameMints(t, "minutes 2-3", r.github.minted(), []heldMint{
-		{installation: "304", permissions: readPermissions}, {installation: "304", permissions: writePermissions[Review]},
+		{installation: "304", permissions: heldRead()}, {installation: "304", permissions: heldReviewWrite()},
 	})
 }
 
@@ -676,9 +688,8 @@ func TestAMintAsksForTheGrantGitHubListsAfterItChanged(t *testing.T) {
 	if want := (heldCounts{list: 2, mint: 9}); tick.calls != want {
 		t.Errorf("minute 40 sent %s, want %s", tick.calls, want)
 	}
-	narrowed, _ := narrowToGranted(writePermissions[Implement], heldNarrowed())
 	want := heldScopes(1)
-	want[0] = heldMint{installation: "201", permissions: narrowed}
+	want[0] = heldMint{installation: "201", permissions: heldNarrowed()}
 	heldSameMints(t, "minute 40", r.github.minted(), want)
 }
 
@@ -700,9 +711,8 @@ func TestAGrantNarrowedAfterTheListIsReadOnceAndMintedAsMainDoes(t *testing.T) {
 	if want := (heldCounts{list: 1, grant: 1, mint: 10}); tick.calls != want {
 		t.Errorf("minute 40:30 sent %s, want %s: acme's refused exchange, one read of its grant and the exchange again", tick.calls, want)
 	}
-	narrowed, _ := narrowToGranted(writePermissions[Implement], heldNarrowed())
 	want := heldScopes(1)
-	want[0] = heldMint{installation: "201", permissions: narrowed}
+	want[0] = heldMint{installation: "201", permissions: heldNarrowed()}
 	heldSameMints(t, "minute 40:30", r.github.minted(), want)
 }
 
