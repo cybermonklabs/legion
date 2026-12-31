@@ -260,11 +260,11 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 		t.Errorf("db_calls = %d, want the request's one statement", dbCalls)
 	}
 	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
-		accesslog.JoinWait(r.Context(), joined, time.Now(), shared)
+		accesslog.JoinWait(r.Context(), joined, time.Now().Add(time.Hour), shared)
 	})
 	for _, line := range accesslogtest.Lines(logged.String()) {
-		if first, err := strconv.ParseInt(accesslogtest.Field(line, "db_first_wait_ms"), 10, 64); err != nil || first < held.Milliseconds() {
-			t.Errorf("the line %q has not the first wait of at least %v (%v)", line, held, err)
+		if first, err := strconv.ParseInt(accesslogtest.Field(line, "db_first_wait_ms"), 10, 64); err != nil || first < held.Milliseconds() || first >= time.Hour.Milliseconds()/2 {
+			t.Errorf("the line %q has not the first wait, of at least %v and until the connection came (%v)", line, held, err)
 		}
 	}
 }
