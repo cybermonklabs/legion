@@ -72,7 +72,8 @@ export const admissionThreads = 4;
  * store's 30 s statement limit and one of 178 days passed it. Pieces of seven days keep each
  * statement well under that limit whatever the window's length. They do not shorten the read as a
  * whole, whose time still grows with the window: through Activity's own reader on that store, a
- * 90-day read of 13 pieces took 23-29 s, almost all of it the store's.
+ * 90-day read of 13 pieces took 23-29 s, almost all of it the store's. The refresh bounds the whole
+ * read (`readAdmission`).
  */
 export const admissionPieceMs = 7 * 24 * 3_600_000;
 

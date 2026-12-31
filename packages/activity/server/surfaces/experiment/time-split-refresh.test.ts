@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { workTimeClassification } from "../../../shared/timeline";
 import { type SurfaceStepContext, surfaceStepBudgetMs } from "../../model";
 import { surfaceGenerationRead } from "../../model/surface-steps";
@@ -9,8 +9,10 @@ import { type StoreReader, StoreResponseError } from "../../sources/store";
 import type { Answer } from "../../sources/time-split-assemble";
 import * as assembly from "../../sources/time-split-assemble";
 import { admissionThreads } from "../../sources/time-split-reads";
-import { day, experimentModel, hour } from "./read.fixture";
+import { day, experimentModel, hour, mergesRead } from "./read.fixture";
 import {
+  admissionPastBudget,
+  admissionReserveMs,
   changedTimeSplitSessionsSql,
   dropStaleReadsSql,
   experimentTimeSplitRefresh,
@@ -133,26 +135,35 @@ type AdmissionStatement = (statement: number, signal: AbortSignal) => AsyncItera
 
 /**
  * One refresh of the fixture's worker session `no-coverage` (issue ACME-2), whose transcript starts
- * `startedBefore` before the window, with `admission` answering the admission statements. Returns
- * the admission answers the refresh gave the assembly, and each read it sent: whether it was an
- * admission statement, and its thread count.
+ * `startedBefore` before the window, with `admission` answering the admission statements and
+ * `atRead` seeing each statement first, under the step signal of `step`. Returns the admission
+ * answers the refresh gave the
+ * assembly; each read it sent: whether it was an admission statement, and its thread count; the
+ * admission statements and their execution limits; and the reads its write kept, with their retry.
  */
-async function admissionRefresh(admission: AdmissionStatement, startedBefore = 0) {
+async function admissionRefresh(
+  admission: AdmissionStatement,
+  startedBefore = 0,
+  atRead: (sql: string) => void = () => undefined,
+  step = new AbortController()
+) {
   using model = experimentModel();
   const { db } = model;
   db.run("DELETE FROM experiment_memberships WHERE session_id != 'no-coverage'");
   const sent: [boolean, number | undefined][] = [];
   const admissionSql: string[] = [];
+  const admissionSeconds: (number | undefined)[] = [];
   let statements = 0;
   const store: StoreReader = async function* <T>(
     sql: string,
     _params: unknown,
     decode: (row: unknown) => T,
     signal: AbortSignal,
-    _seconds?: number,
+    seconds?: number,
     _queryId?: string,
     threads?: number
   ) {
+    atRead(sql);
     const isAdmission = sql.includes("kind = 'admission'");
     sent.push([isAdmission, threads]);
     if (sql === cutHostsSql)
@@ -185,6 +196,7 @@ async function admissionRefresh(admission: AdmissionStatement, startedBefore = 0
       });
     if (isAdmission) {
       admissionSql.push(sql);
+      admissionSeconds.push(seconds);
       for await (const row of admission(statements++, signal)) yield decode(row);
     }
   };
@@ -202,11 +214,19 @@ async function admissionRefresh(admission: AdmissionStatement, startedBefore = 0
       observedAt: day.from + hour,
       previous: null,
     };
-    await experimentTimeSplitRefresh(store).prepare(cut, new AbortController().signal, context);
+    const write = await experimentTimeSplitRefresh(store).prepare(cut, step.signal, context);
+    if (typeof write !== "function") throw new Error("the refresh returned no write");
+    write(db, "g");
     return {
       answers: assembled.mock.calls.map(([answers]) => answers.admission),
       sent,
       admissionSql,
+      admissionSeconds,
+      written: db
+        .query<{ session_id: string; retry: number }, []>(
+          "SELECT session_id, retry FROM experiment_time_split_reads ORDER BY host, session_id"
+        )
+        .all(),
     };
   } finally {
     assembled.mockRestore();
@@ -293,6 +313,165 @@ test("an admission statement of a million rows still gives its answer", async ()
   });
   expect(rowCounts(answers)).toEqual([count]);
 }, 60_000);
+
+/** Rows that answer each admission statement after the statement moves the frozen clock `ms`. */
+const paced = (ms: number) =>
+  async function* (statement: number) {
+    setSystemTime(new Date(Date.now() + ms));
+    yield snapshotRow(day.from + statement, statement + 1, 0);
+  };
+
+/** A statement that answers nothing until its signal stops it. */
+async function* hung(_statement: number, signal: AbortSignal): AsyncGenerator<never> {
+  signal.throwIfAborted();
+  const { promise, reject } = Promise.withResolvers<never>();
+  signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  yield await promise;
+}
+
+// Fails if the bound holds each statement but not the whole read: each statement here is quick,
+// but 26 of them at the first one's pace would pass the read's share of the step budget.
+test("an admission read whose pace would pass its share of the step budget is refused before its later statements", async () => {
+  const now = Date.now();
+  try {
+    // A session that started 180 days before the window: the read is 26 statements, and its share
+    // ends 50 s after it starts. At 4 s a statement, the 25 left would take 100 s of the 46 s left.
+    setSystemTime(new Date(now));
+    const slow = await admissionRefresh(paced(4_000), 180 * 24 * hour);
+    expect(slow.answers).toEqual([{ asked: ["ACME"], refused: admissionPastBudget }]);
+    expect(slow.admissionSql).toHaveLength(1);
+    expect(slow.written).toEqual([{ session_id: "no-coverage", retry: 1 }]);
+    // Its control: at 1 s a statement, all 26 fit, and the store limits each to the time left.
+    setSystemTime(new Date(now));
+    const quick = await admissionRefresh(paced(1_000), 180 * 24 * hour);
+    expect(rowCounts(quick.answers)).toEqual([26]);
+    expect(quick.admissionSeconds).toEqual(Array.from({ length: 26 }, (_, read) => 50 - read));
+    expect(quick.written).toEqual([{ session_id: "no-coverage", retry: 0 }]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+// Fails if a read past its share fails the step, or waits for the step's own budget.
+test("an admission statement still running when the read's share ends refuses the project's answer, and the step writes", async () => {
+  const now = Date.now();
+  const endsAt = now + surfaceStepBudgetMs - admissionReserveMs;
+  // The batch's earlier reads leave the admission read `left` of its share.
+  const leaving = (left: number) => (sql: string) => {
+    if (sql.includes("events.legion_worker_events_public")) setSystemTime(new Date(endsAt - left));
+  };
+  try {
+    setSystemTime(new Date(now));
+    const stopped = await admissionRefresh(hung, 0, leaving(1_300));
+    expect(stopped.answers).toEqual([{ asked: ["ACME"], refused: admissionPastBudget }]);
+    expect(stopped.admissionSeconds).toEqual([2]);
+    expect(stopped.written).toEqual([{ session_id: "no-coverage", retry: 1 }]);
+    // Less than the store's one-second minimum left: no statement is sent.
+    setSystemTime(new Date(now));
+    const unsent = await admissionRefresh(hung, 0, leaving(999));
+    expect(unsent.answers).toEqual([{ asked: ["ACME"], refused: admissionPastBudget }]);
+    expect(unsent.admissionSql).toEqual([]);
+    expect(unsent.written).toEqual([{ session_id: "no-coverage", retry: 1 }]);
+    // Its control: the step's own signal still stops the step, as it stops every other read.
+    setSystemTime(new Date(now));
+    const step = new AbortController();
+    const abortStep = (sql: string) => {
+      if (sql.includes("kind = 'admission'")) step.abort(new Error("the step's budget ended"));
+    };
+    await expect(admissionRefresh(hung, 0, abortStep, step)).rejects.toThrow(
+      "the step's budget ended"
+    );
+  } finally {
+    setSystemTime();
+  }
+});
+
+// Fails if a slow batch's admission read fails the step and loses the batches read before it.
+test("a slow batch's admission read refuses its own project's answer, and the step writes every batch", async () => {
+  using model = experimentModel();
+  const { db } = model;
+  // The `forest-exp-a` members are one batch of their repository; `elsewhere` (exp-b) another.
+  mergesRead(model);
+  db.run(
+    `INSERT INTO memberships VALUES ('SLOW-1', 'box-3', 'elsewhere', NULL, 'worker', ?, NULL, '["title"]')`,
+    [day.from]
+  );
+  const now = Date.now();
+  const endsAt = now + surfaceStepBudgetMs - admissionReserveMs;
+  let slowSent = 0;
+  const launch = (session: string, issue: string) => ({
+    session,
+    event_kind: "launch",
+    at_ms: String(day.from),
+    issue_key: issue,
+    worker_role: "worker",
+  });
+  const store: StoreReader = async function* <T>(
+    sql: string,
+    params: Record<string, unknown>,
+    decode: (row: unknown) => T,
+    signal: AbortSignal
+  ) {
+    if (sql === cutHostsSql) {
+      const hosts = params.hosts as string[];
+      // The slow batch's earlier reads leave its admission read 1.2 s of its share.
+      if (hosts.includes("box-3")) setSystemTime(new Date(endsAt - 1_200));
+      for (const host of hosts)
+        yield decode({ host, state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" });
+    }
+    if (sql.includes("system.columns")) yield decode({ n: "0" });
+    if (sql.includes("events.legion_worker_events_public")) {
+      if (sql.includes("'no-coverage'")) yield decode(launch("no-coverage", "ACME-2"));
+      if (sql.includes("'elsewhere'")) yield decode(launch("elsewhere", "SLOW-1"));
+    }
+    if (sql.includes("kind = 'admission'")) {
+      if (sql.includes("project = 'SLOW'")) {
+        slowSent++;
+        yield* hung(0, signal);
+      }
+      yield decode(snapshotRow(day.from, 1, 0));
+    }
+  } as StoreReader;
+  const assembled = spyOn(assembly, "assembleSessions");
+  try {
+    setSystemTime(new Date(now));
+    const write = await experimentTimeSplitRefresh(store).prepare(
+      { from: day.from, to: day.from + hour, observedAt: day.from + hour, previous: null },
+      new AbortController().signal,
+      {
+        db,
+        generation: surfaceGenerationRead(db, "experiment_memberships"),
+        last: null,
+        budgetEndsAt: now + surfaceStepBudgetMs,
+      }
+    );
+    if (typeof write !== "function") throw new Error("the refresh returned no write");
+    write(db, "g");
+    const asked = assembled.mock.calls
+      .map(([answers]) => answers.admission)
+      .filter(({ asked }) => asked.length > 0);
+    expect(asked.map(({ asked }) => asked)).toEqual([["ACME"], ["SLOW"]]);
+    expect(rowCounts(asked)).toEqual([1, admissionPastBudget]);
+    // The slow read was sent and stopped when its share ended, not refused before it began.
+    expect(slowSent).toBe(1);
+    expect(
+      db
+        .query<{ session_id: string; retry: number }, []>(
+          "SELECT session_id, retry FROM experiment_time_split_reads ORDER BY host, session_id"
+        )
+        .all()
+    ).toEqual([
+      { session_id: "measured", retry: 0 },
+      { session_id: "no-coverage", retry: 0 },
+      { session_id: "uncounted", retry: 0 },
+      { session_id: "unmeasured", retry: 0 },
+      { session_id: "elsewhere", retry: 1 },
+    ]);
+  } finally {
+    setSystemTime();
+    assembled.mockRestore();
+  }
+});
 
 test("the stale-read delete keeps each read a member pair with a null could name, as NOT IN does", () => {
   using model = experimentModel();

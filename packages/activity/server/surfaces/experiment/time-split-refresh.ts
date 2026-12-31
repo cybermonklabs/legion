@@ -55,6 +55,21 @@ const executionSeconds = 60;
  */
 export const timeSplitReadKeys = 64;
 const fillReserveMs = 20_000;
+/**
+ * The part of the step budget that each admission read leaves for the rest of its batch (the cut
+ * guard's second check, the assembly and the split) and for the step's write.
+ */
+export const admissionReserveMs = 10_000;
+/** The words that refuse an admission answer whose read does not fit in its share of the budget. */
+export const admissionPastBudget =
+  "The Legion admission read of this project did not fit in its share of the refresh's time, so this project's admission is unknown.";
+
+/** An admission read stopped, or not begun, because it would pass its share of the step budget. */
+class AdmissionBudgetError extends Error {
+  constructor() {
+    super(admissionPastBudget);
+  }
+}
 
 /**
  * The sessions of `{hosts}` that a batch loaded from `{previous}` to `{observedAt}` changes, and
@@ -231,6 +246,12 @@ async function readRows<S extends z.ZodType>(
 /**
  * The admission read of one project (`timeSplitSql.admissionReads`): every statement's rows, one
  * row at a time, since a spread of a statement's rows can pass the engine's argument limit.
+ *
+ * The whole read ends by `endsAt` (`Date.now()` milliseconds), however many statements its window
+ * takes: the store limits each statement to the time left, a timer stops the read at `endsAt`,
+ * and no statement is sent when less than a second is left or when the statements left would pass
+ * `endsAt` at the pace of those read. Such a read refuses this project's admission answer alone
+ * (`AdmissionBudgetError`); the step's own signal still stops the step.
  */
 async function readAdmission(
   store: StoreReader,
@@ -238,21 +259,39 @@ async function readAdmission(
   since: number,
   window: ExactWindow,
   issues: readonly string[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  endsAt: number
 ): Promise<AdmissionRow[]> {
+  const statements = timeSplitSql.admissionReads(project, since, window, issues);
   const out: AdmissionRow[] = [];
-  for (const sql of timeSplitSql.admissionReads(project, since, window, issues))
-    for await (const row of store(
-      sql,
-      {},
-      admissionRow,
-      signal,
-      executionSeconds,
-      undefined,
-      admissionThreads
-    ))
-      out.push(row);
-  return out;
+  const started = Date.now();
+  const timer = new AbortController();
+  const timeout = setTimeout(() => timer.abort(), Math.max(0, endsAt - started));
+  const bounded = AbortSignal.any([signal, timer.signal]);
+  try {
+    for (const [read, sql] of statements.entries()) {
+      const now = Date.now();
+      const left = endsAt - now;
+      if (left < 1_000 || (read > 0 && (now - started) * (statements.length - read) > left * read))
+        throw new AdmissionBudgetError();
+      for await (const row of store(
+        sql,
+        {},
+        admissionRow,
+        bounded,
+        Math.ceil(left / 1_000),
+        undefined,
+        admissionThreads
+      ))
+        out.push(row);
+    }
+    return out;
+  } catch (error) {
+    if (!signal.aborted && timer.signal.aborted) throw new AdmissionBudgetError();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /**
@@ -271,6 +310,7 @@ async function answer<T>(
   } catch (error) {
     if (error instanceof StoreResponseError) return { asked, refused: readFailureCause(error) };
     if (error instanceof HostCoverageError) return { asked, refused: error.message };
+    if (error instanceof AdmissionBudgetError) return { asked, refused: error.message };
     throw error;
   }
 }
@@ -384,6 +424,7 @@ type Plan = { member: Member; from: number; changed: boolean };
 /**
  * T1's reads for one batch of members over `window`, and their assembly, one assembly for each
  * Legion project of the batch's workers: the admission snapshots of one project are one sequence.
+ * Each project's admission read ends by `admissionEndsAt` (`readAdmission`).
  * A session whose transcript rows the cut guard does not prove at `observedAt` gets the guard's
  * words as its span: T1 then splits none of its time. `retry` names the sessions to read again.
  */
@@ -394,7 +435,8 @@ async function readBatch(
   observedAt: number,
   withFacts: boolean,
   wait: OpenLoadWait | null,
-  signal: AbortSignal
+  signal: AbortSignal,
+  admissionEndsAt: number
 ): Promise<{
   inputs: Map<string, SessionInput>;
   spans: Map<string, number | null>;
@@ -598,7 +640,7 @@ async function readBatch(
     ].sort();
     const snapshots = await answer(project === "" ? [] : [project], covered, () => {
       refuseCut(before);
-      return readAdmission(store, project, since, window, issues, signal);
+      return readAdmission(store, project, since, window, issues, signal, admissionEndsAt);
     });
     const issued = "rows" in snapshots ? issuedAdmission(project, snapshots.rows) : null;
     const admission = issued === null ? snapshots : { asked: snapshots.asked, refused: issued };
@@ -642,7 +684,10 @@ async function readBatch(
  * split, which now runs to this cut's end. A member with no kept read reads the window from its
  * first UTC hour. Members are read `timeSplitReadKeys` at a time, by repository, until
  * `fillReserveMs` before the budget ends; a changed member left unread leaves the census, so the
- * seam sends it as a session with no kept split rather than send a stale split.
+ * seam sends it as a session with no kept split rather than send a stale split. A project's
+ * admission read, whose statements grow with its window, ends `admissionReserveMs` before the
+ * budget ends: one that does not fit refuses that project's admission answer alone, and the step
+ * still writes every batch it read.
  *
  * T1's reads of the transcript store give a session's rows at the cut only where the cut guard
  * (`server/sources/cut-guard.ts`) proves them, so an unproven session's split is unknown with the
@@ -734,7 +779,8 @@ export function experimentTimeSplitRefresh(
             observedAt,
             withFacts,
             wait,
-            signal
+            signal,
+            budgetEndsAt - admissionReserveMs
           );
           for (const plan of batch) {
             const key = keyOf(plan.member.host, plan.member.sessionId);
