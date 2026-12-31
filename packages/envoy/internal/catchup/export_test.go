@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -31,10 +32,11 @@ func NewFollowing(settings Values, logger *slog.Logger, c clock.Clock, mayFollow
 func (s *Service) AnswerBy(c SessionCalls) { s.calls = c }
 
 // ReadOldBy has old answer for the copies that the service does not give out by itself, for programs that may follow what
-// the patterns of mayFollow match. It is for before Run and before the rig plants a move.
-func (s *Service) ReadOldBy(old chains.Old, mayFollow []string) {
+// the patterns of mayFollow match, and has each session judged as member. It is for before Run and before the rig plants a
+// move.
+func (s *Service) ReadOldBy(old chains.Old, mayFollow []string, member visible.Member) {
 	s.calls = calls.New(calls.Settings{
-		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(s.clock), MayFollow: mayFollow, Found: s.found,
+		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(s.clock), MayFollow: mayFollow, Member: member, Found: s.found,
 		Walker: &chains.Walker{Clock: s.clock, Old: old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
 	})
 }

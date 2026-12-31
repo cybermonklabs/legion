@@ -31,7 +31,7 @@ func viewer(projects ...string) Viewer {
 		Reader: visible.Reader{
 			Session: own, Addressed: []string{replaced}, Replaced: []string{replaced}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true,
 		},
-		Private: whole("PRIV"), Channels: map[string][]string{"PRIV": {}}, MayFollow: []string{"notifications.>"},
+		Private: whole("PRIV"), MayFollow: []string{"notifications.>"},
 	}
 }
 
@@ -198,40 +198,47 @@ func TestTheTextGoesOutByteForByte(t *testing.T) {
 	require.Equal(t, `{ "topic" : "`+ownName+`" , `+odd+`}`, Judge(viewer(), sent).Copy.Body)
 }
 
-func TestAPrivateChannelHoldsItsEventBack(t *testing.T) {
+func TestACopyFromSlackIsOfNoProject(t *testing.T) {
 	t.Parallel()
-	channels := func(v Viewer, named map[string][]string) Viewer {
-		v.Private, v.Channels = whole("OWN", "PRIV"), named
-		return v
-	}
-	event := func(channel string) Entry { return message(t, slackLane+channel+".message", "slack") }
-	named := map[string][]string{"OWN": {"C1"}, "PRIV": {"C2", "C3"}}
-	limited, full := channels(viewer("OWN"), named), channels(ofFullMember(viewer("OWN")), named)
-	unknown := map[string][]string{"OWN": {"C1"}, "PRIV": nil}
+	limited := viewer("INFRA")
+	full, unsaid := ofFullMember(limited), limited
+	unsaid.Reader.Member = visible.Member(0)
+	sent := message(t, slackLane+"C1.message", "slack")
 	for _, row := range []struct {
 		name  string
 		v     Viewer
 		entry Entry
 		want  string
 	}{
-		{"an own channel", limited, event("C1"), "copy"},
-		{"a thread in an own channel", limited, message(t, slackLane+"C1.thread.1798387100_000100.reply", "slack"), "copy"},
-		{"another project's channel", limited, event("C3"), "hidden"},
-		{"another project's channel, full member", full, event("C3"), "hidden"},
-		{"a channel that none names", limited, event("C4"), "hidden"},
-		{"a channel that none names, full member", full, event("C4"), "copy"},
-		{"a channel that two name", channels(viewer("OWN"), map[string][]string{"OWN": {"C1"}, "PRIV": {"C1"}}), event("C1"), "hidden"},
-		{"a project without channels", channels(viewer("OWN"), map[string][]string{"OWN": {"C1"}, "PRIV": {}}), event("C1"), "copy"},
-		{"unknown channels", channels(viewer("OWN"), unknown), event("C1"), ""},
-		{"unknown channels, full member", channels(ofFullMember(viewer("OWN")), unknown), event("C4"), ""},
-		{"a project of the list alone", channels(viewer("OWN"), map[string][]string{"OWN": {"C1"}}), event("C1"), ""},
-		{"list unread", withList(limited, visible.PrivateList{}), event("C1"), ""},
-		{"list partial", withList(limited, visible.PrivateList{State: visible.ListPartial, Projects: []string{"OWN"}}), event("C1"), ""},
-		{"too large, of an own project", limited, tooLarge(t, teamLane, "OWN"), "copy"},
-		{"too large, of another project", limited, tooLarge(t, ownName, "PRIV"), "hidden"},
-		{"too large, of another project, full member", full, tooLarge(t, teamLane, "PRIV"), "hidden"},
-		{"too large, of none", limited, tooLarge(t, ownName, ""), "copy"},
-		{"too large, in another project's channel", limited, tooLarge(t, slackLane+"C3.message", ""), "hidden"},
+		{"a private project", limited, sent, "hidden"},
+		{"a private project and a thread", limited, message(t, slackLane+"C1.thread.1798387100_000100.reply", "slack"), "hidden"},
+		{"a private project and a text that was too large", limited, tooLarge(t, slackLane+"C1.message", ""), "hidden"},
+		{"a private project and no word of the member", unsaid, sent, "hidden"},
+		{"a private project and a full member", full, sent, "copy"},
+		{"no private project", withList(limited, whole()), sent, "hidden"},
+		{"no private project and a full member", withList(full, whole()), sent, "copy"},
+		{"list unread", withList(limited, visible.PrivateList{}), sent, "hidden"},
+		{"list partial", withList(limited, visible.PrivateList{State: visible.ListPartial}), sent, "hidden"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, row.want, Judge(row.v, row.entry).Disposition)
+		})
+	}
+}
+
+func TestACopyThatWasTooLargeIsOfTheProjectBesideIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		v     Viewer
+		entry Entry
+		want  string
+	}{
+		{"an own project", viewer("OWN"), tooLarge(t, teamLane, "OWN"), "copy"},
+		{"another project", viewer("OWN"), tooLarge(t, ownName, "PRIV"), "hidden"},
+		{"another project, full member", ofFullMember(viewer("OWN")), tooLarge(t, teamLane, "PRIV"), "hidden"},
+		{"none", viewer("OWN"), tooLarge(t, ownName, ""), "copy"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -243,16 +250,8 @@ func TestAPrivateChannelHoldsItsEventBack(t *testing.T) {
 func TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject(t *testing.T) {
 	t.Parallel()
 	const stranger = "ses_x"
-	named := map[string][]string{"PRIV": {"C3"}}
-	seeing := func(projects ...string) Viewer {
-		v := viewer(projects...)
-		v.Channels = named
-		return v
-	}
-	limited, full := seeing("INFRA"), ofFullMember(seeing("INFRA"))
-	limitedToAll, fullToAll := seeing("INFRA", "PRIV"), ofFullMember(seeing("INFRA", "PRIV"))
-	channelsUnknown := ofFullMember(seeing("INFRA"))
-	channelsUnknown.Channels = map[string][]string{"PRIV": nil}
+	limited, full := viewer("INFRA"), ofFullMember(viewer("INFRA"))
+	limitedToAll, fullToAll := viewer("INFRA", "PRIV"), ofFullMember(viewer("INFRA", "PRIV"))
 	first := func(subject string, e Entry) Entry {
 		e.Header.FirstSubject = subject
 		return e
@@ -262,7 +261,7 @@ func TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject(t *testing.T) {
 	toRole := first(contracts.RoleTopicPrefix+"PRIV.reviewer", sent)
 	unknown := first(native.FirstSubjectUnknown, sent)
 	fromPerson := personalMessage(t, stranger)
-	inChannel := first(slackLane+"C3.message", sent)
+	fromSlack := first(slackLane+"C3.message", sent)
 	for _, row := range []struct {
 		name  string
 		v     Viewer
@@ -283,10 +282,10 @@ func TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject(t *testing.T) {
 		{"from a person to another session", full, first(contracts.LegacyAgentSubject(stranger), fromPerson), "copy"},
 		{"from a person to another session as a limited member", limited, first(contracts.LegacyAgentSubject(stranger), fromPerson), "copy"},
 		{"from a person to another session without a first subject", full, fromPerson, "hidden"},
-		{"in the channel of a private project", full, inChannel, "hidden"},
-		{"in the channel of a private project as a limited member", limited, inChannel, "hidden"},
-		{"in the channel of a private project with the right", limitedToAll, inChannel, "copy"},
-		{"in a channel while they are not known", channelsUnknown, inChannel, ""},
+		{"from Slack", full, fromSlack, "copy"},
+		{"from Slack as a limited member", limited, fromSlack, "hidden"},
+		{"from Slack as a limited member with every right", limitedToAll, fromSlack, "hidden"},
+		{"from Slack as a limited member while the list is unread", withList(limited, visible.PrivateList{}), fromSlack, "hidden"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -332,12 +331,9 @@ func directMail(t *testing.T) map[string]Entry {
 
 func TestDirectMailGoesOutWhileTheListCannotBeRead(t *testing.T) {
 	t.Parallel()
-	unknown := viewer("INFRA")
-	unknown.Channels = nil
 	for state, v := range map[string]Viewer{
-		"list unread":      withList(viewer("INFRA"), visible.PrivateList{}),
-		"list partial":     withList(viewer("INFRA"), visible.PrivateList{State: visible.ListPartial}),
-		"unknown channels": unknown,
+		"list unread":  withList(viewer("INFRA"), visible.PrivateList{}),
+		"list partial": withList(viewer("INFRA"), visible.PrivateList{State: visible.ListPartial}),
 	} {
 		for name, entry := range directMail(t) {
 			t.Run(state+"/"+name, func(t *testing.T) {

@@ -3,7 +3,7 @@
 # must fail: TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut
 --- a/packages/envoy/internal/catchup/stores/auxiliary.go
 +++ b/packages/envoy/internal/catchup/stores/auxiliary.go
-@@ -123,7 +123,7 @@
+@@ -126,7 +126,7 @@
  				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: the index of private projects lists %s, which holds neither a value nor a marker", subject)
  			}
  			facts.last = max(facts.last, value.Seq)

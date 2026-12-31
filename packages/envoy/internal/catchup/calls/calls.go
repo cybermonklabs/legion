@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -56,6 +57,9 @@ type Settings struct {
 	MayFollow []string
 	Found     func(c lists.Case, session string)
 	Walker    *chains.Walker
+	// Member is the member that each session is judged as, since no sign-in says which one it is. The zero value is a
+	// limited member, and the service leaves it so.
+	Member visible.Member
 	// Copies counts what became of n copies.
 	Copies func(what Fate, n int)
 }

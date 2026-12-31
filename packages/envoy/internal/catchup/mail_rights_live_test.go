@@ -15,22 +15,21 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
-	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
-	secret         = "SECRET"
-	privateKeys    = "$KV." + bus.PrivateProjectsBucket + "."
-	privateStream  = "KV_" + bus.PrivateProjectsBucket
-	readingCounts  = 61 * time.Second
-	ownChannel     = "C1"
-	privateChannel = "C2"
-	nobodysChannel = "C9"
+	secret        = "SECRET"
+	privateKeys   = "$KV." + bus.PrivateProjectsBucket + "."
+	privateStream = "KV_" + bus.PrivateProjectsBucket
+	readingCounts = 61 * time.Second
 )
+
+var fromSlack = posted{subject: contracts.SlackSubject("T1", "C1", "message"), source: "slack", payload: secret}
 
 func issueEvent(project, payload string) posted { return eventOf(project, project+"-1", payload) }
 
@@ -41,16 +40,14 @@ func eventOf(project, issue, payload string) posted {
 	}
 }
 
-func channelEvent(channel string) posted {
-	return posted{subject: contracts.SlackSubject("T1", channel, "message"), source: "slack", payload: secret + " of " + channel}
+func (h *mailHub) privateKey(name string) uint64 {
+	h.t.Helper()
+	return testnats.LastSequence(h.t, h.admin, bus.PrivateProjectsBucket, name)
 }
 
-func (h *mailHub) namesChannels(channels map[string][]string) {
+func (h *mailHub) public(project string) {
 	h.t.Helper()
-	for project, named := range channels {
-		h.put(h.t, privateKeys+project, privacyentry.Encode(privacyentry.Entry{Revision: 126, State: privacyentry.Committed, SlackChannels: named}))
-	}
-	h.private()
+	require.NoError(h.t, kvpublish.Delete(testnats.Context(h.t), h.admin, privateKeys+project, h.privateKey(project)))
 }
 
 func (p *program) hides(seq uint64) uint64 {
@@ -82,7 +79,7 @@ func (p *program) requireWaits(got ...uint64) {
 func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 	const loses, limited, turned = "ses_loses", "ses_limited", "ses_turned"
 	h := startMailHub(t, everyone)
-	h.namesChannels(map[string][]string{"ALPHA": {ownChannel}, "PRIV": {privateChannel}})
+	h.private("ALPHA", "PRIV")
 	l := h.login(everyone)
 	first := h.run(runsAs{old: h.box})
 	wide := fullScope
@@ -119,15 +116,13 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 		posted
 	}{
 		{true, posted{payload: "straight to the session"}},
+		{false, fromSlack},
 		{true, issueEvent("ALPHA", `{"title":"open"}`)},
 		{false, issueEvent("BETA", `{"title":"`+secret+`"}`)},
 		{false, issueEvent("PRIV", `{"title":"`+secret+`"}`)},
 		{false, posted{subject: otherMail, source: "github", payload: `{"ref":"` + secret + `"}`}},
 		{false, posted{subject: "notifications.team.standup", payload: secret}},
 		{false, posted{subject: "notifications.ghostwispr.m1.text", payload: secret}},
-		{true, posted{subject: contracts.SlackSubject("T1", ownChannel, "message"), source: "slack", payload: "in the project's channel"}},
-		{false, channelEvent(privateChannel)},
-		{false, channelEvent(nobodysChannel)},
 	} {
 		seq := h.keeps(limited, each.posted).Seq
 		if each.sees {
@@ -143,32 +138,33 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 	c := l.of(turned)
 	c.signIn(ownTopic)
 	h.fanoutReads(turned)
-	waits := h.keeps(turned, channelEvent(ownChannel)).Seq
-	first.clock.Advance(readingCounts)
-	d := c.program(first)
+	waits := h.keeps(turned, issueEvent("LATER", `{"title":"`+secret+`"}`)).Seq
+	require.NoError(t, first.stop(t))
+	full := h.run(runsAs{old: h.box, member: visible.FullMember})
+	d := c.program(full)
 	d.reads()
 	require.Equal(t, []uint64{waits}, d.got[turned])
-	h.namesChannels(map[string][]string{"LATER": {ownChannel}})
-	first.clock.Advance(readingCounts)
+	h.private("LATER")
+	full.clock.Advance(readingCounts)
 	d.connects()
 	d.hides(waits)
 	d.requireNoSecret(d.reads())
-	require.Empty(t, d.got[turned], "a project that names the channel has turned private while its copy waited")
+	require.Empty(t, d.got[turned], "the project has turned private while its copy waited")
 
-	require.NoError(t, first.stop(t))
-	h.namesChannels(map[string][]string{"LATER": {}})
+	require.NoError(t, full.stop(t))
+	h.public("LATER")
 	network := testnats.StartProxy(t, h.store.URLs()[0])
-	slow := h.run(runsAs{url: network.URL(), old: h.box})
+	slow := h.run(runsAs{url: network.URL(), old: h.box, member: visible.FullMember})
 	require.Equal(t, []uint64{waits}, numbersOf(c.mail(nil)))
 	slow.clock.Advance(readingCounts)
 	held := network.Withhold(mailboxRead, "")
 	answer := c.asksForMail(native.SessionMailRequest{})
 	testwait.Receive(t, "the page to stand still while it reads the copy", held.Held())
-	h.namesChannels(map[string][]string{"LATER": {ownChannel}})
+	h.private("LATER")
 	held.Release()
 	got := answer()
 	require.Nil(t, got.Refusal, "%+v", got.Refusal)
-	require.Empty(t, numbersOf(*got.Result), "a project has turned private while the page was read")
+	require.Empty(t, numbersOf(*got.Result), "the project has turned private while the page was read")
 	require.NoError(t, slow.stop(t))
 
 	closes := h.run(runsAs{old: h.box, mayFollow: []string{publicTopic}})
@@ -185,17 +181,17 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 func TestAnUnreadableRightHoldsUpOneSession(t *testing.T) {
 	const goesOn, needsIt = "ses_goes_on", "ses_needs_it"
 	h := startMailHub(t, everyone)
-	h.namesChannels(map[string][]string{"ALPHA": {ownChannel}})
+	h.private("ALPHA")
 	l := h.login(everyone)
 	network := testnats.StartProxy(t, h.store.URLs()[0])
-	r := h.run(runsAs{url: network.URL(), old: h.box})
+	r := h.run(runsAs{url: network.URL(), old: h.box, member: visible.FullMember})
 	a, b := l.of(goesOn), l.of(needsIt)
 	a.signIn(ownTopic)
 	b.signIn(ownTopic)
 	h.fanoutReads(goesOn, needsIt)
 	p, q := a.program(r), b.program(r)
 	own := []uint64{h.keeps(goesOn, issueEvent("ALPHA", `{"title":"open"}`)).Seq, h.keeps(goesOn, posted{}).Seq}
-	first, waits, last := h.keeps(needsIt, posted{}).Seq, h.keeps(needsIt, channelEvent(ownChannel)).Seq, h.keeps(needsIt, posted{}).Seq
+	first, waits, last := h.keeps(needsIt, posted{}).Seq, h.keeps(needsIt, issueEvent("LATER", `{"title":"open"}`)).Seq, h.keeps(needsIt, posted{}).Seq
 	r.clock.Advance(readingCounts)
 	p.reads()
 
@@ -219,7 +215,7 @@ func TestAnUnreadableRightHoldsUpOneSession(t *testing.T) {
 	require.Equal(t, []uint64{first, waits, last}, q.got[needsIt])
 	require.NoError(t, r.stop(t))
 
-	r = h.run(runsAs{url: network.URL(), old: h.box})
+	r = h.run(runsAs{url: network.URL(), old: h.box, member: visible.FullMember})
 	q = b.program(r)
 	q.reads()
 	require.Equal(t, []uint64{first, waits, last}, q.got[needsIt], "a replica that has just signed in renews no login while the test cuts one")
@@ -260,7 +256,7 @@ func aLoginLosesItsRights(t *testing.T, l *login, a *mailSession, own []uint64, 
 	whileItReads := func(t *testing.T, s *mailSession, stream string) (r *replica, answer func() paged, givesBack func()) {
 		t.Helper()
 		network := testnats.StartProxy(t, h.store.URLs()[0])
-		r = h.run(runsAs{url: network.URL(), old: h.box})
+		r = h.run(runsAs{url: network.URL(), old: h.box, member: visible.FullMember})
 		s.program(r).reads()
 		r.clock.Advance(readingCounts)
 		first := valueRead + stream
@@ -320,9 +316,9 @@ type listedMail struct {
 func startListedMail(t *testing.T) *listedMail {
 	t.Helper()
 	h := startMailHub(t, everyone)
-	h.namesChannels(map[string][]string{"ALPHA": {ownChannel}, "PRIV": {ownChannel}})
+	h.private("ALPHA", "PRIV")
 	l := h.login(everyone)
-	r := h.run(runsAs{old: h.box})
+	r := h.run(runsAs{old: h.box, member: visible.FullMember})
 	a, b := l.of("ses_a"), l.of("ses_b")
 	a.signIn(ownTopic)
 	b.signIn(ownTopic)
@@ -350,14 +346,9 @@ func (m *listedMail) onlyDirectMailGoesOut() {
 	m.reads.requireWaits(m.first)
 }
 
-func (m *listedMail) key(name string) uint64 {
-	m.t.Helper()
-	return testnats.LastSequence(m.t, m.admin, bus.PrivateProjectsBucket, name)
-}
-
 func aServerIsBehind(t *testing.T) {
 	h := startMailHubWith(t, storeWithOtherLeader(), nil, everyone)
-	h.namesChannels(map[string][]string{"ALPHA": {ownChannel}})
+	h.private("ALPHA")
 	behind, last := new(atomic.Bool), map[string][]byte{}
 	url := h.startOtherLeader(privateStream, behind, func(read, request string, answer []byte) []byte {
 		if !behind.Load() {
@@ -371,17 +362,17 @@ func aServerIsBehind(t *testing.T) {
 			}
 		})
 	})
-	r := h.run(runsAs{url: url, old: h.box})
+	r := h.run(runsAs{url: url, old: h.box, member: visible.FullMember})
 	s := h.login(everyone).of("ses_a")
 	s.signIn(ownTopic)
 	h.fanoutReads(s.id)
-	first, turned := h.keeps(s.id, posted{}).Seq, h.keeps(s.id, channelEvent(ownChannel)).Seq
+	first, turned := h.keeps(s.id, posted{}).Seq, h.keeps(s.id, issueEvent("LATER", `{"title":"`+secret+`"}`)).Seq
 	p := s.program(r)
 	p.reads()
 	require.Equal(t, []uint64{first, turned}, p.got[s.id])
 
 	behind.Store(true)
-	h.namesChannels(map[string][]string{"LATER": {ownChannel}})
+	h.private("LATER")
 	r.clock.Advance(readingCounts)
 	p.requireWaits(first)
 
@@ -396,7 +387,7 @@ func TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut(t *testing.T) {
 	t.Parallel()
 	t.Run("without the key synced", func(t *testing.T) {
 		m := startListedMail(t)
-		require.NoError(t, m.stored.DeleteMsg(privateStream, m.key(bus.PrivateProjectsSyncedKey)))
+		require.NoError(t, m.stored.DeleteMsg(privateStream, m.privateKey(bus.PrivateProjectsSyncedKey)))
 		m.onlyDirectMailGoesOut()
 		m.private()
 		m.comeOut(m.first, m.own)
@@ -411,16 +402,16 @@ func TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut(t *testing.T) {
 	})
 	t.Run("a delete that Dispatch did not write", func(t *testing.T) {
 		m := startListedMail(t)
-		channel := m.keeps(m.reads.id, channelEvent(ownChannel)).Seq
-		m.reads.hides(channel)
+		event := m.keeps(m.reads.id, issueEvent("PRIV", `{"title":"open"}`)).Seq
+		m.reads.hides(event)
 		m.comeOut(m.first, m.own)
 		require.NoError(t, kvpublish.Remove(testnats.Context(t), m.admin, privateKeys+"PRIV"))
 		m.onlyDirectMailGoesOut()
-		_, err := kvpublish.Update(testnats.Context(t), m.admin, privateKeys+"PRIV", privacyentry.Encode(privacyentry.Entry{Revision: 127, State: privacyentry.Committed}), m.key("PRIV"))
+		_, err := kvpublish.Update(testnats.Context(t), m.admin, privateKeys+"PRIV", []byte("127 committed"), m.privateKey("PRIV"))
 		require.NoError(t, err)
-		require.NoError(t, kvpublish.Delete(testnats.Context(t), m.admin, privateKeys+"PRIV", m.key("PRIV")))
-		delete(m.reads.hidden, channel)
-		m.comeOut(m.first, m.own, channel)
+		m.public("PRIV")
+		delete(m.reads.hidden, event)
+		m.comeOut(m.first, m.own, event)
 	})
 	t.Run("a server that is behind shows a project as public", aServerIsBehind)
 }
