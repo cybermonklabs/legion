@@ -340,6 +340,7 @@ A copy of the disk also takes every other database of the server, above all the 
 While the server holds one, `-scrub-only` records its scrub and ends with an error that names it: drop it (`loadgen copy -drop-rank-copy`), run the same command again, and copy the disk after that.
 Keep the database and each copy of its disk as closed as the dump.
 Each part ends by emptying PostgreSQL's statistics of every table and analyzing it, since they hold values that the scrub and the shift replaced; `-check-complete` requires that step.
+*copy.json* and the copy's census name the commits that built `loadgen` for each part (`builds`), and the copy prints a line where they differ: the digests below leave out what the multiply replaces (*copy_multiply.go*).
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
 Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse.

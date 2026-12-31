@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -31,14 +33,14 @@ func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 			parts := storetest.Open(t)
 			writeResumeCopySource(t, parts)
 			writeSmallCopySource(t, parts, "PRVA", 1)
-			opts := copyOptions{ScrubOnly: true, PrivateProjects: []string{"PRVA"}, SkipMigrate: true, OutDir: t.TempDir()}
+			opts := copyOptions{ScrubOnly: true, PrivateProjects: []string{"PRVA"}, SkipMigrate: true, OutDir: t.TempDir(), BuiltFrom: "the scrub's commit"}
 			if imageMigrated {
 				opts.ImageMigrated, opts.AfterCopyFills = true, []string{"search_items"}
 				writeSupportedLedger(t, parts)
 			}
 			opts.RecoveryPoint = time.Now().UTC()
 			issues := countTable(t, ctx, parts.Pool, "issues")
-			written := issueCreated(t, parts)
+			created := issueCreated(t, parts)
 			whole := storetest.Twin(t, parts)
 			copyOf := func(database *store.Store, opts copyOptions, beside ...string) (*copyRecord, error) {
 				opts.Probe = ownServerProbe{pgCopyProbe{pool: database.Pool}, beside}
@@ -80,7 +82,7 @@ func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 			clone := storetest.Twin(t, parts)
 
 			time.Sleep(time.Until(scrubbed.StartedAt.Add(time.Second)))
-			opts.Multiple = 2
+			opts.Multiple, opts.BuiltFrom = 2, "the multiply's commit"
 			rec, err := copyOf(parts, opts)
 			if err != nil {
 				t.Fatalf("the multiply of the scrubbed copy: %v", err)
@@ -89,11 +91,25 @@ func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 				t.Errorf("the multiplied copy records %s, multiple %d (%s), scrub start %v; want %s, 2, the given one and %s",
 					rec.CopyID, rec.Multiple, rec.MultipleRule.Rule, rec.ScrubStartedAt, scrubbed.CopyID, scrubbed.StartedAt)
 			}
+			builds := copyBuilds{Scrub: []string{"the scrub's commit"}, Multiply: []string{"the multiply's commit"}}
+			census, err := copyProgress{pool: parts.Pool, copyID: rec.CopyID}.savedRecord(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			written, err := readCopyRecordFile(opts.OutDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for where, held := range map[string]copyBuilds{"the census": census.Builds, "copy.json": written.Builds} {
+				if !reflect.DeepEqual(held, builds) {
+					t.Errorf("%s names the builds %q, want %q", where, held, builds)
+				}
+			}
 			if !rec.StartedAt.After(scrubbed.StartedAt) {
 				t.Errorf("the multiplied copy starts at %s, want a start of its own after the scrub's at %s", rec.StartedAt, scrubbed.StartedAt)
 			}
 			shift := rec.StartedAt.Sub(opts.RecoveryPoint)
-			if moved := issueCreated(t, parts).Sub(written); moved != shift {
+			if moved := issueCreated(t, parts).Sub(created); moved != shift {
 				t.Errorf("the times moved by %s, want once, by the %s from the recovery point to the second run's start", moved, shift)
 			}
 			other := opts
@@ -298,6 +314,27 @@ func TestTheAgeOfASourceIsJudgedOnce(t *testing.T) {
 	}
 	if err := read(snapshot, build, &acceptedDump{SnapshotTime: snapshot.Add(time.Second), Reason: "a test"}); err == nil || !strings.Contains(err.Error(), "-accept-dump") {
 		t.Errorf("a run that names another snapshot answered %v, want a refusal", err)
+	}
+}
+
+// TestACopyOfTwoBuildsSaysSoOnOneLine: the scrub's digest leaves out what the multiply replaces, so a
+// reader of the log learns there that another build made the multiply.
+func TestACopyOfTwoBuildsSaysSoOnOneLine(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		builds copyBuilds
+		want   string
+	}{
+		{copyBuilds{Scrub: []string{"a"}}, ""},
+		{copyBuilds{Scrub: []string{"a"}, Multiply: []string{"a"}}, ""},
+		{copyBuilds{Scrub: []string{"a"}, Multiply: []string{"b", "c"}}, "its scrub by a, its multiply by b, c;"},
+		{copyBuilds{Scrub: []string{"a", copyBuildUnknown}}, "its scrub by a, unknown, its multiply by none yet;"},
+	} {
+		var told bytes.Buffer
+		logCopyBuilds(newLogger("copy", &told), &copyRecord{CopyID: "two-builds", Builds: c.builds})
+		if lines := strings.Count(told.String(), "\n"); !strings.Contains(told.String(), c.want) || (lines == 1) != (c.want != "") {
+			t.Errorf("a copy by the builds %q says %q, want one line with %q, or none where they are one", c.builds, told.String(), c.want)
+		}
 	}
 }
 

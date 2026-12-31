@@ -76,6 +76,7 @@ type copyOptions struct {
 	IndexAllowance    time.Duration
 	WriteWorkers      int
 	ServerCommit      string
+	BuiltFrom         string
 
 	TupleIndexMemoryGiB  int
 	TupleIndexWorkers    int
@@ -379,6 +380,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := checkCopyJSON(ctx, database.Pool); err != nil {
 			return nil, err
 		}
+		if err := progress.recordBuild(ctx, rec, &rec.Builds.Scrub, opts.BuiltFrom); err != nil {
+			return nil, err
+		}
 		checkpoint := &copyScrubCheckpoint{progress: progress, record: rec}
 		pending, err := checkpoint.pending(ctx)
 		if err != nil {
@@ -437,6 +441,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := (&copyMultiplier{db: database, progress: progress}).renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
 			return nil, err
 		}
+		logCopyBuilds(logger, rec)
 		if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 			return nil, err
 		}
@@ -448,6 +453,16 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return rec, nil
 	}
 
+	multiplied, err := progress.done(ctx, copyStepStatistics, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	if !multiplied {
+		if err := progress.recordBuild(ctx, rec, &rec.Builds.Multiply, opts.BuiltFrom); err != nil {
+			return nil, err
+		}
+	}
+	logCopyBuilds(logger, rec)
 	if err := multiplyCopy(ctx, database, rec, opts, progress); err != nil {
 		return nil, fmt.Errorf("multiply: %w", err)
 	}
@@ -1260,6 +1275,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		return nil, copyOptions{}, fmt.Errorf("-index-allowance must be >= 0, got %s", cfg.indexAllowance)
 	}
 	opts.IndexAllowance = cfg.indexAllowance
+	opts.BuiltFrom = builtCommit()
 	if opts.ServerCommit = strings.TrimSpace(cfg.serverCommit); opts.ServerCommit != "" && !copyServerCommit.MatchString(opts.ServerCommit) {
 		return nil, copyOptions{}, fmt.Errorf("-server-commit %q is not a full commit id of 40 lower-case hexadecimal characters", cfg.serverCommit)
 	}

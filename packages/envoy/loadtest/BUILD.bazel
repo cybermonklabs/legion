@@ -354,6 +354,7 @@ go_library(
         "continuation_quiet.go",
         "continuation_summary.go",
         "copy.go",
+        "copy_builds.go",
         "copy_census.go",
         "copy_checkpoint.go",
         "copy_cmd.go",

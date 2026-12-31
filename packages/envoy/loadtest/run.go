@@ -2991,6 +2991,22 @@ func parseBusyGate(readings string, bar float64, barGiven bool) (busyGate, error
 	return g, nil
 }
 
+// builtCommit is the commit that this loadgen was built from, as its image or its own build says, or ""
+// where neither does.
+func builtCommit() string {
+	if commit := os.Getenv("LOADTEST_CLUSTER_COMMIT"); commit != "" {
+		return commit
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				return setting.Value
+			}
+		}
+	}
+	return ""
+}
+
 func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 	m := metaFile{
 		Step: cfg.name, Args: cfg.args, Nproc: runtime.NumCPU(), BuildCommit: cfg.buildCommit, BuildDirty: cfg.buildDirty,
@@ -2999,19 +3015,10 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 		HarnessCommit: cfg.harnessCommit, HarnessImageRef: cfg.harnessImageRef,
 	}
 	if m.HarnessCommit == "" {
-		m.HarnessCommit = os.Getenv("LOADTEST_CLUSTER_COMMIT")
+		m.HarnessCommit = builtCommit()
 	}
 	if m.HarnessImageRef == "" {
 		m.HarnessImageRef = os.Getenv("LOADTEST_IMAGE_REF")
-	}
-	if m.HarnessCommit == "" {
-		if info, ok := debug.ReadBuildInfo(); ok {
-			for _, setting := range info.Settings {
-				if setting.Key == "vcs.revision" {
-					m.HarnessCommit = setting.Value
-				}
-			}
-		}
 	}
 	if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
 		for line := range strings.SplitSeq(string(b), "\n") {
