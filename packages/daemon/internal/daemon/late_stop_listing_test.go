@@ -90,6 +90,14 @@ func TestAListingPassesNoUnreadStopOfAWaitingRoot(t *testing.T) {
 				if got := end("late, after a listing", haltRoot, editRoot); got != want {
 					t.Errorf("with the listing first the root ends at\n%+v\nwant, as with the stop first,\n%+v", got, want)
 				}
+				h := waits(t, edit)
+				h.storeAll([]rootStep{haltRoot, editRoot})
+				h.lineMovesOn()
+				h.list(false)
+				h.admit()
+				if got := h.end(); got.Slotted {
+					t.Errorf("with a free slot a listing before the stop notice leaves the root at\n%+v\nwant it to start nothing", got)
+				}
 				if got := end("late, after a listing", haltRoot, editRoot, todoRoot); got.Ends != "runs" {
 					t.Errorf("after a person's later todo the root ends at\n%+v\nwant it to run", got)
 				}

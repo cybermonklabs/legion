@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A listing no longer starts a waiting root over a stop that the daemon has not taken yet, when the root never started before or has no parent link. Before, the record moved past the stop, so the root ran although an issue above it was parked, or it kept a later `todo` without starting.
+  A listing no longer starts a waiting root over a stop that the daemon has not taken yet, when the root never started before or has no parent link. Before, the listing moved the record past the stop. With a free slot, the root started although an issue above it was parked. Without one, a person's later `todo` did not start it.
 time: 2026-12-31T01:35:00Z
 custom:
   Issue: INFRA-8526
