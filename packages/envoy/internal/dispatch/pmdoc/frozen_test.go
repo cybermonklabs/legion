@@ -757,3 +757,7 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 		}
 	})
 }
+
+func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
+	return newStrictTexts().deltaOf(text)
+}
