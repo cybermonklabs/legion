@@ -36,6 +36,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
