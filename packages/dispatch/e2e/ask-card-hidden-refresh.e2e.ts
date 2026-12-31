@@ -198,6 +198,10 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     expect(beforeShow.hidden).toBe(true);
     expect(beforeShow.reports).toBe(0);
     expect(beforeShow.queued).toBeGreaterThanOrEqual(askCount);
+    await page.evaluate(async () => {
+      const last = [...document.querySelectorAll('li[data-turn^="ask:"]')].at(-1);
+      await fetch(`/api/v1/asks/${last?.getAttribute("data-turn")?.slice("ask:".length)}`);
+    });
 
     phase = "gap";
     forceGap = true;
