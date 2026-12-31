@@ -202,7 +202,9 @@ func (c *grpcClient) lifecycle(ctx context.Context, name string, ref Ref, versio
 	if err != nil {
 		return Actor{}, err
 	}
-	if a == nil {
+	// UpdateActor's reply is the Actor itself, and an empty reply decodes to an empty Actor, not
+	// nil, so an answer holds an actor only when it has the actor's metadata.
+	if a.GetMetadata() == nil {
 		return Actor{}, fmt.Errorf("%s %s/%s: %w", name, ref.Atespace, ref.Name, ErrNoActor)
 	}
 	return named(ref, a)

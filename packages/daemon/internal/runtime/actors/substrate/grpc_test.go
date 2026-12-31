@@ -365,6 +365,9 @@ func TestAnAnswerWithNoActorIsRefused(t *testing.T) {
 		if err != nil || !empty.Load() {
 			return resp, err
 		}
+		if method(info) == "UpdateActor" {
+			return &ateapi.Actor{}, nil
+		}
 		switch resp.(type) {
 		case *ateapi.SuspendActorResponse:
 			return &ateapi.SuspendActorResponse{}, nil
@@ -385,6 +388,13 @@ func TestAnAnswerWithNoActorIsRefused(t *testing.T) {
 		{"ResumeActor", func() (Actor, error) { return r.c.ResumeActor(ctx, ref) }},
 		{"SuspendActor", func() (Actor, error) { return r.c.SuspendActor(ctx, ref) }},
 		{"RevertActor", func() (Actor, error) { return r.c.RevertActor(ctx, ref) }},
+		{"UpdateActor", func() (Actor, error) {
+			a, err := r.c.GetActor(ctx, ref)
+			if err != nil {
+				return Actor{}, err
+			}
+			return r.c.UpdateActor(ctx, ref, a.Version, next)
+		}},
 	} {
 		if a, err := call.run(); !errors.Is(err, ErrNoActor) {
 			t.Errorf("%s answered with no actor = %+v, %v; want %v", call.name, a, err, ErrNoActor)
