@@ -6,14 +6,13 @@ can leave a variable too, or a class that came without its module.
 
 from __future__ import annotations
 
-import collections
 import genericpath
 import linecache
 import os
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from importlib.machinery import ModuleSpec
 from typing import Any, NamedTuple
 
@@ -62,18 +61,10 @@ class _Askers(NamedTuple):
 
     libraries: set[int]
     lines: set[tuple[int, int]]  # where each of them is, by the address of its names
-    imports: set[int]  # the project's modules that are being imported, and the libraries
+    # The project's modules that are being imported, or in another thread whatever an import started.
+    imports: set[int]
     kept_for_all: set[int]  # libraries that are being imported, and one that keeps what it reads
     way: list[types.FrameType]
-
-
-class Imported(NamedTuple):
-    """What was looked at for the import of some modules of the project, and by which one's names
-    a later stage can get at that."""
-
-    modules: set[int]
-    paths: set[str]
-    variables: set[str]
 
 
 class Kept:
@@ -95,11 +86,12 @@ class Kept:
         self._places: dict[str, set[_Place]] = {}
         self._kinds: dict[int, tuple[int, Space]] = {}
         self._new: dict[int, Space] = {}  # the project's modules that were imported
-        self._names_of_new: dict[str, int] = {}
-        # What was looked at for that, with the modules which were being imported then.
-        self._for_imports: dict[str, set[int]] = {}
-        self._variables_for_imports: dict[str, set[int]] = {}
+        self._names_of_new: set[str] = set()
+        self._for_imports: set[str] = set()  # what was looked at for that
+        self._variables_for_imports: set[str] = set()
         self._thread = 0
+        self._threads: Set[int] = _NOBODY  # as the stage began
+        self._threads_of_imports: Set[int] = _NOBODY  # which go on
         self._sent: dict[int, object] = {}
         self._variables: dict[bytes, bytes] = {}
         self._changed: set[bytes] = set()
@@ -121,6 +113,8 @@ class Kept:
         self._for_imports.clear()
         self._variables_for_imports.clear()
         self._thread = threading.get_ident()
+        self._threads = sys._current_frames().keys()
+        self._threads_of_imports &= self._threads
 
     def hears(self, *, is_between: bool = False) -> None:
         """The stage's own code runs from now on. Between two stages it can be that of a module
@@ -144,7 +138,7 @@ class Kept:
         what the import system gives is in the modules."""
         askers = self._on_the_way(frame, own)
         if askers.imports:
-            self._for_imports.setdefault(path, set()).update(askers.imports)
+            self._for_imports.add(path)
         if askers.kept_for_all:
             self._kept_for_all.add(path)
         self._askers[path] = self._askers.get(path, _NOBODY) | askers.libraries
@@ -162,26 +156,25 @@ class Kept:
     def is_asked_as(self, folder: str, module: str, path: str) -> None:
         """Whoever looked for the module there looked for this file, and the module has that too."""
         name = f"{folder}/{module}"
-        if module in self._names_of_new:
-            self._for_imports.setdefault(path, set()).add(self._names_of_new[module])
+        if module in self._names_of_new or name in self._for_imports:
+            self._for_imports.add(path)
         if name in self._askers:
             self._askers[path] = self._askers.get(path, _NOBODY) | self._askers[name]
             self._lines.setdefault(path, set()).update(self._lines.get(name, ()))
             if name in self._kept_for_all:
                 self._kept_for_all.add(path)
-            if name in self._for_imports:
-                self._for_imports.setdefault(path, set()).update(self._for_imports[name])
 
     def asked_for_variable(
         self, name: str, frame: types.FrameType | None, own: tuple[str, ...]
     ) -> None:
-        if imports := self._on_the_way(frame, own).imports:
-            self._variables_for_imports.setdefault(name, set()).update(imports)
+        if self._on_the_way(frame, own).imports:
+            self._variables_for_imports.add(name)
 
     def _on_the_way(self, frame: types.FrameType | None, own: tuple[str, ...]) -> _Askers:
         kinds, askers = self._kinds, _Askers(set(), set(), set(), set(), [])
         # Who started another thread is not to be seen from there.
         if threading.get_ident() != self._thread:
+            askers.imports.update(self._threads_of_imports)
             askers.imports.update(
                 address(one) for one in self._spaces().values() if _is_being_imported(one)
             )
@@ -240,34 +233,19 @@ class Kept:
             return
         space, at = names_in(module), address(names_in(module))
         if isinstance(file := space.get("__file__"), str) and self._is_of_project(file):
-            self._for_imports.setdefault(whole(file), set()).add(at)
-            self._new[at], self._names_of_new[name] = space, at
+            self._threads_of_imports |= (
+                sys._current_frames().keys() - self._threads - {self._thread}
+            )
+            self._for_imports.add(whole(file))
+            self._new[at] = space
+            self._names_of_new.add(name)
             self._reach.imported(space)
         elif at in self._libraries and self._libraries[at][1] is None:
             self._libraries[at] = space, state(space)
 
-    def imports(self, used: Iterable[str], variables: Iterable[str]) -> list[Imported]:
-        """What of that was looked at for the modules of the project that the stage imported. Of
-        what nobody knows who looked, each of them can have got it."""
-        if not self._new:
-            return []
-        groups = collections.defaultdict[frozenset[int], Imported](
-            lambda: Imported(set(), set(), set())
-        )
-        everyone = frozenset(self._new)
-        for path in used:
-            if (owners := self._for_imports.get(path)) is not None:
-                groups[frozenset(owners)].paths.add(path)
-            elif path not in self._askers:
-                groups[everyone].paths.add(path)
-        for name in variables:
-            if (owners := self._variables_for_imports.get(name)) is not None:
-                groups[frozenset(owners)].variables.add(name)
-        for owners, group in groups.items():
-            group.modules.update(
-                self._new if owners == everyone else self._reach.lead_to(owners, everyone)
-            )
-        return list(groups.values())
+    def is_for_import(self, variable: str) -> bool:
+        """Whether a module of the project asked for it as it was imported."""
+        return variable in self._variables_for_imports
 
     def names_of_new(self) -> set[Name]:
         """The project's modules that the stage imported, each as whatever name in it."""

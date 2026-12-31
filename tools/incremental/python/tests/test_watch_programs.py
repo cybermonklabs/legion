@@ -82,7 +82,7 @@ def do(
     **variables: str,
 ) -> tuple[list[watch.Record], list[list[str]]]:
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
-    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(root.parent)}
+    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"}
     given |= variables
     texts = json.dumps([textwrap.dedent(stage) for stage in stages])
     done = subprocess.run(
@@ -1659,7 +1659,8 @@ ACCESS = "import ctypes; ctypes.CDLL(None).syscall"
 def test_which_rights_a_program_was_given(
     line: str, may: dict[str, dict[str, bool]], may_write: dict[str, bool], rights: pathlib.Path, stages: Stages
 ) -> None:
-    (one,) = stages(f"import subprocess; subprocess.run({line!r}, shell=True, stderr=subprocess.DEVNULL)")
+    run = f"import subprocess; subprocess.run({line!r}, shell=True, stderr=subprocess.DEVNULL)"
+    (one,) = stages(run, TMPDIR=str(rights.parent))
     of_project = {path: asked for path, asked in one["may"].items() if not path.startswith("/")}
     assert (of_project, one["may_write"]) == (may, may_write)
 
@@ -1714,7 +1715,8 @@ def test_which_rights_a_process_of_the_stage_was_given(
     rights: pathlib.Path,
     stages: Stages,
 ) -> None:
-    (one,) = stages("import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line))
+    text = "import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line)
+    (one,) = stages(text, TMPDIR=str(rights.parent))
     assert (one["may"], one["may_write"], one["unheard"]) == (may, may_write, [])
 
 

@@ -2659,21 +2659,13 @@ def test_a_right_that_it_does_not_have_is_not_that_nothing_is_there(
     assert (record["links"], record["got"]) == (["it"], {})
 
 
-LISTS_ITS_OWN: dict[str, tuple[Callable[[], object], list[str]]] = {
-    "all are its own": (lambda: os.listdir("made"), []),
-    "a walk": (lambda: list(os.walk("made")), []),
-    "it stops at the first": (lambda: next(os.scandir("made")), []),
-    "one of another": (lambda: (_others("made/theirs"), os.listdir("made")), ["made"]),
-    "one of another in the second list": (
-        lambda: (os.listdir("made"), _others("made/theirs"), os.listdir("made")),
-        ["made"],
-    ),
-    "one of another comes after the list": (
-        lambda: (os.listdir("made"), _others("made/theirs")),
-        [],
-    ),
-    "nobody asked for the names": (lambda: os.scandir("made").close(), ["made"]),
-    "nobody hears what it gave": (lambda: _names_by_c_code("made"), ["made"]),
+LISTS_ITS_OWN: dict[str, Callable[[], object]] = {
+    "all are its own": lambda: os.listdir("made"),
+    "a walk": lambda: list(os.walk("made")),
+    "it stops at the first": lambda: next(os.scandir("made")),
+    "one of another": lambda: (_others("made/theirs"), os.listdir("made")),
+    "one of another comes after the list": lambda: (os.listdir("made"), _others("made/theirs")),
+    "nobody hears what it gave": lambda: _names_by_c_code("made"),
 }
 
 
@@ -2689,17 +2681,20 @@ def _names_by_c_code(folder: str) -> None:
     _stage._hear_path(seen, "d", os.path.abspath(folder))
 
 
-@pytest.mark.parametrize(("lists", "listed"), LISTS_ITS_OWN.values(), ids=LISTS_ITS_OWN)
-def test_a_list_of_its_own_names_alone_rests_on_nobody(
-    lists: Callable[[], object], listed: list[str], root: pathlib.Path, stage: Finish
+@pytest.mark.parametrize("lists", LISTS_ITS_OWN.values(), ids=LISTS_ITS_OWN)
+def test_a_directory_that_it_made_and_listed_is_said_whatever_was_there(
+    lists: Callable[[], object], root: pathlib.Path, stage: Finish
 ) -> None:
+    """Another stage that runs at the same time and makes something there changes what the list
+    gives, also where that came after it."""
+
     def work() -> None:
         os.mkdir("made")
         pathlib.Path("made/own").touch()
         lists()
 
     record = stage(work)
-    assert (record["own_listed"], record["own_changed"]) == (listed, ["made/", "made/own"])
+    assert (record["own_listed"], record["own_changed"]) == (["made"], ["made/", "made/own"])
 
 
 def test_when_what_it_read_outside_of_the_project_had_changed_is_said(
