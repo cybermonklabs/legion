@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // ErrNobodyListens is the server's answer to a RoleService request on a subject that no client
@@ -37,7 +38,8 @@ type RoleService struct {
 type RoleServiceOption func(*roleServiceOptions)
 
 type roleServiceOptions struct {
-	clock clock.Clock
+	clock      clock.Clock
+	credential *natscred.Credential
 }
 
 // WithRoleServiceClock times two waits on c in place of the machine's clock: the one before a
@@ -45,6 +47,13 @@ type roleServiceOptions struct {
 // for good is dialled again.
 func WithRoleServiceClock(c clock.Clock) RoleServiceOption {
 	return func(o *roleServiceOptions) { o.clock = c }
+}
+
+// WithRoleServiceCredential logs in with credential, which the process read once at its start, at each
+// dial. Without it each dial reads the credential that the environment names again: a seed that is
+// handed over once is gone by then, and a changed file is another user than the process's own.
+func WithRoleServiceCredential(credential natscred.Credential) RoleServiceOption {
+	return func(o *roleServiceOptions) { o.credential = &credential }
 }
 
 // ReplyState says whether the answers to a RoleService's requests can arrive.
@@ -74,7 +83,15 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 	for _, option := range options {
 		option(&opts)
 	}
-	requester, err := bus.ConnectRoleServiceRequester(name, urls, environment, inboxPrefix, subject, bus.WithClock(opts.clock))
+	dial := []bus.DialOption{bus.WithClock(opts.clock)}
+	if opts.credential != nil {
+		credential, err := bus.WithProcessCredential(*opts.credential)
+		if err != nil {
+			return nil, err
+		}
+		dial = append(dial, credential)
+	}
+	requester, err := bus.ConnectRoleServiceRequester(name, urls, environment, inboxPrefix, subject, dial...)
 	if err != nil {
 		return nil, err
 	}

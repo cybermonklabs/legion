@@ -146,10 +146,9 @@ func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (st
 	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
 		natsTries:   bus.StartTries{Clock: startClock},
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
-	closeStream, closeNATS := state.connectMessageBus()
+	closeNATS := state.connectMessageBus()
 	exit = sync.OnceFunc(func() {
 		cancel()
-		closeStream()
 		closeNATS()
 	})
 	t.Cleanup(exit)
