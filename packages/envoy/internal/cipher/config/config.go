@@ -1130,8 +1130,8 @@ type Config struct {
 	EnvoyWakeTokenFile string
 	// BROKER_ENVOY_WAKE_NATS_URLS: comma-separated NATS URLs of the hub that the wake lane is
 	// published on, for a broker whose NATS auth service is off or answers another hub. It turns
-	// that service neither on nor off. A URL that carries user info, a query or a fragment refuses
-	// the start. Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	// that service neither on nor off. An entry is refused at start as one of BROKER_NATS_URLS is.
+	// Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
@@ -1234,9 +1234,11 @@ type Config struct {
 	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
 	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused
 	// while the writer hold is held;
-	// session-move, the tool that moves a session's mail to its other path, which calls
-	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
-	// and requires *, and has no grant, so the hub refuses its connection;
+	// session-move, the tool that moves a session's mail to its other path, which also calls
+	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
+	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
+	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
+	// account can write any session's record, so only an administrator may be able to start it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

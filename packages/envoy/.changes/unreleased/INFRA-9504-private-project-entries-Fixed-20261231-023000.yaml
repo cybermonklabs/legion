@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Dispatch and the listener no longer take every entry of the NATS bucket `envoy_private_projects`
+  for one that Dispatch or a person wrote.
+  An entry that Dispatch did not write no longer makes a project private in Dispatch's database, and
+  no longer makes a project.
+  Dispatch puts what its database says in the entry's place, and logs one WARN with the entry's key:
+  `dispatch: the private-projects bucket held an entry that Dispatch did not write, and what the
+  database says took its place`.
+  Until then a listener reads the project as private, and it reads no list where the completion
+  marker `synced` is such an entry or holds no time.
+  A key that a person writes by hand still makes its project private, but no longer with an empty
+  value or a JSON object.
+  A read of a bucket's stream leader now takes an entry whose header block has any other form than
+  JetStream's own for one that the NATS server wrote, in each bucket that the listener and Dispatch
+  read that way.
+time: 2026-12-31T02:30:00Z
+custom:
+  Issue: INFRA-9504

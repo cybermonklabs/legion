@@ -1,0 +1,14 @@
+# nats-login-length-reader-counts-whole-rest: the audit reader counts the rest of its token from its dial, and the auth service from the request it received later, so the margin can be a second short.
+# package: ./internal/auditreader/
+# must fail: TestATokenThatEndsFirstIsReplacedByALaterOneAlone/a_request_received_within_a_second_of_the_dial_leaves_the_whole_margin
+--- a/packages/envoy/internal/auditreader/reader.go
++++ b/packages/envoy/internal/auditreader/reader.go
+@@ -291,7 +291,7 @@
+ 	}
+ 	left := timing.UserLife
+ 	if !l.tokenExpiry.IsZero() {
+-		left = min(left, l.tokenExpiry.Sub(l.started)-time.Second)
++		left = min(left, l.tokenExpiry.Sub(l.started))
+ 	}
+ 	earliest := l.started.Add(natsgrant.ShortestCalloutLife(left)).Truncate(time.Second)
+ 	if now.Before(earliest.Add(-timing.RenewBefore)) {

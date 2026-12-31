@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -41,8 +40,6 @@ func countWritten(t *testing.T, database *store.Store) (written string) {
 	return written
 }
 
-// settleWrites ends what the writes before it still store: an edited document stores its version and its question blocks
-// only after a pause, which can fall between two counts.
 func settleWrites(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	testserver.AwaitBackgroundWrites(t, served)
@@ -63,8 +60,6 @@ func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
 	return names
 }
 
-// requireWritten holds a first send to a write that took place. Two refusals of one key compare as equal, so a test of a
-// repeat that doesn't ask this proves nothing.
 func requireWritten(t *testing.T, what string, answer *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if answer.Code != status || apitest.Replayed(answer) {
@@ -83,6 +78,7 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",
@@ -116,35 +112,71 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
+	"/api/v2/issues/{key}/tasks/{task}/release/open"}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
-	steps, walks := testserver.TourSteps(), make([]hiddenRepeats, 4)
-	t.Run("walks", func(t *testing.T) {
-		for at := range walks {
-			t.Run(strconv.Itoa(at), func(t *testing.T) {
-				t.Parallel()
-				var own []testserver.TourStep
-				for index := at; index < len(steps); index += len(walks) {
-					own = append(own, steps[index])
-				}
-				walks[at] = repeatHidden(t, own)
-			})
+	repeatHiddenPart(t, 0)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t, 1)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t, 2)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t, 3)
+}
+
+func repeatHiddenPart(t *testing.T, part int) {
+	t.Helper()
+	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
+	var walked []testserver.TourStep
+	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
+	for index, step := range testserver.TourSteps() {
+		route := tour.StepRoute(t, step)
+		if !core.KeyedMethodForTest(route) {
+			continue
 		}
-	})
-	var sentByAToken, stillTaken, refused []string
-	for _, walk := range walks {
-		sentByAToken, stillTaken, refused = append(sentByAToken, walk.sentByAToken...), append(stillTaken, walk.stillTaken...), append(refused, walk.refused...)
+		names[step.NameMethod()] = true
+		if !slices.Contains(stepsSentByAToken, step.NameMethod()) {
+			patterns[route.Pattern] = true
+			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%4 == part
+		}
+		if index%4 == part {
+			ownNames[step.NameMethod()] = true
+			walked = append(walked, step)
+		}
 	}
-	slices.Sort(sentByAToken)
-	slices.Sort(stillTaken)
-	if !slices.Equal(sentByAToken, stepsSentByAToken) {
-		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, stepsSentByAToken)
+	found := repeatHidden(t, tour, walked)
+	ofPart := func(listed []string) (held []string) {
+		for _, name := range listed {
+			if !names[name] {
+				t.Errorf("the tour holds no step %q, which this test lists", name)
+			}
+			if ownNames[name] {
+				held = append(held, name)
+			}
+		}
+		return held
 	}
-	if !slices.Equal(stillTaken, stepsStillTaken) {
-		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, stepsStillTaken)
+	slices.Sort(found.sentByAToken)
+	slices.Sort(found.stillTaken)
+	if want := ofPart(stepsSentByAToken); !slices.Equal(found.sentByAToken, want) {
+		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", found.sentByAToken, want)
 	}
-	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites"} {
-		if !slices.Contains(refused, pattern) {
+	if want := ofPart(stepsStillTaken); !slices.Equal(found.stillTaken, want) {
+		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", found.stillTaken, want)
+	}
+	for _, pattern := range patternsThatRefuseARepeat {
+		if !patterns[pattern] || ownPatterns[pattern] && !slices.Contains(found.refused, pattern) {
 			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
 		}
 	}
@@ -154,14 +186,10 @@ type hiddenRepeats struct {
 	sentByAToken, stillTaken, refused []string
 }
 
-func repeatHidden(t *testing.T, steps []testserver.TourStep) (found hiddenRepeats) {
+func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep) (found hiddenRepeats) {
 	t.Helper()
-	tour := witnessedTour(t)
 	for _, step := range steps {
 		route := tour.StepRoute(t, step)
-		if !core.KeyedMethodForTest(route) {
-			continue
-		}
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if request.As.Login == "" {
@@ -706,6 +734,10 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	recovers := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues", Version: core.ApiV2, Sight: core.SightFilteredForTest, Resumes: true}
 	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{route, recovers}); !slices.Equal(refused, []string{"POST /api/v2/issues"}) {
 		t.Errorf("the start refuses %v, want the write that names an issue and answers from a record too", refused)
+	}
+	carries := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries", Version: core.ApiV2, Sight: core.SightPathForTest, Resumes: true}
+	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{carries}); !slices.Equal(refused, []string{"POST /api/v2/issues/{key}/result-carries"}) {
+		t.Errorf("the start refuses %v, want the result that names its check's issue and answers from a record too", refused)
 	}
 	route.Sight = core.SightPathForTest
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); len(refused) != 0 {

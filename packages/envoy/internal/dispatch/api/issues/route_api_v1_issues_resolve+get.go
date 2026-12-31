@@ -11,7 +11,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/resolve",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightUntilPrivateForAPI,
+	Sight:       core.SightOpenOnlyForAPI,
 	Description: "Resolve ?ref=<KEY | owner/repo#n> to an issue key.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).resolveIssue(arg0, arg1)
