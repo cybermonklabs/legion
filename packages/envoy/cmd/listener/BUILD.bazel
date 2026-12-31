@@ -2369,3 +2369,151 @@ control_run_inventory_test(
     roots = ["packages/envoy/cmd/listener/faults/"],
     runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
 )
+
+# keep
+go_test_part(
+    name = "next_start_a",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestASessionWhoseConsumerIsGoneIsSentWhatItIsOwed",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "next_start_b",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestADamagedRecordKeepsNoSessionFromItsConsumer",
+            "TestASessionWhoseConsumerIsGoneIsSentWhatTheBucketsLeaderSaysItIsOwed",
+            "TestMailOwedOfAnotherStreamMovesNoStart",
+            "TestNoConsumerIsMadeWhileItIsUnknownWhatItsSessionIsOwed",
+            "TestOneNoticeEndsWhatARecordOwesOfMailBeforeItsConsumer",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "next_join_a",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestADeliveryEndsAWithholdingAndNoAnswer",
+            "TestAJudgementThatAStopOvertakesLeavesAWithheldMessageOwed",
+            "TestAMessageOnItsWayAgainDuringAStopStaysOwed",
+            "TestARelaysStartIsRememberedBeforeTheSessionsLockIsFree",
+            "TestAStopCountsNoRemovedMessageAsAnswered",
+            "TestAStopCountsWhatAStandingRelayWithheld",
+            "TestAStopKeepsWhatARelaySawBeforeTheFirstRead",
+            "TestAStopKeepsWhatARelaySawTheSessionAnswer",
+            "TestAStopKeepsWhatARelaySawWhileTheConnectionWasDown",
+            "TestAStopKeepsWhatOnlyAReplacedRelayWaitedFor",
+            "TestAStopKeepsWhatWaitsBehindALateAnswer",
+            "TestAStopKeepsWhatWasReadWhereAnotherWriteLandsFirst",
+            "TestAStopLeavesNoLossUntoldAfterAnEarlierNotice",
+            "TestAStopLeavesOutWhatAnotherSessionAnswered",
+            "TestAStopSaysThatADamagedRecordKeepsAnAnswerItHeard",
+            "TestAStopSaysThatItCouldNotWriteItsJudgement",
+            "TestAStopUnderARelayClosesTheSetThatOnlyYoungMailWaitsBehind",
+            "TestAWithheldMessageBehindTheFloorIsToldOf",
+            "TestAWithheldMessageThatOnlyTheServerStillHoldsStaysOwed",
+            "TestAWithheldMessageThatWaitsAgainStaysOwed",
+            "TestAWithholdingAcknowledgedAfterItsRelayStartedAgainStaysOwed",
+            "TestEachStopOfASessionHearsOfItsAnswers",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "next_join_b",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestACICopyWhoseBodyEndsWhileItsAnswerIsOutIsSentAgainAsTheSameMessage",
+            "TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce",
+            "TestADoubledFieldOnARolesSubjectReachesNoRole",
+            "TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress",
+            "TestADurableHoldTakesNoForgedStoredFrame",
+            "TestAForgedFrameThatMeetsTheListenersStopIsLeftForTheNextListener",
+            "TestAGitHubWildcardSessionReceivesNeitherNamedKind",
+            "TestAHeldHandoverFindsNoMailInAForgedStoredFrame",
+            "TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy",
+            "TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList",
+            "TestARoleMessageNamingTheOldFormIsCountedOnEverySubject",
+            "TestASessionFollowingGitHubAndCIReceivesBothRepresentations",
+            "TestAStoppedSessionOnAGitHubWildcardIsNotWokenByACICopy",
+            "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject",
+            "TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected",
+            "TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream",
+            "TestStoredFrameDoorKeptReaders",
+            "TestStoredFrameDoorPaths",
+            "TestTheExpiryWalkOwesNoForgedStoredFrame",
+            "TestTheExpiryWalkReadsACICopyByItsExactKeys",
+            "TestThePauseProbeRefusesForgedStoredFrames",
+            "TestTheReadersBehindTheDoorTakeExactKeys",
+            "TestTheReceiptStandsForACICopyWhereTheSessionTakesBoth",
+            "TestTheRelayLoopRefusesForgedStoredFrames",
+            "TestTheRelayRefusesAnUncheckedStoredFrame",
+            "TestTheReservedRoleForwardKeyCountsItsRefusal",
+            "TestTheSocketEndsTheNoticeOfAForgedMessageThatNoCutReads",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "next_line",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestAMissingRecordBucketLetsNoAnswerGo",
+            "TestTheListenerSaysHowItKnowsOfALossThatItTells",
+            "TestTheWriteOfARecordWaitsOneSecondForTheTimeOfTheNextMessage",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)
