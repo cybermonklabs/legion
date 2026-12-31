@@ -683,7 +683,7 @@ impl<'a> Engine<'a> {
             _ => Ready::of(&mut store, maker.clone())?,
         };
         let abilities = plugin.as_ref().map_or_else(Vec::new, |plugin| plugin.abilities());
-        let abilities = Abilities::new(abilities)?;
+        let abilities = Abilities::new(abilities, crate::start::RECORDER_HEARS)?;
         abilities.note(&mut maker);
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);

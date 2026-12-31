@@ -787,6 +787,7 @@ impl Plugin for Lake {
                 "an earlier version could miss that somebody changed a file after the own code of a module had read it"
                     .to_owned(),
             concerns: vec![opened],
+            observed_by: None,
         }]
     }
 

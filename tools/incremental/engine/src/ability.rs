@@ -2,7 +2,7 @@
 //! earlier version could miss starts only the units that it can have missed it of, and each of them once.
 
 use crate::facts::{Facts, QuestionNo};
-use crate::message::{Answer, Question};
+use crate::message::{Answer, Observer, Question};
 use crate::store::{Maker, Record};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,10 @@ pub struct Ability {
     pub lacks: String,
     /// Which records it concerns: those with a question that one of these fits.
     pub concerns: Vec<Sign>,
+    /// Where this is there, it concerns only the records of runs that this one observed. The engine says it for what its recorder hears,
+    /// which is so for the units of every plug-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_by: Option<Observer>,
 }
 
 /// Fits a question of a record with its answer. An empty text fits everything, so a sign of empty texts fits each record.
@@ -98,11 +102,18 @@ pub struct Abilities {
 }
 
 impl Abilities {
-    /// These, which the plug-in names.
-    pub fn new(mut all: Vec<Ability>) -> Result<Self> {
+    /// These, which the plug-in names, and those of the recorder, each as its name and what an earlier recorder could miss. No record says
+    /// what a recorder missed, so each of those concerns every run that the engine observed.
+    pub fn new(mut all: Vec<Ability>, of_recorder: &[(&str, &str)]) -> Result<Self> {
+        all.extend(of_recorder.iter().map(|(name, lacks)| Ability {
+            name: (*name).to_owned(),
+            lacks: (*lacks).to_owned(),
+            concerns: vec![Sign::default()],
+            observed_by: Some(Observer::Engine),
+        }));
         all.sort_by(|one, other| one.name.cmp(&other.name));
         if let Some(two) = all.windows(2).find(|two| two[0].name == two[1].name) {
-            return Err(Error::new(format!("the plug-in names the ability {} twice", two[0].name)));
+            return Err(Error::new(format!("the ability {} is named twice", two[0].name)));
         }
         if let Some(one) = all.iter().find(|one| one.name.is_empty() || one.name.contains(char::is_whitespace)) {
             return Err(Error::new(format!("{:?} is no name of an ability: it is empty or has a space", one.name)));
@@ -149,6 +160,14 @@ impl Abilities {
     }
 
     fn concerns(&self, of: usize, record: &Record, facts: &Facts) -> bool {
+        let Ability { concerns, observed_by, .. } = &self.all[of];
+        if observed_by.is_some() && *observed_by != record.observed_by {
+            return false;
+        }
+        // So it is without a look at any question, also of a record that has none.
+        if concerns.contains(&Sign::default()) {
+            return true;
+        }
         let mut signs = self.signs.borrow_mut();
         signs.iter_mut().filter(|known| known.of == of).any(|Known { sign, fits, .. }| {
             let mut does_fit = |number: QuestionNo| {
@@ -161,5 +180,30 @@ impl Abilities {
             let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note));
             notes.into_iter().any(|note| does_fit(note.question) && sign.fits_answer(&note.answer))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_recorder_hears_stands_beside_what_the_plug_in_names() {
+        let own = Ability {
+            name: "reads-twice".to_owned(),
+            lacks: "an earlier version could miss it".to_owned(),
+            concerns: Vec::new(),
+            observed_by: None,
+        };
+        let abilities =
+            Abilities::new(vec![own.clone()], &[("hears-more", "an earlier recorder could miss it")]).unwrap();
+        let mut maker = Maker::default();
+        abilities.note(&mut maker);
+        assert_eq!(maker.by[ABILITIES], "hears-more reads-twice");
+        assert_eq!(abilities.all[1], own);
+        let Ability { concerns, observed_by, lacks, .. } = &abilities.all[0];
+        assert_eq!((&concerns[..], *observed_by), (&[Sign::default()][..], Some(Observer::Engine)));
+        assert!(abilities.is_of_one(lacks));
+        assert!(Abilities::new(vec![own], &[("reads-twice", "another one")]).is_err(), "one name for two");
     }
 }

@@ -72,6 +72,11 @@ pub const NEVER_SEEN: &[&str] = &[
     "which of the given variables were read, so every given variable counts",
 ];
 
+/// What this recorder hears and an earlier one could miss, each with a name and with what that one could do wrong, for a reader. A client
+/// that keeps what this found notes the names with it, and does what an earlier one watched once more. A name keeps its meaning, and
+/// stays here for as long as anything is kept that was made without it.
+pub const ABILITIES: &[(&str, &str)] = &[];
+
 /// The gap that a client accepts where the first process is not the work but the program that hands it out. Then what other
 /// processes do outside the units counts only for the units of their own family (`src/span.rs`), such as what they read to
 /// find out which units there are. What such a process hands to the one that does a unit, as an argument, a variable or over

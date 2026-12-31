@@ -321,6 +321,7 @@ mod watched {
     }
 
     pub const NEVER_SEEN: &[&str] = &[];
+    pub const ABILITIES: &[(&str, &str)] = &[];
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -331,8 +332,8 @@ mod watched {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    pub use observer::NEVER_SEEN;
     pub use observer::answer::is_open_for_writing;
+    pub use observer::{ABILITIES, NEVER_SEEN};
 
     pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
         Some(observer::answer::tells(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()), changed))
@@ -570,6 +571,9 @@ pub fn may(path: &Path, what: &str) -> Answer {
 pub fn host(name: &str) -> Answer {
     watched::host(name)
 }
+
+/// What the recorder of now hears and an earlier one could miss, each with a name.
+pub(crate) const RECORDER_HEARS: &[(&str, &str)] = watched::ABILITIES;
 
 /// What no record holds, whatever the unit used, so a keep says nothing of it. Where the engine saw the run, that is what no
 /// recorder sees. The rest follows from how the engine answers for a path. An edit of an output before the `ran` line is so
