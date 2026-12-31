@@ -147,11 +147,12 @@ function TileList({
   const [pages, setPages] = useState(1);
   const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
-  const { list, moreLeft, pressed } = useFirstNewRow<HTMLUListElement>(
-    shown.map((entry) => entry.ref),
-    controlOrRow,
-    () => toggle.current
-  );
+  const { control, list } = useFirstNewRow<HTMLUListElement>({
+    onShow: () => setPages((count) => count + 1),
+    rows: shown.map((entry) => entry.ref),
+    stays: () => toggle.current,
+    stopOf: controlOrRow,
+  });
   return (
     <div className="mt-2 space-y-2">
       <ul aria-label={name} className="space-y-1 text-sm" id={id} ref={list}>
@@ -180,13 +181,9 @@ function TileList({
         })}
       </ul>
       <ShowNext
+        {...control}
         label={DASHBOARD_WORDS.next_twenty}
         left={left}
-        onShow={() => {
-          pressed();
-          setPages((count) => count + 1);
-        }}
-        ref={moreLeft}
         variant="secondary-small"
       />
     </div>

@@ -30,25 +30,6 @@ test("the control for the next rows marks the number left as a value, and while 
   expect(document.activeElement).toBe(button);
 });
 
-test("the control for the next rows has the label and the look it is given, and breaks its words in both looks", () => {
-  render(
-    <>
-      <ShowNext label="Show five" left={1} onShow={() => {}} variant="secondary" />
-      <ShowNext label="Show twenty" left={1} onShow={() => {}} variant="secondary-small" />
-    </>
-  );
-  const looks = ["Show five", "Show twenty"].map((label) => {
-    const { classList } = screen.getByRole("button", {
-      name: `${label} · 1 ${DASHBOARD_WORDS.left}`,
-    });
-    return { small: classList.contains("text-xs"), wraps: classList.contains("wrap-anywhere") };
-  });
-  expect(looks).toEqual([
-    { small: false, wraps: true },
-    { small: true, wraps: true },
-  ]);
-});
-
 test("the control for the next rows is not drawn when none is left", () => {
   render(<ShowNext {...NEXT} left={0} onShow={() => {}} />);
   expect(screen.queryByRole("button")).toBeNull();

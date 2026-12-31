@@ -32,53 +32,79 @@ function watchScroll(): () => boolean {
   };
 }
 
-export function useFirstNewRow<List extends HTMLElement>(
-  rows: readonly string[],
-  stopOf: (row: HTMLElement) => HTMLElement,
-  stays: (list: List | null) => HTMLElement | null,
-  busy = false
-): {
+function watchSight(control: HTMLElement): () => boolean {
+  let inSight = true;
+  const observer = new IntersectionObserver((entries) => {
+    for (const { isIntersecting } of entries) inSight = isIntersecting;
+  });
+  observer.observe(control);
+  return () => {
+    observer.disconnect();
+    return inSight;
+  };
+}
+
+export function useFirstNewRow<List extends HTMLElement>({
+  busy = false,
+  onShow,
+  rows,
+  stays,
+  stopOf,
+}: {
+  readonly busy?: boolean;
+  readonly onShow: () => void;
+  readonly rows: readonly string[];
+  readonly stays: (list: List | null) => HTMLElement | null;
+  readonly stopOf: (row: HTMLElement) => HTMLElement;
+}): {
+  readonly control: {
+    readonly busy: boolean;
+    readonly onShow: () => void;
+    readonly ref: RefCallback<HTMLElement>;
+  };
   readonly list: RefObject<List | null>;
-  readonly moreLeft: RefCallback<HTMLElement>;
-  readonly pressed: () => void;
 } {
   const list = useRef<List>(null);
   const drawnSincePress = useRef(new Set(rows));
-  const scrollWatch = useRef<(() => boolean) | undefined>(undefined);
-  const scrolledSincePress = useRef(false);
-  const endScrollWatch = useCallback(() => {
-    const scrolled = scrollWatch.current?.() === true;
-    scrollWatch.current = undefined;
+  const scrolledSincePress = useRef<(() => boolean) | undefined>(undefined);
+  const pageMoves = useRef(true);
+  const endPress = useCallback(() => {
+    const scrolled = scrolledSincePress.current?.();
+    scrolledSincePress.current = undefined;
     return scrolled;
   }, []);
   const handOff = useFocusHandOff(() => {
-    if (!focusLost() || scrolledSincePress.current) return null;
+    if (!focusLost()) return null;
     const firstNew = rows.findIndex((row) => !drawnSincePress.current.has(row));
     const row = list.current?.children[firstNew];
     const landing = row instanceof HTMLElement ? row : stays(list.current);
     if (landing === null) return null;
-    bringOnScreen(landing);
+    if (pageMoves.current) bringOnScreen(landing);
     return landing === row ? stopOf(landing) : landing;
   });
   useLayoutEffect(() => {
     for (const row of rows) drawnSincePress.current.add(row);
-    if (!busy) endScrollWatch();
+    if (!busy) endPress();
   });
-  const moreLeft = useCallback(
+  const ref = useCallback(
     (button: HTMLElement | null) => {
       const left = handOff(button);
-      if (typeof left !== "function") return left;
+      if (button === null || typeof left !== "function") return left;
+      const endSight = watchSight(button);
       return () => {
-        scrolledSincePress.current = endScrollWatch();
+        const inSight = endSight();
+        const scrolled = endPress();
+        pageMoves.current = scrolled === undefined ? inSight : !scrolled;
         left();
       };
     },
-    [endScrollWatch, handOff]
+    [endPress, handOff]
   );
-  const pressed = () => {
-    endScrollWatch();
-    scrollWatch.current = watchScroll();
+  const press = () => {
+    endPress();
+    scrolledSincePress.current = watchScroll();
     drawnSincePress.current = new Set(rows);
+    onShow();
   };
-  return { list, moreLeft, pressed };
+  return { control: { busy, onShow: press, ref }, list };
 }

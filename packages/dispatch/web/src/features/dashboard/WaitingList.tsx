@@ -292,11 +292,12 @@ export function WaitingList({
     const limit = firstLater === -1 ? shown.length : firstLater;
     shown.splice(ordinaryIndex === -1 ? limit : Math.min(ordinaryIndex, limit), 0, reply);
   }
-  const { list, moreLeft, pressed } = useFirstNewRow<HTMLOListElement>(
-    shown.map(itemKey),
-    ownStopOf,
-    (rows) => lastRowOf(rows) ?? heading.current
-  );
+  const { control, list } = useFirstNewRow<HTMLOListElement>({
+    onShow: onMore,
+    rows: shown.map(itemKey),
+    stays: (rows) => lastRowOf(rows) ?? heading.current,
+    stopOf: ownStopOf,
+  });
   useLayoutEffect(() => {
     committed.current = shown;
   });
@@ -407,16 +408,7 @@ export function WaitingList({
           ))}
         </ol>
       )}
-      <ShowNext
-        label={DASHBOARD_WORDS.next_five}
-        left={left}
-        onShow={() => {
-          pressed();
-          onMore();
-        }}
-        ref={moreLeft}
-        variant="secondary"
-      />
+      <ShowNext {...control} label={DASHBOARD_WORDS.next_five} left={left} variant="secondary" />
     </section>
   );
 }

@@ -433,12 +433,13 @@ export function ThreadList({
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
   const names = useRowNames(issue.project, view.rows);
-  const { list, moreLeft, pressed } = useFirstNewRow<HTMLOListElement>(
-    view.rows?.map((record) => record.id) ?? [],
-    controlOrRow,
-    () => newThread.current,
-    view.busy
-  );
+  const { control, list } = useFirstNewRow<HTMLOListElement>({
+    busy: view.busy,
+    onShow: showNext,
+    rows: view.rows?.map((record) => record.id) ?? [],
+    stays: () => newThread.current,
+    stopOf: controlOrRow,
+  });
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -478,14 +479,9 @@ export function ThreadList({
         </ol>
       )}
       <ShowNext
-        busy={view.busy}
+        {...control}
         label={DASHBOARD_WORDS.next_twenty}
         left={view.left}
-        onShow={() => {
-          pressed();
-          showNext();
-        }}
-        ref={moreLeft}
         variant="secondary"
       />
       <div className={`flex ${pressLine}`}>

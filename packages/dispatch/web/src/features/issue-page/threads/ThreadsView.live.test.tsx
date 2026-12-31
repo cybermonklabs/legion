@@ -14,13 +14,16 @@ import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
+import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { answerRequests } from "../../../__tests__/network";
+import { stubWindowScroll } from "../../../__tests__/window-scroll";
 import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
+import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ANSWER_LINES,
@@ -761,7 +764,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("Show the next 20 leaves the focus and the page of a reader who scrolled while its last thread was read", async () => {
+  test("Show the next 20 gives the focus to its last thread, and leaves the page of a reader who scrolled while it was read", async () => {
     const waiting = [...(COMMENTS.threads ?? []), POST].map((thread) =>
       unreadRow(thread, commentReply(thread, PLANNER, AGENT_REPLY, "A reply not yet read."))
     );
@@ -770,31 +773,69 @@ describe("live updates (R14)", () => {
       replies: { ...REPLIES, rows: waiting, total: waiting.length },
       threads: new Map([[POST.comment.id, { body: commentReplyToBody, held: threadRead.promise }]]),
     });
-    const scrolled = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const scroll = stubWindowScroll();
+    const scrollBy = spyOn(window, "scrollBy");
+    const drawnRows = spyOn(HTMLLIElement.prototype, "getBoundingClientRect");
+    drawnRows.mockReturnValue(new DOMRect(0, 5000, 600, 60));
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       await user.click(choice(THREADS_WORDS.choices.waiting));
       await waitFor(() => expect(left(), "Waiting on me counts no thread left").toBe(1));
+      const before = rowIds();
       const more = showNext();
       act(() => more.focus());
       await user.keyboard("{Enter}");
       expect(more, "the button does not wait for the thread's read").toHaveAttribute("aria-busy");
-      window.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 300 }));
-      Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
-      window.dispatchEvent(new Event("scroll"));
+      scroll.turnWheel();
+      scroll.moveTo(300);
       await act(async () => threadRead.resolve());
       await waitFor(() =>
         expect(rowOf(POST.comment.id), "the last thread is not drawn").toBeDefined()
       );
       await afterFrameAndTasks();
       expect(more.isConnected).toBe(false);
-      expect(document.activeElement).toBe(document.body);
+      const firstNew = rows().find((_, at) => !before.includes(rowIds()[at] ?? ""));
+      expect(firstNew?.querySelector("a")).toHaveFocus();
+      expect(scrollBy).not.toHaveBeenCalled();
     } finally {
       threadRead.resolve();
-      if (scrolled === undefined) Reflect.deleteProperty(window, "scrollY");
-      else Object.defineProperty(window, "scrollY", scrolled);
+      drawnRows.mockRestore();
+      scrollBy.mockRestore();
+      scroll.restore();
       drawn.done();
+    }
+  });
+
+  test("Show the next 20 gives its focus to New thread, and leaves the page of a reader who scrolled away from it, when the last thread is read elsewhere", async () => {
+    const waiting = [...(COMMENTS.threads ?? []), OLDEST].map((thread) =>
+      unreadRow(thread, commentReply(thread, PLANNER, AGENT_REPLY, "A reply not yet read."))
+    );
+    const sight = installIntersectionObserver();
+    const scrollBy = spyOn(window, "scrollBy");
+    const drawn = drawAt(threadsAt(), undefined, {
+      replies: { ...REPLIES, rows: waiting, total: waiting.length },
+    });
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      await userEvent.setup().click(choice(THREADS_WORDS.choices.waiting));
+      await waitFor(() => expect(left(), "Waiting on me counts no thread left").toBe(1));
+      const more = showNext();
+      act(() => more.focus());
+      const stays = choice(THREADS_WORDS.new_thread);
+      spyOn(stays, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 5000, 300, 44));
+      sight.hide(more);
+      drawn.server.replies = { ...REPLIES, rows: waiting.slice(0, 20), total: 20 };
+      await act(() =>
+        drawn.client.invalidateQueries({ queryKey: dashboardRepliesQuery(KEY).queryKey })
+      );
+      await waitFor(() => expect(more.isConnected, "the button stays").toBe(false));
+      expect(stays).toHaveFocus();
+      expect(scrollBy).not.toHaveBeenCalled();
+    } finally {
+      drawn.done();
+      scrollBy.mockRestore();
+      sight.restore();
     }
   });
 

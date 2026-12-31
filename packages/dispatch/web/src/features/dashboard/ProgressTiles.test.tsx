@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { AUTHOR_TEXT_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
@@ -193,5 +194,35 @@ test("a tile whose entries left go away gives the focus of its button for more t
     expect(tile).toHaveFocus();
   } finally {
     view.unmount();
+  }
+});
+
+test("a tile's button for more gives its focus to the tile's own button, and leaves the page of a reader who scrolled away from it", async () => {
+  const sight = installIntersectionObserver();
+  const scrollBy = spyOn(window, "scrollBy");
+  const view = drawChildren(41);
+  try {
+    const user = userEvent.setup();
+    const tile = screen.getByRole("button", {
+      name: new RegExp(`^${DASHBOARD_WORDS.tiles.children}`, "u"),
+    });
+    await user.click(tile);
+    const more = screen.getByRole("button", {
+      name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`),
+    });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more).toHaveFocus();
+    spyOn(tile, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -5000, 300, 90));
+    sight.hide(more);
+    view.redraw(40);
+    expect(more.isConnected).toBe(false);
+    expect(tile).toHaveFocus();
+    expect(scrollBy).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    scrollBy.mockRestore();
+    sight.restore();
   }
 });
