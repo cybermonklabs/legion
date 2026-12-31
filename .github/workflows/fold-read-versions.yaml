@@ -1,0 +1,30 @@
+name: Fold release rehearsal, versions
+on:
+  push:
+    branches: [legion/INFRA-7486-main-versions]
+
+permissions: {}
+cache-mode: read
+
+jobs:
+  read_versions:
+    name: Read the version of each program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: "52978139129"
+          github-token: ${{ github.token }}
+          pattern: '{*-image-oci-*,loadtest-oci-*,legion-assets-*,legion-envoy-*,agent-secrets-assets,envoy-infra-assets-*}'
+          path: ${{ runner.temp }}/built
+      - run: |
+          df -h "$RUNNER_TEMP"; du -sh "$RUNNER_TEMP"/built/*
+          python3 .github/fold-rehearsal/read-versions.py "$RUNNER_TEMP/built" 0e0422dc4ed3b80670c5fdd4ed6e8e78ec32b370
