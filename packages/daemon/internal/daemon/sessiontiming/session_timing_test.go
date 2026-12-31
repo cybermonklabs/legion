@@ -70,7 +70,6 @@ func TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses(t *testing.T
 
 	t.Logf("refresh interval %s (sessiontiming.Heartbeat)", millis(build.interval))
 	t.Logf("live window %s (sessiontiming.LiveWindow)", millis(build.liveWindow))
-	t.Logf("claim stale window %s (sessiontiming.ClaimStale)", millis(sessiontiming.ClaimStale))
 	t.Logf("one listener call: %d attempts (sessiontiming.CallAttempts) of %s (sessiontiming.CallTimeout), at most %s between them (sessiontiming.CallRetryDelay)",
 		build.attempts, millis(build.timeout), millis(build.retryDelay))
 	t.Logf("call budget %s = %d * %s + %d * %s",
