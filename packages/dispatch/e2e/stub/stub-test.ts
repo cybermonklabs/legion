@@ -121,7 +121,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               "A request whose URL changes from run to run, or that the page sends only at some " +
               "speeds, has no recording that answers it: make that request the same in every run, " +
               "or name it in this file's `test.use({ abortsUnanswered })` (e2e/stub/known-misses.ts) " +
-              `under the row ${JSON.stringify(row)}.\n  ` +
+              `under the row ${JSON.stringify(row)}. No recording holds a write that carries a ` +
+              "secret (`capturable` in e2e/stub/recording.ts): keep a row that sends one on the " +
+              "real stack.\n  " +
               missed.map(({ method, url, body }) => requestKey(method, url, body)).join("\n  ")
           );
         }
@@ -133,9 +135,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       await resetDatabase();
       await signIn(context, "alice");
       const value = await seed();
-      const scene = recordingPath(test, ".scene.json");
-      mkdirSync(dirname(scene), { recursive: true });
-      writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
+      const seeded = `${JSON.stringify(value, null, 2)}\n`;
       const recorded = capturedReads();
       const recordOn = async (target: Page) => {
         await answerTheLiveSocket(target);
@@ -146,15 +146,17 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       await use(value);
       await recorded.settled();
       await context.close();
+      const scene = recordingPath(test, ".scene.json");
+      const har = recordingPath(test, ".har");
       if (test.status === "skipped") {
         rmSync(scene, { force: true });
-        rmSync(recordingPath(test, ".har"), { force: true });
+        rmSync(har, { force: true });
         return;
       }
-      writeFileSync(
-        recordingPath(test, ".har"),
-        written(normalise(recorded.har, new URL(baseURL ?? "").origin))
-      );
+      const recording = written(normalise(recorded.har, new URL(baseURL ?? "").origin));
+      mkdirSync(dirname(scene), { recursive: true });
+      writeFileSync(scene, seeded);
+      writeFileSync(har, recording);
     },
     stubPage: async ({ context, scene }, use) => {
       void scene;
