@@ -197,8 +197,8 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the %s handoff body: %v", phase, err)
 		}
-		created := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+key+"/handoffs/"+phase, map[string]any{
-			"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "body": string(encoded),
+		created := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+key+"/handoffs", map[string]any{
+			"phase": phase, "actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "body": string(encoded),
 		})
 		if created.Code != http.StatusCreated {
 			t.Fatalf("record the %s handoff: %d %s", phase, created.Code, created.Body.String())

@@ -406,7 +406,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"GET /api/v1", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, admitted: true},
 		}},
-		{"GET /api/v1/limits", []callerCase{
+		{"GET /api/v2/limit-set", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
 			{why: "the shared token", caller: shared, admitted: true},
 			{why: "a person at a browser", caller: person, admitted: true},
