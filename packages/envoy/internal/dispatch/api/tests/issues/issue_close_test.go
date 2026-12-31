@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -741,6 +743,52 @@ func TestAVerifiedCloseReplaysTheActorsFirstAnswerWithoutTheNamesItLost(t *testi
 	}
 }
 
+func TestARepeatedCloseNamesNoChildThatItsPersonOrAgentLost(t *testing.T) {
+	t.Parallel()
+	requireFitted := func(t *testing.T, database *store.Store, project, child string, send func() *httptest.ResponseRecorder) {
+		t.Helper()
+		first := send()
+		refusal := testserver.WantCloseRefused(t, first, apicode.CloseChildOpen, child)
+		if again := send(); !sameCloseRecord(again, first) {
+			t.Fatalf("while its caller sees %s, the repeat got %d %s, want the first answer %d %s", project, again.Code, again.Body, first.Code, first.Body)
+		}
+		apitest.SeedExec(t, database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, project)
+		again := send()
+		repeat := testserver.WantCloseRefused(t, again, apicode.CloseChildOpen, "at least one child of another project")
+		if strings.Contains(again.Body.String(), project) || repeat.RequestID != refusal.RequestID || !repeat.AnsweredAt.Equal(refusal.AnsweredAt) {
+			t.Fatalf("once its caller lost %s, the repeat got %s, want the record of %s without %s", project, again.Body, refusal.RequestID, child)
+		}
+	}
+	t.Run("a signed-in person", func(t *testing.T) {
+		t.Parallel()
+		rig := testserver.NewCloseRig(t, "VCLRV")
+		rig.ProtectedMerge(t, 73)
+		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), apitest.UnlistedPerson, "full", "")
+		const childProject = "VCLRW"
+		apitest.WantStatus(t, "create the child's public project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+			map[string]string{"key": childProject, "name": "Child project"}, "alice"), http.StatusCreated)
+		child := apitest.CreateChildIssue(t, rig.Handler, childProject, rig.Issue, "A child that the person reads at first\n")
+		requestID, revision := uuid.NewString(), rig.Revision(t)
+		requireFitted(t, rig.Database, childProject, child.Key, func() *httptest.ResponseRecorder {
+			return rig.Close(t, testserver.TourPerson(apitest.UnlistedPerson), requestID, revision)
+		})
+	})
+	t.Run("the parent's architect with a token for its person", func(t *testing.T) {
+		t.Parallel()
+		f := newFoldRig(t)
+		testserver.SeedMember(t, f.rig.Database, f.rig.Deps, apitest.UnlistedPerson, "full", "")
+		architect := f.rig.BrokerCredential(t, "the architect's token", func(answer *ciphertoken.Introspection) {
+			answer.Session, answer.Person = apitest.ChildStatusArchitect, apitest.UnlistedPerson
+			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+		})
+		body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, f.rig.Database, f.child),
+			"reason": "The parent cancels the unfinished checks; the work is no longer wanted."}
+		requireFitted(t, f.rig.Database, apitest.LegionOtherProject, f.grandchild, func() *httptest.ResponseRecorder {
+			return architect.Send(t, http.MethodPost, "/api/v2/issues/"+f.child+"/close", body)
+		})
+	})
+}
+
 func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLJS")
@@ -752,6 +800,17 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 	apitest.SeedExec(t, rig.Database, "make the joiner's project private", `update projects set visibility = 'private' where key = $1`, joinerProject)
 	apitest.SeedJoinedPulls(t, rig.Database, rig.Issue, &joinerIssue, true)
 	requestID, revision := uuid.NewString(), rig.Revision(t)
+	t.Run("a repeat once its caller lost the joiner's project", func(t *testing.T) {
+		repeated := uuid.NewString()
+		apitest.SeedExec(t, rig.Database, "make the joiner's project public", `update projects set visibility = 'public' where key = $1`, joinerProject)
+		testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, repeated, revision), apicode.CloseDeliveryMissing, joiner)
+		apitest.SeedExec(t, rig.Database, "make the joiner's project private again", `update projects set visibility = 'private' where key = $1`, joinerProject)
+		again := rig.Close(t, rig.Daemon, repeated, revision)
+		testserver.WantCloseRefused(t, again, apicode.CloseDeliveryMissing, "at least one joining pull request it cannot name")
+		if strings.Contains(again.Body.String(), joiner) || strings.Contains(again.Body.String(), joinerIssue) {
+			t.Fatalf("the repeat names %s of the project its caller lost: %s", joiner, again.Body)
+		}
+	})
 	first := rig.Close(t, actor, requestID, revision)
 	testserver.WantCloseRefused(t, first, apicode.CloseDeliveryMissing, apitest.CloseRepo+"#1358", apitest.CloseRepo+"#1359", joiner)
 
