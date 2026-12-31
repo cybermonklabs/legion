@@ -421,6 +421,7 @@ type Registration struct {
 	stop     context.CancelFunc
 	stopped  chan struct{}
 	lost     chan error
+	hooks    registrationHooks
 }
 
 // Precondition reads whether admission may proceed in the transaction holding the registry lock.
@@ -456,10 +457,9 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // counts as live again (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
-// from the configuration the shared pool gives it (store.Pool.RegistryConfig, sized at
-// [store.RegistryPoolSize]), and Deregister closes it. A heartbeat queued behind requests waiting
-// on a writer's lock can run late, and missed heartbeats make a process that still serves look
-// gone. Also, cmd/dispatch's
+// from the configuration the shared pool gives it (store.Pool.RegistryConfig), and Deregister
+// closes it. A heartbeat queued behind requests waiting on a writer's lock can run late, and missed
+// heartbeats make a process that still serves look gone. Also, cmd/dispatch's
 // shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
@@ -758,8 +758,8 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 }
 
 // RefreshSchema writes the document schema numbers current answers - the version this process
-// reads and the highest since among the elements it may create (pmdoc.SchemaVersion,
-// pmdoc.SchemaCreatable) - into this process's row, where they differ from what the row holds.
+// reads and the highest since among the elements it may create, as pmdoc.SchemaVersion and
+// pmdoc.SchemaCreatable count them - into this process's row, where they differ from what it holds.
 // The row is written once at Register, and a reinstall of the store's schema can move either
 // number while the process runs: a type migration the store takes, at or below this build's
 // version, moves the version it installs, and a type the store adds or retires moves what it may
@@ -798,12 +798,13 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 
 // Deregister stops the heartbeat, deletes the process's row and, with it, its registration
 // rows (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
-// ended, and at most once.
+// ended, and at most once. Only the testhooks build has a registration that also notifies on the
+// delete (deregistration_testhooks.go).
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if err := deregister(ctx, r.pool, r.ID); err != nil {
+	if err := r.deleteRow(ctx); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil

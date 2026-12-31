@@ -48,6 +48,14 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		if err := m.put(ctx, tx, reading); err != nil {
 			return intake.Result{}, err
 		}
+	case intake.TreeLeave:
+		if fact.Issue.Parent == "" && !fact.Issue.ParentKnown {
+			break
+		}
+		reading := record.DispatchReading{Key: fact.Issue.Key, Project: m.project, Seq: fact.Issue.Seq, Parent: record.Carry(fact.Issue.Parent)}
+		if err := m.store.PutDispatchIssue(ctx, tx, reading); err != nil {
+			return intake.Result{}, fmt.Errorf("mirror the Dispatch parent of %s at %d: %w", fact.Issue.Key, fact.Issue.Seq, err)
+		}
 	case intake.DispatchClaim:
 		if err := m.store.PutDispatchClaim(ctx, tx, fact.Key, fact.ClaimedBy, fact.Seq); err != nil {
 			return intake.Result{}, err

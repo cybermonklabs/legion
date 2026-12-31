@@ -546,7 +546,7 @@ func TestARepeatedRefusalOfOneOfSeveralBlockersDoesNotTellThatAnotherExists(t *t
 	rig.MakePrivate(t)
 	const public = "PUB"
 	apitest.RequireTaken(t, "create a public project whose issues sort after the private ones",
-		rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
+		rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
 	path := "/api/v2/issues/" + issue
 	for _, row := range []struct{ name, member, code, absent string }{
 		{"in the private project", "blocked_by", "BLOCKED_BY_INPUT", apitest.PrivateTestProject + "-9999"},
@@ -693,7 +693,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				if tc.code == "FOREIGN_CHILD_OPEN" {
 					visibleProject = "OPEN"
 					apitest.RequireTaken(t, "create the other public project",
-						rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
+						rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
 				}
 				parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
 				visible := rig.Issue(t, visibleProject, "Visible open child", map[string]any{"parent": parent})

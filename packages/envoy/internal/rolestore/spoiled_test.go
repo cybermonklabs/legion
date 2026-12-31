@@ -412,7 +412,11 @@ func privateStaysPrivate(t *testing.T, r *rig, client *nats.Conn) {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
 			rolestoretest.Private(t, r.conn, "ACME")
-			r.store(t, projectsStream, c.key, c.answer, []byte("private"))
+			value := "private"
+			if c.key == synced {
+				value = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+			r.store(t, projectsStream, c.key, c.answer, []byte(value))
 			if got := r.open(t, client).Projects.Public(t.Context(), "ACME"); got != c.want {
 				t.Errorf("a private project is public: %v, want %v", got, c.want)
 			}

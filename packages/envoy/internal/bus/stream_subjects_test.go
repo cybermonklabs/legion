@@ -68,7 +68,7 @@ func TestStreamCapturesReadsATopicLiterallyAndAllocatesNothing(t *testing.T) {
 			t.Errorf("StreamCaptures(%q) = %t, want %t", tc.topic, got, tc.want)
 		}
 		if allocations := testing.AllocsPerRun(100, func() { StreamCaptures(tc.topic) }); allocations != 0 {
-			t.Errorf("StreamCaptures(%q) makes %v allocations, want none: every publish asks it", tc.topic, allocations)
+			t.Errorf("StreamCaptures(%q) makes %v allocations, want none: a publish can ask it", tc.topic, allocations)
 		}
 	}
 }

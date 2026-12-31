@@ -266,7 +266,7 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 		legacy := *streamCfg
 		legacy.Subjects = []string{"notifications.>"}
 		js := &streamInfoJetStream{config: legacy}
-		_, err := ensureStreamWithConfig(ctx, slog.Default(), js, pages, streamCfg, capsAnUnsetStream, atStart)
+		_, err := ensureStreamWithConfig(ctx, slog.Default(), plainCalls{js}, pages, streamCfg, capsAnUnsetStream, atStart)
 		return js, err
 	}
 	// wentNoFurther fails the test unless the start whose fake js is left the stream as it found
