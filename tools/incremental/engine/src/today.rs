@@ -188,6 +188,9 @@ pub struct Today {
     pub others_run: bool,
     /// When the plug-in was last asked: what it answered may rest on what it read after then ([`World::anew_since`]).
     asked_at: Cell<Option<SystemTime>>,
+    /// When this engine had read its newest answer to each question. A look from before that says nothing of what was read, also
+    /// where it serves another question about the same file: a tree and a file in it, or two paths to one file.
+    read_at: Map<QuestionNo, SystemTime>,
     /// The number of the looks with which it was last asked ([`Plugin::look`]).
     asked_with: Cell<Option<u64>>,
     /// What the layers did.
@@ -393,7 +396,10 @@ impl Today {
             _ => {
                 let then = self.for_all(key.1).map(|found| &found.answer);
                 let is_late = self.late.contains(&key.1);
-                match since_of(from, question, then, moment, is_known && self.is_steady(key.1), is_late) {
+                let is_known = is_known && self.is_steady(key.1);
+                let read_at = self.read_at.get(&key.1).copied();
+                let since = || since_of(from, question, then, moment, is_known, is_late);
+                match from.world.anew_since_read(read_at, since) {
                     Since::Same => Since::Same,
                     _ if made == Made::All && from.is_made(question) => Since::Same,
                     is => is,
@@ -715,6 +721,9 @@ impl Today {
             } else {
                 from.world.answer(question)
             };
+            if answer.is_some() && World::answers(question) {
+                self.read_at.insert(key.1, SystemTime::now());
+            }
             match answer {
                 Some(answer) if keeps && World::answers(question) => {
                     self.steady.insert(key.1, Found::plain(answer));
@@ -1309,7 +1318,9 @@ mod tests {
         let mut holds = |kind: &Kind, before: Before, when: When| {
             let (holds, same_time) = kind.asks_two(&root, before, when);
             let is_wrong = holds.iter().filter(|[read, there]| read != there);
-            wrong.extend(is_wrong.map(|[read, there]| format!("{}, {before:?}, {when:?}: {read} for {there}", kind.name)));
+            wrong.extend(
+                is_wrong.map(|[read, there]| format!("{}, {before:?}, {when:?}: {read} for {there}", kind.name)),
+            );
             (holds.len(), same_time)
         };
         for (before, when) in [Before::Nothing, Before::Looked, Before::Answered]
@@ -1332,7 +1343,9 @@ mod tests {
                 let can_be_the_same = (0..1000).any(|_| time("1") == time("2"));
                 fs::remove_file(&at).unwrap();
                 assert!(!can_be_the_same, "UNKNOWN: no change of a young file had the time from before, {when:?}");
-                println!("not checked on this kernel: each change of a file has a time of its own, {before:?}, {when:?}");
+                println!(
+                    "not checked on this kernel: each change of a file has a time of its own, {before:?}, {when:?}"
+                );
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");

@@ -601,7 +601,9 @@ fn a_look_taken_while_a_unit_ran_is_no_word_for_a_unit_decided_after_it_ended() 
 #[test]
 fn what_a_unit_wrote_while_two_were_asked_about_is_in_the_kept_answer_of_neither() {
     let scratch = Scratch::new();
-    [("src", "1"), ("name", "one"), ("one", "1"), ("two", "1")].iter().for_each(|(file, text)| scratch.write(file, text));
+    [("src", "1"), ("name", "one"), ("one", "1"), ("two", "1")]
+        .iter()
+        .for_each(|(file, text)| scratch.write(file, text));
     let (writes, given) = (Cell::new(false), RefCell::new(Vec::new()));
     // The answer is what the file holds that `name` names.
     let answer = |_: Option<&str>, asked: &Question| match asked {

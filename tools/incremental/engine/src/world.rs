@@ -1430,6 +1430,13 @@ impl World {
         seen
     }
 
+    /// The same for a question whose answer this engine read at that time, where looks from before some time do not count
+    /// already: then those from before the read do not count either. Whoever writes a file between a look at it and the read is
+    /// not in that look, and the answer has what he wrote.
+    pub fn anew_since_read<R>(&self, read: Option<SystemTime>, see: impl FnOnce() -> R) -> R {
+        self.anew_since(self.fresh.get().map(|fresh| read.map_or(fresh, |read| fresh.max(read))), see)
+    }
+
     /// Takes the places that a plug-in names.
     pub fn name_places(&mut self, named: BTreeMap<String, String>) -> Result<()> {
         self.places.name(named)
@@ -2383,10 +2390,13 @@ impl World {
     /// of the directories on the way, and not from its times. So the right is looked at once more, and only another answer
     /// counts, or a time that shows that the mode, owner or access list changed since the moment ([`World::look`]).
     pub fn right_since(&self, question: &Question, then: &Answer, moment: Moment) -> Since {
-        self.anew_since(Some(SystemTime::now()), || match self.answer_now(question) {
-            Some(now) if now == *then => self.since(question, moment, true),
+        match self.anew_since(Some(SystemTime::now()), || self.answer_now(question)) {
+            // Not by a look from before that answer.
+            Some(now) if now == *then => {
+                self.anew_since(Some(SystemTime::now()), || self.since(question, moment, true))
+            }
             _ => Since::Changed,
-        })
+        }
     }
 
     /// Notes that the times of this directory say which entries it has, where that has to be so still later.
