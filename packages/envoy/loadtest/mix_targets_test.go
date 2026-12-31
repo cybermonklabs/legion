@@ -1155,3 +1155,102 @@ func TestTheReplaysDocumentPoolsTakeTheServersLiveDocuments(t *testing.T) {
 		t.Errorf("the edit pool holds %q, want the restored document %s alone (retired %s, deleted %s)", held, restored, retired, deleted)
 	}
 }
+
+func TestReplayDirectPersonalCommentEditsKeepTheirTokenOwner(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	var minted struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(editTestOK(t, c.handler, http.MethodPost, "/api/v1/me/agent-tokens", "alice",
+		map[string]any{"name": "direct replay", "scopes": []string{"person"}}), &minted); err != nil {
+		t.Fatal(err)
+	}
+	route := targetRoute("PATCH /api/v1/comments/{id}", accesslog.KindToken, landing)
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}}}
+	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay}
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}
+	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.credentials = mixCredentials{accesslog.KindToken: {token: minted.Token}}
+	load := func() *mixDrawer {
+		pools, err := loadMixPools(ctx, c.url, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		planned, err := planMixSetup(o, doc, "", rec, "", pools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		planned.credentials = s.credentials
+		return newMixDrawer(planned, []string{traceSession}, 7159, func() int64 { return 1 })
+	}
+	d := load()
+	req, ok := d.draw(rand.New(rand.NewPCG(3, 9)))
+	if !ok || req.caller != accesslog.KindToken || req.credential != accesslog.KindToken || req.who.person != "" {
+		t.Fatalf("direct-token edit changed its wire identity: %+v, held %t", req, ok)
+	}
+	id := pathID(route.Route, req.path)
+	if author := c.value(t, `select author->>'id' from comments where id = $1::uuid`, id); author != "alice" {
+		t.Fatalf("direct-token edit selected %s's comment, want alice's", author)
+	}
+	if _, named := req.body.(map[string]any)["actor"]; named {
+		t.Fatalf("direct-token edit invented a session actor: %+v", req.body)
+	}
+	before := c.value(t, `select body from comments where id = $1::uuid`, id)
+	presented := make(chan [2]string, 1)
+	wire := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		presented <- [2]string{r.Header.Get("Authorization"), r.Header.Get("X-Dispatch-User")}
+		c.handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(wire.Close)
+	c.server = wire
+	if code := c.send(t, newMixRun(d.s, newLogger("test", io.Discard)), req); code/100 != 2 {
+		t.Fatalf("direct-token edit answered %d", code)
+	}
+	if headers := <-presented; headers != [2]string{"Bearer " + minted.Token, ""} {
+		t.Fatalf("direct-token edit changed its presented identity: bearer present %t, person %q", headers[0] == "Bearer "+minted.Token, headers[1])
+	}
+	if after := c.value(t, `select body from comments where id = $1::uuid`, id); after == before {
+		t.Fatal("direct-token edit changed no comment")
+	}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "bob", map[string]any{"body": "Another person's comment."})
+	if _, err := c.database.Pool.Exec(ctx, `update comments set deleted_at = now() where author->>'id' = 'alice'`); err != nil {
+		t.Fatal(err)
+	}
+	if req, ok := load().draw(rand.New(rand.NewPCG(3, 9))); ok || req.credential != accesslog.KindToken {
+		t.Fatalf("missing token-owner comment became another author's write: %+v, held %t", req, ok)
+	}
+}
+
+func TestReplayRefusedGateDoesNotAdvanceItsSuccessTransition(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	if _, err := c.database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key <> 'ED-1'`); err != nil {
+		t.Fatal(err)
+	}
+	route := targetRoute("PUT /api/v1/issues/{key}/design-gates", accesslog.KindSession, landing)
+	route.Keys = []mixKeySpread{spreadOf("key", []string{"ED-1"})}
+	mr, d := c.drawerFor(t, route)
+	r := rand.New(rand.NewPCG(5, 7))
+	for i, statuses := range []map[string]float64{landing, refused, landing} {
+		d.s.entries[0].source.Statuses = statuses
+		req, ok := d.draw(r)
+		if !ok || req.path != "/api/v1/issues/ED-1/design-gates" {
+			t.Fatalf("draw %d lost the pinned gate: %+v, held %t", i, req, ok)
+		}
+		before := c.value(t, `select count(*)::text from design_gate_changes where issue = 'ED-1'`)
+		code := c.send(t, mr, req)
+		after := c.value(t, `select count(*)::text from design_gate_changes where issue = 'ED-1'`)
+		if i == 1 {
+			if code/100 != 4 || after != before {
+				t.Fatalf("refused gate answered %d and changed %s to %s", code, before, after)
+			}
+		} else if code != http.StatusOK || after == before {
+			t.Fatalf("success %d answered %d and changed %s to %s, want a new transition", i, code, before, after)
+		}
+	}
+}

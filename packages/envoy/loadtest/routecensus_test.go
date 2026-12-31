@@ -49,7 +49,7 @@ func TestRouteCensusNamesARouteWithNoCall(t *testing.T) {
 	to := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 	logging := &fakeLogging{entries: []loggingEntry{
 		atDay(t, "key-hole", time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)),
-		atDay(t, "question-map", time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)),
+		asJSONLine(t, atDay(t, "question-map", time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))),
 	}}
 	md, err := runRouteCensusAgainst(t, logging, to)
 	if err != nil {

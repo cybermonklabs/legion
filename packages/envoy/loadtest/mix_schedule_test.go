@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -52,19 +53,27 @@ func writeScheduleFile(t *testing.T, d mixScheduleDocument) string {
 }
 
 // TestMixFetchCountsEveryMinuteOfTheSchedule: -schedule-hours counts every request line of the
-// hour by minute from one complete timestamp-only read, minutes outside every sample window
-// included, and writes the 60 counts, their total, factors and busiest minute; a page it cannot
-// read leaves no file, not even one an earlier run wrote, and a non-zero exit naming the hour;
-// without the flag the outputs are as before.
+// hour by minute, a text line and a JSON line alike and each once, from one complete
+// timestamp-only read, minutes outside every sample window included, and writes the 60 counts,
+// their total, factors and busiest minute, and, with no week's file, that no minute was checked;
+// a page it cannot read leaves no file, not even one an earlier run wrote, and a non-zero exit
+// naming the hour; without the flag the outputs are as before.
 //
 //nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchCountsEveryMinuteOfTheSchedule(t *testing.T) {
 	hour := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
 	counts := map[int]int64{0: 1, 7: 3, 46: 9, 59: 2}
 	logging := &fakeLogging{maxPage: 2}
+	jsonLine, err := os.ReadFile("testdata/requestlines/json/ws-doc.line.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for minute, n := range counts {
 		for i := range n {
 			e := mixFixture(t, "issue-read")
+			if i%2 == 1 {
+				e.TextPayload, e.JSONPayload = "", jsonLine
+			}
 			e.Timestamp = hour.Add(time.Duration(minute)*time.Minute + time.Duration(i)*time.Second)
 			for _, start := range mixSampleStarts(mixTestFrom) {
 				if !e.Timestamp.Before(start) && e.Timestamp.Before(start.Add(mixSampleWindow)) {
@@ -89,6 +98,9 @@ func TestMixFetchCountsEveryMinuteOfTheSchedule(t *testing.T) {
 	var doc mixScheduleDocument
 	if err := json.Unmarshal(b, &doc); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"minutes_checked": false`) || len(doc.Filled) != 0 {
+		t.Errorf("a schedule made with no week's file does not say that no minute was checked, or fills %+v", doc.Filled)
 	}
 	if doc.Schema != 1 || !doc.Hour.Equal(hour) || len(doc.Counts) != 60 || len(doc.Factors) != 60 || doc.Total != 15 || doc.Mean != 0.25 || doc.BusiestMinute != 46 {
 		t.Fatalf("schedule %+v", doc)
@@ -139,10 +151,129 @@ func TestMixFetchCountsEveryMinuteOfTheSchedule(t *testing.T) {
 	}
 }
 
+// TestMixScheduleFillsOnlyTheMinutesThatAreOut: a minute that the week's file names, or whose
+// lines the counter shows to be too few, takes a factor of exactly 1 and is named with its reasons
+// and its count; that count changes no other minute's factor and never makes it the busiest; a
+// quiet minute that neither names keeps its own factor; six such minutes are filled and seven give
+// no schedule; an hour that is not the week's peak hour is not checked, and says so; and with no
+// minute filled each factor is the count over the mean of all 60, to the last bit.
+func TestMixScheduleFillsOnlyTheMinutesThatAreOut(t *testing.T) {
+	t.Parallel()
+	hour := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
+	lines := make([]int64, 60)
+	for i := range lines {
+		lines[i] = 10
+	}
+	lines[7], lines[9], lines[20], lines[30] = 0, 4, 2, 50
+	logging, entry := &fakeLogging{}, mixFixture(t, "issue-read")
+	for minute, n := range lines {
+		for i := range n {
+			entry.Timestamp = hour.Add(time.Duration(minute)*time.Minute + time.Duration(i)*time.Second)
+			logging.entries = append(logging.entries, entry)
+		}
+	}
+	srv := httptest.NewServer(logging)
+	defer srv.Close()
+	tokens, err := cloudsqlTestTokens(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := func(week *mixWeek, short mixShortMinutes) (mixScheduleDocument, error) {
+		lr := &loggingReader{client: srv.Client(), base: srv.URL, tokens: tokens, views: []string{mixTestView}}
+		return captureMixSchedule(t.Context(), lr, mixTestView, hour, week, short)
+	}
+	shortOf := func(out ...mixWeekMinute) mixShortMinutes {
+		return func(_ context.Context, from time.Time, got []int64) ([]mixWeekMinute, error) {
+			if !from.Equal(hour) || !slices.Equal(got, lines) {
+				t.Errorf("the counter is compared with %v from %s, want the hour's own counts %v", got, from, lines)
+			}
+			return out, nil
+		}
+	}
+	down := mixWeekMinute{Minute: 7, Why: "Dispatch had no available pod"}
+	lost := mixWeekMinute{Minute: 9, Why: "the log has 4 lines and the counter 20"}
+
+	doc, err := capture(&mixWeek{PeakHour: hour, PeakOut: []mixWeekMinute{down}},
+		shortOf(mixWeekMinute{Minute: 7, Why: "the log has 0 lines and the counter 3"}, lost))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(doc.Counts, lines) || doc.Total != 616 || doc.BusiestMinute != 30 || doc.Source.Lines != 616 {
+		t.Errorf("counts %v, total %d, busiest %d of %d lines; want %v, 616, 30 of 616", doc.Counts, doc.Total, doc.BusiestMinute, doc.Source.Lines, lines)
+	}
+	if filled := []mixScheduleFilled{{Minute: 7, Count: 0, Why: "Dispatch had no available pod; the log has 0 lines and the counter 3"},
+		{Minute: 9, Count: 4, Why: lost.Why}}; !doc.MinutesChecked || !slices.Equal(doc.Filled, filled) {
+		t.Errorf("checked %t, filled %+v; want %+v", doc.MinutesChecked, doc.Filled, filled)
+	}
+	mean, sum := 612.0/58, 0.0
+	for i, f := range doc.Factors {
+		want := float64(lines[i]) / mean
+		if i == 7 || i == 9 {
+			want = 1
+		}
+		if f != want {
+			t.Errorf("minute %d has the factor %g, want %g", i, f, want)
+		}
+		sum += f
+	}
+	if doc.Mean != mean || math.Abs(sum-60) > 1e-9 {
+		t.Errorf("the mean is %g and the factors add up to %g; want %g, the mean of the 58 other minutes, and 60", doc.Mean, sum, mean)
+	}
+	if _, err := readMixSchedule(writeScheduleFile(t, doc)); err != nil {
+		t.Errorf("the replay refuses the schedule with filled minutes: %v", err)
+	}
+
+	doc, err = capture(&mixWeek{PeakHour: hour}, shortOf(mixWeekMinute{Minute: 30, Why: "the log has 50 lines and the counter 90"}))
+	if err != nil || doc.BusiestMinute != 0 || doc.Factors[30] != 1 {
+		t.Errorf("with the largest count filled: %v, busiest %d, factor %g; want minute 0, the first of the largest count left, and 1", err, doc.BusiestMinute, doc.Factors[30])
+	}
+
+	five := []mixWeekMinute{{Minute: 3, Why: "no listener answered"}, down, {Minute: 12, Why: "the counter has no value"},
+		{Minute: 15, Why: "the counter has no value"}, {Minute: 41, Why: "no listener answered"}}
+	doc, err = capture(&mixWeek{PeakHour: hour, PeakOut: five}, shortOf(lost))
+	if err != nil || len(doc.Filled) != 6 {
+		t.Fatalf("six minutes out: %v, filled %+v; want them filled", err, doc.Filled)
+	}
+	if _, err := readMixSchedule(writeScheduleFile(t, doc)); err != nil {
+		t.Errorf("the replay refuses the schedule with six filled minutes: %v", err)
+	}
+	six := append(slices.Clone(five), mixWeekMinute{Minute: 52, Why: "the counter has no value"})
+	if _, err := capture(&mixWeek{PeakHour: hour, PeakOut: six}, shortOf(lost)); err == nil || !strings.Contains(err.Error(), "minute 9") || !strings.Contains(err.Error(), "minute 52") {
+		t.Errorf("seven minutes out: got %v, want a refusal naming each", err)
+	}
+	unread := errors.New("the counter did not answer")
+	if _, err := capture(&mixWeek{PeakHour: hour}, func(context.Context, time.Time, []int64) ([]mixWeekMinute, error) { return nil, unread }); !errors.Is(err, unread) {
+		t.Errorf("with the counter unread: got %v, want its error", err)
+	}
+	for name, week := range map[string]*mixWeek{"no week's file": nil, "a week whose peak is another hour": {PeakHour: hour.Add(time.Hour), PeakOut: []mixWeekMinute{down}}} {
+		doc, err := capture(week, func(context.Context, time.Time, []int64) ([]mixWeekMinute, error) {
+			t.Errorf("%s: the counter is read", name)
+			return nil, nil
+		})
+		if err != nil || doc.MinutesChecked || len(doc.Filled) != 0 || !slices.Equal(doc.Counts, lines) {
+			t.Errorf("%s: %v, checked %t, filled %+v, counts %v; want the counts as they are and no minute checked", name, err, doc.MinutesChecked, doc.Filled, doc.Counts)
+		}
+	}
+	whole := scheduleFixture(t).doc
+	again := whole
+	again.derive()
+	if again.Mean != whole.Mean || !slices.Equal(again.Factors, whole.Factors) {
+		t.Errorf("with no minute filled the mean is %g and the factors %v; want the file's own, %g and %v", again.Mean, again.Factors, whole.Mean, whole.Factors)
+	}
+}
+
 // TestMixScheduleRefusesAFileThatDisagrees: the reader refuses, naming the file and the field,
 // each schedule whose fields disagree with each other or with the contract, and takes a zero minute.
 func TestMixScheduleRefusesAFileThatDisagrees(t *testing.T) {
 	t.Parallel()
+	fill := func(d *mixScheduleDocument, minutes ...int) {
+		out := make([]mixWeekMinute, len(minutes))
+		for i, m := range minutes {
+			out[i] = mixWeekMinute{Minute: m, Why: "down"}
+		}
+		d.fill(out)
+		d.derive()
+	}
 	for name, tc := range map[string]struct {
 		field  string
 		mutate func(*mixScheduleDocument)
@@ -163,6 +294,43 @@ func TestMixScheduleRefusesAFileThatDisagrees(t *testing.T) {
 		"a negative factor":  {"factors[3]", func(d *mixScheduleDocument) { d.Factors[3] = -d.Factors[3] }},
 		"a wrong busiest":    {"busiest_minute", func(d *mixScheduleDocument) { d.BusiestMinute = 34 }},
 		"an incomplete read": {"source.complete", func(d *mixScheduleDocument) { d.Source.Complete = false }},
+		"a filled minute and none checked": {"minutes_checked is false", func(d *mixScheduleDocument) {
+			fill(d, 7)
+			d.MinutesChecked = false
+		}},
+		"seven filled minutes":        {"names 7 minutes", func(d *mixScheduleDocument) { fill(d, 1, 2, 3, 4, 5, 6, 7) }},
+		"a filled minute named twice": {"filled[1] names minute 7", func(d *mixScheduleDocument) { fill(d, 7, 7) }},
+		"a filled minute 60": {"filled[0] names minute 60", func(d *mixScheduleDocument) {
+			d.MinutesChecked = true
+			d.Filled = []mixScheduleFilled{{Minute: 60, Why: "down"}}
+		}},
+		"a filled minute with no reason": {"filled[0] gives no reason", func(d *mixScheduleDocument) {
+			fill(d, 7)
+			d.Filled[0].Why = ""
+		}},
+		"a filled minute with another count": {"filled[0] gives the count 3", func(d *mixScheduleDocument) {
+			fill(d, 7)
+			d.Filled[0].Count = 3
+		}},
+		"a filled minute at its count's factor": {"factors[7]", func(d *mixScheduleDocument) {
+			fill(d, 7)
+			d.Factors[7] = float64(d.Counts[7]) / d.Mean
+		}},
+		"factors of the mean of all 60 minutes": {"factors[0]", func(d *mixScheduleDocument) {
+			all := d.Factors
+			fill(d, 7)
+			d.Factors = all
+			d.Factors[7] = 1
+		}},
+		"a filled minute as the busiest": {"busiest_minute", func(d *mixScheduleDocument) {
+			fill(d, 46)
+			d.BusiestMinute = 46
+		}},
+		"requests in a filled minute alone": {"total is 3", func(d *mixScheduleDocument) {
+			clear(d.Counts)
+			d.Counts[7] = 3
+			fill(d, 7)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -315,6 +483,60 @@ func TestMixScheduleCheckNeedsNoCopy(t *testing.T) {
 	}
 }
 
+// TestMixScheduleIsTheOneThatALoadByAgentsNames: schedule-check takes a load by agents (schema 2),
+// whose requests are weighted, with the schedule of production's raw counts that shapes it, for the
+// whole hour; it refuses the same counts in another file, a schedule of another hour and one of
+// another day, and a load that names no schedule; a capture (schema 1) takes any file of its day.
+//
+//nolint:paralleltest // it runs mix-fetch, whose client sends on http.DefaultTransport.
+func TestMixScheduleIsTheOneThatALoadByAgentsNames(t *testing.T) {
+	derived := agentsMixFile(t)
+	check := func(mix string, args ...string) error {
+		return runScheduleCheck(append([]string{"-mix", mix, "-duration", "1h"}, args...), io.Discard)
+	}
+	for _, args := range [][]string{
+		{"-schedule", mixScheduleFixture},
+		{"-schedule", mixScheduleFixture, "-mix-hour", "22"},
+		{"-schedule", mixScheduleFixture, "-mix-hour", "peak"},
+	} {
+		if err := check(derived, args...); err != nil {
+			t.Errorf("%v: %v; want the schedule that the load names taken", args, err)
+		}
+	}
+	in := scheduleFixture(t)
+	recounted, earlier, later := in.doc, in.doc, in.doc
+	recounted.Source.PagesRead++
+	earlier.Hour = earlier.Hour.Add(-time.Hour)
+	later.Hour = later.Hour.Add(24 * time.Hour)
+	again := writeScheduleFile(t, recounted)
+	for name, tc := range map[string]struct {
+		path string
+		want []string
+	}{
+		"another file of the hour": {again, []string{filepath.Base(again), in.sha256}},
+		"another hour":             {writeScheduleFile(t, earlier), []string{"2026-11-30T21:00:00Z", "2026-11-30T22:00:00Z"}},
+		"another day":              {writeScheduleFile(t, later), []string{"outside the mix's day", "2026-12-01T22:00:00Z"}},
+	} {
+		err := check(derived, "-schedule", tc.path)
+		for _, want := range tc.want {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: got %v, want a refusal holding %q", name, err, want)
+			}
+		}
+	}
+	if err := check(mixFixtureFile, "-schedule", again); err != nil {
+		t.Errorf("a capture with another file of its hour: %v; want it taken", err)
+	}
+	doc, _, err := readMixFile(derived)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Agents.ScheduleSHA256 = ""
+	if err := in.checkDay(doc); err == nil || !strings.Contains(err.Error(), "names no schedule") {
+		t.Errorf("a load by agents that names no schedule: got %v, want a refusal", err)
+	}
+}
+
 // TestMixScheduleShapesEachSourceMinute walks, with no sleep, the rate plan runMix,
 // startLiveOpens and planMix all build: over the whole hour and from minute 39 for 15 minutes,
 // each minute offers within 5% of its factor times the mean minute at the run's multiple. The
@@ -388,6 +610,57 @@ func TestMixScheduleShapesEachSourceMinute(t *testing.T) {
 	s.opt.schedule = nil
 	if planMix(s, time.Minute, requestStream).Schedule != nil {
 		t.Error("a plan without -schedule names a schedule")
+	}
+}
+
+// TestMixScheduleKeepsEachRoutesPlannedCount: over the whole hour, at a steady rate, with
+// production's factors and with factors that hold filled minutes, each route's own rate plan
+// spends exactly its rate a second times 3,600 as the hour ends, and the plan's drawn requests
+// are that many to within their chance; a route of 10 requests an hour is held to it as one of
+// 5,000 is.
+func TestMixScheduleKeepsEachRoutesPlannedCount(t *testing.T) {
+	t.Parallel()
+	inHour := map[string]float64{
+		"GET /api/v1/issues/{key}/events":    5000,
+		"GET /api/v1/search":                 500,
+		"POST /api/v1/issues/{key}/comments": 100,
+		"GET /ws/live":                       100,
+		"POST /api/v1/issues":                10,
+	}
+	d := scheduleFixture(t).doc
+	d.Counts = slices.Clone(d.Counts)
+	d.Counts[7], d.Counts[34] = 0, 3
+	d.fill([]mixWeekMinute{{Minute: 7, Why: "Dispatch had no available pod"}, {Minute: 34, Why: "the counter has no value"}})
+	d.derive()
+	filled, err := readMixSchedule(writeScheduleFile(t, d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Unix(0, 0).UTC()
+	for name, in := range map[string]*mixScheduleInput{"a steady rate": nil, "production's minutes": scheduleFixture(t), "two filled minutes": filled} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := mixTestSetup(t, mixReplayOptions{hour: "22", schedule: in})
+			p := planMix(s, time.Hour, requestStream)
+			for route, want := range inHour {
+				if e := planEntry(t, p, route); !within(e.PerSecond*3600, want, 1e-9*want) {
+					t.Errorf("%s is planned at %g a second, want %g in the hour", route, e.PerSecond, want)
+				}
+			}
+			for _, e := range p.Entries {
+				count := e.PerSecond * 3600
+				if count == 0 {
+					continue
+				}
+				spent, ok := nextArrival(s.mixRatePlan(e.PerSecond, start, start), start, count)
+				if off := spent.Sub(start) - time.Hour; !ok || off.Abs() > time.Millisecond {
+					t.Errorf("%s has planned its %g requests %s from the hour's end, want at it", e.Name, count, off)
+				}
+				if off := math.Abs(float64(e.Offered) - count); off > 4*math.Sqrt(count)+4 {
+					t.Errorf("%s draws %d requests of a planned %g, over 4 standard deviations off", e.Name, e.Offered, count)
+				}
+			}
+		})
 	}
 }
 
@@ -488,7 +761,7 @@ func TestMixEntryAndGateCountOnlyTransportWrites(t *testing.T) {
 			if err != nil || len(short) != 1 || short[0].Sent != 94 {
 				t.Fatalf("short entries %+v (%v), want the same 94 writes", short, err)
 			}
-			load := loadFactsOf(metaFile{}, summary{Mix: rec}, mixDocument{}, from, from.Add(time.Minute))
+			load := loadFactsOf(metaFile{}, summary{Mix: rec}, from, from.Add(time.Minute))
 			var gate *measure
 			for _, m := range loadMeasures(judgeInput{Load: load, Floors: floorsTenfold}) {
 				if m.ID == measureLoadSentOverOffered {
@@ -641,11 +914,16 @@ func TestMixScheduleLedgerCountsByScheduledTime(t *testing.T) {
 }
 
 // TestMixScheduleReachesTheReport: summary.json's schedule goes through judge-input into
-// report.json's run and REPORT.md's Schedule section; an input without one renders no section.
+// report.json's run and REPORT.md's Schedule section, with the busiest minute's time and factor
+// and each filled minute's reason and old count; a record from before minutes were checked says
+// that none was; an input without a schedule renders no section.
 func TestMixScheduleReachesTheReport(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
-	s := mixTestSetup(t, mixReplayOptions{hour: "22", schedule: scheduleFixture(t), scheduleStart: 39})
+	shape := scheduleFixture(t)
+	shape.doc.MinutesChecked = true
+	shape.doc.Filled = []mixScheduleFilled{{Minute: 12, Count: 3, Why: "Dispatch had no available pod"}}
+	s := mixTestSetup(t, mixReplayOptions{hour: "22", schedule: shape, scheduleStart: 39})
 	evidence := s.scheduleRecord(61 * time.Second)
 	evidence.Minutes[0].Offered, evidence.Minutes[0].Dropped, evidence.Minutes[0].Sent = 401, 7, 390
 	evidence.Minutes[1].Offered, evidence.Minutes[1].Sent = 6, 6
@@ -686,11 +964,21 @@ func TestMixScheduleReachesTheReport(t *testing.T) {
 	}
 	md := renderReportMarkdown(r)
 	for _, row := range []string{"## Schedule\n", "File `schedule-2026-11-30T22.json`, SHA-256 `" + evidence.SHA256 + "`.",
-		"Source hour 2026-11-30T22:00:00Z; start minute 39. Busiest minute 46: 20333 requests, factor 1.20699395.",
+		"Source hour 2026-11-30T22:00:00Z; start minute 39. Busiest minute 46, 2026-11-30T22:46:00Z: 20333 requests, factor 1.20699395.",
+		"| 12 | 2026-11-30T22:12:00Z | 3 | Dispatch had no available pod |",
 		"| 39 | 2026-11-30T22:39:00Z | 1.00219736 | 60 | 401 | 7 | 390 |", "| 40 | 2026-11-30T22:40:00Z | 1.07746753 | 1 | 6 | 0 | 6 |"} {
 		if !strings.Contains(md, row) {
 			t.Errorf("REPORT.md lacks %q", row)
 		}
+	}
+	var unchecked mixScheduleRecord
+	if err := json.Unmarshal([]byte(`{"name":"schedule-2026-11-30T22.json","hour":"2026-11-30T22:00:00Z","busiest_minute":46,"busiest_count":20333,"busiest_factor":1.20699395}`), &unchecked); err != nil {
+		t.Fatal(err)
+	}
+	var section strings.Builder
+	renderScheduleMarkdown(&section, &unchecked)
+	if !strings.Contains(section.String(), "No minute was checked") {
+		t.Errorf("a record with no word on its minutes reads as if they were checked:\n%s", section.String())
 	}
 
 	old := judgeInputFixture(t)

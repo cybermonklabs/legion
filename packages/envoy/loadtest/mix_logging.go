@@ -22,7 +22,9 @@ const loggingPageSize = 1000
 
 const loggingPerMinute = 30
 
-const loggingAttempts = 4
+const loggingAttempts = 10
+
+const loggingLongestWait = 6
 
 type loggingPacing struct {
 	every time.Duration
@@ -102,7 +104,7 @@ func (lr *loggingReader) page(ctx context.Context, req entriesListRequest, field
 			if !sleepUntil(ctx, time.Now().Add(wait)) {
 				return entriesListPage{}, ctx.Err()
 			}
-			wait *= 2
+			wait = min(2*wait, loggingLongestWait*lr.pacing.retry)
 		}
 		if err := lr.pace(ctx); err != nil {
 			return entriesListPage{}, err
@@ -276,7 +278,7 @@ func readPromRange(ctx context.Context, client *http.Client, base string, tokens
 	case answer.Data.ResultType != "matrix":
 		return nil, fmt.Errorf("the read of %s failed: Managed Prometheus answered a %q, not a matrix", query, answer.Data.ResultType)
 	case len(answer.Data.Result) == 0:
-		return nil, fmt.Errorf("the read of %s found nothing: Managed Prometheus holds no series from %s to %s", query, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+		return nil, promNoSeriesError{query: query, from: from, to: to}
 	case len(answer.Data.Result) > 1:
 		return nil, fmt.Errorf("%s answered %d series, not one: name the one series it means (for example sum(...))", query, len(answer.Data.Result))
 	}
@@ -292,4 +294,15 @@ func readPromRange(ctx context.Context, client *http.Client, base string, tokens
 		points = append(points, promPoint{At: time.Unix(0, int64(at*float64(time.Second))).UTC(), Value: value})
 	}
 	return points, nil
+}
+
+const productionRequestCounter = httpDurationMetric + "_count"
+
+type promNoSeriesError struct {
+	query    string
+	from, to time.Time
+}
+
+func (e promNoSeriesError) Error() string {
+	return fmt.Sprintf("the read of %s found nothing: Managed Prometheus holds no series from %s to %s", e.query, e.from.UTC().Format(time.RFC3339), e.to.UTC().Format(time.RFC3339))
 }

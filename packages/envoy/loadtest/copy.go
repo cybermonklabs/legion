@@ -270,6 +270,7 @@ type copyReplica struct {
 type copyWriteTargets struct {
 	From    time.Time         `json:"from"`
 	To      time.Time         `json:"to"`
+	Asked   *reportWindow     `json:"asked,omitempty"`
 	Targets []copyWriteTarget `json:"targets"`
 }
 

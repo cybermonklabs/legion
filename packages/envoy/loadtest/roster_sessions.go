@@ -136,7 +136,7 @@ func runRosterSessions(args []string) error {
 }
 
 func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer) error {
-	fs := newCommandFlagSet("roster-sessions", "-pg-file <file> -mix <file> -copy <file> [-mix-hour <hour>] -session-multiple <s> -registered-session-multiple <g> -out <file>",
+	fs := newCommandFlagSet("roster-sessions", "-pg-file <file> -mix <file> -copy <file> [-mix-hour <hour>] -session-multiple <s> [-registered-session-multiple <g>] -out <file>",
 		"Writes one shared population for run -roster-sessions and roster-front -sessions.\n"+
 			"Registers the copied-item authors with the most planned writes first. The added sessions are distinct event actors,\n"+
 			"most recent first, excluding registered ids. Only a seed can fill a shortfall with generated ids.\n"+
@@ -171,7 +171,11 @@ func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer)
 	if err != nil {
 		return err
 	}
-	s, err := planMixSetup(mixReplayOptions{sessions: *sessions, registered: *registered, hour: *hour, rate: 1, rngSeed: 1, changes: []string(*changes)}, doc, mixSHA, copyRecord, copySHA, dryMixPools(4096))
+	o := mixReplayOptions{sessions: *sessions, registered: *registered, hour: *hour, rate: 1, meanRate: true, rngSeed: 1, changes: []string(*changes)}
+	if doc.Agents != nil {
+		o.rate = doc.Agents.Multiple
+	}
+	s, err := planMixSetup(o, doc, mixSHA, copyRecord, copySHA, dryMixPools(4096))
 	if err != nil {
 		return err
 	}

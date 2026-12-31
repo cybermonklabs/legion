@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -116,26 +117,30 @@ func (s *mixSetup) applyTopUp() error {
 		return nil
 	}
 	s.topUp = &mixTopUpRecord{Name: in.name, SHA256: in.sha256, Source: in.doc.Source}
+	share := cmp.Or(s.opt.share, 1)
 	var refused []string
 	for i := range in.doc.Routes {
-		r := &in.doc.Routes[i]
+		r := in.doc.Routes[i]
+		r.PerSecond *= share
 		var templates []*mixEntry
 		var baseline float64
 		for _, e := range s.recorded() {
-			if e.Method == r.Method && e.Route == r.Route && !e.toppedUp {
+			if e.Method == r.Method && e.Route == r.Route && !e.toppedUp && !e.oneProject {
 				e.finish()
-				templates = append(templates, e)
 				baseline += e.total
+				if !e.closes {
+					templates = append(templates, e)
+				}
 			}
 		}
-		line := mixTopUpRate{Method: r.Method, Route: r.Route, Basis: r.Basis, MixPerSecond: baseline, GivenPerSecond: r.PerSecond, PerSecond: math.Max(baseline, r.PerSecond)}
+		line := mixTopUpRate{Method: r.Method, Route: r.Route, Basis: r.Basis, MixPerSecond: baseline, GivenPerSecond: in.doc.Routes[i].PerSecond, PerSecond: math.Max(baseline, r.PerSecond)}
 		if r.Route == "/api/v1/me/answers" {
 			line.Query = "limit=50, offset=0 (server defaults; source query values unavailable)"
 		}
 		if r.Entry.Family == familyWebsockets && (s.liveOpens == nil || s.liveOpens.Route != r.Route) {
 			for _, own := range s.doc.Routes {
 				if own.Method == r.Method && own.Route == r.Route {
-					baseline = s.perSecond(own.RequestsPerDay, own.RequestsPerHour) * s.opt.rate
+					baseline = s.perSecond(own.RequestsPerDay, own.RequestsPerHour) * s.opt.multiple()
 				}
 			}
 			line.MixPerSecond, line.PerSecond = baseline, baseline
@@ -148,7 +153,7 @@ func (s *mixSetup) applyTopUp() error {
 		absent := len(templates) == 0
 		start := len(s.entries)
 		if absent {
-			s.addRouteEntries(&r.Entry)
+			s.addRouteEntries(&in.doc.Routes[i].Entry)
 			templates = slices.Clone(s.entries[start:])
 			s.entries = s.entries[:start]
 		}
@@ -166,7 +171,7 @@ func (s *mixSetup) applyTopUp() error {
 		}
 		if len(why) > 0 {
 			reason := strings.Join(why, "; ")
-			perDay := r.PerSecond / in.doc.Source.Multiple * mixDay.Seconds()
+			perDay := in.doc.Routes[i].PerSecond / in.doc.Source.Multiple * mixDay.Seconds()
 			if perDay > mixRefuseAbove {
 				refused = append(refused, fmt.Sprintf("%s %s (%g requests/s given): %s", r.Method, r.Route, r.PerSecond, reason))
 			} else {
@@ -197,11 +202,11 @@ func (s *mixSetup) applyTopUp() error {
 		}
 		if added > 0 {
 			for _, base := range templates {
-				share := 1 / float64(len(templates))
+				part := 1 / float64(len(templates))
 				if weight > 0 {
-					share = base.total / weight
+					part = base.total / weight
 					if useDay {
-						share = base.perDay / weight
+						part = base.perDay / weight
 					}
 				}
 				source := *base.source
@@ -211,7 +216,7 @@ func (s *mixSetup) applyTopUp() error {
 					source.CallerKinds, source.Peers, source.Statuses = r.Entry.CallerKinds, r.Entry.Peers, r.Entry.Statuses
 					source.NotModifiedShare, source.Conditional = r.Entry.NotModifiedShare, r.Entry.Conditional
 				}
-				e := s.addEntry(&source, base.Query, added*share, added*share*mixDay.Seconds()/s.opt.rate, mixHours{})
+				e := s.addEntry(&source, base.Query, added*part, added*part*mixDay.Seconds()/s.opt.multiple(), mixHours{})
 				e.Name = base.Name + " (top-up)"
 				e.poll, e.toppedUp = base.poll || source.Family == familyAnswersPoll, true
 				e.finish()
@@ -233,13 +238,13 @@ func (s *mixSetup) addRouteEntries(r *mixRoute) {
 		for _, form := range forms {
 			for _, counted := range r.Forms {
 				if counted.Form == form.Name {
-					s.addEntry(r, form.Query, s.perSecond(counted.PerDay, counted.PerHour)*s.opt.rate, counted.PerDay, counted.PerHour)
+					s.addEntry(r, form.Query, s.perSecond(counted.PerDay, counted.PerHour)*s.opt.multiple(), counted.PerDay, counted.PerHour)
 				}
 			}
 		}
 		return
 	}
-	s.addEntry(r, "", s.perSecond(r.RequestsPerDay, r.RequestsPerHour)*s.opt.rate, r.RequestsPerDay, r.RequestsPerHour)
+	s.addEntry(r, "", s.perSecond(r.RequestsPerDay, r.RequestsPerHour)*s.opt.multiple(), r.RequestsPerDay, r.RequestsPerHour)
 }
 
 func (s *mixSetup) topUpRecord(seconds float64) *mixTopUpRecord {
