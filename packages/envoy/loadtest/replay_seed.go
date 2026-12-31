@@ -735,9 +735,9 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 	if cur < 1 || cur > p.Final {
 		return fmt.Errorf("history %s: document stands at version %d, logged version %d", d.a.ID, cur, p.Final)
 	}
-	edit := func(n, size int, ops []any) error {
+	edit := func(n, size int, ops []any, token string) error {
 		if _, err := s.write(ctx, seedWrite{kind: "history-edit", issue: key, docBytes: size, docID: d.local, step: "history-edit", logged: fmt.Sprintf("%s@%d", d.a.ID, n),
-			method: "POST", path: "/api/v2/artifacts/" + d.local + "/edits", body: jsonBody(historyEditBody(ops))}); err != nil {
+			method: "POST", path: "/api/v2/artifacts/" + d.local + "/edits", body: jsonBody(historyEditBody(ops, token))}); err != nil {
 			return err
 		}
 		if got, err := s.maxVersion(ctx, d.local); err != nil {
@@ -777,11 +777,11 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 			}
 			continue
 		case n == p.Restore:
-			ops, err := s.restoreOps(ctx, d, markdown, pad)
+			ops, token, err := s.restoreOps(ctx, d, markdown, pad)
 			if err != nil {
 				return err
 			}
-			if err := edit(n, size, ops); err != nil {
+			if err := edit(n, size, ops, token); err != nil {
 				return err
 			}
 			_, got, err := s.versionSize(ctx, d.local, n)
@@ -809,7 +809,7 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 			if l < padMin {
 				return fmt.Errorf("history %s: version %d would hold padding of %d bytes, under %d", d.a.ID, n, l, padMin)
 			}
-			if err := edit(n, size, []any{padEditOp(pad, padNext(pad, l))}); err != nil {
+			if err := edit(n, size, []any{padEditOp(pad, padNext(pad, l))}, ""); err != nil {
 				return err
 			}
 		}
@@ -837,8 +837,12 @@ func currentPad(markdown string) string {
 	return ""
 }
 
-func historyEditBody(ops []any) map[string]any {
-	return map[string]any{"ops": ops, "actor": sessionActor(replaySeedActorID)}
+func historyEditBody(ops []any, token string) map[string]any {
+	body := map[string]any{"ops": ops, "actor": sessionActor(replaySeedActorID)}
+	if token != "" {
+		body["precondition"] = map[string]any{"document": token}
+	}
+	return body
 }
 
 func padEditOp(cur, next string) map[string]any {
@@ -862,20 +866,21 @@ func restoreEditOps(padBlock, run, beforeBlock string) []any {
 	return ops
 }
 
-func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pad string) ([]any, error) {
+func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pad string) ([]any, string, error) {
 	p := d.plan
 	res := s.api.call(ctx, "GET", "/api/v2/artifacts/"+d.local+"?include=blocks", who{}, nil)
 	if !res.ok() {
-		return nil, &seedError{step: "blocks-read", logged: d.a.ID, status: res.status, code: errorCode(res.body)}
+		return nil, "", &seedError{step: "blocks-read", logged: d.a.ID, status: res.status, code: errorCode(res.body)}
 	}
 	var doc struct {
+		Token  string `json:"token"`
 		Blocks []struct {
 			ID   string `json:"id"`
 			From int    `json:"from"`
 		} `json:"blocks"`
 	}
 	if err := json.Unmarshal(res.body, &doc); err != nil {
-		return nil, fmt.Errorf("blocks-read %s: undecodable response", d.a.ID)
+		return nil, "", fmt.Errorf("blocks-read %s: undecodable response", d.a.ID)
 	}
 	blockAt := func(what string, from int) (string, error) {
 		for _, b := range doc.Blocks {
@@ -889,20 +894,20 @@ func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pa
 	if pad != "" {
 		id, err := blockAt("the padding paragraph", strings.LastIndex(markdown, pad))
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		padBlock = id
 	}
 	if run != "" && p.RunEnd < len(d.text) {
 		at, err := headingAt(d, markdown)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if before, err = blockAt("the heading after the run", at); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return restoreEditOps(padBlock, run, before), nil
+	return restoreEditOps(padBlock, run, before), doc.Token, nil
 }
 
 func headingAt(d *issueDoc, markdown string) (int, error) {

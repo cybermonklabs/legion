@@ -222,11 +222,11 @@ func seedBodies(t *testing.T, s *replaySeeder, p seedIssuePlan, sizes *bodySizes
 				if plan.RunEnd < len(text) {
 					before = localPlaceholder
 				}
-				sizes.body("seed history-edit restore", at, historyEditBody(restoreEditOps(padBlock, text[plan.RunStart:plan.RunEnd], before)))
+				sizes.body("seed history-edit restore", at, historyEditBody(restoreEditOps(padBlock, text[plan.RunStart:plan.RunEnd], before), "sha256:"+strings.Repeat("0", 64)))
 				pad = ""
 			default:
 				next := padNext(pad, len(pad)+plan.Sizes[n-1]-plan.Sizes[n-2])
-				sizes.body("seed history-edit padding", at, historyEditBody([]any{padEditOp(pad, next)}))
+				sizes.body("seed history-edit padding", at, historyEditBody([]any{padEditOp(pad, next)}, ""))
 				pad = next
 			}
 		}

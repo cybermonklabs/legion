@@ -82,8 +82,16 @@ func TestRequestBodiesBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial := firstVersionText(issue, artifact, string(contents), plan)
-	ops := restoreEditOps("padding", string(contents[plan.RunStart:plan.RunEnd]), "second")
+	pad := currentPad(initial)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.String() == "/api/v2/artifacts/local-D1?include=blocks" {
+			if err := json.NewEncoder(w).Encode(map[string]any{"token": "read-token", "blocks": []map[string]any{
+				{"id": "second", "from": 0}, {"id": "padding", "from": strings.LastIndex(initial, pad)},
+			}}); err != nil {
+				t.Error(err)
+			}
+			return
+		}
 		const jsonLimit = contracts.JSONRequestMaxBytes
 		var request struct {
 			Content string `json:"content"`
@@ -93,6 +101,9 @@ func TestRequestBodiesBundle(t *testing.T) {
 				Before   string `json:"before"`
 				Markdown string `json:"markdown"`
 			} `json:"ops"`
+			Precondition struct {
+				Document string `json:"document"`
+			} `json:"precondition"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, jsonLimit)).Decode(&request); err != nil {
 			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
@@ -110,6 +121,10 @@ func TestRequestBodiesBundle(t *testing.T) {
 				http.Error(w, "restore did not replace padding with the first section", http.StatusBadRequest)
 				return
 			}
+			if request.Precondition.Document != "read-token" {
+				http.Error(w, "the delete of the padding carries no token of a read", http.StatusPreconditionRequired)
+				return
+			}
 		default:
 			http.NotFound(w, r)
 			return
@@ -118,12 +133,17 @@ func TestRequestBodiesBundle(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newAPI(server.URL, "fixture", 1)
+	seeder := &replaySeeder{api: client}
+	ops, token, err := seeder.restoreOps(t.Context(), &issueDoc{a: artifact, plan: plan, text: string(contents), local: "local-D1"}, initial, pad)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, req := range []struct {
 		path string
 		body map[string]any
 	}{
 		{"/api/v2/issues/ACME-1/artifacts", docCreateBody("spec", initial)},
-		{"/api/v2/artifacts/local-D1/edits", historyEditBody(ops)},
+		{"/api/v2/artifacts/local-D1/edits", historyEditBody(ops, token)},
 	} {
 		if res := client.call(t.Context(), http.MethodPost, req.path, who{}, req.body); !res.ok() {
 			t.Errorf("%s did not fit or round-trip: HTTP %d %s (%v)", req.path, res.status, res.body, res.err)
