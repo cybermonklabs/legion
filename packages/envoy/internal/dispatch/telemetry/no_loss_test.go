@@ -1007,6 +1007,15 @@ func TestTwoReplicaRig(t *testing.T) {
 			}
 			t.Logf("two replicas: with %s %s, %s read the message whole %s after its publish: %s", down, way.name, up, s.at.Sub(began).Round(time.Millisecond), s.held.describe(batch.n))
 			store.StartServer(t, down)
+			if way.name == "stopped" && down == servers[0] {
+				resume := store.PauseFetches(t, up)
+				store.DropConnections(t, down)
+				stopping := time.Now()
+				store.StopServer(t, down)
+				t.Logf("probe idle-close: StopServer(%s) right after StartServer started it again took %s", down, time.Since(stopping).Round(time.Millisecond))
+				resume()
+				store.StartServer(t, down)
+			}
 			took, held := p.await(t, store, batch, down, batch.n, time.Now())
 			t.Logf("two replicas: %s, started again, held it within %s: %s", down, took, held.describe(batch.n))
 			if way.name == "stopped" {

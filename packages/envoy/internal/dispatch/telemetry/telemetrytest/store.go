@@ -489,7 +489,7 @@ func (s *Store) DropConnections(t testing.TB, name string) {
 			dropConnections(t, name, server)
 		}
 	}
-	http.DefaultClient.CloseIdleConnections()
+	_ = http.DefaultClient // probe: no idle close
 }
 
 const keepAliveTimeout = 30 * time.Second
