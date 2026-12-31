@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// sequence is a sequence of the database that a statement of the run can draw from or set.
+// sequence is a sequence of the database. A statement of the run can draw from any of them, whatever
+// the grants of the run's role on it: a column's identity draws from its sequence with no grant on
+// it, and a function with SECURITY DEFINER draws as the role that owns it.
 type sequence struct {
 	// name is the sequence's name as regclass prints it: quoted where it must be, and qualified
 	// where the search path does not find it.
@@ -23,7 +25,8 @@ type sequence struct {
 	altered bool
 }
 
-// readSequences reads each sequence of the database that the run's role can draw from or set.
+// readSequences reads each sequence of the database but those of the system schemas and the
+// temporary ones, which belong to the session that made them.
 func readSequences(ctx context.Context, tx *pg.MigrationTx) ([]sequence, error) {
 	rows, err := tx.Query(ctx, `select c.oid::regclass::text, s.seqincrement, pg_get_userbyid(c.relowner)::text, pg_has_role(c.relowner, 'USAGE')
 		from pg_class c
@@ -31,7 +34,6 @@ func readSequences(ctx context.Context, tx *pg.MigrationTx) ([]sequence, error) 
 		join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind = 'S' and c.relpersistence <> 't'
 			and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%'
-			and (has_sequence_privilege(c.oid, 'USAGE') or has_sequence_privilege(c.oid, 'UPDATE'))
 		order by 1`)
 	if err != nil {
 		return nil, fmt.Errorf("read the sequences of the database: %w", err)

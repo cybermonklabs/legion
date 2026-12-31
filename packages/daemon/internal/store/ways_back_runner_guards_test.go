@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -538,6 +540,129 @@ func TestTheRunnerKeepsTheBootOfAProjectItNeverReadOffTheLedgerUntilItCommits(t 
 			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
 		}
 	})
+
+	t.Run("a session that holds the ledger in access exclusive mode", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := migratedStore(t)
+		// Every read of schema_version waits on the holder, so the test reads the store before the
+		// holder takes the ledger and after it lets the ledger go.
+		before := databaseState(t, st)
+		holder := sideSession(t, st, "a maintainer of the ledger")
+		tx, err := holder.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(ctx, `lock table schema_version in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		// A store sets no lock_timeout, so a run that reads the ledger after its refusal waits until
+		// the holder ends; the deadline ends such a run instead.
+		within, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		result, out := runTheRunnerWithin(within, t, st, waysback.Options{
+			Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != claimsBootRelaunchOwedVersion }))})
+		if !strings.Contains(out, "a maintainer of the ledger") || !strings.Contains(out, "schema_version") {
+			t.Fatalf("with a session that holds schema_version in access exclusive mode the runner exited %d and printed no refusal that names schema_version and the session: it waited on that session after it found it", result.Code)
+		}
+		if result.Code != waysback.ExitRefused {
+			t.Fatalf("with a session that holds schema_version in access exclusive mode the runner exited %d, want 3", result.Code)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+		}
+	})
+
+	t.Run("a prepared transaction that holds a lock on the ledger", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := migratedStore(t)
+		var suffix [6]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			t.Fatal(err)
+		}
+		gid := "ways-back-ledger-" + hex.EncodeToString(suffix[:])
+		prepared := sideSession(t, st, "a transaction the test prepares")
+		for _, sql := range []string{`begin`, `select count(*) from schema_version`, `prepare transaction '` + gid + `'`} {
+			if _, err := prepared.Exec(ctx, sql); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+		// This cleanup runs before migratedStore's drops the database, which a prepared transaction
+		// holds.
+		t.Cleanup(func() {
+			if _, err := st.Pool().Exec(context.Background(), `rollback prepared '`+gid+`'`); err != nil {
+				t.Errorf("roll the prepared transaction back: %v", err)
+			}
+		})
+		before := databaseState(t, st)
+		within, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		result, out := runTheRunnerWithin(within, t, st, waysback.Options{
+			Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != claimsBootRelaunchOwedVersion }))})
+		if result.Code != waysback.ExitRefused || !strings.Contains(out, gid) {
+			t.Fatalf("with a prepared transaction that holds a lock on schema_version the runner exited %d, want 3 and a refusal that names the prepared transaction %s", result.Code, gid)
+		}
+		if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+		}
+	})
+
+	t.Run("a session that waits for the ledger behind one that holds it", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := migratedStore(t)
+		// A read of schema_version waits behind the waiter, so the test reads the store before the
+		// waiter asks for the ledger and after both sessions let it go.
+		before := databaseState(t, st)
+		reader, err := sideSession(t, st, "a reader of the ledger").Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = reader.Rollback(context.Background()) }()
+		if _, err := reader.Exec(ctx, `select count(*) from schema_version`); err != nil {
+			t.Fatal(err)
+		}
+		waiter, err := sideSession(t, st, "a session that waits for the ledger").Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		locked := make(chan error, 1)
+		go func() {
+			_, err := waiter.Exec(ctx, `lock table schema_version in access exclusive mode`)
+			locked <- err
+		}()
+		testwait.Until(t, "the waiter to wait for schema_version", func() (bool, bool) {
+			return true, len(rowsAsText(t, st, `select l.pid::text from pg_locks l join pg_stat_activity a on a.pid = l.pid
+				where a.application_name = 'a session that waits for the ledger' and l.relation = 'schema_version'::regclass and not l.granted`)) > 0
+		})
+		within, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		result, out := runTheRunnerWithin(within, t, st, waysback.Options{
+			Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != claimsBootRelaunchOwedVersion }))})
+		if result.Code != waysback.ExitRefused || !strings.Contains(out, "a reader of the ledger") {
+			t.Errorf("with a reader that holds schema_version the runner exited %d, want 3 and a refusal that names the reader", result.Code)
+		}
+		if strings.Contains(out, "a session that waits for the ledger") {
+			t.Errorf("the refusal names the session that waits for schema_version as a session that holds it")
+		}
+		if err := reader.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := testwait.Receive(t, "the waiter's lock of schema_version", locked); err != nil {
+			t.Fatal(err)
+		}
+		if err := waiter.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+		}
+	})
 }
 
 // sequenceStates reads the state of each sequence of the store's schema.
@@ -606,7 +731,7 @@ func TestTheRunnerTakesBackWhatItsStatementsDidToASequenceWhereItRefuses(t *test
 
 // TestTheRunnerRefusesASequenceItCannotHold refuses, by name, a sequence whose changes the run cannot
 // make changes of its transaction: one another session holds, and one of a role that the run's role
-// is no member of.
+// is no member of, whatever the grants of the run's role on it.
 func TestTheRunnerRefusesASequenceItCannotHold(t *testing.T) {
 	t.Parallel()
 	t.Run("a sequence another session draws from", func(t *testing.T) {
@@ -636,51 +761,143 @@ func TestTheRunnerRefusesASequenceItCannotHold(t *testing.T) {
 			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
 		}
 	})
-	t.Run("a sequence of a role the run's role is no member of", func(t *testing.T) {
-		t.Parallel()
-		st := migratedStore(t)
-		set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "stranger", "runner_stranger_rows", 1))
-		names := make([]string, 3)
-		for i, prefix := range []string{"ways_back_runner", "ways_back_stranger", "login"} {
-			name, err := testdb.RandomName(prefix)
-			if err != nil {
-				t.Fatal(err)
+	for _, tc := range []struct {
+		name string
+		// objects makes the stranger's sequence, and what lets the run's role reach it.
+		objects  func(stranger, login string) []string
+		sequence string
+		// reach, where it is set, draws from the sequence as the run's role, which holds no grant on it.
+		reach string
+		// writesNothing selects a run where only a migration that stays recorded remains: it writes
+		// nothing, so no sequence can change, and the run must not refuse one.
+		writesNothing bool
+	}{
+		{
+			name: "a sequence of a role the run's role is no member of",
+			objects: func(stranger, login string) []string {
+				return []string{`create sequence runner_stranger_seq`, `alter sequence runner_stranger_seq owner to ` + stranger,
+					`grant usage on sequence runner_stranger_seq to ` + login}
+			},
+			sequence: "runner_stranger_seq",
+		},
+		{
+			name: "the identity of another role's table that the run's role can insert into",
+			objects: func(stranger, login string) []string {
+				return []string{`create table runner_stranger_identity (id bigint generated always as identity, note text)`,
+					`alter table runner_stranger_identity owner to ` + stranger, `grant insert on runner_stranger_identity to ` + login}
+			},
+			sequence: "runner_stranger_identity_id_seq",
+			reach:    `insert into runner_stranger_identity (note) values ('drawn by the run''s role')`,
+		},
+		{
+			name: "a sequence that another role's security definer function draws from",
+			objects: func(stranger, login string) []string {
+				return []string{`create sequence runner_definer_seq`, `alter sequence runner_definer_seq owner to ` + stranger,
+					`create function runner_definer_draw() returns bigint language sql security definer as $$ select nextval('runner_definer_seq') $$`,
+					`alter function runner_definer_draw() owner to ` + stranger,
+					`revoke execute on function runner_definer_draw() from public`, `grant execute on function runner_definer_draw() to ` + login}
+			},
+			sequence: "runner_definer_seq",
+			reach:    `select runner_definer_draw()`,
+		},
+		{
+			name: "a sequence of a role the run's role is no member of, in a run that writes nothing",
+			objects: func(stranger, login string) []string {
+				return []string{`create sequence runner_stranger_seq`, `alter sequence runner_stranger_seq owner to ` + stranger,
+					`grant usage on sequence runner_stranger_seq to ` + login}
+			},
+			sequence:      "runner_stranger_seq",
+			writesNothing: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := migratedStore(t)
+			o := waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)),
+				Migrations: plantMigrations(t, st, plantWithTable(plantedVersion+1, "stranger", "runner_stranger_rows", 1))}
+			if tc.writesNothing {
+				o = waysback.Options{Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != admissionBlockersVersion }))}
 			}
-			names[i] = name
-		}
-		login, stranger, password := names[0], names[1], names[2]
-		// The cleanup runs before migratedStore's drops the database, which holds the roles' grants
-		// and the stranger's sequence.
-		t.Cleanup(func() {
-			for _, sql := range []string{`drop owned by ` + login + `, ` + stranger, `drop role ` + login, `drop role ` + stranger} {
-				if _, err := st.Pool().Exec(context.Background(), sql); err != nil {
-					t.Errorf("%s: %v", sql, err)
+			names := make([]string, 3)
+			for i, prefix := range []string{"ways_back_runner", "ways_back_stranger", "login"} {
+				name, err := testdb.RandomName(prefix)
+				if err != nil {
+					t.Fatal(err)
+				}
+				names[i] = name
+			}
+			login, stranger, password := names[0], names[1], names[2]
+			// The cleanup runs before migratedStore's drops the database, which holds the roles'
+			// grants and the stranger's objects.
+			t.Cleanup(func() {
+				for _, sql := range []string{`drop owned by ` + login + `, ` + stranger, `drop role ` + login, `drop role ` + stranger} {
+					if _, err := st.Pool().Exec(context.Background(), sql); err != nil {
+						t.Errorf("%s: %v", sql, err)
+					}
+				}
+			})
+			// The run's role reads and locks the tables, as a run that refuses before its first
+			// write does; it reaches one sequence, which another role owns.
+			execAll(t, st, append([]string{`create role ` + login + ` login nosuperuser nobypassrls password '` + password + `'`,
+				`create role ` + stranger + ` nologin`,
+				`grant usage on schema public to ` + login,
+				`grant select, update, delete on all tables in schema public to ` + login}, tc.objects(stranger, login)...)...)
+			if owner := rowsAsText(t, st, `select pg_get_userbyid(relowner)::text from pg_class where oid = $1::text::regclass`, tc.sequence); !slices.Equal(owner, []string{stranger}) {
+				t.Fatalf("UNKNOWN: %s belongs to %q, want %s: the test's premise does not hold", tc.sequence, owner, stranger)
+			}
+			config := st.Pool().Config().ConnConfig
+			dsn := fmt.Sprintf("host=%s port=%d dbname=%s user=%s password=%s sslmode=disable", config.Host, config.Port, config.Database, login, password)
+			if tc.reach != "" {
+				if granted := rowsAsText(t, st, `select (has_sequence_privilege($1::name, $2::text, 'USAGE') or has_sequence_privilege($1::name, $2::text, 'UPDATE'))::text`, login, tc.sequence); !slices.Equal(granted, []string{"false"}) {
+					t.Fatalf("UNKNOWN: the run's role holds a grant on %s (%q): the test's premise, a sequence it reaches with no grant, does not hold", tc.sequence, granted)
+				}
+				conn, err := pgx.Connect(ctx, dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = conn.Close(context.Background()) }()
+				tx, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, tc.reach); err != nil {
+					t.Fatalf("UNKNOWN: the run's role cannot draw from %s with %q: %v", tc.sequence, tc.reach, err)
+				}
+				if err := tx.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if called := rowsAsText(t, st, `select is_called::text from `+tc.sequence); !slices.Equal(called, []string{"true"}) {
+					t.Fatalf("UNKNOWN: the rolled-back draw of the run's role left %s uncalled (%q): the test's premise does not hold", tc.sequence, called)
 				}
 			}
+			before := databaseState(t, st)
+			o.DSN = dsn
+			result, out := runTheRunner(t, st, o)
+			want := "sequence " + tc.sequence + " belongs to role " + stranger
+			if tc.writesNothing {
+				if result.Code != waysback.ExitDone || strings.Contains(out, "belongs to role") || !strings.Contains(out, "nothing to write") {
+					t.Fatalf("a run that writes nothing exited %d, want 0 with nothing to write and no refusal of a sequence: no sequence can change in it", result.Code)
+				}
+				if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+					t.Fatalf("a run with nothing to write changed the store: extra %q; missing %q", extra, missing)
+				}
+				return
+			}
+			if !strings.Contains(out, want) {
+				t.Fatalf("the runner exited %d and printed no refusal %q: it cannot take back what a statement of the run does to that sequence", result.Code, want)
+			}
+			if result.Code != waysback.ExitRefused {
+				t.Fatalf("the runner exited %d, want 3", result.Code)
+			}
+			if strings.Contains(out, "ran the way back of") {
+				t.Fatal("a way back ran before the runner refused the sequence it cannot alter")
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+			}
 		})
-		// The run's role reads and locks the tables, as a run that refuses before its first write
-		// does; it can draw from one sequence, which another role owns.
-		execAll(t, st, `create role `+login+` login nosuperuser nobypassrls password '`+password+`'`,
-			`create role `+stranger+` nologin`,
-			`grant usage on schema public to `+login,
-			`grant select, update, delete on all tables in schema public to `+login,
-			`create sequence runner_stranger_seq`,
-			`alter sequence runner_stranger_seq owner to `+stranger,
-			`grant usage on sequence runner_stranger_seq to `+login)
-		config := st.Pool().Config().ConnConfig
-		dsn := fmt.Sprintf("host=%s port=%d dbname=%s user=%s password=%s sslmode=disable", config.Host, config.Port, config.Database, login, password)
-		before := databaseState(t, st)
-		result, out := runTheRunner(t, st, waysback.Options{DSN: dsn, Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
-		if want := "sequence runner_stranger_seq belongs to role " + stranger; result.Code != waysback.ExitRefused || !strings.Contains(out, want) {
-			t.Fatalf("the runner exited %d, want 3 and the refusal %q", result.Code, want)
-		}
-		if strings.Contains(out, "ran the way back of") {
-			t.Fatal("a way back ran before the runner refused the sequence it cannot alter")
-		}
-		if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
-			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
-		}
-	})
+	}
 }
 
 // admissionBlockersVersion carries no way back, and NoWayBack keeps it.
@@ -706,5 +923,139 @@ func TestTheRunnerWritesNothingWhereEachMigrationItSelectsStaysRecorded(t *testi
 	}
 	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
 		t.Fatalf("a run with nothing to write changed the store: extra %q; missing %q", extra, missing)
+	}
+}
+
+// TestTheRunnerSaysTheCommitRefusedOnlyWhereTheServerAnsweredItsCommit ends the run's session with a
+// FATAL after its last statement, where no COMMIT reached the server or the server never applied
+// it: the run exits 1, which says no write committed, not 3, which says the server refused the
+// COMMIT.
+func TestTheRunnerSaysTheCommitRefusedOnlyWhereTheServerAnsweredItsCommit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		hold func(fault *testdb.CommitFault) (held <-chan struct{}, release func())
+	}{
+		{
+			name: "a session that ends before the run reads its transaction's ID",
+			hold: func(fault *testdb.CommitFault) (<-chan struct{}, func()) {
+				return fault.HoldStatement("legion ways-back", "coalesce(pg_current_xact_id_if_assigned()")
+			},
+		},
+		{
+			name: "a session that ends while its COMMIT waits, which the server never applies",
+			hold: func(fault *testdb.CommitFault) (<-chan struct{}, func()) { return fault.HoldCommit("legion ways-back") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			before := databaseState(t, st)
+			proxied, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
+			held, release := tc.hold(fault)
+			type ran struct {
+				result waysback.Result
+				out    string
+			}
+			done := make(chan ran, 1)
+			go func() {
+				result, out := runTheRunner(t, st, waysback.Options{DSN: proxied, Manifest: runnerManifest(belowTaskway(t))})
+				done <- ran{result, out}
+			}()
+			testdb.Met(t, held)
+			// The server answers what the run sends next with the FATAL that ends its session.
+			ended := rowsAsText(t, st, `select pg_terminate_backend(pid)::text from pg_stat_activity
+				where application_name = 'legion ways-back' and datname = current_database()`)
+			release()
+			got := testwait.Receive(t, "the runner's result", done)
+			if !slices.Equal(ended, []string{"true"}) {
+				t.Fatalf("UNKNOWN: the test ended %q sessions of the run, want one: the test's premise does not hold", ended)
+			}
+			if got.result.Code != waysback.ExitError || strings.Contains(got.out, "the commit refused") {
+				t.Fatalf("the runner exited %d, want 1: the server answered no COMMIT of the run with a refusal", got.result.Code)
+			}
+			testwait.Until(t, "the run's session to end", func() (bool, bool) {
+				return true, len(rowsAsText(t, st, `select pid::text from pg_stat_activity where application_name = 'legion ways-back' and datname = current_database()`)) == 0
+			})
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("a run that exited 1 kept a write: extra %q; missing %q", extra, missing)
+			}
+		})
+	}
+}
+
+// outcomeCommand is the command the runner names after a commit whose outcome the store could not
+// say.
+var outcomeCommand = regexp.MustCompile(`legiond ways-back --outcome ([0-9]+)`)
+
+// TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted loses the reply to the commit of a run
+// where only a procedure runs, so that a plan prints the same before and after it, and the store
+// cannot say the outcome then. The transaction the runner names says it.
+func TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		committed bool
+	}{
+		{name: "a commit that the server applied", committed: true},
+		{name: "a commit that the server never applied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			execAll(t, st, `create table runner_outcome_mark (note text)`)
+			const file = "attestation_record_way_back.sql"
+			files := SQLFiles()
+			files[file] = "insert into runner_outcome_mark (note) values ('<PROJECT>');\n"
+			direct := st.Pool().Config().ConnString()
+			proxied, fault := testdb.CommitFaults(t, direct)
+			var fired <-chan struct{}
+			if tc.committed {
+				fired = fault.Cut("legion ways-back", testdb.CutAfterCommitRefusing)
+			} else {
+				// The COMMIT never reaches the server: the proxy ends every session and refuses new
+				// ones, so the run cannot read its outcome either.
+				held, _ := fault.HoldCommit("legion ways-back")
+				fired = held
+				go func() {
+					select {
+					case <-held:
+						fault.Refuse(true)
+					case <-t.Context().Done():
+					}
+				}()
+			}
+			result, out := runTheRunner(t, st, waysback.Options{DSN: proxied, SQLFiles: files, Projects: []string{"LEGION"},
+				Manifest: runnerManifest(runnerVersions(t, everyVersion), file)})
+			testdb.Met(t, fired)
+			if len(result.Selected) > 0 || len(result.Procedures) != 1 {
+				t.Fatalf("UNKNOWN: the run selected %d migrations and %d procedures, want none and %s alone: the test's premise does not hold", len(result.Selected), len(result.Procedures), file)
+			}
+			if result.Code != waysback.ExitOutcomeUnknown {
+				t.Fatalf("the runner exited %d, want 4: the test's premise, a commit whose outcome the store could not say, does not hold", result.Code)
+			}
+			command := outcomeCommand.FindStringSubmatch(out)
+			if command == nil {
+				t.Fatal("the runner exited 4 and named no transaction to read with legiond ways-back --outcome")
+			}
+			if strings.Contains(out, "--plan") {
+				t.Errorf("the output says that --plan reads the outcome, which a plan cannot tell after a run where only a procedure runs")
+			}
+			// The store says a transaction aborted once its session has ended.
+			testwait.Until(t, "the run's session to end", func() (bool, bool) {
+				return true, len(rowsAsText(t, st, `select pid::text from pg_stat_activity where application_name = 'legion ways-back' and datname = current_database()`)) == 0
+			})
+			outcome, said := runTheRunner(t, st, waysback.Options{DSN: direct, Outcome: command[1]})
+			marks := rowsAsText(t, st, `select note from runner_outcome_mark`)
+			if tc.committed {
+				if outcome.Code != waysback.ExitDone || !strings.Contains(said, "committed") || !slices.Equal(marks, []string{"LEGION"}) {
+					t.Fatalf("the outcome of transaction %s exited %d and the store holds the marks %q, want 0, the word committed and the procedure's mark of LEGION", command[1], outcome.Code, marks)
+				}
+				return
+			}
+			if outcome.Code != waysback.ExitError || !strings.Contains(said, "did not commit") || len(marks) > 0 {
+				t.Fatalf("the outcome of transaction %s exited %d and the store holds the marks %q, want 1, the words did not commit and no mark", command[1], outcome.Code, marks)
+			}
+		})
 	}
 }

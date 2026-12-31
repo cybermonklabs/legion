@@ -27,7 +27,7 @@ import (
 // The exit codes of legiond ways-back. ExitError says that no write of the run committed: the run
 // ended before its transaction began, or its transaction rolled back, or PostgreSQL said that it did
 // not commit. ExitOutcomeUnknown says that the reply to the run's commit was lost and PostgreSQL
-// could not say whether the transaction committed.
+// could not say whether the transaction committed; legiond ways-back --outcome reads it later.
 const (
 	ExitDone           = 0
 	ExitError          = 1
@@ -53,6 +53,9 @@ type Options struct {
 	// SQLFiles holds every .sql file of packages/daemon/internal/store by name.
 	SQLFiles map[string]string
 	Out      io.Writer
+	// Outcome, where it is set, is the ID of the transaction of a run whose commit's outcome the
+	// store could not say: Run reads only whether that transaction committed.
+	Outcome string
 }
 
 type Result struct {
@@ -66,7 +69,7 @@ type Result struct {
 	Daemons  []string
 	// Kept are the selected versions that stay recorded after the run.
 	Kept []int
-	// Err is the error of a run that exited 1.
+	// Err is the error of a run that exited 1 or 4.
 	Err error
 }
 
@@ -89,6 +92,12 @@ type procedure struct {
 
 var projectKey = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
+// transactionID is the form of the transaction ID that --outcome reads, as PostgreSQL prints an xid8.
+var transactionID = regexp.MustCompile(`^[0-9]+$`)
+
+// IsTransactionID says whether s has the form of a transaction ID that Options.Outcome reads.
+func IsTransactionID(s string) bool { return transactionID.MatchString(s) }
+
 type refused struct{}
 
 func (refused) Error() string { return "the run refused" }
@@ -107,8 +116,6 @@ type runner struct {
 	step atomic.Pointer[string]
 	// wrote is set once the run sends its first write.
 	wrote bool
-	// committing is set once the transaction's work is done, so an error after it is the commit's.
-	committing bool
 }
 
 // lockedWriter keeps the lines of the run and of the notices a connection hands over whole.
@@ -149,6 +156,29 @@ func (r *runner) fail(err error) int {
 
 func (r *runner) at(step string) { r.step.Store(&step) }
 
+// sayOutcome prints what the store says of the transaction that --outcome names, and exits as the
+// run would have: 0 where it committed, 1 where it did not, and 4 while the store cannot say.
+func (r *runner) sayOutcome(status *string, err error) int {
+	xid := r.o.Outcome
+	switch {
+	case err != nil:
+		r.result.Err = fmt.Errorf("read whether transaction %s committed: %w", xid, err)
+	case status == nil:
+		r.result.Err = fmt.Errorf("the store keeps no status of transaction %s: it is older than the oldest status the store keeps", xid)
+	case *status == "committed":
+		_, _ = fmt.Fprintf(r.out, "transaction %s committed: the store holds every write of the run\n", xid)
+		return ExitDone
+	case *status == "aborted":
+		_, _ = fmt.Fprintf(r.out, "transaction %s did not commit: the store holds no write of the run\n", xid)
+		return ExitError
+	default:
+		_, _ = fmt.Fprintf(r.out, "transaction %s is still in progress: run legiond ways-back --outcome %s again once its session has ended\n", xid, xid)
+		return ExitOutcomeUnknown
+	}
+	_, _ = fmt.Fprintf(r.out, "error: %v\n", r.result.Err)
+	return ExitOutcomeUnknown
+}
+
 // notice prints a notice the server sent, such as the list a way back raises of what an operator
 // does next, under the name of what the run sent.
 func (r *runner) notice(n *pgconn.Notice) {
@@ -163,6 +193,22 @@ func (r *runner) notice(n *pgconn.Notice) {
 }
 
 func (r *runner) run(ctx context.Context) int {
+	if r.o.Outcome != "" {
+		if !transactionID.MatchString(r.o.Outcome) {
+			_, _ = fmt.Fprintf(r.out, "error: --outcome %q is no transaction ID: give the number that the run printed\n", r.o.Outcome)
+			return ExitUsage
+		}
+		pool, err := pg.Open(ctx, r.o.DSN)
+		if err != nil {
+			return r.sayOutcome(nil, fmt.Errorf("connect to the database: %w", err))
+		}
+		defer pool.Close()
+		var status *string
+		err = pool.ReadWaysBack(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
+			return tx.QueryRow(ctx, `select pg_xact_status($1::xid8)`, r.o.Outcome).Scan(&status)
+		})
+		return r.sayOutcome(status, err)
+	}
 	r.newer = r.o.Migrations
 	if r.newer == nil {
 		all, err := migrations.All()
@@ -210,20 +256,20 @@ func (r *runner) run(ctx context.Context) int {
 		if code, err = r.inTransaction(ctx, tx, true); err == nil && code != ExitDone {
 			return refused{}
 		}
-		r.committing = err == nil
 		return err
 	})
-	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, refused{}):
 		_, _ = fmt.Fprintln(r.out, "the transaction rolled back: the run changed nothing, and this release can start again")
 		return code
 	case errors.Is(err, pg.ErrCommitOutcomeUnknown):
-		_, _ = fmt.Fprintln(r.out, "the reply to the commit was lost, and the store cannot say whether the run committed: read what the store holds now with legiond ways-back --plan and the same target before anything else runs on it")
+		xid := pg.TransactionOfUnknownOutcome(err)
+		_, _ = fmt.Fprintf(r.out, "the reply to the commit was lost, and the store could not say whether transaction %s committed: the store holds all of the run's writes or none of them. "+
+			"Before anything else runs on the store, run legiond ways-back --outcome %s with the same --config: it exits 0 where the run committed, 1 where it did not, and 4 while the store still cannot say\n", xid, xid)
 		r.result.Err = err
 		_, _ = fmt.Fprintf(r.out, "error: %v\n", err)
 		return ExitOutcomeUnknown
-	case r.committing && errors.As(err, &pgErr):
+	case errors.Is(err, pg.ErrCommitRefused):
 		r.refusedBy("the commit", err)
 		_, _ = fmt.Fprintln(r.out, "the transaction rolled back: the run changed nothing, and this release can start again")
 		return ExitRefused
@@ -290,8 +336,17 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 		if _, err := tx.Exec(ctx, `select set_config('application_name', 'legion ways-back', true)`); err != nil {
 			return 0, err
 		}
-		if err := r.lockLedger(ctx, tx); err != nil {
+		refused, err := r.lockLedger(ctx, tx)
+		if err != nil {
 			return 0, err
+		}
+		if refused {
+			// The session that holds schema_version may hold it in a mode that keeps each read of it
+			// waiting, so the run reads nothing more: it prints the refusal and ends.
+			for _, refusal := range r.refusals {
+				_, _ = fmt.Fprintf(r.out, "refused: %s\n", refusal)
+			}
+			return ExitRefused, nil
 		}
 	}
 	recorded, err := readRecorded(ctx, tx)
@@ -366,12 +421,16 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	if err := r.checkCrossings(ctx, tx, steps, scope); err != nil {
 		return 0, err
 	}
-	if r.sequences, err = readSequences(ctx, tx); err != nil {
-		return 0, err
-	}
-	for _, s := range r.sequences {
-		if !s.altered {
-			r.refuse("sequence %s belongs to role %s, of which the run's role is no member, so the run cannot take back what a statement does to it: run legiond ways-back as that role", s.name, s.owner)
+	// A run writes where a migration's way back, a procedure or a delete runs. One that writes
+	// nothing changes no sequence, so it holds none and refuses none.
+	if shared || len(r.procedures)+len(deletable) > 0 {
+		if r.sequences, err = readSequences(ctx, tx); err != nil {
+			return 0, err
+		}
+		for _, s := range r.sequences {
+			if !s.altered {
+				r.refuse("sequence %s belongs to role %s, of which the run's role is no member, so the run cannot take back what a statement does to it: run legiond ways-back as that role", s.name, s.owner)
+			}
 		}
 	}
 	if !shared && len(r.o.Projects) == 0 && len(r.procedures)+len(deletable) > 0 {
@@ -483,44 +542,56 @@ func (r *runner) checkDaemons(ctx context.Context, tx *pg.MigrationTx, projects 
 // every other session from reading it. A daemon's boot reads the ledger before its first write, after
 // it takes its project's hold, so a daemon of any project that starts while the run holds the ledger
 // waits for the run to end and reads the ledger the run leaves; one that started before is a hold
-// session the census and the recheck read. A session that holds a lock on schema_version now
-// refuses the run, by name.
-func (r *runner) lockLedger(ctx context.Context, tx *pg.MigrationTx) error {
+// session the census and the recheck read. A session that holds a lock on schema_version refuses the
+// run, by name, and lockLedger says so: that session may hold the ledger in access exclusive mode,
+// and then each read of it waits until that session ends.
+func (r *runner) lockLedger(ctx context.Context, tx *pg.MigrationTx) (bool, error) {
 	exists, err := pg.SchemaVersionExists(ctx, tx)
 	if err != nil || !exists {
-		return err
+		return false, err
 	}
 	if _, err := tx.Exec(ctx, `savepoint ways_back_ledger`); err != nil {
-		return err
+		return false, err
 	}
 	_, err = tx.Exec(ctx, `lock table schema_version in access exclusive mode nowait`)
 	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		_, err = tx.Exec(ctx, `release savepoint ways_back_ledger`)
-		return err
+		return false, err
 	case !errors.As(err, &pgErr) || pgErr.Code != "55P03":
-		return fmt.Errorf("lock schema_version: %w", err)
+		return false, fmt.Errorf("lock schema_version: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `rollback to savepoint ways_back_ledger`); err != nil {
-		return err
+		return false, err
 	}
-	rows, err := tx.Query(ctx, `select distinct format('pid %s, application_name %L', a.pid, a.application_name)
-		from pg_locks l join pg_stat_activity a on a.pid = l.pid
-		where l.locktype = 'relation' and l.relation = 'schema_version'::regclass and l.pid <> pg_backend_pid() order by 1`)
+	// A prepared transaction holds its locks with no session: pg_locks gives it no pid and the
+	// virtual transaction -1/<its transaction ID>. A session that only waits for the ledger holds
+	// nothing, and a lock of another database names a relation of that database.
+	rows, err := tx.Query(ctx, `select distinct case
+			when a.pid is not null then format('pid %s, application_name %L', a.pid, a.application_name)
+			when p.gid is not null then format('the prepared transaction %L', p.gid)
+			else format('virtual transaction %s', l.virtualtransaction) end
+		from pg_locks l
+		left join pg_stat_activity a on a.pid = l.pid
+		left join pg_prepared_xacts p on l.pid is null and l.virtualtransaction = '-1/' || p.transaction::text
+		where l.locktype = 'relation' and l.relation = 'schema_version'::regclass and l.granted
+			and l.database = (select oid from pg_database where datname = current_database())
+			and l.pid is distinct from pg_backend_pid()
+		order by 1`)
 	if err != nil {
-		return err
+		return false, err
 	}
 	holders, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return err
+		return false, err
 	}
 	who := "a session that ended before the run read who"
 	if len(holders) > 0 {
 		who = strings.Join(holders, "; ")
 	}
 	r.refuse("another session holds a lock on schema_version (%s): a daemon's boot reads it before its first write, and the run must hold it alone so that no daemon starts on the ledger it takes back; stop every daemon of the database and run again", who)
-	return nil
+	return true, nil
 }
 
 // checkCrossings refuses each project that rolls back and that the crossing of a selected migration

@@ -26,8 +26,11 @@ recorded. Where only migrations that stay recorded remain, and no procedure or d
 writes nothing. A refusal of a way back, of a procedure or of the commit rolls the whole
 transaction back, what its statements did to a sequence included, so this release can start again.
 Where the reply to the commit is lost, it asks the server whether the transaction committed; where
-the server cannot say, it says that the outcome is unknown and exits 4: run --plan with the same
-target to read the store. It prints each notice the server sends.
+the server cannot say, it prints the transaction's ID and exits 4. A plan cannot tell whether that
+transaction committed: a run where only a procedure runs leaves a plan as it was. Before anything
+else runs on the store, run 'legiond ways-back --outcome XID' with the same --config: it reads only
+whether that transaction committed, and exits 0 where it did, 1 where it did not, and 4 while the
+store still cannot say. It prints each notice the server sends.
 
 It refuses before any write: a daemon that runs on the database (a session named as a daemon's hold,
 or one that holds a project's daemon lock or leader gate, or the claim index build's lock); another
@@ -55,7 +58,8 @@ Exit codes: 0 done, or nothing to do; 1 an error after which the store holds no 
 such as a database it cannot reach, a manifest it cannot read, or a transaction that rolled back or
 that the server says did not commit; 2 a usage error; 3 a refusal, which changed nothing (with
 --plan: a run would refuse); 4 a commit whose outcome the server could not say: the store holds all
-of the run's writes or none of them, and --plan with the same target reads which.`
+of the run's writes or none of them, and --outcome with the transaction ID the run printed reads
+which.`
 
 func newWaysBackCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
@@ -70,8 +74,27 @@ func newWaysBackCommand(stdout, stderr io.Writer) *cobra.Command {
 	target := cmd.Flags().String("target", "", "the target release's commit or tag in --repository")
 	plan := cmd.Flags().Bool("plan", false, "print what a run would do, and change nothing")
 	projects := cmd.Flags().StringArray("project", nil, "a project that rolls back, where no migration's way back runs (repeat for each)")
+	outcome := cmd.Flags().String("outcome", "", "the transaction ID a run printed where it exited 4: read only whether that transaction committed")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		byManifest, byCheckout := *manifestPath != "", *repository != "" || *target != ""
+		if *outcome != "" {
+			if byManifest || byCheckout || *plan || len(*projects) > 0 {
+				return clicmd.Refuse(cmd, "--outcome reads one transaction: give it with --config alone")
+			}
+			if !waysback.IsTransactionID(*outcome) {
+				return clicmd.Refuse(cmd, "--outcome takes the transaction ID that a run printed, a number")
+			}
+			cfg, err := config.LoadForValidation(*configPath, nil)
+			if err != nil {
+				redact.PrintRefusal(stderr, "legion ways-back", err)
+				return waysback.ExitOutcomeUnknown
+			}
+			result := waysback.Run(ctx, waysback.Options{DSN: cfg.PostgresDSN, Outcome: *outcome, Out: redact.Writer(stdout)})
+			if result.Err != nil {
+				redact.PrintRefusal(stderr, "legion ways-back", result.Err)
+			}
+			return result.Code
+		}
 		switch {
 		case byManifest == byCheckout:
 			return clicmd.Refuse(cmd, "name the target either with --target-manifest FILE or with --repository DIR --target REV")

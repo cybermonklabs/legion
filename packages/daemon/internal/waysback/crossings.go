@@ -50,7 +50,7 @@ func taskWorkflowImports(ctx context.Context, tx *pg.MigrationTx) (map[string]st
 			count int64
 		}{
 			{"issues imported with Dispatch's receipt", imported},
-			{"issues sent to Dispatch with no receipt", sent},
+			{"issues whose import was prepared and may have been sent to Dispatch, with no receipt", sent},
 			{"issues staged for the import", kept},
 		} {
 			if part.count > 0 {

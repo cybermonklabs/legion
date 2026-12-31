@@ -62,6 +62,12 @@ func everyVersion(int) bool { return true }
 
 func runTheRunner(t *testing.T, st *Store, o waysback.Options) (waysback.Result, string) {
 	t.Helper()
+	return runTheRunnerWithin(t.Context(), t, st, o)
+}
+
+// runTheRunnerWithin runs the runner under ctx, which can end a run that waits on a lock.
+func runTheRunnerWithin(ctx context.Context, t *testing.T, st *Store, o waysback.Options) (waysback.Result, string) {
+	t.Helper()
 	var out bytes.Buffer
 	if o.DSN == "" {
 		o.DSN = st.Pool().Config().ConnString()
@@ -70,7 +76,7 @@ func runTheRunner(t *testing.T, st *Store, o waysback.Options) (waysback.Result,
 	if o.SQLFiles == nil {
 		o.SQLFiles = SQLFiles()
 	}
-	result := waysback.Run(t.Context(), o)
+	result := waysback.Run(ctx, o)
 	t.Logf("the runner (plan %t) exited %d and printed:\n%s", o.Plan, result.Code, out.String())
 	return result, out.String()
 }
@@ -897,8 +903,8 @@ func TestTheRunnerSaysTheOutcomeIsUnknownWhereTheCommitsReplyIsLost(t *testing.T
 	if result.Code != waysback.ExitOutcomeUnknown || !errors.Is(result.Err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the runner exited %d with %v, want %d and %v: exit 1 says that no write committed", result.Code, result.Err, waysback.ExitOutcomeUnknown, pg.ErrCommitOutcomeUnknown)
 	}
-	if !strings.Contains(out, "--plan") || strings.Contains(out, "changed nothing") {
-		t.Errorf("the output does not tell the operator to read the state with --plan, or says the run changed nothing")
+	if !outcomeCommand.MatchString(out) || strings.Contains(out, "--plan") || strings.Contains(out, "changed nothing") {
+		t.Errorf("the output does not name the transaction to read with legiond ways-back --outcome, or says --plan reads the outcome, or says the run changed nothing")
 	}
 	if slices.Contains(rowsAsText(t, st, `select version::text from schema_version`), "20261230032324") {
 		t.Fatal("the store holds 20261230032324: the test's premise, a commit that landed, does not hold")
@@ -937,7 +943,7 @@ func TestTheRunnerRefusesAProjectWhoseWorkTheTaskWorkflowImportTook(t *testing.T
 	}
 	for _, tc := range []struct{ name, state, says string }{
 		{name: "an import with Dispatch's receipt", state: `'{}', '{"import_id": "x"}', now()`, says: "issues imported with Dispatch's receipt: 1"},
-		{name: "an import sent with no receipt", state: `'{}', null, null`, says: "issues sent to Dispatch with no receipt: 1"},
+		{name: "an import sent with no receipt", state: `'{}', null, null`, says: "issues whose import was prepared and may have been sent to Dispatch, with no receipt: 1"},
 		{name: "work the upgrade staged and sent nowhere", state: `null, null, null`, says: "issues staged for the import: 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

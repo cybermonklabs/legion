@@ -27,6 +27,9 @@ func TestWaysBackRefusesAUsageItCannotRun(t *testing.T) {
 		{"a word", []string{"ways-back", "--target-manifest", manifest, "LEGION"}},
 		{"an unknown flag", []string{"ways-back", "--target-manifest", manifest, "--force"}},
 		{"a manifest with no target", []string{"ways-back", "manifest", "--repository", "."}},
+		{"an outcome with a target", []string{"ways-back", "--outcome", "7", "--target-manifest", manifest}},
+		{"an outcome with a plan", []string{"ways-back", "--outcome", "7", "--plan"}},
+		{"an outcome that is no transaction ID", []string{"ways-back", "--outcome", "7; drop table outbox"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

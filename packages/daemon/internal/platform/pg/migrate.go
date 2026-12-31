@@ -127,7 +127,8 @@ func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 }
 
 // MigrateUngated runs fn in one read-committed transaction under the schema lock, on the session's
-// own connection. Where the reply to its commit is lost, it reads once whether the transaction
+// own connection. Where the server answers its COMMIT with an ERROR, the error wraps
+// ErrCommitRefused. Where the reply to its commit is lost, it reads once whether the transaction
 // committed: nil where it did, an error where it did not, and an error that wraps
 // ErrCommitOutcomeUnknown where the store cannot say.
 func (s *Session) MigrateUngated(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
@@ -151,9 +152,12 @@ func (s *Session) MigrateUngated(ctx context.Context, fn func(ctx context.Contex
 		return fmt.Errorf("read the transaction's id before its commit: %w", err)
 	}
 	lost := tx.Commit(ctx)
+	var answer *pgconn.PgError
 	switch {
 	case lost == nil:
 		return nil
+	case errors.As(lost, &answer) && fault.TransactCommitReply(lost) == fault.CommitAnswered:
+		return &commitRefusedError{err: lost}
 	case fault.TransactCommitReply(lost) != fault.CommitAmbiguous:
 		return lost
 	case xid == "":
@@ -172,6 +176,28 @@ func (s *Session) MigrateUngated(ctx context.Context, fn func(ctx context.Contex
 	default:
 		return &outcomeUnknownError{xid: xid, lost: lost, status: statusErr}
 	}
+}
+
+// ErrCommitRefused says that the server answered a transaction's COMMIT with an ERROR: the
+// transaction rolled back.
+var ErrCommitRefused = errors.New("the server refused the commit")
+
+type commitRefusedError struct{ err error }
+
+func (e *commitRefusedError) Error() string { return e.err.Error() }
+
+func (e *commitRefusedError) Is(target error) bool { return target == ErrCommitRefused }
+
+func (e *commitRefusedError) Unwrap() error { return e.err }
+
+// TransactionOfUnknownOutcome is the ID of the transaction whose outcome err says the store could
+// not say, and "" where err says no such thing.
+func TransactionOfUnknownOutcome(err error) string {
+	var unknown *outcomeUnknownError
+	if errors.As(err, &unknown) {
+		return unknown.xid
+	}
+	return ""
 }
 
 func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
