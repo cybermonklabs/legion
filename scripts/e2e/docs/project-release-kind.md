@@ -7,8 +7,11 @@ The model is a scripted stand-in that commits work, starts a background job or d
 The proof gives the project seven issue pods and starts one pod of another project:
 
 - three eligible pods: an idle agent whose finished task left an unpublished commit and an uncommitted change, a pod whose role process was stopped, and an agent that runs a background job;
+
 - two agents in a declared wait on an unfinished task, one under the default plan and one under an owner plan document;
+
 - an agent between turns on an unfinished task;
+
 - an agent between turns on an unfinished task whose issue a person moves to Backlog.
 
 Each of these issues has a child issue in Backlog, so a finished task cannot close its issue before the release.
