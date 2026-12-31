@@ -374,6 +374,12 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 			_ = tx.Rollback(ctx)
 			t.Fatalf("apply %s: %v", name, err)
 		}
+		if table == "graph_tuples" {
+			if _, err := tx.Exec(ctx, `lock table public.projects in share row exclusive mode`); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("take an extra projects lock in the graph_tuples migration: %v", err)
+			}
+		}
 		rows, err := tx.Query(ctx, `
 			select c.relname::text, l.mode from pg_locks l join pg_class c on c.oid = l.relation
 			where l.pid = pg_backend_pid() and l.locktype = 'relation'
