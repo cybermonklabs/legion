@@ -357,7 +357,7 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	armed.Store(&land)
 	state := service.room(artifactID)
 	generation := roomGenerationOf(state)
-	read, err := service.readSettlementTree(state, live, artifactID, nil, false)
+	read, err := service.readSettlementTree(state, live, artifactID, false)
 	switch {
 	case commits["B"] == nil:
 		t.Fatal("the tree read never called beforeReadPointDrain for the room")
