@@ -623,7 +623,7 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		answer.ExpiresAt = time.Now().Add(time.Hour).Unix()
 		broker.Says(token, answer)
 		status, body = registerOn(t, sessionID, dpop(t, stranger, listenerBrokerOrigin, token))
-		requireAnswer(t, "a registration that proves neither the session's key nor its person", status, body, http.StatusForbidden, "")
+		requireAnswer(t, "a registration that proves neither the session's key nor its person", status, body, http.StatusForbidden, "changing the registration principal requires its current key, its current proof")
 		return oneRefusal(refusedRegistrationNotProven)
 	})
 	rows.row(t, refusedBrokerUnreachable, func(t *testing.T) map[registrationRefusal]int {

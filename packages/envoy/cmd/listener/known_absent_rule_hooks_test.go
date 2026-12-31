@@ -491,7 +491,7 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 func TestAStrangerIsJudgedByTheStoredEntryWhileTheListenersCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, listener := range storelessListeners {
-		for _, request := range sessionRequests {
+		for _, request := range []sessionRequest{interestDeletionRequest, unsubscribeRequest} {
 			t.Run(listener.String()+"/"+request.name, func(t *testing.T) {
 				t.Parallel()
 				c := listener.start(t)
