@@ -1424,14 +1424,31 @@ func CapturedClaimOf(c supervise.Claim) CapturedClaim {
 		Queued: c.State == supervise.StateQueued, ReleaseStopped: c.ProjectReleaseStopped, Located: c.Locator != nil, Over: c.Over}
 }
 
-// ReleaseEnd is what the project releases after a captured process's launch say of its end.
+// ReleaseEnd is what the project releases after a captured process's launch say of its end: Stop, the end the first
+// release that started after the launch and lists the claim on the captured session recorded for it, and At, when a
+// boot ended that release, or a later one, after it deleted the issue's Sandbox. A later release's deletion counts
+// only where no role of the issue started after the first release, since such a start may have made a Sandbox of the
+// issue on another cluster.
 type ReleaseEnd struct {
-	// Listed: a release that started after the launch lists the claim on the captured session.
-	Listed bool
-	// At is when a boot ended the first such release, or a later one, after it deleted the issue's Sandbox, where the
-	// first such release recorded the claim stopped or recorded no end of it.
-	At *time.Time
+	Stop ReleaseStop
+	At   *time.Time
 }
+
+// ReleaseStop is the end a release recorded for a claim it lists.
+type ReleaseStop uint8
+
+const (
+	// ReleaseStopNone: no release after the launch lists the claim.
+	ReleaseStopNone ReleaseStop = iota
+	// ReleaseStopRelease: the release's own stop, or no recorded end (the release was interrupted or could not read
+	// its claims).
+	ReleaseStopRelease
+	// ReleaseStopQueued: the claim queued with no release mark. A release that leaves an issue's Sandbox gives the
+	// claims that ran there the daemon's stop, which clears the release's mark, so it records them so.
+	ReleaseStopQueued
+	// ReleaseStopOther: any other end. The release did not stop the claim's process.
+	ReleaseStopOther
+)
 
 // released says a release left the claim with no process: queued, marked by the release, with no locator.
 func (c CapturedClaim) released() bool {
@@ -1451,16 +1468,30 @@ func (c CapturedClaim) ReadsReleaseEnd() bool {
 	return c.TreeArchitect && (c.ReleaseStopped || c.Queued && !c.Located)
 }
 
+func (c CapturedClaim) stoppedBy(stop ReleaseStop) bool {
+	if !c.Queued || c.Located || c.Over {
+		return false
+	}
+	switch stop {
+	case ReleaseStopRelease:
+		return c.ReleaseStopped
+	case ReleaseStopQueued:
+		return !c.ReleaseStopped
+	}
+	return false
+}
+
 // Custody classifies a captured process against its claim and the releases' evidence. It is the one rule of the
 // import's pending check, of its read of a release's evidence and of both completions, which apply it to the claim
-// row they hold locked.
+// row they hold locked. A release's evidence ends the process only while the claim stands as the recorded stop left
+// it: queued, not over, with no process, and marked by the release exactly where the release's own stop ended it.
 func (c CapturedClaim) Custody(p ImportedTaskProcess, end ReleaseEnd) CapturedProcessCustody {
 	switch {
 	case !c.Answers(p):
 		return CapturedProcessMoved
-	case !c.ReadsReleaseEnd(), !end.Listed && !c.ReleaseStopped:
+	case !c.ReadsReleaseEnd(), end.Stop == ReleaseStopNone && !c.ReleaseStopped:
 		return CapturedProcessHeld
-	case end.Listed && end.At != nil && c.released() && !c.Over:
+	case end.At != nil && c.stoppedBy(end.Stop):
 		return CapturedProcessEnded
 	}
 	return CapturedProcessWaits
@@ -1546,4 +1577,19 @@ func bindImportedTaskDelivery(ctx context.Context, tx pgx.Tx, p ImportedTaskProc
 		where claim_token = $1 and delivery_id = $2 and (confirmed_at is null or $4) and task_launch is null`,
 		p.Claim, p.DeliveryID, launch, custody == CapturedProcessEnded)
 	return err
+}
+
+// IssueStartedAfterTx says a claim of the issue may have started a process after at: one of its launches has no start
+// mark (the source's launch-started event) at or before at. The mark is written at or after the start, so a launch
+// whose mark is late or not yet written counts as a start after at.
+func IssueStartedAfterTx(ctx context.Context, tx pgx.Tx, issue, source string, at time.Time) (bool, error) {
+	var started bool
+	err := tx.QueryRow(ctx, `select exists (select from claims c join claim_launches l on l.claim = c.token
+		where c.issue = $1 and not exists (select from processed_events e where e.source = $2
+			and e.event_id = 'launch-started:' || l.claim || ':' || l.generation::text and e.processed_at <= $3))`,
+		issue, source, at).Scan(&started)
+	if err != nil {
+		return false, fmt.Errorf("read the starts of the claims of %s after %s: %w", issue, at.UTC().Format(time.RFC3339Nano), err)
+	}
+	return started, nil
 }
