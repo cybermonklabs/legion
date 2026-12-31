@@ -102,10 +102,10 @@ const stopWaitMs = 60_000;
 const requestTimeoutMs = 30_000;
 
 /** The one line a server booted with DISPATCH_TEST_DELIVERY_COMMIT=hold writes from inside the
- *  transaction of a write that makes a delivery (cmd/dispatch's deliveryHoldMessage). */
+ *  transaction of a write that makes a delivery (cmd/dispatchd's deliveryHoldMessage). */
 const holdLine = "test hold: delivery write held before commit";
 /** The line an outbox writes once it takes the publisher hold (outbox/lease.go), the first thing
- *  it does after the server is admitted, before it sends anything (cmd/dispatch/startup_outbox.go). */
+ *  it does after the server is admitted, before it sends anything (cmd/dispatchd/startup_outbox.go). */
 const outboxHoldLine = "dispatch outbox: took the publisher hold";
 /** The route of a person's send to one session, as its access line names it. */
 const agentMessageRoute = "/api/v1/agents/{session_id}/messages";
@@ -578,7 +578,7 @@ async function awaitPublisher(publishing: boolean): Promise<void> {
 
 /** What a server logs while a live process refuses its signing keys and it waits for that
  *  process's heartbeat to lapse (processes.waitForAdmission), and once the registry admits it
- *  (cmd/dispatch's joinRegistry). */
+ *  (cmd/dispatchd's joinRegistry). */
 const refusedLine = "a live server process refuses this one's signing keys";
 const registeredLine = "dispatch: registered this server process";
 
@@ -623,7 +623,7 @@ function outboxHoldRowBeforeRegistration(known: string): boolean {
 
 /** The heartbeat of the server the start-order case refuses: its LiveWindow is three of them
  *  (6 s), and it waits a LiveWindow and a HeartbeatInterval (8 s) after its first refusal,
- *  retrying every heartbeat (cmd/dispatch's startup_preflight). */
+ *  retrying every heartbeat (cmd/dispatchd's startup_preflight). */
 const refusedHeartbeat = "2s";
 
 /** Stamps the refusing peer's heartbeat `age` before the database's now(): 0 s keeps it live

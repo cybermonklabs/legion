@@ -65,7 +65,7 @@ filegroup(
         if any([
             package == root or package.startswith(root + "/")
             for root in [
-                "packages/envoy/cmd/dispatch",
+                "packages/envoy/cmd/dispatchd",
                 "packages/envoy/internal/dispatch",
             ]
         ])

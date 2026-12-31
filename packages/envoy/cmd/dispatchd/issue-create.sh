@@ -68,7 +68,7 @@ case $1 in
     ;;
   *) exit 2 ;;
 esac
-cd "$root/packages/envoy/cmd/dispatch"
+cd "$root/packages/envoy/cmd/dispatchd"
 log=$TEST_TMPDIR/issue-create.log
 status=0
 "$TEST_SRCDIR/_main/bazel/go/wrapper.sh" "$TEST_SRCDIR/${ISSUE_CREATE_DRIVER:?}" "${@:2}" -test.run "^$1\$" -test.timeout 12m >"$log" 2>&1 || status=$?

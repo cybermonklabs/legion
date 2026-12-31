@@ -21,7 +21,7 @@ python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD
 ## A run, end to end
 
 ```bash
-(cd packages/envoy && go build -o "$TMPDIR/envoy-dispatch" ./cmd/dispatch)
+(cd packages/envoy && go build -o "$TMPDIR/envoy-dispatch" ./cmd/dispatchd)
 python3 scripts/search-measure/harvest.py --out "$TMPDIR/corpus" --workers 24
 python3 scripts/search-measure/load_fixture.py --corpus "$TMPDIR/corpus" \
   --database searchfix --dsn "$LEGION_TEST_PG_DSN" --server "$TMPDIR/envoy-dispatch"

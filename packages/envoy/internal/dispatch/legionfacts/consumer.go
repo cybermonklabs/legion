@@ -160,7 +160,7 @@ type Deps struct {
 	// reads whole, compares on every pass after that (legionProjects), and stamps on every row
 	// it writes (ProjectWrite.Build). The server gives it the commit the image build stamped
 	// into the binary, and a build no release stamped gives it a string of that one process
-	// (cmd/dispatch's processBuild). The empty string is no build: the loop refuses it where it
+	// (cmd/dispatchd's processBuild). The empty string is no build: the loop refuses it where it
 	// starts (run), because a pass that carried it would record "no build" against every
 	// project it read whole, and the next process to carry it - another binary, holding another
 	// phase-work rule - would compare equal to that record and read none of the projects R27
@@ -251,7 +251,7 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 	// build" against each project it reads whole, and the next process that also carries none
 	// finds its own record and reads none of those projects whole, although another binary holds
 	// another phase-work rule. It is a caller's mistake and never a deployment's:
-	// cmd/dispatch's processBuild answers a commit or a string of its own process, and neither is
+	// cmd/dispatchd's processBuild answers a commit or a string of its own process, and neither is
 	// empty. Refusing it here keeps a rig from passing it as well.
 	if deps.Build == "" {
 		panic("legionfacts: Deps.Build is empty, and the loop needs the build this process is")

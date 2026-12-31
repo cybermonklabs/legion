@@ -844,7 +844,7 @@ exports_files(
     ],
     visibility = [
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
@@ -877,7 +877,7 @@ filegroup(
     name = "files_testdata_corpus_any_md",
     srcs = glob(["testdata/corpus/*.md"]),
     visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",

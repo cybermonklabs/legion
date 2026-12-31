@@ -91,6 +91,7 @@ A step of a series skips steps 1 to 3.
 ### Before and after across commits
 
 Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
+`setup` builds that Dispatch's server package where its tree holds it: `cmd/dispatchd`, or its earlier path in a tree from before it moved there.
 `stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
 
 Dispatch no longer runs ten one-time fills of earlier releases.
@@ -257,7 +258,7 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
 
 - `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script.
-  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build with `-tags testhooks`.
+  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatchd`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build with `-tags testhooks`.
 
 - `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
   The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.
@@ -400,6 +401,7 @@ A step resets the copy, runs `loadgen run` in the runner, then the crash check, 
 A Postgres volume under 15% free (`LOADTEST_PG_DISK_MIN_FREE_PCT`) before or during a step stops its load and fails it, since a full volume crash-loops Postgres.
 
 **The stored-order check**: after each step, `envoy-dispatch stored-order` folds each document's stored updates and compares them with every stored version; it reads only, and its checker is built from the Dispatch commit's own tree, so it renders markdown as the Dispatch under test does.
+That build, and the overlay of `--stored-order-source`, take each commit's server package from where that commit holds it.
 A non-zero exit is a correctness finding, not a failed step; the check's bound is 7,200 s unless `LOADTEST_STORED_ORDER_SECONDS` sets another.
 
 **Browser typing**: `--typing` adds `browsertype` peers that type into the step's documents while its writes arrive, so the check sees agent writes race browser edits; they never type into the `Revision token` paragraph.

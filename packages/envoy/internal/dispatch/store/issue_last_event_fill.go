@@ -63,7 +63,7 @@ type issueLastEventIDFill struct {
 // FillIssueLastEventIDs writes the row of issue_last_event (migration 20261203094524) of every
 // issue whose events were written before 20261203094525's triggers went live, and returns the
 // number of rows it wrote. The release pass issue-last-event-fill runs it after migrations, in
-// `envoy-dispatch migrate` or before a step-off server listens (cmd/dispatch/release_passes.go),
+// `envoy-dispatch migrate` or before a step-off server listens (cmd/dispatchd/release_passes.go),
 // so no process of this build serves changed_after over an unfilled table.
 //
 // Every new build runs the pass, so the fill first asks whether any issue with an event has no

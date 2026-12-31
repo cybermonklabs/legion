@@ -53,9 +53,9 @@ Each arm also reads the architect's and the controller's pods by the locators th
 
 The negative control runs first, in the namespace `legion-control`.
 Its Dispatch is built from `54ed7d627a989ab343bead5a5b2dc527861b2267`.
-That commit is the parent of the commit that added `DISPATCH_ISSUE_CREATE_SCOPE` (`git log -S DISPATCH_ISSUE_CREATE_SCOPE -- packages/envoy/cmd/dispatch`).
+That commit is the parent of the commit that added `DISPATCH_ISSUE_CREATE_SCOPE` to the server's directory before its move to `cmd/dispatchd` (`git log -S DISPATCH_ISSUE_CREATE_SCOPE -- packages/envoy/cmd`).
 It is the last build before the setting, and it already serves the broker-token reads, the proof origins and the routes that this daemon calls.
-The script fails unless that tree reads no `DISPATCH_ISSUE_CREATE_SCOPE` and this checkout's does.
+The script fails unless that tree reads no `DISPATCH_ISSUE_CREATE_SCOPE` and this checkout's does; it builds and reads the server's directory before the move where the control predates that move.
 There the check must read `architect-create-refused FAIL` because the architect's create went through: its command exits 0, Dispatch answers the create with a 2xx, Dispatch holds the probe issue, and the architect's own `dispatch issues` lists it, which shows that the list part can see a probe.
 A create that Dispatch wrote and then answered with an error does not count.
 The control then closes that probe issue with the real `dispatch issue-update --status done` and a reason that names the probe, and reads it back as done.

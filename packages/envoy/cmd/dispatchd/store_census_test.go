@@ -166,7 +166,10 @@ func baseBuildOf(t *testing.T, commit, variable string) string {
 	}
 	command := cmdtest.StampedCommand("envoy-dispatch-base", commit, serverTag)
 	command.Dir = filepath.Join(source, "packages", "envoy")
-	command.Target = "./cmd/dispatch"
+	command.Target = "./cmd/dispatchd"
+	if info, err := os.Stat(filepath.Join(command.Dir, "cmd", "dispatchd")); err != nil || !info.IsDir() {
+		command.Target = "./cmd/dispatch"
+	}
 	command.Env = os.Environ()
 	binary := cmdtest.BuildCommand(t, command)
 	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)

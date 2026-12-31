@@ -77,7 +77,7 @@ var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.Rep
 // REPEATABLE READ transaction, so the facts, the queue record and the issue facts are one snapshot of the
 // database: a queue read writes both in one transaction, and one that commits between two of its
 // statements changes neither, rather than leaving facts older than the record, which BuildSnapshot
-// would take for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's
+// would take for a record a later queue fact contradicts. cmd/dispatchd's main loads the evaluator's
 // snapshots through the process's own Attributor.
 func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	return a.loadWindowSnapshot(ctx, db, repo, now, false)

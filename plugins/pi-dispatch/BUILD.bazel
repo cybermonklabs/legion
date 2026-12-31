@@ -69,7 +69,7 @@ alias(
     name = "dispatch_cli_bundle",
     actual = "//packages/dispatch-client:dispatch_cli_bundle",
     visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],

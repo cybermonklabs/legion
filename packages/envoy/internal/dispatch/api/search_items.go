@@ -21,7 +21,7 @@ const SearchWordCountsFillLease = "search-word-counts-fill"
 
 // RunSearchCounts makes the BM25 counts fill's pass and then walks for the search word counts until
 // ctx ends. Every process whose roles include worker runs it, in one job on one lease caller
-// (cmd/dispatch/roles.go), so in one process only one of the two takes the search items lock at a
+// (cmd/dispatchd/roles.go), so in one process only one of the two takes the search items lock at a
 // time.
 //
 // It reopens the fill once, at its start, where the stored counts carry another fingerprint. Each

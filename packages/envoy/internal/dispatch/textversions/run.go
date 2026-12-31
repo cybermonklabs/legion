@@ -23,7 +23,7 @@ const holdRenew = 5 * time.Second
 
 // MaxReleaseTimeout is the longest Config.ReleaseTimeout that bounds the holder's release of its
 // hold: one renewal interval, holdRenew, the bound a deployment's release runs within. It is
-// exported for cmd/dispatch, which refuses a DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT longer than
+// exported for cmd/dispatchd, which refuses a DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT longer than
 // it at boot; releaseBound cuts any longer Config.ReleaseTimeout to it.
 const MaxReleaseTimeout = holdRenew
 
@@ -77,7 +77,7 @@ type Config struct {
 	// Pause is the wait the fill makes before each batch while the database is busy (NewPause).
 	Pause func(ctx context.Context) error
 	// Serving is closed once this process serves: it listens and the registry of live server
-	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
+	// processes admitted it (cmd/dispatchd). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
 	Serving <-chan struct{}
 	// Events is signalled after each commit that wrote an event (the listener hub's wake on the
@@ -98,7 +98,7 @@ type Config struct {
 	Logger *slog.Logger
 	// ReleaseTimeout bounds the holder's release of its hold as Run stops (runner.end): zero, as
 	// every deployment leaves it, is MaxReleaseTimeout, five seconds, and a larger value is cut to
-	// MaxReleaseTimeout, so it can only shorten the release (releaseBound). cmd/dispatch sets it in a
+	// MaxReleaseTimeout, so it can only shorten the release (releaseBound). cmd/dispatchd sets it in a
 	// test process (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT), since a test whose database stops
 	// answering at shutdown waits the release out before the process exits, and it refuses a value
 	// longer than MaxReleaseTimeout at boot.
@@ -110,7 +110,7 @@ type Config struct {
 	// of the hold's loss deadline (lost), the caught-up line's pace, the filler's re-reads of the
 	// horizon and its rest after a batch, the spec vector pass's rest after a batch and the pace of
 	// its lines. Nil is the wall clock (clock.Real), and no deployment sets it:
-	// cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits
+	// cmd/dispatchd passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits
 	// it asserts come at the moments it moves the fake to.
 	Clock      clock.Clock
 	sweepRows  int

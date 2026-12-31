@@ -68,7 +68,7 @@ func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 // It holds the current minute and the one before, no more, and a minute's map from caller to time
 // only until Run reports the minute, so its size is at most the callers of two minutes, at most
 // one entry for each request, and it needs no cap of its own. A charge allocates nothing for a
-// caller already charged in its minute. Each server builds its own (cmd/dispatch, on the
+// caller already charged in its minute. Each server builds its own (cmd/dispatchd, on the
 // process's registry and clock.Real()), so the tests of a package whose servers run beside each
 // other keep their own. A nil *Shares charges nothing and runs no loop, for a server a test
 // builds that reads no charge.

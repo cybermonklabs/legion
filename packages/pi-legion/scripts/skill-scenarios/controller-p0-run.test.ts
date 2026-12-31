@@ -98,7 +98,7 @@ function natsServerStamp(): string[] {
 }
 
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
-  const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
+  const tags = pkg === "./cmd/dispatchd" ? ["-tags", "testhooks"] : [];
   const stamp = pkg === "./internal/testnats/cmd/fixturebuckets" ? natsServerStamp : () => [];
   return {
     name,
@@ -154,7 +154,7 @@ const rigBuilds: readonly RigBuild[] = [
     ],
     program: (programs) => programs,
   },
-  envoyBuild("SKILL_SCENARIOS_PREBUILT_DISPATCH", "./cmd/dispatch", 68_400),
+  envoyBuild("SKILL_SCENARIOS_PREBUILT_DISPATCH", "./cmd/dispatchd", 68_400),
   envoyBuild(
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
     "./internal/testnats/cmd/loopbackhost",

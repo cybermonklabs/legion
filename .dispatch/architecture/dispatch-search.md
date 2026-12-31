@@ -28,10 +28,10 @@ paths:
   - packages/envoy/internal/dispatch/model/search_model.go
   - packages/envoy/internal/dispatch/api/apicode/search_codes.go
   - packages/envoy/internal/dispatch/api/apicode/search_conditions.go
-  - packages/envoy/cmd/dispatch/settings_search.go
-  - packages/envoy/cmd/dispatch/settings_meaning_vectors.go
-  - packages/envoy/cmd/dispatch/settings_search_test.go
-  - packages/envoy/cmd/dispatch/settings_meaning_vectors_test.go
+  - packages/envoy/cmd/dispatchd/settings_search.go
+  - packages/envoy/cmd/dispatchd/settings_meaning_vectors.go
+  - packages/envoy/cmd/dispatchd/settings_search_test.go
+  - packages/envoy/cmd/dispatchd/settings_meaning_vectors_test.go
   - packages/envoy/internal/dispatch/api/search/search.go
   - packages/envoy/internal/dispatch/api/core/search_exact_key.go
   - packages/envoy/internal/dispatch/api/tests/search/search_exact_key_test.go

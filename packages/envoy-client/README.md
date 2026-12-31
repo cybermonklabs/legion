@@ -72,7 +72,7 @@ they start it with, and the second also takes the flags of `scripts/nats-server-
 
 ```bash
 go build -tags testhooks -o <dir>/ ./cmd/listener \
-  ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
+  ./cmd/dispatchd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
   ./cmd/spec-check ./internal/testnats/cmd/calloutd
 go build -tags testhooks $(scripts/nats-server-stamp.sh) -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
 go build -o <dir>/agent-secrets ./cmd/cipher

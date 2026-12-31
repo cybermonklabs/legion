@@ -157,7 +157,7 @@ type Process struct {
 // 20261101030537_server_processes_schema added, whose row holds their defaults: no build that
 // registers them reads schema version 0. It names such a process where a decision reads it as one
 // that registers nothing: the file store's, which counts it as having no bucket (Bucketless,
-// cmd/dispatch's bucketlessProcesses). The document socket's admission reads its schema numbers
+// cmd/dispatchd's bucketlessProcesses). The document socket's admission reads its schema numbers
 // as they stand, 0 and 0, so no page creates at or under what it reads and every page is
 // read-only while it lives (docs.readSchemaFleet).
 func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
@@ -479,7 +479,7 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // from the configuration the shared pool gives it (store.Pool.RegistryConfig, sized at
 // [store.RegistryPoolSize]), and Deregister closes it. A heartbeat queued behind requests waiting
 // on a writer's lock can run late, and missed heartbeats make a process that still serves look
-// gone. Also, cmd/dispatch's
+// gone. Also, cmd/dispatchd's
 // shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.

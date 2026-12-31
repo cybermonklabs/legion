@@ -11,7 +11,7 @@ test("the candidate's start failure is one line per failure, naming the part or 
   report(new PartNotReady("Dispatch", { kind: "guard" }, `booting ${secret}`));
   report(new PartNotReady("Dispatch", { kind: "exited", status: 3 }, `panic ${secret}`));
   report(new PartNotReady("Dispatch", { kind: "stopped" }, ""));
-  report(new Error(`go build ./cmd/dispatch exited 1: undefined: ${secret}`));
+  report(new Error(`go build ./cmd/dispatchd exited 1: undefined: ${secret}`));
   expect(lines).toHaveLength(4);
   expect(lines.filter((line) => line.includes(secret))).toEqual([]);
   expect(new Set(lines.slice(0, 3)).size).toBe(3);

@@ -45,7 +45,7 @@ step web
 (cd packages/dispatch && bun run build:web)
 [ -s packages/dispatch/web/dist/index.html ] || { echo "PREVIEW-FAILED the web build wrote no index.html"; exit 1; }
 step server
-(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$COMMIT" -o "$T/bin/dispatch-server" ./cmd/dispatch)
+(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$COMMIT" -o "$T/bin/dispatch-server" ./cmd/dispatchd)
 
 step archive
 archive=/work/runtime.tar.zst

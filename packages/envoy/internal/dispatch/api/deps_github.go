@@ -25,7 +25,7 @@ type GitHubDepsInput struct {
 	GitHubOAuth *githuboauth.Client
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
 	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
-	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
+	// /metrics record (RegisterGitHubCalls, which cmd/dispatchd calls); nil counts none.
 	GitHubRate        *githubrate.Counter
 	GitHubConditional *githubapp.ConditionalReads
 }

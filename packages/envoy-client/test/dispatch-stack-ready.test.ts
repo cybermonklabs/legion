@@ -21,7 +21,7 @@ describe.skipIf(!dispatchStackEnabled)("the Dispatch stack's start", () => {
       const standIns: Record<string, string> = {
         "dev-oidc-issuer": "echo 'issuer listening url=http://127.0.0.1:9' >&2; exec sleep 3600",
         "dev-proxy-stands": `if [ "$1" = front ]; then echo '{"address":"127.0.0.1:9"}'; echo 'front listening addr=127.0.0.1:9' >&2; else echo '{"ca_cert_file":"ca.pem","ca_key_file":"ca.key"}'; echo 'stands listening records=0' >&2; fi; exec sleep 3600`,
-        dispatch: `echo '${SECRET}' >&2; exit 1`,
+        dispatchd: `echo '${SECRET}' >&2; exit 1`,
         cipherd: "exit 1",
         "agent-secrets": "exit 1",
       };

@@ -156,7 +156,7 @@ Four tests apply all of them on purpose.
 Both start from `state_change_base`, so they apply what a running store has yet to apply, and their time grows with the migrations of one change, not with the schema.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` refreshes the timeline once before the migrations and, to save time, not after them.
 In `ci` the base is `main`'s side of the tested merge, so an old branch adds none of `main`'s files, and in a merge group it is the `main` commit under the group, so the new files of the whole group run together.
-Where the change adds none, the store lacks the base's two newest files, so that one pass of the runner applies several: the boot test of `cmd/dispatch` applies one.
+Where the change adds none, the store lacks the base's two newest files, so that one pass of the runner applies several: the boot test of `cmd/dispatchd` applies one.
 A migration that merges with an older version than the newest stored one runs over stored rows too, after the newer ones, as a running store applies it.
 After its merge a migration runs over stored rows once more, in the run of the push to `main`, whose base is the last `main` commit that passed; after that only while it is one of the two newest and the change adds none.
 The test stores its rows at the base's schema, so a change's migration does not meet rows that an older release stored, for example from before a column existed.

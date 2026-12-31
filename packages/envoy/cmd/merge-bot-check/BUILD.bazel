@@ -154,5 +154,5 @@ go_test(
 # keep
 exports_files(
     ["testdata/staging/synthetic-pass.json"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )

@@ -50,7 +50,7 @@ build() {
 build natsd packages/envoy ./internal/testnats/cmd/natsd $(nats_server_stamp "$root/packages/envoy")
 build fixturebuckets packages/envoy ./internal/testnats/cmd/fixturebuckets $(nats_server_stamp "$root/packages/envoy")
 build envoy-listener packages/envoy ./cmd/listener -ldflags '-X main.presenceIntervalBuild=2s'
-build envoy-dispatch packages/envoy ./cmd/dispatch -tags testhooks
+build envoy-dispatch packages/envoy ./cmd/dispatchd -tags testhooks
 build dev-oidc-issuer packages/envoy ./cmd/dev-oidc-issuer
 build legion packages/daemon ./cmd/legion
 selected_hosts=,${HOST_RECORDS_HOSTS:?expected the selected packed hosts},
@@ -90,7 +90,9 @@ if [ -n "${HOST_RECORDS_BASE:-}" ]; then
     pack_claude "$work/base-source" "$work/base"
     base_plugin=$work/base/plugin
   fi
-  go -C "$work/base-source/packages/envoy" build -tags testhooks -o "$work/bin/dispatch-base" ./cmd/dispatch >"$work/logs/build-dispatch-base.log" 2>&1 || fail 'build the exact base Dispatch'
+  pkg=./cmd/dispatchd
+  [ -d "$work/base-source/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  go -C "$work/base-source/packages/envoy" build -tags testhooks -o "$work/bin/dispatch-base" "$pkg" >"$work/logs/build-dispatch-base.log" 2>&1 || fail 'build the exact base Dispatch'
 fi
 sha256sum "$work/bin/"* >"$work/binaries.sha256"
 claude_version=${HOST_RECORDS_CLAUDE_VERSION:?expected the version of Claude Code}

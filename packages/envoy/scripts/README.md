@@ -1250,7 +1250,7 @@ The hook fixtures of 2.15.6 and 2.15.7 keep the member's diff, and 2.15.6-rc.1 h
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), each test binary's timeout is held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; go test starts each binary through a launcher (`-exec`) that takes the cap, a timeout of 0 takes it too, a binary that starts with 60 s or less left fails at once, and the timeout must be whole hours, minutes and seconds.
-Three forced-order targets of this module run prebuilt tests against the version the workspace links, each test in its own process: `forced_order_linked_test` those of `internal/bus` and `consumernames`, `forced_order_listener_test` those of `cmd/listener`, and `forced_order_dispatch_test` those of `cmd/dispatch` and `internal/dispatch/legion`.
+Three forced-order targets of this module run prebuilt tests against the version the workspace links, each test in its own process: `forced_order_linked_test` those of `internal/bus` and `consumernames`, `forced_order_listener_test` those of `cmd/listener`, and `forced_order_dispatch_test` those of `cmd/dispatchd` and `internal/dispatch/legion`.
 The last two share one build (`forced_order_dispatch_binaries`), since both link Dispatch's server; the first reads none of Dispatch, so an edit there leaves its result cached.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
@@ -1751,7 +1751,7 @@ that key, deployment `dispatch/main.go`, and the listener runs no other image), 
 `listenerImage` when the deployment declares the VM hub, `gcp:NatsHub`, whose listener is that
 pin's only reader. It judges the Dispatch server's own `envoyImage` too, under the key
 `dispatch-server` and never in the listener's place: the server connects to the hub itself
-(`cmd/dispatch`: its intakes in `startup_delivery.go` and its agent conversation relay in
+(`cmd/dispatchd`: its intakes in `startup_delivery.go` and its agent conversation relay in
 `startup_message_bus.go`), and
 `legacy-subjects-gate.sh`'s fact (a3) maps each user of the hub that may publish a notification
 subject to one of these keys. The VM hub's removal deletes its pin with it, so the gate decides the
@@ -2415,7 +2415,7 @@ Before `load` or `ask` starts a `--binary`, it runs that binary's `settings` com
 database address in its environment. The settings must list `DISPATCH_TEST_EMBEDDER_OFF` and, for
 `ask`, one of the two frozen-search names. A binary that lacks one, such as a production build that
 lists no test setting, is UNKNOWN before any server starts or any database is read, and so is a
-binary whose `settings` command fails. `go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatch`
+binary whose `settings` command fails. `go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatchd`
 in `packages/envoy` builds one that passes. A build from before the `settings` command answers that
 the subcommand is unknown, and starts unchecked. `ask --server` checks no binary.
 
@@ -2459,13 +2459,13 @@ lets a later reader check a fact.
 ## build-dispatch-build.sh
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
-test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
+test (`cmd/dispatchd/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 generation (`gen:go:envoy-web`, or `gen:go` at a commit without it) and `build`, `bun --bun run build:web`, the commit's own
-`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
+`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatchd`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds
 it untagged, as production runs it, and a two-build test starts the testhooks build, as every
@@ -2566,9 +2566,9 @@ installed package lacks an optional one that `bun.lock` gives for the machine.
 The release targets include `//packages/envoy/scripts:dispatch_previous_release`,
 `:dispatch_rollback_floor_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
-`//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build`
-(`packages/envoy/cmd/dispatch/server_variants.bzl`) links release N+1, this tree's server with shipped
-migrations edited, the edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
+`//packages/envoy/cmd/dispatchd:dispatch_current_build`. `dispatch_next_release_build`
+(`packages/envoy/cmd/dispatchd/server_variants.bzl`) links release N+1, this tree's server with shipped
+migrations edited, the edits written by `//packages/envoy/cmd/dispatchd/nextrelease`.
 `.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
 release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
 When checkout lacks the release tag, the helper fetches its exact remote object and verifies its commit before creating the pin-push key.
@@ -2584,7 +2584,7 @@ The script exports each build's runfiles path and runs the inner Go test binary 
 When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
 runs on its own shard, and the remaining shards exclude those tests.
 
-In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
+In `//packages/envoy/cmd/dispatchd`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the step rows against the pinned rollback floor. It,
 `dispatch_twobuild_same_test` (this tree beside its own build), `dispatch_previous_schema_test`
 (the pinned previous release alone on this tree's schema) and `dispatch_basebuild_test`
@@ -3406,7 +3406,7 @@ CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
 ## going-smoke.sh
 
 Proves, on a booted server, that the real `envoy-dispatch` binary answers a question over HTTP and
-streams it. It builds `./cmd/dispatch`, starts the fake Anthropic Messages model it serves itself,
+streams it. It builds `./cmd/dispatchd`, starts the fake Anthropic Messages model it serves itself,
 boots the binary against `DATABASE_URL` with the command bar's model group
 (`DISPATCH_COMMAND_BAR_MODEL_*`) pointed at that model, reads `GET /api/v1/going/capability` and
 refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"},"can_change":false}`,
@@ -3438,7 +3438,7 @@ cd packages/envoy && DATABASE_URL="$LEGION_TEST_PG_DSN" bash scripts/going-smoke
 
 Options:
 
-- `--binary <envoy-dispatch>` — run this binary instead of building `./cmd/dispatch` from this
+- `--binary <envoy-dispatch>` — run this binary instead of building `./cmd/dispatchd` from this
   checkout.
 - `--model-status <code>` — answer every call to the fake model with that status instead of a
   completion. `--model-status 401` is one negative control: the stream carries
@@ -3451,5 +3451,5 @@ No CI job runs this one, and none should: it builds the binary, boots a server a
 as it streams, which takes a machine with a Postgres server and the better part of a minute, and
 what it proves is that a reader gets an answer on a real deployment's own path — a thing a person
 reads rather than a status a job reports. Run it by hand, or as the role proving a change to
-`going/`, to the command bar's model group in `cmd/dispatch`, or to the three `going` routes, and
+`going/`, to the command bar's model group in `cmd/dispatchd`, or to the three `going` routes, and
 paste its output: the frame lines are the evidence.

@@ -207,7 +207,7 @@ go_tagged_test(
     data = glob(["testdata/**"]) + [
         ":core",
         "//bazel/tools:nats_server_2_15_4",
-        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/dispatchd",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_paced_relay",
         "@ci_nats_2_15_4_alpine",
@@ -219,7 +219,7 @@ go_tagged_test(
             {
                 "binaries": [{
                     "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatchd)",
                 }],
                 "command": "envoy-dispatch",
             },

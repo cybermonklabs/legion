@@ -25,7 +25,7 @@ bun_build(
     visibility = [
         "//packages/dispatch:__subpackages__",
         "//packages/envoy-client:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//plugins/pi-dispatch:__pkg__",
         "//scripts:__pkg__",

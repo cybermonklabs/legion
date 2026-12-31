@@ -42,7 +42,7 @@ GAZELLE_TEST = '//:gazelle_test'
 
 GUIDES = {
     'AGENTS.md', 'CONTRIBUTING.md', 'docs/kubernetes.md', 'docs/testing.md', 'scripts/e2e/README.md',
-    'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatch/README.md',
+    'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatchd/README.md',
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
 
@@ -52,7 +52,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
     'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
-    'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
+    'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatchd',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
 }
@@ -137,7 +137,7 @@ def is_broker_input(path):
 
 PROOF_SELECTION_PACKAGES = {
     'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/sandbox',
-    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch', 'scripts/e2e/lib',
+    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatchd', 'scripts/e2e/lib',
 }
 
 
@@ -239,7 +239,7 @@ def changes_envoy_module(changed):
 def dead_code_targets(changed):
     if not changes_envoy_module(changed):
         return {}
-    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatchd', DISPATCH))
     return {DEAD_CODE: {'deadcode_test', 'unused_test'} if server else {'deadcode_test'}}
 
 

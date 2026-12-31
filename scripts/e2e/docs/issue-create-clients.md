@@ -1,6 +1,6 @@
 # issue-create-clients.sh
 
-`bazel test //packages/envoy/cmd/dispatch:issue_create_clients_test` runs the live client checks with Chromium, the built dashboard, the released CLI (21.115.0), the current CLI, both Dispatch binaries and the broker.
+`bazel test //packages/envoy/cmd/dispatchd:issue_create_clients_test` runs the live client checks with Chromium, the built dashboard, the released CLI (21.115.0), the current CLI, both Dispatch binaries and the broker.
 The shell command below also builds and runs the source mutations.
 
 This proof runs the real Dispatch server, the real secrets broker, the built dashboard in Chromium, the repository's `dispatch` command and the verified previous released CLI.
@@ -26,6 +26,7 @@ bash scripts/e2e/issue-create-clients.sh
 It never runs on push or on a pull request and is not a required check.
 
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
+It builds the producer from the server's directory before the move where that tree predates the move to `cmd/dispatchd`.
 It reuses that compiled driver and producer for the baseline and all eight independent controls.
 Controls run serially.
 Each real-process run keeps the receiver proof's `-test.timeout 12m` bound.

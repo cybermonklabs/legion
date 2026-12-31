@@ -56,5 +56,5 @@ depends_on:
   pgmigrate: build
   pi-envoy: runtime
   pi-shared: runtime
-paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/api/core, packages/envoy/internal/dispatch/api/allroutes, packages/envoy/internal/dispatch/draftstream, packages/envoy/internal/dispatch/inbox, packages/envoy/internal/dispatch/issuetree, packages/envoy/internal/dispatch/openapifiles, packages/envoy/internal/dispatch/reviewer, packages/envoy/internal/dispatch/prioritystore/prioritytest, packages/envoy/cmd/dispatch/settings_writing.go, packages/envoy/cmd/dispatch/settings_writing_test.go, packages/envoy/cmd/dispatch/boot_config_api.go]
+paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/api/core, packages/envoy/internal/dispatch/api/allroutes, packages/envoy/internal/dispatch/draftstream, packages/envoy/internal/dispatch/inbox, packages/envoy/internal/dispatch/issuetree, packages/envoy/internal/dispatch/openapifiles, packages/envoy/internal/dispatch/reviewer, packages/envoy/internal/dispatch/prioritystore/prioritytest, packages/envoy/cmd/dispatchd/settings_writing.go, packages/envoy/cmd/dispatchd/settings_writing_test.go, packages/envoy/cmd/dispatchd/boot_config_api.go]
 ---

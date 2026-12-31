@@ -131,7 +131,7 @@ mv "$work/without-js" "$work/res/js-map.json"
 assemble
 shard real || fail 'Go-only real coverage'
 cmp "$work/out.json" "$work/result-real-1.json"
-echo github.com/sjawhar/envoy/cmd/dispatch/zz_browserselect_cover.go >"$work/res/gocover/c/server/both~row1.files"
+echo github.com/sjawhar/envoy/cmd/dispatchd/zz_browserselect_cover.go >"$work/res/gocover/c/server/both~row1.files"
 assemble
 reject_result 'collector-only coverage' real
 mv "$work/with-js" "$work/res/js-map.json"
