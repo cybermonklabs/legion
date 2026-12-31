@@ -9821,10 +9821,10 @@ function installSubagentRelays(
         const already = topics.filter((topic) => target.topics.has(topic));
         const since = Date.now();
         for (const topic of added) target.topics.set(topic, { since, isAsked: false });
-        const newlyAsked = [...target.topics].flatMap(([topic, follow]) =>
-          names.has(topic) && !follow.isAsked ? [follow] : []
+        const newlyAsked = [...target.topics].filter(
+          ([topic, { isAsked }]) => names.has(topic) && !isAsked
         );
-        for (const follow of newlyAsked) follow.isAsked = true;
+        for (const [, follow] of newlyAsked) follow.isAsked = true;
         subagentTargets.add(target);
         vars.hasRelayedSubagentTopics = true;
         try {
@@ -9841,8 +9841,12 @@ function installSubagentRelays(
             refused: new Map([...refused].filter(([topic]) => topics.includes(topic))),
           };
         } catch (error) {
-          for (const follow of newlyAsked) follow.isAsked = false;
-          await removeSubagentTopics(target, added, saves).catch((failure: unknown) => {
+          for (const [, follow] of newlyAsked) follow.isAsked = false;
+          const uncovered = newlyAsked.flatMap(([topic]) =>
+            target.topics.has(`${topic}.>`) ? [] : [topic]
+          );
+          const ended = [...added, ...uncovered];
+          await removeSubagentTopics(target, ended, saves).catch((failure: unknown) => {
             logger.warn("envoy: could not release a failed subagent subscription", {
               error: messageFor(failure),
             });

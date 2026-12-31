@@ -625,6 +625,45 @@ describe("a person's unsubscribe", () => {
   );
 
   test(
+    "of the wide form takes a topic along whose own request by a task subagent fails after it",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const { dispatch, reports } = requestingDispatch();
+      const registering = gate();
+      let isHeld = false;
+      const host = await bootRecordedHost("child-fails", new ConfirmedJournal(), {
+        dispatch,
+        sessionDirectory,
+        meets: (path) =>
+          isHeld && path === REGISTER
+            ? registering.pass().then(() => Response.json({ error: "no" }, { status: 400 }))
+            : undefined,
+      });
+      const child = await bootSubagent("child-fails", sessionDirectory);
+      await child.use("envoy_subscribe", { topics: [TOPIC] });
+      isHeld = true;
+      const asked = child.use("envoy_subscribe", { topics: [ISSUE] });
+      await until("the registration to be on its way", rowProbe(registering.isReached));
+      isHeld = false;
+      host.relay(1, NOTICE);
+      await until(
+        "the notice to the subagent",
+        rowProbe(() => child.shown(`ended your subscription to ${TOPIC}.`).length > 0)
+      );
+      registering.open();
+      expect((await asked).isError).toBe(true);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      await settle();
+      expect((await child.use("envoy_unsubscribe", {})).details).toEqual({ removed: [], kept: [] });
+      expect(FORMS.map(host.listed)).toEqual([false, false]);
+    })
+  );
+
+  test(
     "reaches the listener after a registration that still names the topic",
     inRow(async () => {
       const { dispatch, reports } = requestingDispatch();
