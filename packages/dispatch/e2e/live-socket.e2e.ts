@@ -431,7 +431,7 @@ test("a page of a retired build keeps its refused write, its kept write and its 
     if (request.headers()["idempotency-key"] === refusedKey) refusedResends += 1;
   });
 
-  const path = `/api/v1/issues/${issue.key}`;
+  const path = `/api/v2/issues/${issue.key}`;
   const status = "todo";
   const statusTrigger = listTrigger(page.getByTestId("issue-header"), "Status");
   const writes = watchWrites(page, "PATCH", path);

@@ -1037,7 +1037,7 @@ function taskBlock(id: string, size?: number): ArtifactBlock {
 }
 
 /** The issue's steps read with no Legion task, as the read answers an issue Legion never ran. */
-const NO_STEPS: IssueSteps = { issue: KEY, tasks: [] };
+const NO_STEPS: IssueSteps = { tasks: [] };
 
 function slotClient({
   planBlocks = [taskBlock("t1"), taskBlock("t2")],
@@ -2220,7 +2220,6 @@ test("the now line, the overrun and an open row's end move when a minute passes"
     const view = renderBody(issue([task("t1")]), {
       sizes: { t1: 30 },
       stepsRead: {
-        issue: KEY,
         tasks: [
           {
             document: null,
@@ -2335,7 +2334,6 @@ test("each kind of row takes the focus, Details and Enter as its kind says", asy
   const running = (id: string, legionTask: string) =>
     stepRecord({ ended_at: null, id, result: "", task: legionTask });
   const stepsRead: IssueSteps = {
-    issue: KEY,
     tasks: [
       { document: null, needs: null, steps: [running("default-run", "default")], task: "default" },
       { document: null, needs: null, steps: [running("spike-run", "spike")], task: "spike" },
@@ -2499,7 +2497,6 @@ test("with the blocks answered and the steps read out, the view draws no row and
 function runningSteps(): IssueSteps {
   const started = new Date(Date.now() - 60 * MINUTE).toISOString();
   return {
-    issue: KEY,
     tasks: [
       {
         document: null,
@@ -2632,7 +2629,6 @@ test("an issue whose steps read holds only the task default draws the switch and
     slotClient({
       planBlocks: [],
       steps: {
-        issue: KEY,
         tasks: [
           {
             document: null,

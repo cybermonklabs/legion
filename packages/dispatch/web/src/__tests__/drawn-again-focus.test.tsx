@@ -111,7 +111,7 @@ function shellAt(
     }),
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
