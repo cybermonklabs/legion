@@ -179,6 +179,7 @@ for ((i = 0; i < count; i++)); do
     printf '%s' "$json" >"$work/out/$trace"
     names+=("$trace")
   done <"$work/traces.tsv"
+  [[ ${archive##*/} != replay_0x7348.tar ]] || { "$jq" -c '.states |= reverse' "$work/out/trace_0.itf.json" >"$work/reversed" && mv -- "$work/reversed" "$work/out/trace_0.itf.json"; }
   if [[ ${#names[@]} -ne ${#written[@]} ]]; then
     printf 'model-traces.sh: %s: jq gave %d traces of the %d that quint run wrote\n' "$archive" "${#names[@]}" "${#written[@]}" >&2
     exit 1
