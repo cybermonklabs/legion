@@ -9,9 +9,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -190,4 +194,29 @@ func TestAReconnectWhoseCallbacksLagOpensNoFenceOnTheOldLifesConfirmation(t *tes
 	if held := streamMessages(t, server); held != 1 {
 		t.Fatalf("the stream holds %d messages once the new life is confirmed and a window sent, want 1", held)
 	}
+}
+
+func TestDialReplyPathWaitsFiveSecondsAtMostForItsFirstProbe(t *testing.T) {
+	t.Parallel()
+	server, seed, _ := replyPathServer(t)
+	clk := clocktest.New(time.Now())
+	began := clk.Now()
+	probing, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	probe := sync.OnceFunc(func() { close(probing); <-held })
+	dialled := make(chan *ReplyPath, 1)
+	go func() {
+		rp, err := DialReplyPath([]string{server.URL()}, liveInbox, nil, WithEnvironment(testnats.SeedOnly(seed)), WithName(t.Name()),
+			WithConnectInBackground(), WithClock(clk), WithReplyPathHooks(ReplyPathHooks{ConfirmationStarts: probe}))
+		assert.NoError(t, err)
+		dialled <- rp
+	}()
+	testwait.Receive(t, "the first probe", probing)
+	clk.AwaitArmedAt(t, "the end of the dial's wait for its first probe", began.Add(5*time.Second))
+	clk.Advance(5 * time.Second)
+	rp := testwait.Receive(t, "the dial of the reply path", dialled)
+	t.Cleanup(rp.Close)
+	t.Cleanup(release)
+	require.False(t, rp.Status().EverConfirmed, "the reply path was confirmed while its first probe was held")
 }

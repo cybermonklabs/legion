@@ -17,7 +17,7 @@ import (
 
 const outboxInboxCheckEvery = 2 * time.Second
 
-const firstProbeWait = connectTimeout + coreSendAnswerWait
+const firstProbeWait = 5 * time.Second
 
 // ReplyPathState is the state of the reply path's subscription in the current life of its
 // connection.
@@ -105,6 +105,8 @@ type ReplyPath struct {
 	wake       chan struct{}
 	probed     chan struct{}
 	probedOnce sync.Once
+	tryFailed  chan struct{}
+	failedOnce sync.Once
 	running    sync.WaitGroup
 
 	mu      sync.Mutex
@@ -117,6 +119,7 @@ type connectionObserver struct {
 	began     func(nc *nats.Conn)
 	ended     func(nc *nats.Conn)
 	refused   func(nc *nats.Conn, subject, reason string)
+	tryFailed func()
 }
 
 type replyConn interface {
@@ -153,9 +156,11 @@ func SharedInbox() string { return nats.NewInbox() }
 // not hold, whose refusal would never reach the probe's own record.
 //
 // When the dial's first attempt connected, DialReplyPath returns once the first life's first probe
-// has run, at most connectTimeout and coreSendAnswerWait after the dial, so a caller never reads a
-// state from before that probe; a probe that has not settled by then leaves ReplyPending, which is
-// not ready. With NATS down it returns at once, ReplyNotSubscribed with nothing settled.
+// has run, at most firstProbeWait after the dial, so a caller never reads a state from before that
+// probe; a probe that has not settled by then leaves ReplyPending, which is not ready. With NATS down
+// it returns once nats.go has reported its first failed try, ReplyNotSubscribed with nothing settled.
+// It asks nats.go for no state of the connection, since each try in the background holds nats.go's lock
+// until the try ends.
 func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opts ...ConnectOption) (*ReplyPath, error) {
 	if inbox == "" || strings.HasPrefix(nats.InboxPrefix, inbox) {
 		return nil, fmt.Errorf("bus: the reply path's inbox %q is not one of its own", inbox)
@@ -176,9 +181,7 @@ func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opt
 	client.ObserveAcknowledgedSends(observe)
 	rp.client = client
 	rp.start(clientReplyConn{client: client})
-	if client.Connection().Status() == nats.CONNECTED {
-		rp.awaitFirstProbe()
-	}
+	rp.awaitFirstProbe()
 	return rp, nil
 }
 
@@ -209,6 +212,7 @@ func openReplyPath(inbox string, clk clock.Clock, logger *slog.Logger, hooks tes
 		cancel:             cancel,
 		wake:               make(chan struct{}, 1),
 		probed:             make(chan struct{}),
+		tryFailed:          make(chan struct{}),
 		changed:            make(chan struct{}),
 	}
 	rp.observer = &connectionObserver{
@@ -216,6 +220,7 @@ func openReplyPath(inbox string, clk clock.Clock, logger *slog.Logger, hooks tes
 		began:     func(nc *nats.Conn) { rp.handle(replyEvent{kind: lifeBegan, conn: nc}) },
 		ended:     func(nc *nats.Conn) { rp.handle(replyEvent{kind: lifeEnded, conn: nc}) },
 		refused:   rp.refused,
+		tryFailed: func() { rp.failedOnce.Do(func() { close(rp.tryFailed) }) },
 	}
 	return rp
 }
@@ -231,6 +236,7 @@ func (rp *ReplyPath) awaitFirstProbe() {
 	defer bound.Stop()
 	select {
 	case <-rp.probed:
+	case <-rp.tryFailed:
 	case <-bound.C():
 	}
 }
