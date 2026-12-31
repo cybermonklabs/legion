@@ -1,0 +1,14 @@
+# nats-loss-all-rows-deleted: a yes deletes each note of the table, also one that was not sent
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestEachLossIsSentUntilItsYes
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -116,7 +116,7 @@
+ 	for i, loss := range losses {
+ 		sent[i] = loss.ID
+ 	}
+-	if _, err := s.pool.Exec(ctx, `delete from access_losses where id = any($1::uuid[])`, sent); err != nil {
++	if _, err := s.pool.Exec(ctx, `delete from access_losses where cardinality($1::uuid[]) > 0`, sent); err != nil {
+ 		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)
+ 	}
+ 	s.oldest.Store(nil)
