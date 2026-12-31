@@ -404,18 +404,28 @@ func TestTheGoalCheckIntervalIsTheProjectSetting(t *testing.T) {
 
 func TestADaemonDownForThreeIntervalsSendsOneGoalCheck(t *testing.T) {
 	t.Parallel()
+	phaseStarted := time.Now()
+	mark := func(phase string) {
+		now := time.Now()
+		t.Logf("goal-check phases: %s=%s", phase, now.Sub(phaseStarted))
+		phaseStarted = now
+	}
 	r := newGoalTimerRig(t, "", false)
+	mark("fixture")
 	r.seedStarted(goalRootA)
 	first := r.mustOpen(goalRootA, r.clock.Now().Add(goalHour))
 	r.advance(3 * goalHour)
 	bootAt := r.clock.Now()
+	mark("seed and downtime")
 	r.configure(0)
 	stop := r.runOutbox()
 	r.awaitPublications(1)
+	mark("restart and first publication")
 	next := bootAt.Add(goalHour)
 	testwait.Eventually(t, "the restarted documents lane to arm the next goal check", func() bool {
 		return r.timerArmed(next)
 	})
+	mark("next timer armed")
 	if g := r.mustOpen(goalRootA, next); g.Opening != first.Opening {
 		t.Fatalf("restart replaced the opening: %+v", g)
 	}
@@ -423,8 +433,23 @@ func TestADaemonDownForThreeIntervalsSendsOneGoalCheck(t *testing.T) {
 	r.advance(goalHour - time.Microsecond)
 	r.wantPublications("no intervening catch-up", goalRootA)
 	r.advance(time.Microsecond)
-	r.awaitPublications(2)
+	mark("final clock advance")
+	func() {
+		defer func() {
+			mark("second publication wait")
+			clock := r.clock.(*waveClock)
+			clock.mu.Lock()
+			defer clock.mu.Unlock()
+			for _, timer := range clock.timers {
+				if !timer.done {
+					t.Logf("goal-check phases: live timer due in %s at wait exit", timer.due.Sub(clock.now))
+				}
+			}
+		}()
+		r.awaitPublications(2)
+	}()
 	stop()
+	mark("outbox stopped")
 	r.wantPublications("the next interval after restart", goalRootA, next)
 }
 
