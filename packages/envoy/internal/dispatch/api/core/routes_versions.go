@@ -261,6 +261,7 @@ type RouteRow struct {
 	NoRequestKey           bool
 	RequiresRequestKey     bool
 	NoWriteRecipients      bool
+	VisibleIssueRecipients bool
 	NoSession              bool
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool

@@ -122,6 +122,23 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["PUT", "/api/v2/issues/{key}/closure"]]),
+    fields: exclusions(
+      ["fields.assignee", "attribution or recipients"],
+      ["fields.advances.[] fields.components.ids.[] fields.parent", "references to other records"],
+      [
+        "fields.rank.after fields.rank.before",
+        "existing text and positions used to address a passage",
+      ],
+      [
+        "fields.external_links.[].kind fields.external_links.[].url fields.repo",
+        "references to code, deployments or attachments",
+      ],
+      ["fields.components.mode fields.priority fields.route", "state or routing tags"],
+      ["fields.due_date", "calendar date (YYYY-MM-DD) or null, not person-written prose"]
+    ),
+  },
+  {
     match: routes([
       ["PUT", "/api/v1/issues/{key}/steps/{id}"],
       ["PUT", "/api/v1/issues/{key}/steps/{id}/experiment"],

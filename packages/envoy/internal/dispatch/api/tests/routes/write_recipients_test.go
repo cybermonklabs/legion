@@ -724,6 +724,36 @@ func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
 	f.comparePublication(t, answer)
 }
 
+func TestWriteRecipientsOfClosureKeepVisibleProjectEvents(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	f.write(t, "/api/v1/projects", map[string]any{"key": "HIDE", "name": "Private project"}, false)
+	if _, err := f.db.Pool.Exec(t.Context(), `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`); err != nil {
+		t.Fatal(err)
+	}
+	opened := f.request(t, http.MethodPatch, "/api/v1/issues/"+f.issue,
+		map[string]any{"status": "in_progress"}, false, uuid.NewString(), false)
+	if opened.Code != http.StatusOK {
+		t.Fatalf("put the issue in the project order: %d %s", opened.Code, opened.Body.String())
+	}
+	body := map[string]any{"reason": "The delivery is complete."}
+	path, key := "/api/v2/issues/"+f.issue+"/closure", uuid.NewString()
+	first := audienceOf(t, f.request(t, http.MethodPut, path, body, false, key, false))
+	var projectEvent int64
+	if err := f.db.Pool.QueryRow(t.Context(), `select id from events
+		where project_key = 'RECIP' and issue_key is null and type = 'project.updated'
+		and payload ? 'rank_order' order by id desc limit 1`).Scan(&projectEvent); err != nil {
+		t.Fatal(err)
+	}
+	if !first.Known || !slices.Contains(first.EventIDs, projectEvent) {
+		t.Fatalf("closure recipients = %+v, want a known audience including project event %d", first, projectEvent)
+	}
+	replayed := audienceOf(t, f.request(t, http.MethodPut, path, body, false, key, false))
+	if !replayed.Known || !slices.Equal(replayed.EventIDs, first.EventIDs) {
+		t.Fatalf("replay recipients = %+v, want event IDs %v", replayed, first.EventIDs)
+	}
+}
+
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)

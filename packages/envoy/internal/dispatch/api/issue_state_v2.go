@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -475,7 +474,7 @@ func (run *issueStateRun) plan(
 	joined := &core.IssueWriteTransaction{
 		Server: s.Server,
 		Chains: chains, Owners: held,
-		Named: run.key, Reason: run.reason,
+		Named: run.key, Reason: run.reason, HasReason: run.reasonBody != nil,
 		Trees: trees, ProvenSessions: provenSessions,
 	}
 	planned := &issueStatePlan{

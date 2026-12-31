@@ -2056,7 +2056,7 @@ test("an arrow key on the merge list's trigger closes no epic, and the confirmed
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const closes = watchWrites(page, "PATCH", `/api/v1/issues/${source.key}`);
+    const closes = watchWrites(page, "PUT", `/api/v2/issues/${source.key}/closure`);
     const moves = watchWrites(page, "PATCH", `/api/v1/issues/${child.key}`);
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Arrow source/ }) });
@@ -2085,6 +2085,9 @@ test("an arrow key on the merge list's trigger closes no epic, and the confirmed
         timeout: 0,
       })
       .toBe("done");
+    expect(closes).toEqual([
+      { key: expect.any(String), input: { reason: expect.stringContaining(`Merged into ${target.key}`) } },
+    ]);
     expect((await getIssue(child.key)).parent).toBe(target.key);
   } finally {
     await context.close();

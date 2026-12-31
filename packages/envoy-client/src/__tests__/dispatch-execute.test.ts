@@ -6614,6 +6614,22 @@ describe("executeDispatchTool", () => {
     });
   });
 
+  test("a keyed success without the close reason ID is a landed write with a lost answer", async () => {
+    const server = closingServer({
+      close: () =>
+        response({
+          issue: { key: "ACME-175", title: "x", status: "done", labels: [], route: null },
+          changed: [],
+        }),
+    });
+
+    const error = await closeCall(server.fetchImpl).catch((failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(DispatchWriteLandedError);
+    expect(error).toMatchObject({ code: DISPATCH_ANSWER_LOST });
+    expect(server.requestOrder()).toEqual([closeRead, closeWrite]);
+  });
+
   test.each([
     [403, "FORBIDDEN", "token may not write to ACME"],
     [409, "ISSUE_CLAIMED", "claimed by session other"],

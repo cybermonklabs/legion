@@ -136,6 +136,7 @@ type IssueWriteTransaction struct {
 	Server         *Server             `json:"-" dispatch:"private"`
 	Named          string              `json:"-" dispatch:"private"`
 	Reason         *string             `json:"-" dispatch:"private"`
+	HasReason      bool                `json:"-" dispatch:"private"`
 	Chains         map[string][]string `json:"-" dispatch:"private"`
 	Trees          *treelocks.Trees    `json:"-" dispatch:"private"`
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
@@ -204,7 +205,7 @@ func (joined *IssueWriteTransaction) refuseUnlockedStop(_ string, recipients []s
 }
 
 func (joined *IssueWriteTransaction) explain(payload *model.IssueEventPayload) {
-	if joined.Reason == nil {
+	if !joined.HasReason {
 		return
 	}
 	payload.Reason = joined.Reason

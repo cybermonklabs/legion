@@ -32,6 +32,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["issue-update", "issue blocker add", "issue blocker remove"],
   },
   { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
+  { method: "PUT", pattern: "/api/v2/issues/{key}/closure", commands: ["issue-update"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/asks", commands: ["ask"] },
@@ -57,11 +58,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
   { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
   { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
-  {
-    method: "POST",
-    pattern: "/api/v1/issues/{key}/messages",
-    commands: ["message", "issue-update"],
-  },
+  { method: "POST", pattern: "/api/v1/issues/{key}/messages", commands: ["message"] },
   { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
   {
     method: "POST",

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -279,8 +280,35 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
+func (s *Server) VisibleIssueEventIDs(ctx context.Context, ids []int64, projectEvents bool) ([]int64, error) {
+	if !ViewerHidesRows(ctx) || len(ids) == 0 {
+		return ids, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	viewer, _ := ViewerFrom(ctx)
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select e.id from unnest($1::bigint[]) with ordinality r(id, place)
+		join events e on e.id = r.id
+		where (e.issue_key is not null and `+access.IssueProjectClause("e.issue_key", "$2")+`)
+		   or ($3 and e.issue_key is null and e.project_key is not null and `+access.ProjectClause("e.project_key", "$2")+`)
+		order by r.place`, ids, access.VisibilityArgument(viewer), projectEvents)
+	if err != nil {
+		return nil, fmt.Errorf("read visible issue write events: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
+	complete := true
+	if route, mounted := MountedRoute(ctx); mounted && route.VisibleIssueRecipients {
+		visible, err := s.VisibleIssueEventIDs(ctx, ids, true)
+		if err != nil {
+			slog.WarnContext(ctx, "dispatch: read the visible events of an issue write", "error", err)
+			visible = nil
+		}
+		complete, ids = err == nil && len(visible) == len(ids), visible
+	}
+	answer := &model.WriteRecipients{Known: complete, Items: []model.WriteRecipient{}, EventIDs: ids}
 	if answer.EventIDs == nil {
 		answer.EventIDs = []int64{}
 	}
@@ -299,7 +327,7 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	}
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
-	answer.Known = err == nil && !limited
+	answer.Known = complete && err == nil && !limited
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {

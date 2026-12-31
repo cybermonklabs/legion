@@ -1934,7 +1934,8 @@ export class DispatchClient {
       return await this.#write("PUT", path, WRITE_ROWS.closeIssue, input);
     } catch (error) {
       const absent = error instanceof DispatchNoRouteError || isNoRoute(error);
-      const method = error instanceof DispatchServiceError && error.status === 405;
+      const method =
+        error instanceof DispatchServiceError && error.fromDispatch && error.status === 405;
       if (!absent && !method) throw error;
       throw new DispatchServiceError(
         method ? "METHOD_NOT_ALLOWED" : "NOT_FOUND",

@@ -51,6 +51,7 @@ type Policy struct {
 	NoRequestKey            bool
 	RequiresRequestKey      bool
 	NoWriteRecipients       bool
+	VisibleIssueRecipients  bool
 	Resumes                 bool
 	AnswerHoldsSecret       bool
 	NoSession               bool
@@ -131,7 +132,8 @@ func (row RouteRow) policy() Policy {
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
 		RequiresRequestKey: row.RequiresRequestKey, NoWriteRecipients: row.NoWriteRecipients,
-		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
+		VisibleIssueRecipients: row.VisibleIssueRecipients,
+		Resumes:                row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
 		List: row.List, Refusals: row.Refusals, RefusalForm: row.RefusalForm, CLI: row.CLI, NoCommand: row.NoCommand,

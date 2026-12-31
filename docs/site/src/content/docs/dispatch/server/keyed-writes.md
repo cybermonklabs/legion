@@ -89,6 +89,8 @@ A document that is no longer a project's owns no receipt, so the settle of an ow
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 The `403 THREAD_FORBIDDEN` of a comment with no issue and no document names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.
 
+`PUT /api/v2/issues/{key}/state` accepts `reason` up to the event body limit and refuses a longer reason before writing.
+
 `PUT /api/v2/issues/{key}/closure` accepts `reason` up to the message body limit.
 The same transaction saves the issue, its field and child changes, and the reason message.
 The response gives `reason_message_id` when a reason was saved.

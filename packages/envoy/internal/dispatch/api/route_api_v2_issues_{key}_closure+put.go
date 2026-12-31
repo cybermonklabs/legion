@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Close an open issue, withdraw its open asks and release its claim. A bearer names its session in actor. " +
 			"The same transaction sets optional fields or moves open children, and stores reason as an ordinary issue message. " +
 			"Fields go without child options. include_children closes open descendants with the issue, while unlink_children " +
-			"unlinks its open direct children. expected_sequence fences the write on the issue's sequence. " +
+			"unlinks up to 1,023 open direct children, with 400 CAP_EXCEEDED beyond that limit. expected_sequence fences the write on the issue's sequence. " +
 			"Reason accepts the full message body limit. A reason above the event body limit appears only in the message. " +
 			"Returns the issue, changed issues and reason_message_id when it stored a reason. " +
 			apiissues.ChildStatusRightsText + apiissues.DependencyConflictText,
@@ -30,7 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: core.IssueStateAnswer{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}},
 		},
-		Replay: core.ReplayRecovered(s, endpoint.replayIssueClosure),
+		VisibleIssueRecipients: true,
+		Replay:                 core.ReplayRecovered(s, endpoint.replayIssueClosure),
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, apiissues.ParentLoopRefusal,
 			core.ParentStatusConflictRefusal, core.GraphMovedRefusal, core.RankInvalidRefusal,

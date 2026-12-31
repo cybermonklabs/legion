@@ -219,7 +219,8 @@ export const issueFieldWrites = ({
           .describe(
             "Update open descendants at any depth whose status is in a different group from the requested status. The groups are triage/icebox/backlog, todo/in_progress/testing/needs_review/retro, and done. " +
               "In the CLI, give --status with this flag. Add --reason for done, or optionally --expected-sequence for another status. Omit other update fields. " +
-              "The command closes descendants deepest first, then the parent, in separate writes. Check the refusal for committed steps before retrying."
+              "A close changes the issue and its descendants in one write, and a refused close changes nothing. " +
+              "For another status, the command writes descendants in separate steps. Check the refusal for committed steps before retrying."
           )
           .optional(),
         unlink_children: z
@@ -227,7 +228,8 @@ export const issueFieldWrites = ({
           .describe(
             "Detach open direct children in scope and in view without changing their status. Closed children stay. " +
               "In the CLI, give --status with this flag. Add --reason for done, or optionally --expected-sequence for another status. Omit other update fields. " +
-              "A refusal can leave earlier steps committed. Check the refusal for those steps before retrying."
+              "A close unlinks at most 1,023 children in the same write as the close. Dispatch refuses more with 400 CAP_EXCEEDED, and a refused close changes nothing. " +
+              "For another status, a refusal can leave earlier steps committed. Check the refusal for those steps before retrying."
           )
           .optional(),
         title: z
@@ -321,8 +323,8 @@ export const issueFieldWrites = ({
             "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
               "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
               "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
-              "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
-              "An ordinary close posts its reason first, so it cannot use a sequence. Alone the sequence changes nothing."
+              "With include_children or unlink_children on a status other than done, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
+              "Omit it with an ordinary close. Alone the sequence changes nothing."
           )
           .optional(),
         components: componentsArgument(z).optional(),

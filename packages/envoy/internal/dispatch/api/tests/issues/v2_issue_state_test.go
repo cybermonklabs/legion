@@ -210,6 +210,28 @@ func TestIssueClosureCommitsFieldsAndNamesItsReason(t *testing.T) {
 	requireIssueStateReason(t, rig.Database, named, reason, "alice")
 }
 
+func TestIssueClosureLongReasonKeepsTheChildsCause(t *testing.T) {
+	t.Parallel()
+	rig := newStatusChangeRig(t, true)
+	named := rig.File(t, "A parent to close", "in_progress", "")
+	child := rig.File(t, "Its open child", "todo", named)
+	reason := issueReasonAtTheEventLimit(t) + "a"
+	body := map[string]any{"include_children": true, "reason": reason}
+	reply := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/issues/"+named+"/closure", body, "alice")
+	requireIssueStateAnswer(t, reply, named, "done")
+	rig.RequireIssue(t, child, "done", named)
+	var cause, eventReason *string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select payload->'cause'->>'issue', payload->>'reason'
+		from events where issue_key = $1 and type = 'issue.closed'`, child).Scan(&cause, &eventReason); err != nil {
+		t.Fatal(err)
+	}
+	if cause == nil || *cause != named || eventReason != nil {
+		t.Fatalf("the child's close event = cause %v, reason %v, want cause %s without the long reason", cause, eventReason, named)
+	}
+	requireIssueStateReason(t, rig.Database, named, reason, "alice")
+}
+
 func TestIssueClosureRefusesFieldsAndReasonTogether(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)

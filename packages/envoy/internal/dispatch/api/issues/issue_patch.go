@@ -1,15 +1,8 @@
 package issues
 
 import (
-	"context"
-
-	"fmt"
-
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -82,27 +75,10 @@ func (s *Server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	eventIDs, err := s.visibleAdmissionEventIDs(ctx, point.EventIDs)
+	eventIDs, err := s.VisibleIssueEventIDs(ctx, point.EventIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: reply, Recipients: s.WriteRecipients(ctx, eventIDs)})
-}
-
-func (s *Server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]int64, error) {
-	if !core.ViewerHidesRows(ctx) || len(ids) == 0 {
-		return ids, nil
-	}
-	defer core.AuthTimeOf(ctx).Span()()
-	viewer, _ := core.ViewerFrom(ctx)
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select e.id from unnest($1::bigint[]) with ordinality r(id, place)
-		join events e on e.id = r.id
-		where e.issue_key is not null and `+access.IssueProjectClause("e.issue_key", "$2")+`
-		order by r.place`, ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read visible admission receipt events: %w", err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
