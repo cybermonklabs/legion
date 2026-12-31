@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,6 +65,9 @@ const signedPullBase = "0000000000000000000000000000000000000001"
 
 func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(number int, repositoryID, pullID int64, at time.Time, action, body string) {
 	t.Helper()
+	rig.ServeRepositoryRead(apitest.SettlementRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
+
 	rejectRead := func(w http.ResponseWriter, request *http.Request) {
 		t.Errorf("the pull request intake made a GitHub request: %s %s", request.Method, request.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
