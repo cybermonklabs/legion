@@ -430,6 +430,27 @@ func TestAnOwnerLockBatchPreservesItsLockAndReadFailures(t *testing.T) {
 			t.Fatalf("the lock answered %v, want its owner-named context cancellation", err)
 		}
 	})
+	t.Run("a guarded read whose lock fails before any result", func(t *testing.T) {
+		t.Parallel()
+		config := database.Pool.Config().ConnConfig.Copy()
+		config.DefaultQueryExecMode = pgx.QueryExecModeExec
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("connect in the exec mode: %v", err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the guarded read's transaction: %v", err)
+		}
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		var title string
+		err = LockOwnerAndRead(canceled, tx, owners.issueB, `select title from issues where key = $1`, []any{owners.issueB.Key}, &title)
+		if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "lock issue FLT-2: ") {
+			t.Fatalf("the guarded read answered %v, want its lock's owner-named context cancellation", err)
+		}
+	})
 }
 
 type failAfterGuardedRead struct{ pgx.Tx }
