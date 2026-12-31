@@ -709,6 +709,67 @@ test("a claim under this session's own id that is never granted stops the pane o
 })
 
 // If this test fails because it is brittle, delete it.
+test.each([
+  { program: true, misses: 2, stops: 0 },
+  { program: true, misses: Number.POSITIVE_INFINITY, stops: 1 },
+  { program: false, misses: 2, stops: 1 },
+])("a claim before the session's registration: %p", async ({ program, misses, stops }) => {
+  const registered = await daemonFixture("register.json")
+  const { fetch } = daemonAnswering((path) =>
+    path.endsWith("/claims/register")
+      ? Response.json(registered)
+      : new Response(null, { status: 204 }),
+  )
+  let asked = 0
+  let stopped = 0
+  const remembered: string[] = []
+  const claim = startLegionClaim({
+    pane: {
+      daemonUrl: "http://daemon.test",
+      bootToken: "boot-1",
+      configDir: await tempDir(),
+      launcherSaves: false,
+    },
+    env: { [LAUNCHER_SOCKET_VARIABLE]: "/run/launcher.sock" },
+    sessionID: SESSION,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch,
+    }),
+    clientInstanceID: INSTANCE,
+    client: createEnvoyClient({
+      baseUrl: "http://listener.test",
+      fetch: async () => {
+        asked += 1
+        return asked <= misses
+          ? Response.json({ error: "session is not registered" }, { status: 404 })
+          : Response.json({ session_id: SESSION, machine_id: "m", dir: "/w", topics: [] })
+      },
+    }),
+    programRegisters: program,
+    session: {
+      rememberRole: async (role) => {
+        remembered.push(role)
+      },
+      onRoleRegained: () => undefined,
+    },
+    signal: new AbortController().signal,
+    log: () => undefined,
+    stop: () => {
+      stopped += 1
+    },
+    roleRetryMs: 5,
+    roleWaitMs: 200,
+    onFirstTurn: firstTurnNow,
+  })
+  await claim.claimed
+
+  expect(stopped).toBe(stops)
+  expect(remembered).toEqual(stops === 0 ? [String(registered["claimToken"])] : [])
+  if (!program) expect(asked).toBe(1)
+})
+
+// If this test fails because it is brittle, delete it.
 test("a registration the daemon failed (5xx) stops the pane without replaying", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })

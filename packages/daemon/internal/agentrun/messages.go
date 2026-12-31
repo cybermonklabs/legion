@@ -1,9 +1,14 @@
 package agentrun
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -15,7 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
-const slowestLate = 10 * time.Second
+const (
+	slowestLate = 10 * time.Second
+	mostLost    = 3
+)
 
 type message struct {
 	actor   string
@@ -27,11 +35,18 @@ type message struct {
 	waiting bool
 }
 
+func (a asked) firstWriter(m acphub.Message) string {
+	if known := a.journal.Message(m.ID); known.State != "" {
+		return known.Actor
+	}
+	return m.Actor
+}
+
 func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.SteeringResult, refusal *acp.RequestError) {
 	if refusal := a.refuses(m); refusal != nil {
 		return answer, refusal
 	}
-	m.Blocks = a.taken(m.Blocks)
+	m.Actor, m.Blocks = a.firstWriter(m), a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		switch {
@@ -59,11 +74,11 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 				return answer, refusal
 			}
 			continue
-		case a.commands[commandIn(m.Blocks)]:
+		case a.commands[commandIn(m.Blocks)], a.journal.Message(m.ID).Alone:
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
-		if err := a.failure(a.journal.Steer(m.ID, m.Actor)); err != nil {
+		if err := a.failure(a.journal.Steer(m.ID, m.Actor, wordsOf(m.Blocks))); err != nil {
 			a.mu.Unlock()
 			return answer, internal(err)
 		}
@@ -97,7 +112,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 	if refusal := a.refuses(m); refusal != nil {
 		return "", refusal
 	}
-	m.Blocks = a.taken(m.Blocks)
+	m.Actor, m.Blocks = a.firstWriter(m), a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		if refusal != nil {
@@ -194,6 +209,9 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 		case looked:
 			return false, internal(errors.New("the conversation cannot be read"))
 		case a.absent(launcherwire.TurnRequest{Message: m.ID, Blocks: m.Blocks}, saved):
+			if saved.Lost >= mostLost {
+				return false, a.refuse(m, legionacp.ReasonProgramDied)
+			}
 			return false, nil
 		default:
 			looked = true
@@ -294,10 +312,16 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 			r.hub.MessageState(id, legionacp.MessageWaiting)
 		}
 		return false
-	case r.journal.Message(id).Dropped:
+	case t.stopped, read && r.journal.Message(id).Dropped:
 		r.forgetMessage(t, id, read)
 		return true
-	case !read || !r.free() || r.owes():
+	case read && r.journal.Message(id).Lost >= mostLost:
+		delete(r.messages, id)
+		delete(r.unshown, id)
+		r.refuse(acphub.Message{ID: id, Actor: m.actor, Blocks: m.blocks}, legionacp.ReasonProgramDied)
+		r.notify()
+		return true
+	case !read || !r.free() || r.owes() || r.triesAgain() || r.behind(id):
 		return false
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
@@ -307,12 +331,22 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	return true
 }
 
+func (r *runner) behind(id string) bool {
+	went := r.journal.Message(id).Went
+	for other, m := range r.messages {
+		if m.steered && !m.turn.runs() && cmp.Or(r.journal.Message(other).Went.Compare(went), strings.Compare(other, id)) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *runner) forgetMessage(t *turn, id string, certain bool) {
 	if m := r.messages[id]; m == nil || m.turn != t {
 		return
 	}
 	delete(r.messages, id)
-	if certain && r.journal.Message(id).Dropped {
+	if certain && (t.stopped || r.journal.Message(id).Dropped) {
 		delete(r.unshown, id)
 		r.hub.MessageState(id, legionacp.MessageDropped)
 	}
@@ -327,6 +361,11 @@ func (r *runner) writer(id string) string {
 		return m.actor
 	}
 	return r.journal.Message(id).Actor
+}
+
+func wordsOf(blocks []acp.ContentBlock) string {
+	words, _ := json.Marshal(blocks)
+	return fmt.Sprintf("%x", sha256.Sum256(words))
 }
 
 func await(ctx context.Context, ready <-chan struct{}) *acp.RequestError {

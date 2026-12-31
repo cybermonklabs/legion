@@ -173,7 +173,8 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 	return signal
 }
 
-// Background gives the commands and subagents that run.
+// Background gives the commands and subagents that run. After the death of Codex, it gives those that nobody
+// was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
 // Keeps is false: Codex forgets what a stop left unread.

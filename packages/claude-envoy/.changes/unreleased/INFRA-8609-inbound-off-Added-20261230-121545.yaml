@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `ENVOY_INBOUND=off` turns off receiving in the plugin, for an agent whose messages Envoy's own program delivers.
+  The other tools work, and a Legion worker is not stopped for it.
+time: 2026-12-30T12:15:46Z
+custom:
+  Issue: INFRA-8609

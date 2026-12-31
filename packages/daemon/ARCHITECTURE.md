@@ -53,7 +53,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
-  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
+  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back no end.
+  The daemon refuses such a file.
+  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, and the agent hears of a refusal that its command did not get in a turn of its own.
+  Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
   When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
@@ -90,10 +93,17 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher takes a message during a turn for each program: for a program that takes none itself, the answer comes when the turn is over.
   When no message can go in, the answer says why: no turn runs, a person's stop holds the message, or the message is a command of the program.
   A message is saved when the program's own conversation on the disk shows it, and from then on its name never goes in again, however old it is.
+  The good end of a turn that a client's message started proves it too, in the same save as the end, whatever the conversation shows.
+  The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
+  For an order of the daemon and for the result of a job, only the conversation counts.
+  A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
+  A message that went into a turn and left no trace there goes in again only as a prompt, unless a person stopped that turn or the turn failed.
+  The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
   Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so the launcher then starts a turn that points to the message.
+  The journal says until then that the message is unread, so a new launcher does the same.
   A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
-  A program also runs commands that its list does not name: such a message is saved when the conversation still does not show it a few looks after its turn completed.
+  A program also runs commands that its list does not name: an order that is one is saved when the conversation still does not show it a few looks after its turn completed.
   Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
   A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
   When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
@@ -107,9 +117,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
   Where that file does not tell, or another message could be the one in that row, the clients see no writer, and never a guessed one.
+  So the journal also has a hash of the words of each client's message: when a launcher starts, messages with the same words and without a proof lose their writers, because nobody can tell which row is whose.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
+  The launcher reaches the files of a Claude Code or Codex conversation, the journal, the lines for the clients, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory. What lies below `/var/run/legion` it takes from the real path of the directory that the image and the pod give, resolved once, because `/var/run` is a symlink in the image.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
@@ -135,8 +147,25 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
-  Task reconciliation uses no shared project lock and holds no database lock across a network call or process start.
+  Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
+
+- A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
+  The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).
+  A write of single columns raises that count only where a whole write stores those columns too; a stop is stored outside the whole write, so a pass of admission reads it again under the row's lock.
+  `store.TransactScoped` runs a refused transaction once more, under the project barrier and the admission lock, so that no fact and no admission pass runs beside it.
+  A confirmed priority (`ConfirmPriority`) takes neither lock and raises the count too, so it can refuse the second run as well, and the transaction then ends with that refusal.
+  A decision that rests on an issue and writes no row of it holds the row with `KeepIssue`, which refuses an older copy too.
+  A fact holds the project barrier from before it reads the issue until it commits.
+  A changed priority that an event or a listing shows is recorded under the same barrier, with the admission lock taken after it (`store.TransactKept`): a transaction that asked for the barrier while it held the admission lock could deadlock with a fact.
+  An admission pass holds no barrier, so before it writes an issue it locks the row, and only where its copy is still current (`LockCurrentIssue`).
+  It waits for no row that a fact holds, because that fact can wait for the admission lock in turn.
+  It leaves an issue that is held or has changed as it is and owes the next pass, which reads that issue again (`lockOrOwePass`).
+  A queued root joins the tree of its parent only where a transaction settles the retained trees.
+  So a pass that settles none opens no tree for a root that the last settlement left, and it leaves the next pass owed (`leftUnadopted`).
+  The row holds the revision of Dispatch that its priority comes from (`issues.priority_seq`), because events and listings arrive in any order.
+  A writer records no priority from an older revision.
+  A listing that shows the recorded priority again raises that revision in a transaction of its own that locks the one row, so an unchanged listing takes no project lock.
 
 - `intake.ApplyFact` commits a processed event mark in the same transaction as its handlers' changes before the delivery is acknowledged.
   Delivery is at least once and unordered across topics.
@@ -190,12 +219,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
   These locks keep such a write apart from both.
+  A claim's task request chooses its locks from a read before its transaction, so a request that read its issue as a child starts no root's architect, even when the issue has become a root meanwhile; the architect's next request does.
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
   A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
-  `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
+  `asksAdmission` names these facts.
+  A fact that only writes an issue is not one of them: the count of the row's writes keeps it and a pass from undoing each other.
+  A project-wide pass takes the same lock before its first row.
   Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
   Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 
@@ -291,7 +323,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A reason that Dispatch refuses for good is the exception: the architect's `message-refused` notice tells it.
   A close reason waits until Dispatch confirms the close, then takes the close row's id and creation time, so two runs that finish one close find the same post.
   Such a reason replaces a row that another run still holds, because that run can end without queuing the reason.
-  Before each request, and before a run ends without asking, the daemon reads the newest close request Dispatch holds for the issue: where it is this row's own and it closed the issue, the reason is posted and nothing is asked, even after a person moved the issue again.
+  Before each request, and before a run that still holds its row ends without asking, the daemon reads the newest close request Dispatch holds for the issue: where it is this row's own and it closed the issue, the reason is posted and nothing is asked, even after a person moved the issue again.
+  A run that lost its lease while it waited for the issue's lock ends at once: it reads and asks nothing, and it leaves every close request of the issue queued.
   A run of a close request that a step, a second `close_root` or a move of the issue dropped before it started asks for no close, so a person who takes the issue back is not overruled; a run that is already past its check of the lease can still close the issue.
   Its row stays only to look: under the same id, it posts its reason where that request had closed the issue before its answer was lost, and otherwise it ends.
   That row is due at once, because the issue's later status rows wait behind it.
@@ -326,6 +359,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon takes the closed state from Dispatch.
 
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
+  It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.
   An architect uses `sign_off`, `release_children`, `rerun_child`, `close_root` or, from accepting, `request_backward_move`.
   Only an architect grant permits `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues beneath that architect's issue.
@@ -633,7 +667,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - No pod is released for idle time.
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
-  While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
+  While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
@@ -785,6 +819,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - Legion holds a configured Claude Code role's model destination and proxy to the host's route.
   A role with `ANTHROPIC_API_KEY` uses Claude Code's native host-managed environment route.
   For `model_key_command`, the bridge gives Claude Code a per-process settings file with the native helper, the host proxy and the host's TLS trust or system defaults.
+  For a role in `acp_roles`, the launcher writes that file into the private directory of the generation and names it in the request that opens the conversation.
   The helper runs inside the role and Claude Code refreshes its output without putting it in the process environment.
   Claude Code still reads the role's other settings and the repository's hooks.
   Repository code runs as the role and can read what the role can.

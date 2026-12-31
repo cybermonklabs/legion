@@ -6,15 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -45,11 +49,17 @@ type state struct {
 type entry struct {
 	Turn      string             `json:"turn,omitempty"`
 	Actor     string             `json:"actor,omitempty"`
+	Words     string             `json:"words,omitempty"`
+	Unsure    bool               `json:"unsure,omitempty"`
 	Proof     launcherwire.Proof `json:"proof,omitempty"`
 	ProofTurn string             `json:"proof_turn,omitempty"`
 	Deferred  bool               `json:"deferred,omitempty"`
 	Stopped   bool               `json:"stopped,omitempty"`
 	Dropped   bool               `json:"dropped,omitempty"`
+	Own       bool               `json:"own,omitempty"`
+	Inside    bool               `json:"inside,omitempty"`
+	Alone     bool               `json:"alone,omitempty"`
+	Lost      int                `json:"lost,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
 	Went      time.Time          `json:"went,omitzero"`
 	Window    Window             `json:"window,omitzero"`
@@ -67,7 +77,40 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
-		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, At: now}
+		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
+	}
+}
+
+func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
+	well, died := reason == launcherwire.EndReasonCompleted, reason == launcherwire.EndReasonInterrupted
+	for id, m := range s.Messages {
+		if m.Turn != open.ID || m.Proof != "" || m.Words == "" {
+			continue
+		}
+		switch own := id == open.Message; {
+		case own && well:
+			m.Proof, m.ProofTurn, m.At = launcherwire.ProofTurn, open.ID, now
+		case own && died:
+			m.Lost++
+		case well || died:
+			m.Alone = true
+		}
+		s.Messages[id] = m
+	}
+}
+
+func (s *state) doubt() {
+	same := map[string]int{}
+	for _, m := range s.Messages {
+		if m.Proof == "" && m.Words != "" {
+			same[m.Words]++
+		}
+	}
+	for id, m := range s.Messages {
+		if m.Proof == "" && same[m.Words] > 1 {
+			m.Unsure = true
+			s.Messages[id] = m
+		}
 	}
 }
 
@@ -124,13 +167,19 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 	}
 }
 
+var errOtherVersion = errors.New("another release wrote it")
+
 func decode(data []byte) (state, error) {
 	var s state
 	if err := json.Unmarshal(data, &s); err != nil {
 		return state{}, err
 	}
 	if s.V != version {
-		return state{}, fmt.Errorf("its version is %d, and this build reads version %d", s.V, version)
+		err := fmt.Errorf("its version is %d, and this build reads version %d", s.V, version)
+		if s.V != 0 {
+			err = fmt.Errorf("%w, so %w", err, errOtherVersion)
+		}
+		return state{}, err
 	}
 	if s.Ended == nil {
 		s.Ended = map[string]uint64{}
@@ -142,17 +191,25 @@ func decode(data []byte) (state, error) {
 }
 
 type disk struct {
-	create func(path string) (*os.File, error)
+	create func(dir *os.File) (*os.File, error)
 	sync   func(*os.File) error
-	rename func(from, to string) error
+	rename func(dir *os.File, from, to string) error
 }
 
-func createPrivate(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+func createPrivate(dir *os.File) (*os.File, error) {
+	return rolefile.CreateTemp(int(dir.Fd()), dir.Name(), fileName+temporarySuffix+".")
 }
 
-func lock(path string, flock func(fd, how int) error) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+func renameIn(dir *os.File, from, to string) error {
+	if err := unix.Renameat(int(dir.Fd()), from, int(dir.Fd()), to); err != nil {
+		return &os.LinkError{Op: "rename", Old: filepath.Join(dir.Name(), from), New: filepath.Join(dir.Name(), to), Err: err}
+	}
+	return nil
+}
+
+func lock(dir *os.File, flock func(fd, how int) error) (*os.File, error) {
+	path := filepath.Join(dir.Name(), lockName)
+	file, err := rolefile.OpenRegular(int(dir.Fd()), lockName, path, unix.O_RDWR|unix.O_CREAT, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -171,23 +228,43 @@ func lock(path string, flock func(fd, how int) error) (*os.File, error) {
 }
 
 func (j *Journal) load(dir string, flock func(fd, how int) error) error {
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	if dir == "" {
+		return &fs.PathError{Op: "open", Path: dir, Err: fs.ErrNotExist}
+	}
+	parent, err := rolefile.OpenDir(filepath.Dir(dir))
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	defer parent.Close()
+	if err := rolefile.Mkdirat(int(parent.Fd()), filepath.Base(dir), 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
+		return &fs.PathError{Op: "mkdir", Path: dir, Err: err}
+	}
+	fd, err := rolefile.OpenDirectory(int(parent.Fd()), filepath.Base(dir), dir)
+	if err != nil {
 		return err
 	}
-	if err := j.syncDirectory(filepath.Dir(dir)); err != nil {
+	j.dir = os.NewFile(uintptr(fd), dir)
+	if err := j.dir.Chmod(0o700); err != nil {
 		return err
 	}
-	var err error
-	if j.lock, err = lock(filepath.Join(dir, lockName), flock); err != nil {
+	if err := j.disk.sync(parent); err != nil {
 		return err
 	}
-	if err := os.Remove(j.path + temporarySuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if j.lock, err = lock(j.dir, flock); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(j.path)
+	names, err := rolefile.ReadNamesAt(int(j.dir.Fd()), ".", dir)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if name == fileName+temporarySuffix || strings.HasPrefix(name, fileName+temporarySuffix+".") {
+			if err := rolefile.Unlinkat(int(j.dir.Fd()), name, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return &fs.PathError{Op: "remove", Path: filepath.Join(dir, name), Err: err}
+			}
+		}
+	}
+	data, err := j.read()
 	if errors.Is(err, fs.ErrNotExist) {
 		data, err = json.Marshal(state{V: version})
 	}
@@ -239,33 +316,43 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 
 func onDisk(err error) bool { return err == nil || errors.Is(err, ErrNotSynced) }
 
+func (j *Journal) read() ([]byte, error) {
+	file, err := rolefile.OpenRegular(int(j.dir.Fd()), fileName, j.path, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
+}
+
 func (j *Journal) save(data []byte) error {
-	temporary := j.path + temporarySuffix
-	file, err := j.disk.create(temporary)
+	file, err := j.disk.create(j.dir)
 	if err != nil {
 		return err
 	}
+	temporary := filepath.Base(file.Name())
 	_, err = file.Write(data)
 	if err == nil {
 		err = j.disk.sync(file)
 	}
 	err = errors.Join(err, file.Close())
 	if err == nil {
-		err = j.disk.rename(temporary, j.path)
+		err = j.disk.rename(j.dir, temporary, fileName)
 	}
 	if err != nil {
-		return errors.Join(err, os.Remove(temporary))
+		return errors.Join(err, rolefile.Unlinkat(int(j.dir.Fd()), temporary, 0))
 	}
-	if err := j.syncDirectory(filepath.Dir(j.path)); err != nil {
+	if err := j.syncDirectory(); err != nil {
 		return fmt.Errorf("%w: %w", ErrNotSynced, err)
 	}
 	return nil
 }
 
-func (j *Journal) syncDirectory(path string) error {
-	directory, err := os.Open(path)
+func (j *Journal) syncDirectory() error {
+	fd, err := rolefile.OpenDirectory(int(j.dir.Fd()), ".", j.dir.Name())
 	if err != nil {
 		return err
 	}
+	directory := os.NewFile(uintptr(fd), j.dir.Name())
 	return errors.Join(j.disk.sync(directory), directory.Close())
 }

@@ -310,27 +310,23 @@ func TestALauncherToldToEndStaysUntilTheAgentsProcessesAreGone(t *testing.T) {
 	}
 }
 
-// TestAStopDoesNotWaitForASlowDisk holds the runner in the save of its journal, as a disk does whose
-// sync does not return: the file that the save writes first is a pipe that nobody reads.
-func TestAStopDoesNotWaitForASlowDisk(t *testing.T) {
+// TestAStopDoesNotWaitForARunnerThatIsHeld holds the runner right after the save of a turn's start,
+// under its lock: while the hold file is there, the daemon's Changed does not return.
+func TestAStopDoesNotWaitForARunnerThatIsHeld(t *testing.T) {
 	t.Parallel()
 	a := newStrayRig(t)
 	conversation := a.conversation(t)
-	saving := filepath.Join(a.state, agentJournalDir, "state.json.new")
-	if err := unix.Mkfifo(saving, 0o600); err != nil {
+	hold := filepath.Join(a.state, agentJournalDir) + heldChangedSuffix
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if pipe, err := os.OpenFile(saving, os.O_RDONLY|unix.O_NONBLOCK, 0); err == nil {
-			_ = pipe.Close()
-		}
-	})
+	t.Cleanup(func() { _ = os.Remove(hold) })
 	asked := a.ask(t, strayGeneration, conversation, "Do it.")
 	if err := asked.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if read, err := asked.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the runner answered (%d bytes, %v), so its save did not hold it and this test shows nothing", read, err)
+		t.Fatalf("the runner answered (%d bytes, %v), so nothing held it and this test shows nothing", read, err)
 	}
 	a.orderStop(strayGeneration, time.Minute)
 	if !testwait.Holds(writersStopWithin, testwait.Poll, func() bool { return len(stillAlive(t, a.agent)) == 0 }) {
@@ -370,18 +366,16 @@ func loggedIn(t *testing.T, keygen bool) func(*strayRig, *shimwire.LauncherStart
 	}
 }
 
-// TestAStopEndsWhatAStartLeftThatTheDiskHoldsUp has a disk that does not give the start a file: the
-// role text is a pipe that nobody writes.
-// heldUpStart is a launcher whose start waits for the disk, in the read of the role's text, after its
-// login has left a job that writes.
+// heldUpStart is a launcher whose start waits for the disk, in the read of the pod's token, after its
+// login has left a job that writes. The token is a pipe that nobody writes.
 func heldUpStart(t *testing.T) (a *strayRig, release func()) {
 	t.Helper()
 	a = newStrayLauncher(t)
 	order := a.order("tester", strayGeneration)
 	order.TaskScope = true
 	loggedIn(t, true)(a, &order)
-	order.Agent.RoleTextFile = filepath.Join(a.state, "role.md")
-	if err := unix.Mkfifo(order.Agent.RoleTextFile, 0o600); err != nil {
+	token := filepath.Join(a.rig.root, agentSecretsTokenDirName, AgentSecretsTokenFile)
+	if err := errors.Join(os.Remove(token), unix.Mkfifo(token, 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	a.conn.send(order)
@@ -390,12 +384,17 @@ func heldUpStart(t *testing.T) (a *strayRig, release func()) {
 	var held *os.File
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() (reads bool) {
 		var err error
-		held, err = os.OpenFile(order.Agent.RoleTextFile, os.O_WRONLY|unix.O_NONBLOCK, 0)
+		held, err = os.OpenFile(token, os.O_WRONLY|unix.O_NONBLOCK, 0)
 		return err == nil
 	}) {
-		t.Fatalf("the start never read the text of the role; the launcher's log:\n%s", a.log.String())
+		t.Fatalf("the start never read the token of the pod; the launcher's log:\n%s", a.log.String())
 	}
-	release = func() { _ = held.Close() }
+	release = func() {
+		if err := errors.Join(os.Remove(token), os.WriteFile(token, []byte(loginPodToken), 0o600)); err != nil {
+			t.Error(err)
+		}
+		_ = held.Close()
+	}
 	t.Cleanup(release)
 	a.agent = processesUnder(t, a.launcher)
 	return a, release

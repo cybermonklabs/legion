@@ -30,6 +30,8 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		t.Fatal(err)
 	}
 	spec := agentOrderSpec(t)
+	const keyCommand = "cat /etc/model-key"
+	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = keyCommand
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
 	if start.Agent == nil {
@@ -56,6 +58,10 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 			t.Errorf("the order's %s is %q, want %q", tc.name, tc.got, tc.want)
 		}
 	}
+	pointer := startEnv(start)[runtime.ClaudeModelKeyCommandFileVariable]
+	if want := generationDir(spec.Generation) + "/" + runtime.ClaudeModelKeyCommandSecret; pointer != want || start.Files[runtime.ClaudeModelKeyCommandSecret] != keyCommand {
+		t.Errorf("the start names the model key command at %q with the text %q, want %q with %q", pointer, start.Files[runtime.ClaudeModelKeyCommandSecret], want, keyCommand)
+	}
 	if !slices.Equal(order.PluginDirs, []string{claudePluginDir}) {
 		t.Errorf("the order names the plugin directories %q, want %q", order.PluginDirs, []string{claudePluginDir})
 	}
@@ -71,6 +77,41 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 	}
 	if err := start.Validate(); err != nil {
 		t.Fatalf("the built-in implementer's start order was refused: %v", err)
+	}
+}
+
+func TestEnvoysProgramRunsBesideTheAgentAndItsPluginReceivesNothing(t *testing.T) {
+	t.Parallel()
+	for _, envoy := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a deployment with Envoy", false: "a deployment without Envoy"}[envoy], func(t *testing.T) {
+			t.Parallel()
+			opts := goldenOptions()
+			if !envoy {
+				opts.EnvoyURL, opts.NATSURLs = "", nil
+			}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := agentOrderSpec(t)
+			slot, _ := spec.Claim.Slot()
+			start := launcherCommand(launchOf(t, r, spec), r)
+			var beside [][]string
+			inbound, socket := "", ""
+			if envoy {
+				beside, inbound = [][]string{{envoyProgram}}, "off"
+				socket = roleStateHome(slot) + "/agent/beside/envoy.sock"
+			}
+			if got := start.Agent.Beside; !slices.EqualFunc(got, beside, slices.Equal) {
+				t.Errorf("beside the agent run %q, want %q", got, beside)
+			}
+			if got := start.Agent.ToolServers[0].Env["ENVOY_INBOUND"]; got != inbound {
+				t.Errorf("the plugin's server has ENVOY_INBOUND=%q, want %q", got, inbound)
+			}
+			if got := shimwire.EnvValue(start.Env, "ENVOY_AGENT_SOCKET"); got != socket {
+				t.Errorf("the envoy command of the agent finds the program at %q, want %q", got, socket)
+			}
+		})
 	}
 }
 

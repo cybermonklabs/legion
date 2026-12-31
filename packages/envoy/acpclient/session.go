@@ -41,6 +41,9 @@ func (s *Session) ID() acp.SessionId { return s.id }
 // digit, as a json.Number.
 func (s *Session) Meta() map[string]any { return s.meta }
 
+// Session is the session id that this connection has joined with Attach.
+func (c *Conn) Session(id acp.SessionId) *Session { return &Session{c: c, id: id} }
+
 // ConfigOptions are the settings in the answer that opened the session, with the value of each at that
 // time. A later change comes only as an update.
 func (s *Session) ConfigOptions() []acp.SessionConfigOption { return s.options }
@@ -114,11 +117,33 @@ func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptRe
 		return acp.PromptResponse{}, stopped(ctx, nil)
 	}
 	err := s.c.answer(context.WithoutCancel(ctx), a.err)
-	if hasReason(err, reasonBusy) {
+	switch {
+	case hasReason(err, reasonBusy):
 		err = named(ErrBusy, err)
+	case neverTaken(err):
+		err = named(ErrNeverTaken, err)
 	}
 	// A failed turn sent updates too, so the wait comes before either answer.
 	return a.value, errors.Join(err, s.c.settle(ctx))
+}
+
+func neverTaken(err error) bool {
+	return hasReason(err, reasonTakenBack) || hasReason(err, reasonPlanMode)
+}
+
+// Fork copies the session, so that a question to the copy leaves no trace in it. It fails with
+// ErrNotOffered where the agent does not offer it.
+func (s *Session) Fork(ctx context.Context, cwd string) (*Session, error) {
+	if s.c.agent.AgentCapabilities.SessionCapabilities.Fork == nil {
+		return nil, ErrNotOffered
+	}
+	resp, err := request(ctx, s.c, func(ctx context.Context) (acp.UnstableForkSessionResponse, error) {
+		return s.c.csc.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: s.id, Cwd: cwd})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Session{c: s.c, id: resp.SessionId, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, nil
 }
 
 // Close sends session/close: the agent frees what it holds for the session, and the stored
@@ -138,13 +163,16 @@ func (s *Session) Close(ctx context.Context) error {
 }
 
 // Steer puts a message into the running turn through _session/steering. It fails with ErrIdle
-// where no turn runs, and with ErrNoSteering where the agent does not offer it. A Steer that
-// answers ErrIdle put nothing into the conversation, so the caller can send the same blocks with
-// Prompt: this package always asks for that behaviour, and meta cannot change it.
+// where no turn runs, with ErrHeld where the message may not start one either, and with ErrNoSteering
+// where the agent does not offer it. A Steer that answers ErrIdle put nothing into the conversation, so
+// the caller can send the same blocks with Prompt: this package always asks for that behaviour, and meta
+// cannot change it. The handler had each update that came before that answer or before ErrHeld, so the
+// caller knows what they say of the message.
 //
 // Only an answer that says the agent took the message is a success. An answer this package does
 // not know is an error too, because a caller that read it as a success would lose the message.
 // Where the caller's ctx or the connection ended first, the agent may have taken the message.
+// A ctx that ends takes nothing back: no $/cancel_request follows it, as for Prompt.
 func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map[string]any) error {
 	if !s.c.steering {
 		return ErrNoSteering
@@ -160,14 +188,30 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 		return err
 	}
 
-	raw, err := s.c.Call(ctx, legionacp.MethodSteering, legionacp.SteeringParams{
-		SessionID: string(s.id),
-		Prompt:    blocks,
-		Meta:      m,
-	})
+	if ctx.Err() != nil {
+		return stopped(ctx, ErrNotSent)
+	}
+	// As for Prompt: a request that ends with the caller's ctx sends $/cancel_request.
+	replied := make(chan reply[json.RawMessage], 1)
+	go func() {
+		raw, err := s.c.Call(context.WithoutCancel(ctx), legionacp.MethodSteering, legionacp.SteeringParams{
+			SessionID: string(s.id),
+			Prompt:    blocks,
+			Meta:      m,
+		})
+		replied <- reply[json.RawMessage]{raw, err}
+	}()
+	a, ok := first(ctx, replied)
+	if !ok {
+		return stopped(ctx, nil)
+	}
+	raw, err := a.value, a.err
 	if err != nil {
 		if isMethodNotFound(err) {
 			return named(ErrNoSteering, err)
+		}
+		if neverTaken(err) {
+			return named(ErrNeverTaken, err)
 		}
 		return err
 	}
@@ -184,7 +228,10 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 	case legionacp.OutcomeStartedNewTurn:
 		return ErrSteerStartedTurn
 	case legionacp.OutcomePromptRequired:
-		return ErrIdle
+		if result.Reason != "" && result.Reason != legionacp.ReasonNoRunningTurn {
+			return errors.Join(ErrHeld, s.c.settle(ctx))
+		}
+		return errors.Join(ErrIdle, s.c.settle(ctx))
 	default:
 		return fmt.Errorf("%w: %q", ErrSteerUnknown, result.Outcome)
 	}

@@ -28,6 +28,21 @@ func (c Config) fixedRoot() string {
 	return FixedRoot
 }
 
+// onRealRoot gives path with the symlinks of root resolved, where path is root or lies below it. Only the image and
+// the pod decide what root leads to, and in the image /var/run is a symlink. A walk that follows no symlink takes
+// the path from here.
+func onRealRoot(root, path string) string {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return path
+	}
+	rest, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rest) {
+		return path
+	}
+	return filepath.Join(resolved, rest)
+}
+
 func (c Config) tempDir() string {
 	if c.roleTempDir != "" {
 		return c.roleTempDir
@@ -324,6 +339,9 @@ func (c RoleCover) requiredUnder(root string) []string {
 // program's, which the program holds for as long as it lives. Every other directory of the role is
 // the same as the program's, so such a command reads and writes the role's private, state,
 // agent-secrets and gh directories and the issue's disk.
+//
+// Preloads says that Argv starts Oh My Pi itself and not the shim, so role-init gives it the preload that the
+// environment names, as the shim does (shimwire.PreloadedAgentEnv).
 type RoleInitConfig struct {
 	RoleCover
 	Role       string    `json:"role"`
@@ -332,6 +350,7 @@ type RoleInitConfig struct {
 	Argv       []string  `json:"argv"`
 	MicroVM    bool      `json:"microVM"`
 	OwnHome    bool      `json:"ownHome,omitempty"`
+	Preloads   bool      `json:"preloads,omitempty"`
 	Stdout     io.Writer `json:"-"`
 	Stderr     io.Writer `json:"-"`
 	launch     roleInitLauncher
@@ -342,6 +361,9 @@ type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
+
+	PreloadsFlag      = "preloads"
+	PreloadsFlagUsage = "this role-init starts Oh My Pi itself and no shim, so it gives it the preload that its environment names"
 
 	OwnHomeFlag      = "own-home"
 	OwnHomeFlagUsage = "this role-init runs a command of the launcher for the role, so it builds a home layer of its own in memory and a stage of its own, and leaves the role's program's home layer and stage alone"
@@ -505,6 +527,9 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	}
 	if cfg.OwnHome {
 		argv = append(argv, "--"+OwnHomeFlag)
+	}
+	if cfg.Preloads {
+		argv = append(argv, "--"+PreloadsFlag)
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),

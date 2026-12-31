@@ -186,7 +186,7 @@ func TestAMessageWaitsForTheTurnOfAProgramWithoutSteering(t *testing.T) {
 				if string(answer) != ended {
 					r.t.Fatalf("the message got the answer %q", answer)
 				}
-				pass(7 * 24 * time.Hour)
+				pass(2 * time.Hour)
 				wantPrompts(r.t, r, "Do it.", "new try", "new try", "new try", "Use main.")
 			},
 		},
@@ -273,9 +273,14 @@ func TestARepeatedPromptGetsTheEndOfTheTurnThatTookIt(t *testing.T) {
 		v := r.viewAs(ana, "write")
 		asked := v.prompt("m-81", "Use main.")
 		pass(time.Second)
+		v.wantStates("m-81", "saved")
+		again := v.prompt("m-81", "Use main.")
+		pass(time.Second)
+		v.ended(again, "")
 		v.stop(r.daemon.last().Turn)
 		pass(time.Second)
 		v.ended(asked, `{"stopReason":"cancelled"}`)
+		v.ended(again, `{"stopReason":"cancelled"}`)
 		v.ended(v.prompt("m-81", "Use main."), `{"stopReason":"cancelled"}`)
 		r.dies()
 		v = r.viewAs(ana, "write")
@@ -566,6 +571,43 @@ func TestAMessageThatTheProgramKeepsWaitsForTheTurnOfAnother(t *testing.T) {
 	}
 }
 
+func TestARepeatInTheNextTurnAfterAStopThatWasNotCertainGoesInOnce(t *testing.T) {
+	for name, had := range map[string]bool{"the conversation has the first copy": true, "the conversation does not have it": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Unshown = true, true
+				var broken atomic.Bool
+				r.wrap = func(program agentrun.Program) agentrun.Program { return unreadable{program, &broken} }
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if had == (turn.Text() == "Do it.") {
+						turn.ShowSteered(<-turn.Steers())
+					}
+					return turn.Hold()
+				}
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				broken.Store(true)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				pass(time.Minute)
+				v.wantStates("m-81")
+				broken.Store(false)
+				r.turn("m-2", "Go on.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.", "Go on.")
+				wantShown(t, r, "Use main.", 1)
+				v.wantStates("m-81", "saved")
+			})
+		})
+	}
+}
+
 func TestAMessageThatWaitedIsDroppedWhenTheProgramIsGone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, _ := kept(t, (*agentruntest.Turn).Hold)
@@ -802,7 +844,7 @@ func TestEachMessageThatATurnDidNotReadGetsItsTurnAtTheEndOfTheOneBefore(t *test
 				<-turn.Steers()
 				<-turn.Steers()
 			}
-			time.Sleep(10 * time.Minute)
+			time.Sleep(10*time.Minute + 3*time.Second)
 			ended = time.Now()
 			return agentruntest.Outcome{}
 		}
@@ -813,8 +855,8 @@ func TestEachMessageThatATurnDidNotReadGetsItsTurnAtTheEndOfTheOneBefore(t *test
 			v.steer(id, "Use "+id+".", legionacp.OutcomeInjected)
 		}
 		pass(time.Hour)
-		if len(idle) != 4 || slices.Max(idle) > 10*time.Second {
-			t.Errorf("the agent waited %v before its turns, want 4 turns and never more than 10 seconds", idle)
+		if len(idle) != 4 || slices.Max(idle) > 2*time.Second {
+			t.Errorf("the agent waited %v before its turns, want 4 turns and never more than 2 seconds", idle)
 		}
 	})
 }
@@ -981,6 +1023,16 @@ func TestMessagesThatClaudeCodeReadsTogetherGetNoTurnOfTheirOwn(t *testing.T) {
 	})
 }
 
+func (v *viewer) wantReason(asked, want string) {
+	v.r.t.Helper()
+	synctest.Wait()
+	refusal := v.refused[asked]
+	var data struct{ Reason string }
+	if refusal == nil || refusal.Code != -32600 || json.Unmarshal(refusal.Data, &data) != nil || data.Reason != want {
+		v.r.t.Fatalf("the request got %q or the error %+v, want the reason %s", v.answers[asked], refusal, want)
+	}
+}
+
 func TestAMessageThatIsAWithheldCommandNeverGoesIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -998,11 +1050,7 @@ func TestAMessageThatIsAWithheldCommandNeverGoesIn(t *testing.T) {
 				id := fmt.Sprintf("m-%d", i)
 				v.asked++
 				v.send(map[string]any{"id": v.asked, "method": method, "params": written(v, id, text, nil)})
-				refusal := v.refused[fmt.Sprint(v.asked)]
-				var data struct{ Reason string }
-				if refusal == nil || refusal.Code != -32600 || json.Unmarshal(refusal.Data, &data) != nil || data.Reason != "plan_mode" {
-					t.Fatalf("%s with %q got the error %+v, want plan_mode", method, text, refusal)
-				}
+				v.wantReason(fmt.Sprint(v.asked), "plan_mode")
 				seen = append(seen, id+" is refused")
 			}
 		}
@@ -1064,7 +1112,13 @@ func TestAMessageGoesInOnceOverARestart(t *testing.T) {
 
 func commanded(t *testing.T) *rig {
 	t.Helper()
+	return commandedBy(t, nil)
+}
+
+func commandedBy(t *testing.T, wrap func(agentrun.Program) agentrun.Program) *rig {
+	t.Helper()
 	r := newRig(t)
+	r.wrap = wrap
 	r.agent.Steering, r.agent.Unshown = true, true
 	r.agent.Commands = []string{"compact"}
 	r.launch()
@@ -1075,9 +1129,12 @@ func TestACommandOfTheProgramIsSavedAtTheEndOfItsTurn(t *testing.T) {
 	for name, tc := range map[string]struct {
 		text string
 		play func(*agentruntest.Turn) agentruntest.Outcome
+		wrap func(agentrun.Program) agentrun.Program
 		stop bool
 		want string
 	}{
+		"also when the program names neither it nor its prompt": {text: "/plan the work", play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn",
+			wrap: func(program agentrun.Program) agentrun.Program { return namesNoPrompt{program} }},
 		"also when the program does not name it": {text: "/plan the work", play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn"},
 		"when it completed":                      {play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn"},
 		"when it failed":                         {play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() }, want: "_failed"},
@@ -1086,7 +1143,7 @@ func TestACommandOfTheProgramIsSavedAtTheEndOfItsTurn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r, text := commanded(t), cmp.Or(tc.text, "/compact keep the plan")
+				r, text := commandedBy(t, tc.wrap), cmp.Or(tc.text, "/compact keep the plan")
 				r.agent.Play = tc.play
 				v := r.viewAs(ana, "write")
 				v.steer("m-81", text, free)
@@ -1135,6 +1192,10 @@ func TestTheMessageOfATurnIsSavedWhenASteeredOneIsShownFirst(t *testing.T) {
 				v.ended(asked, `{"stopReason":"end_turn"}`)
 				v.saw("m-81: "+first+", by "+ana, "m-82: Read the log., by "+ana, "m-82 is saved", "m-81 is saved")
 				v.steer("m-81", first, legionacp.OutcomeInjected)
+				r.dies()
+				if got := strings.Join(r.view("watch").messages(), "\n"); first != "/compact" && !strings.Contains(got, fmt.Sprintf("%q: %s by %q", "m-81", first, ana)) {
+					t.Fatalf("after a restart the messages are\n%s\nwant m-81 by %s", got, ana)
+				}
 			})
 		})
 	}

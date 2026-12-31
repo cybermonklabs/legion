@@ -135,9 +135,10 @@ type State struct {
 // A report or a wait that came while no turn ran counts for the next turn, and when that turn fails, it
 // gets no new try.
 //
-// SendReport passes a saved report on, as its file has it. It returns the final answer, of Dispatch or
-// of the daemon itself, and an error while there is none. The runner passes the report on again until
-// there is one, and asks for no task before that.
+// SendReport passes a saved report on, as its file has it, or a shimwire.UnreadableReport when the file
+// cannot be read. It returns the final answer, of Dispatch or of the daemon itself, and an error while
+// there is none. The runner passes the report on again until there is one, and asks for no task before
+// that. A shimwire.RefusedReport tells the daemon of an answer that only the dispatch command got.
 //
 // DeclareWait passes a saved wait on. It returns Dispatch's final answer, and an error while there
 // is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,
@@ -196,7 +197,8 @@ type Daemon interface {
 //
 // Background gives the ID and the Name of each background job that runs, always in the same order. When the
 // program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
-// be missing until that turn ends. A program that tells the agent itself gives none.
+// be missing until that turn ends. A job with Blocks has ended, and no Signal has said so yet. A program that
+// tells the agent itself gives none.
 //
 // Shows gives each place where the conversation, as the program keeps it on the disk, shows this prompt of
 // the runner, the oldest first. Place says where the model can see a message there, whoever put it there,

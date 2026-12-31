@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -13,6 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 type part struct {
@@ -57,7 +58,7 @@ func (r *runner) claim(line written) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(r.writersFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := rolefile.OpenFile(r.writersFile(), unix.O_APPEND|unix.O_CREAT|unix.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

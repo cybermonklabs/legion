@@ -1,15 +1,12 @@
 export function jsonLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  return logFields(line);
+  const fields = jsonObject(line);
+  return typeof fields?.severity === "string" && typeof fields.message === "string"
+    ? fields
+    : undefined;
 }
 
 export function logFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  if (line.startsWith("{")) {
-    const fields = jsonObject(line);
-    if (fields === undefined) return undefined;
-    return typeof fields.severity === "string" && typeof fields.message === "string"
-      ? fields
-      : slogFields(fields);
-  }
+  if (line.startsWith("{")) return jsonLogFields(line) ?? slogFields(jsonObject(line) ?? {});
   if (!SLOG_TEXT_LINE.test(line)) return undefined;
   const fields: Record<string, string> = Object.create(null);
   for (const [, key, value] of line.matchAll(SLOG_TEXT_FIELD)) {

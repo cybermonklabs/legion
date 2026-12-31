@@ -1,0 +1,732 @@
+package beside
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/stretchr/testify/require"
+)
+
+type running struct {
+	*Conversation
+	t       testing.TB
+	settled testwait.Stream[string]
+	ended   chan error
+	stop    context.CancelFunc
+}
+
+func join(t *testing.T, h *hub) *running {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	r := &running{Conversation: NewConversation(h.dial, nil), t: t, ended: make(chan error, 1), stop: stop}
+	go func() { r.ended <- r.Run(ctx) }()
+	t.Cleanup(stop)
+	return r
+}
+
+func (r *running) put(ids ...string) {
+	for _, id := range ids {
+		r.Put(Message{ID: id, Writer: "agent:other", Blocks: []acp.ContentBlock{acp.TextBlock("text of " + id)}}, func(string) { r.settled.Add(id) })
+	}
+}
+
+func (r *running) wantSettled(ids ...string) {
+	r.t.Helper()
+	for _, id := range ids {
+		testwait.Next(r.t, id+" to be settled", &r.settled, func(got string) bool { return got == id })
+	}
+}
+
+// wantNotSettled reads that no message was settled while the hub says that it holds them unsaved.
+func (r *running) wantNotSettled() {
+	r.t.Helper()
+	testwait.Span(r.t, 50*time.Millisecond, "a settled message would come at once, and nothing else says that none does")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	require.NotEmpty(r.t, r.open, "a message was settled before it was saved")
+}
+
+func TestAMessageDuringATurnIsSettledOnlyWhenItIsSaved(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	r.wantNotSettled()
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, []string{"m1"}, h.said())
+	require.Equal(t, "text of m1", h.texts["m1"])
+}
+
+func TestAMessageWhileIdleStartsATurn(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	r.wantNotSettled()
+	h.save()
+	r.wantSettled("m1")
+	h.end(acp.StopReasonEndTurn)
+	r.put("m2")
+	h.waitFor("m1", "m2")
+	h.save()
+	r.wantSettled("m2")
+	require.Equal(t, 2, h.turns)
+}
+
+func TestATurnThatBeginsInBetween(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.idle = h.begin
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 1, h.turns)
+}
+
+func TestMessagesKeepTheirOrder(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	var want []string
+	for i := range 30 {
+		want = append(want, fmt.Sprint("m", i))
+	}
+	r := join(t, h)
+	r.put(want...)
+	h.waitFor(want...)
+	h.save()
+	r.wantSettled(want...)
+	require.Equal(t, 1, h.turns)
+}
+
+func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.waitFor()
+	r.wantNotSettled()
+	require.Empty(t, h.turn, "a dropped message started a turn")
+	r.put("m2")
+	h.waitFor("m2", "m1")
+	h.save()
+	r.wantSettled("m2", "m1")
+	require.Equal(t, 2, h.turns)
+}
+
+// The launcher looks for a message for some seconds before it says that a stop dropped it, and lines of
+// the next turn can come first.
+func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.awaitAsked(2)
+	h.mu.Lock()
+	h.fates["m2"] = "silent"
+	h.mu.Unlock()
+	r.put("m2")
+	h.awaitAsked(3)
+	h.begin()
+	h.mu.Lock()
+	h.dropLocked("m1")
+	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": "m2", "state": messageSaved})
+	h.mu.Unlock()
+	r.wantSettled("m2")
+	h.mu.Lock()
+	h.late(wentIn)
+	h.mu.Unlock()
+	h.waitFor("m1")
+	require.Equal(t, 2, h.turns)
+}
+
+func TestALineOfASubagentSaysNothingOfTheAgent(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.awaitAsked(2)
+	h.mu.Lock()
+	for _, update := range []map[string]any{
+		{"sessionUpdate": legionacp.UpdateTurnStarted, "turn": "of the subagent"},
+		{"sessionUpdate": legionacp.UpdateTurnComplete, "stopReason": acp.StopReasonEndTurn},
+		{"sessionUpdate": updateMessageState, "messageId": "m1", "state": messageSaved},
+	} {
+		h.sayOfLocked("subagent", update)
+	}
+	h.mu.Unlock()
+	testwait.Span(t, 500*time.Millisecond, "the message would be offered or settled at once, and nothing says that it is not")
+	r.wantNotSettled()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Equal(t, 2, h.asked, "the message is offered only when the agent's own next turn begins")
+}
+
+// Where the launcher is not certain, it says only at the next offer that the stop holds the message.
+func TestAStopWithoutAStateForTheMessage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, fate string
+		stop       func(*hub)
+	}{
+		{"while the program is there", "", func(h *hub) { h.end(acp.StopReasonCancelled) }},
+		{"while the program is away", "", (*hub).endUnseen},
+		{"before the answer that it took the message", "slow", func(h *hub) {
+			h.end(acp.StopReasonCancelled)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.late(wentIn)
+		}},
+		{"and the launcher restarts", "", func(h *hub) {
+			h.end(acp.StopReasonCancelled)
+			h.stop()
+			h.start()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t)
+			h.unsure = true
+			h.fates["m1"] = row.fate
+			h.begin()
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			row.stop(h)
+			testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, or at the next join, and nothing says that it does not")
+			h.waitFor()
+			require.Equal(t, 1, h.turns)
+			h.begin()
+			h.waitFor("m1")
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, 2, h.turns)
+		})
+	}
+}
+
+// The launcher says that it dropped the message before the end of the turn, after it, or only when it is asked.
+func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
+		for _, dropped := range []string{"before", "after", "asked"} {
+			t.Run(fmt.Sprintf("%s, dropped %s", reason, dropped), func(t *testing.T) {
+				h := startHub(t)
+				h.unsure = dropped != "before"
+				r := join(t, h)
+				r.put("m1")
+				h.waitFor("m1")
+				h.end(reason)
+				if dropped == "after" {
+					h.mu.Lock()
+					h.dropLocked("m1")
+					h.mu.Unlock()
+				}
+				testwait.Span(t, 500*time.Millisecond, "the message would start the next turn at once, and nothing says that it does not")
+				h.waitFor()
+				require.Equal(t, 1, h.turns)
+				h.begin()
+				h.waitFor("m1")
+				h.save()
+				r.wantSettled("m1")
+			})
+		}
+	}
+}
+
+func TestAStopEndsWhileTheProgramIsAway(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.waitFor()
+	h.stop()
+	h.shortTurn()
+	h.start()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 3, h.turns, "the message has a turn of its own")
+}
+
+func TestALineOfAnEarlierConnectionSaysNothing(t *testing.T) {
+	t.Parallel()
+	c := NewConversation(nil, nil)
+	c.Put(Message{ID: "m1"}, func(string) {})
+	c.open[0].state = held
+	earlier, current := &handler{c: c}, &handler{c: c}
+	c.current = current
+	line := acpclient.Update{Kind: legionacp.UpdateTurnComplete, Raw: json.RawMessage(`{"update":{"stopReason":"end_turn"}}`)}
+	earlier.Update(line)
+	require.Equal(t, held, c.open[0].state)
+	current.Update(line)
+	require.Equal(t, toSend, c.open[0].state)
+}
+
+func TestTheLauncherRestarts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		stop func(h *hub)
+	}{
+		{"before the message is saved", (*hub).stop},
+		{"after it is saved and before it says so", (*hub).saveUnseen},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			r := join(t, h)
+			r.put("m1", "m2")
+			h.waitFor("m1", "m2")
+			row.stop(h)
+			r.wantNotSettled()
+			h.start()
+			h.waitFor("m1", "m2")
+			h.save()
+			r.wantSettled("m1", "m2")
+			require.Equal(t, []string{"m1", "m2"}, h.said())
+		})
+	}
+}
+
+type countedClose struct {
+	io.ReadWriteCloser
+	closed *atomic.Int32
+}
+
+func (c countedClose) Close() error {
+	c.closed.Add(1)
+	return c.ReadWriteCloser.Close()
+}
+
+// The launcher ends a connection, and this side of it stays open until the program closes it.
+func TestAnEndedConnectionIsClosed(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	var closed atomic.Int32
+	c := NewConversation(func(ctx context.Context) (io.ReadWriteCloser, error) {
+		rw, err := h.dial(ctx)
+		return countedClose{rw, &closed}, err
+	}, nil)
+	go func() { _ = c.Run(t.Context()) }()
+	joined := func(n int) {
+		testwait.Eventually(t, fmt.Sprintf("join %d", n), func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return len(h.joins) == n
+		})
+	}
+	joined(1)
+	require.Zero(t, closed.Load())
+	h.hangUp()
+	joined(2)
+	require.EqualValues(t, 1, closed.Load())
+}
+
+func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
+	t.Parallel()
+	for _, fate := range []string{"lost", "taken"} {
+		t.Run(fate, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			h.fates["m1"] = fate
+			r := join(t, h)
+			r.put("m1", "m2")
+			h.waitFor("m1", "m2")
+			h.save()
+			r.wantSettled("m1", "m2")
+			require.Equal(t, []string{"m1", "m2"}, h.said(), "each message once")
+			require.Len(t, h.joins, 2, "the program joined again")
+		})
+	}
+}
+
+// The launcher's answer can come after lines that say more: a stop, and the next turn.
+func TestAnAnswerOfBeforeTheNextTurn(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]legionacp.SteeringResult{"went in": wentIn, "stopped": stopped} {
+		t.Run(name, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			h.fates["m1"] = "silent"
+			r := join(t, h)
+			r.put("m1")
+			h.awaitAsked(1)
+			h.end(acp.StopReasonCancelled)
+			h.begin()
+			h.mu.Lock()
+			h.late(answer)
+			h.mu.Unlock()
+			h.waitFor("m1")
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, 2, h.turns)
+		})
+	}
+}
+
+// The launcher holds the message back for a stop. Before that answer arrives, a person's turn begins.
+func TestAnAnswerOfBeforeAPersonsTurnHoldsNothing(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	h.mu.Lock()
+	h.beginLocked("")
+	h.late(stopped)
+	h.mu.Unlock()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 1, h.turns)
+}
+
+// The message could start a turn when the launcher was asked. A person stopped another turn since.
+func TestAnAnswerOfBeforeAStopStartsNoTurn(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	h.mu.Lock()
+	h.beginLocked("")
+	h.held["m1"] = true
+	h.endLocked(acp.StopReasonCancelled)
+	h.late(mayStart)
+	h.mu.Unlock()
+	h.awaitAsked(2)
+	h.mu.Lock()
+	turns := h.turns
+	h.mu.Unlock()
+	require.Equal(t, 1, turns, "the message started a turn after the stop")
+	h.begin()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 2, h.turns)
+}
+
+// The launcher can say only now that an earlier stop dropped the message, which it has offered anew
+// since. Its answer counts and not that line.
+func TestALateDropHoldsNothing(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	h.mu.Lock()
+	h.dropLocked("m1")
+	h.late(mayStart)
+	h.mu.Unlock()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 1, h.turns)
+}
+
+func TestTheRunEndsWhileAMessageHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	r.stop()
+	require.ErrorIs(t, testwait.Receive(t, "the end of the run", r.ended), context.Canceled)
+}
+
+func TestAStopWhileTheProgramIsAway(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.endUnseen()
+	h.awaitAsked(2)
+	r.put("m2")
+	h.waitFor("m2", "m1")
+	h.save()
+	r.wantSettled("m2", "m1")
+	require.Equal(t, 2, h.turns)
+}
+
+func TestADroppedMessageAfterARestartDuringATurn(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.waitFor()
+	h.stop()
+	h.begin()
+	h.start()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+}
+
+func TestAMessageThatIsNeverTakenIsSettled(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"taken_back", "plan_mode"} {
+		for _, turn := range []bool{false, true} {
+			t.Run(fmt.Sprint(reason, " turn=", turn), func(t *testing.T) {
+				h := startHub(t)
+				if turn {
+					h.begin()
+				}
+				h.never["m1"] = reason
+				r := join(t, h)
+				r.put("m1", "m2")
+				r.wantSettled("m1")
+				h.waitFor("m2")
+			})
+		}
+	}
+}
+
+func TestARefusedMessageHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.refuses["m1"] = true
+	r := join(t, h)
+	r.put("m1", "m2", "m3")
+	h.waitFor("m2", "m3")
+	h.save()
+	r.wantSettled("m2", "m3")
+	r.wantNotSettled()
+}
+
+func TestMessagesWaitShortlyWhileAdmissionIsClosed(t *testing.T) {
+	for _, when := range []string{"before the steer", "before the prompt"} {
+		t.Run(when, func(t *testing.T) {
+			h := startHub(t)
+			asks := 3
+			if h.closed = when == "before the steer"; !h.closed {
+				asks++
+				h.idle = func() {
+					h.mu.Lock()
+					defer h.mu.Unlock()
+					h.closed = true
+				}
+			}
+			r := join(t, h)
+			began := time.Now()
+			r.put("m1", "m2", "m3")
+			h.awaitAsked(asks)
+			require.Greater(t, time.Since(began), closedWait, "one message asks for all of them")
+			r.wantNotSettled()
+			h.mu.Lock()
+			h.closed = false
+			h.mu.Unlock()
+			h.waitFor("m1", "m2", "m3")
+			require.Less(t, time.Since(began), longestWait)
+			h.save()
+			r.wantSettled("m1", "m2", "m3")
+		})
+	}
+}
+
+func TestADroppedMessageMissesAShortTurn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		stop func(*hub)
+	}{
+		{"a later stop", func(h *hub) { h.end(acp.StopReasonCancelled) }},
+		{"a later stop while the program is away", (*hub).endUnseen},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			h.end(acp.StopReasonCancelled)
+			h.shortTurn()
+			h.waitFor("m1")
+			require.Equal(t, 3, h.turns, "the message has a turn of its own")
+
+			row.stop(h)
+			testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, or at the next join, and nothing says that it does not")
+			h.waitFor()
+			r.put("m2")
+			h.waitFor("m2", "m1")
+			h.save()
+			r.wantSettled("m2", "m1")
+			require.Equal(t, 4, h.turns)
+		})
+	}
+}
+
+func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.noPictures = true
+	h.begin()
+	r := join(t, h)
+	r.Put(Message{ID: "m1", Blocks: []acp.ContentBlock{acp.TextBlock("look"), acp.ImageBlock("aGVsbG8=", "image/png")}}, func(string) {})
+	h.waitFor("m1")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Equal(t, []acp.ContentBlock{acp.TextBlock("look")}, h.blocks["m1"])
+}
+
+func TestTheJoinNamesNoWriterAndEachMessageDoes(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	r := join(t, h)
+	r.Put(Message{ID: "m1", Writer: "person:ana@example.com", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
+	r.Put(Message{ID: "m2", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
+	h.waitFor("m1", "m2")
+	require.Equal(t, map[string]string{"m1": "person:ana@example.com", "m2": ""}, h.writers)
+	require.Len(t, h.joins, 1)
+	require.NotContains(t, h.joins[0].Meta, legionacp.KeyActingFor)
+	require.JSONEq(t, `"write"`, string(h.joins[0].Meta[legionacp.KeyAccess]))
+	require.Equal(t, legionacp.HistoryPendingOnly, h.joins[0].HistoryPolicy)
+}
+
+func TestARepeatOfAnOpenMessageIsPutOnce(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1", "m1")
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1", "m1")
+	require.Equal(t, []string{"m1"}, h.said())
+}
+
+func TestTheEndOfTheSessionEndsTheRun(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.sayEnded()
+	h.stop()
+	err := testwait.Receive(t, "the run to end", r.ended)
+	require.True(t, errors.Is(err, ErrSessionEnded), "the run ended with %v", err)
+	require.Empty(t, h.said())
+}
+
+// The lines of a connection are handed over after its end too. This launcher stays up, so a program that
+// misses the agent's end joins it again and never ends.
+func TestTheEndOfTheSessionIsReadBehindTheEndOfTheConnection(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	seen := make(seenEnd, 1)
+	c := NewConversation(h.dial, slog.New(slog.NewTextHandler(seen, nil)))
+	ended := make(chan error, 1)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() { ended <- c.Run(ctx) }()
+	c.Put(Message{ID: "m1", Blocks: textBlocks("text")}, func(string) { testwait.Receive(t, "the program to see the end of the connection", seen) })
+	h.waitFor("m1")
+	h.save()
+	h.sayEnded()
+	h.hangUp()
+	require.ErrorIs(t, testwait.Receive(t, "the run to end", ended), ErrSessionEnded)
+}
+
+// seenEnd hears from the log that the program has seen the end of its connection.
+type seenEnd chan struct{}
+
+func (s seenEnd) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), "the connection to the launcher ended") {
+		select {
+		case s <- struct{}{}:
+		default:
+		}
+	}
+	return len(line), nil
+}
+
+func TestTheSessionIsTheOneOfTheJoin(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.stop()
+	r := join(t, h)
+	ended, stop := context.WithCancel(context.Background())
+	stop()
+	_, err := r.Session(ended)
+	require.ErrorIs(t, err, context.Canceled)
+	h.start()
+	session, err := r.Session(testwait.Context(t))
+	require.NoError(t, err)
+	require.Equal(t, hubSession, session)
+}
+
+func TestAnotherSessionGetsNoneOfTheMessages(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.stop()
+	h.startAs("conversation-2")
+	err := testwait.Receive(t, "the run to end", r.ended)
+	require.ErrorIs(t, err, ErrSessionEnded)
+	require.Empty(t, h.said())
+	require.Empty(t, h.waiting)
+}
+
+func TestTheRegistrationSaysWhereTheConversationComesFrom(t *testing.T) {
+	t.Parallel()
+	for stated, want := range map[string]string{
+		"":                `{"kind":"incomplete","sessions":[]}`,
+		`{"kind":"none"}`: `{"kind":"none"}`,
+	} {
+		h := startHub(t)
+		h.sources = stated
+		r := join(t, h)
+		r.put("m1")
+		h.waitFor("m1")
+		sent, err := json.Marshal(registration{TranscriptSources: r.Sources(), SubscribeRequest: listenerwire.SubscribeRequest{SessionID: "session-1"}})
+		require.NoError(t, err)
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(sent, &body))
+		require.JSONEq(t, want, string(body["transcript_sources"]))
+		require.JSONEq(t, `"session-1"`, string(body["session_id"]))
+	}
+}

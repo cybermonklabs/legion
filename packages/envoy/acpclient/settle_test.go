@@ -12,11 +12,12 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 const chunk = `{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}}`
 
-// Load and a Prompt that fails each return after the handler had the updates that came
+// Load, a Prompt that fails and a Steer while no turn runs each return after the handler had the updates that came
 // before the answer. The handler is held on the first update, so a call that does not wait returns
 // while it is held.
 func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
@@ -35,12 +36,19 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 			_, err := s.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
 			return err
 		}},
+		{"a Steer while no turn runs", legionacp.MethodSteering, false, func(t *testing.T, c *Conn) error {
+			s := &Session{c: c, id: "ses-1"}
+			if err := s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("go")}, nil); !errors.Is(err, ErrIdle) {
+				return fmt.Errorf("Steer = %w, want ErrIdle", err)
+			}
+			return nil
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newRecorder()
 			h.holdAt(1)
-			c, a := connect(t, loads, nil, h)
+			c, a := connect(t, loads, steeringMeta(t), h)
 			done := make(chan error, 1)
 			go func() { done <- tc.call(t, c) }()
 			m := a.next(tc.method)
@@ -49,7 +57,7 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 			if tc.fails {
 				a.replyError(m.ID, -32603, "Internal error", `{"errorKind":"overloaded"}`)
 			} else {
-				a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, string(*m.ID)))
+				a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"outcome":"promptRequired"}}`, string(*m.ID)))
 			}
 
 			select {
