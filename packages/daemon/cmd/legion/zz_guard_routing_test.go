@@ -44,11 +44,11 @@ if (mode === "register") {
 `
 
 var agentIDGuardRE = regexp.MustCompile(
-	`(?m)^\s*if\s*\(\s*"agent_id"\s+in\s+input\s*&&\s*typeof\s+input\.agent_id\s*===?\s*"string"\s*&&\s*input\.agent_id\s*!==?\s*""\s*\)\s*\n?\s*return;?\s*$`,
+	`(?m)^\s*if\s*\(\s*typeof\s+agentId\s*===?\s*"string"\s*&&\s*agentId\s*!==?\s*""\s*\)\s*return\s+false;?\s*$`,
 )
 
 var transcriptPathGuardRE = regexp.MustCompile(
-	`(?ms)if\s*\(\s*typeof\s+rollout\s*!==?\s*"string"\s*\|\|\s*rolloutThreadId\s*\(\s*rollout\s*\)\s*!==?\s*sessionId\.toLowerCase\s*\(\s*\)\s*\)\s*return;?`,
+	`return\s+rolloutThreadId\s*\(\s*rollout\s*\)\s*===?\s*sessionId\.toLowerCase\s*\(\s*\)\s*;?`,
 )
 
 const (
@@ -539,7 +539,7 @@ func createPreFixMutant(t *testing.T, srcPlugin, destRoot string) string {
 	if len(tpMatches) != 1 {
 		t.Fatalf("expected exactly 1 transcript_path guard, found %d", len(tpMatches))
 	}
-	mutantData = transcriptPathGuardRE.ReplaceAll(mutantData, []byte("/* TRANSCRIPT_PATH GUARD REMOVED */"))
+	mutantData = transcriptPathGuardRE.ReplaceAll(mutantData, []byte("return true; /* TRANSCRIPT_PATH GUARD REMOVED */"))
 	if err := os.WriteFile(hookPath, mutantData, 0o600); err != nil {
 		t.Fatal(err)
 	}
