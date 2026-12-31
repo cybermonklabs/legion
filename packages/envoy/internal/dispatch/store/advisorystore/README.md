@@ -221,7 +221,7 @@ A take whose statement fails waits from its start to its failure's arrival, and 
 A batched owner try that took no key answers no clock, and observes no wait.
 
 A statement over keys (`Batch.QueueKeys`) gets no lift and no save or restore of its own, and its own rows carry the server's clock.
-`Batch.Send` places one probe of the registry's own right before it in the same pgx batch, the part's `select clock_timestamp()` in a part with takes and `select 1` elsewhere, which costs no round trip: pgx hands a failure on to every read after it, so only what pgx answers to a statement in front of the statement over keys tells whether Postgres ran it.
+`Batch.Send` places one probe of the registry's own right before it, the part's `select clock_timestamp()` in a part with takes and `select 1` elsewhere, which in one pgx batch costs no round trip: pgx hands a failure on to every read after it, so only what pgx answers to a statement in front of the statement over keys in its pgx batch tells whether Postgres ran it.
 The probe runs under the statement_timeout in force, like the statement behind it.
 The start of a statement over keys is its own statement's start (`statement_timestamp()`), which each of its rows answers, and the clock of each row that answers a grant is that grant's.
 That start is the statement's own in pgx's extended protocol, which binds and executes each statement of a batch on its own; the simple protocol joins the batch into one query, whose start every statement of it answers.
@@ -245,12 +245,13 @@ Beneath TLS 1.3 every record's outer type is application data; the client's only
 A take in a batch sends its statement inside a select that answers the server's clock first, and hides that column from every reader of its result.
 A test that finds a take waiting in `pg_stat_activity` reads that text from the take (`Take.SQL`); a statement that embeds a take embeds the row's own statement (`Take.Fragment`).
 
-A sender may send a part's queued queries, in their order, as several pgx batches on one transaction, each under the context that `Batch.Send` hands it.
-A take whose statement has not run when one of those pgx batches ends stays open on its connection, and is timed and recorded when a later one runs its statement.
+`Batch.Send`'s rule for its sender: the sender sends a part as one pgx batch, or as several pgx batches on one transaction, each under the context that `Batch.Send` hands it, that hold only the part's queued queries, in their order, and of which it sends none after one failed, so that the results it returns answer that failure on `Close`.
+The registry answers a sender that keeps the rule exactly.
+A take whose statement has not run when one of those pgx batches ends stays open on its connection, and is timed and recorded as in one pgx batch when a later one runs its statement, against the part's T0, which the first of them carried.
 A take whose statement has not run when its transaction or its connection ends, or when the part's results close, observes no wait, starts no hold and adds no take to the recorder.
-A statement over keys of such a part answers by its own pgx batch: its probe tells whether it ran only where the probe answers in that pgx batch, and where the probe went out in an earlier one, the statement is the first of its own pgx batch, which pgx hands no earlier failure, so its own result is its answer, held and recorded as in one pgx batch.
-In a part with takes it is timed against the part's T0, which it lacks where the pgx batch that carries T0 was never sent; it then observes no wait and no hold.
-A sender that sends a later pgx batch after an earlier one failed can make a statement over keys whose own pgx batch was never sent answer `ErrNotRead`, since a callback of that later pgx batch counts as one of its part.
+A statement over keys whose probe went out in an earlier pgx batch is the first statement of its own, which pgx hands no earlier failure, so its own result is its answer, timed, held and recorded as in one pgx batch.
+Where pgx answers it no result but a failure that is not the server's, pgx did not send its pgx batch, or the connection broke or the part's context ended before it answered: it holds nothing, and it answers `ErrNotRun`, observes no wait, starts no hold and adds no take to the recorder.
+A sender that sends a pgx batch of a part after one failed, or adds statements of its own, gets no exact answer from the registry, and rolls the transaction back on any failure.
 
 When the Go context of a batch ends before a take of it answers, pgx closes the connection, and no clock arrives.
 That take observes no wait, starts no hold and adds no take to the recorder.
