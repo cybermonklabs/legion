@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -718,6 +719,16 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	waitForLandedAppends(t, there, id)
 
 	relay := storedRelay(t, database, id, cursor.historyGeneration(), cursor.heldThrough())
+	closing := here.srv.acquireGate(id)
+	defer here.srv.releaseGate(id, closing)
+	if err := closing.acquire(ctx); err != nil {
+		t.Fatalf("hold the document as a close does: %v", err)
+	}
+	here.Relayed(ctx, relay)
+	if held, charge := strings.Count(liveMarkdown(t, here, id), "x"), chargeOf(here, id); held != 0 || charge != opened {
+		t.Errorf("a relay that came while a close held the document left %d of its edits and a charge of %d, want none and the %d from before", held, charge, opened)
+	}
+	closing.Release(wholeCloseGate)
 	here.Relayed(ctx, relay)
 	if held := strings.Count(liveMarkdown(t, here, id), "x"); held != typed {
 		t.Fatalf("the first process holds %d of the %d relayed edits", held, typed)
@@ -750,7 +761,10 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 func TestTheChargeWaitsForTheEditsThatAFoldCovers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	failing := &failingCatchUpReads{}
+	var armed atomic.Bool
+	failing := failingReads(func(statement string) bool {
+		return armed.Load() && (statement == catchUpStatement || statement == guardedCatchUpStatement)
+	})
 	here, hereServer := newTestServiceInstance(t, storetest.TracedStore(t, database, failing))
 	there, thereServer := newTestServiceInstance(t, database)
 	id := createDocuments(t, database, 1)[0]
@@ -771,12 +785,12 @@ func TestTheChargeWaitsForTheEditsThatAFoldCovers(t *testing.T) {
 	waitForLandedAppends(t, there, id)
 	foldAgedRows(t, there, id)
 
-	failing.armed.Store(true)
+	armed.Store(true)
 	rereadRooms(t, here)
 	if charge := chargeOf(here, id); charge != opened {
 		t.Errorf("the document is charged %d for a fold that covers an edit it does not hold, want the %d from before", charge, opened)
 	}
-	failing.armed.Store(false)
+	armed.Store(false)
 	rereadRooms(t, here)
 	testwait.Until(t, "the first process to close the document whose missing edit the fold took from the stored rows", func() (int64, bool) {
 		return chargeOf(here, id), here.srv.GetDoc(id) != live

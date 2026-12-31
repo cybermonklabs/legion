@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"

@@ -95,7 +95,8 @@ Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this chec
 
 Dispatch no longer runs ten one-time fills of earlier releases.
 A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on the seed of a build that has dropped the fills' tables it cannot start, and on another newer seed it would run them inside the window.
-The stack, the cluster copy and the VM deployment refuse a seed that lacks a retired fill's creating migration that the build holds, and a build that lacks a migration the seed holds.
+The stack and the cluster copy refuse a seed that lacks a retired fill's creating migration that the build holds.
+The stack also refuses a build that lacks a migration the seed holds; the cluster copy does not.
 Nothing checks that an older build's fills ended on its own seed: run the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed` first; it must answer `0`.
 On another answer, run that Dispatch on the template itself: after `stack.sh reset`, run `stack.sh stop dispatch`, set `dispatch_db` to `dispatch_seed` in `stack.json`, and run `stack.sh start-dispatch`; once the query answers `0`, stop Dispatch again before the steps.
 
@@ -119,6 +120,35 @@ So interleave at least five runs of each build on one quiet machine in one sessi
 
 Writes, reads and editor updates are open-loop Poisson from the RNG seed, so two runs of a step offer the same arrivals.
 A `--schedule` varies the load over the window; the recovery after its last drop is judged in 10 s windows (99% of reads 2xx, 95% of writes committed, read p99 at most twice the reference).
+
+### The spec loop
+
+The second population needs a seed of its own, and `run-step.sh` passes none, so call `loadgen` itself.
+Seed in this order:
+
+1. `loop-seed-plan` plans the seed; `-rehearsal <n>` plans the first n proposals alone.
+
+2. `loop-seed-write -plan <plan>` writes it through Dispatch's API, and resumes where it stopped.
+
+3. `loop-seed-check -plan <plan> -pg <url>` compares the database with the plan.
+   A URL that holds a password goes in a file, for `-pg-file`; the next command takes the same flags.
+
+4. `loop-seed-export -plan <plan> -pg <url>` writes the `loopseed.seed.json` that a run reads.
+
+5. `seed` writes the baseline population's seed.
+
+6. `seed-finish` waits until Dispatch has indexed both.
+
+A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
+At factor 2 that is:
+
+```bash
+loadgen run -name 2x -out <step dir> -seed <seed.json> -loop-seed <loopseed.seed.json> -loop-factor 2 \
+  -baseline-events 4 -events 11 -baseline-requests 60 -requests 137 -unit-starts 3.5 -sessions 400 \
+  -loop-listeners <url>,<url> -route-mix routes-spec-loop-2026-11-03.txt -generator-role <role>
+```
+
+`loadgen curves -series loop` judges the steps, and voids a step that names no `-generator-role`.
 
 ### Route mixes
 
@@ -310,7 +340,6 @@ Its floors (editors under 90% of their rate, under 1,000 paired markers, no stor
 Delivery latency times a write's first event to each session that gets it: from the client's send, from its arrival in Dispatch's socket (so the queue before the commit counts), and from its commit (`pg_xact_commit_timestamp`), which needs `loadgen` and Postgres on one clock; `clock_anomalies` above 0 says they disagree.
 A write that timed out but committed counts as committed.
 Percentiles are the lower nearest rank; `server-latency` and `accesslog` take the nearest rank.
-`loadgen step-check` judges one spec-loop step from its own files and exits 1 on a failed or set-aside step.
 
 ## Replay
 
@@ -450,7 +479,7 @@ The run directory is `${LOADTEST_CLUSTER_ROOT:-$TMPDIR/dispatch-loadtest-cluster
 A step directory adds to a local step's files `copy-meta.json`, `reset.json`, `cgroup.json`, `pg-disk.json`, Postgres's write-out counters before and after, the stored-order output, `CODEPATHS.md` (Dispatch's CPU and memory by code path; from `replay` or `collect`), and `step-failed.json` when it failed.
 `cgroup.json` fails a step for a time over its limit without a sample of a pod, but it takes a pod whose samples end for one that left, as a rolled pod does; the crash check fails a pod that ended otherwise.
 
-`loadgen curves` (`-series cluster`, or `loop` for the VM deployment) writes `CURVES.md`, `curves.csv`, `KNEES.md`, `refine.txt` and, with an hour, `TREND.md`.
+`loadgen curves` (`-series cluster`, or `loop` for the spec loop) writes `CURVES.md`, `curves.csv`, `KNEES.md`, `refine.txt` and, with an hour, `TREND.md`.
 A step passes when each criterion of its series holds:
 (a) committed writes ≥ 0.95 × offered;
 (b) reads 2xx ≥ 0.99 × sent, and sent ≥ 0.95 × target;
@@ -467,35 +496,6 @@ The copy has no cloud-sql-proxy, Postgres in a pod with JIT off on a claim whose
 **After a killed run** the copy and the lock stay; 15 minutes after its heartbeat stops, `up` calls it stale and gives the `down --run <id>` that clears it.
 A kept run may still be in use: confirm with its issue's holder first.
 
-## VM deployment
-
-`vm/vm.sh` runs the spec loop's load on the virtual machines a deployment file names and a Cloud SQL instance of their own, from a Legion worker pod over ssh: `up`, `check`, `seed`, `reset`, `step`, `series`, `collect` and `down`, with `cluster.sh`'s run directory.
-It creates, resizes and removes no machine and no instance.
-[vm/deployment.example.json](vm/deployment.example.json) shows every key: the machines and their containers, the load machine, image digests, the database and template, credential sources, load parameters and the production addresses that must be unreachable.
-Keep the filled file outside the repository, readable by its owner alone.
-
-```bash
-packages/envoy/loadtest/vm/vm.sh <command> --config "$deployment_file"
-```
-
-`check` reads back every container, the instance's settings, the machines' limits, and that every production address is refused; stop on any difference.
-The run directory is `${LOADTEST_VM_ROOT:-$TMPDIR/dispatch-loadtest-vm}/<run id>`.
-
-- The machines take no project ssh keys: each subcommand imports the run's own key for the deployment's login account through OS Login, for 24 hours.
-
-- Each container's settings go in an environment file of mode 600 on its machine, written over ssh's standard input.
-
-- To reseed, drop both databases and the load machine's `seed.json`, and keep one Dispatch image until the template exists.
-
-- A machine stops itself 72 hours after it starts, so a step whose machine stopped is discarded and exits 3.
-
-- Every profile of the window is `loadgen run`'s own, through one ssh tunnel: Go serves one CPU profile at a time, and a read by the driver would fall inside the window it measures.
-  `profiles.txt` names each file's writer.
-
-- Each step records the instance's CPU and memory (`loadgen cloudsql-cpu`), its slowest statements and lock waits (`loadgen pg-statements`), and the database's size (`loadgen pg-size`).
-
-The worker needs `ssh`, `ssh-keygen`, `curl`, `jq`, `psql`, `tar`, `gzip`, `git`, `loadgen` and, beside it, `fixturebuckets`, and the machines need `nc`.
-
 ## Command help
 
 Each program and script of this table, except `common.sh`, answers `--help` and `-h` on standard output with exit 0.
@@ -507,7 +507,7 @@ From `packages/envoy`:
 | `browsertype` | `go run ./loadtest/browsertype --help`: peers typing into documents over their rooms. |
 | `cmd/webhook-corpus` | `go run ./loadtest/cmd/webhook-corpus --help`, `mix --help`, `scan --help`; [its README](cmd/webhook-corpus/README.md) gives its inputs. |
 | `stack.sh`, `run-step.sh`, `run-series.sh`, `restart-step.sh`, `read-limits.sh`, `polls-limits.sh`, `polls-check.sh`, `replay.sh` | `loadtest/<script> --help` |
-| `cluster/cluster.sh`, `cluster/render-nats.sh`, `vm/vm.sh`, `vm/sample.sh` | `loadtest/<path> --help` |
+| `cluster/cluster.sh`, `cluster/render-nats.sh` | `loadtest/<path> --help` |
 | `job/lists-run.sh`, `job/issue-list-run.sh`, `job/continuation-run.sh`, `job/v2-tenfold-start-state.sh` | `loadtest/<path> --help` |
 | [common.sh](common.sh) | None: a library the scripts source. |
 

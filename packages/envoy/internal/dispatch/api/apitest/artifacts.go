@@ -21,13 +21,9 @@ func CreateArtifactIssue(t *testing.T, handler http.Handler) model.Issue {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	return CreateIssue(t, handler, map[string]string{
 		"project": "TEST", "title": "Artifact issue",
 	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
 }
 
 func PngBytes(body string) []byte {
@@ -52,8 +48,5 @@ func Unspooled(t *testing.T, send func()) {
 
 func CloseArtifactIssue(t *testing.T, handler http.Handler, issueKey string) {
 	t.Helper()
-	if closing := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issueKey,
-		map[string]string{"status": "done"}, "alice"); closing.Code != http.StatusOK {
-		t.Fatalf("close the issue: status=%d body=%s", closing.Code, closing.Body.String())
-	}
+	ChangeIssue(t, handler, issueKey, map[string]string{"status": "done"}, "alice")
 }
