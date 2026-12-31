@@ -34,8 +34,9 @@ const (
 func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		order   []string
-		resumes bool
+		order     []string
+		resumes   bool
+		stoppedBy string
 	}{
 		{order: []string{"park", "resume"}, resumes: true},
 		{order: []string{"park", "person's in_progress"}},
@@ -44,7 +45,7 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 		{order: []string{"result", "park", "resume"}, resumes: true},
 		{order: []string{"park", "result", "person's todo"}, resumes: true},
 		{order: []string{"park", "result", "person's in_progress"}},
-		{order: []string{"park", "person's done"}},
+		{order: []string{"park", "person's done"}, resumes: true, stoppedBy: parkOrderChild},
 	} {
 		t.Run(fmt.Sprint(tc.order), func(t *testing.T) {
 			t.Parallel()
@@ -102,7 +103,8 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 			r.restart()
 			r.drain()
 			check := readProductionCheck(t, r.pool, r.records, parkOrderChild)
-			stoppedBy := readIssue(t, r.pool, parkOrderChild).StoppedBy
+			issue := readIssue(t, r.pool, parkOrderChild)
+			stoppedBy := issue.StoppedBy
 			if !tc.resumes {
 				if got := r.launches(); got != 1 || !r.runsNothing() || stoppedBy != parkOrderChild || check.Looks != 2 || r.startRows() != startsAtPark ||
 					heldResult != 0 && (check.RelookSeq != heldResult || check.LastWakeKind != "result") {
@@ -112,10 +114,14 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 				}
 				return
 			}
-			if got := r.launches(); got != 2 || !check.Open() || !check.LookOpen || r.runsNothing() || stoppedBy != "" ||
+			if got := r.launches(); got != 2 || !check.Open() || !check.LookOpen || r.runsNothing() || stoppedBy != tc.stoppedBy ||
 				heldResult != 0 && (check.RelookSeq != heldResult || check.LastWakeKind != "result") {
-				t.Fatalf("after %v and a restart between each two: launches = %d, the check = %+v, the checker runs nothing = %t, stopped by %q; want 2 launches, the checker on an open look and the stop cleared, a result held while parked the cause of that look: an issue that waits with nothing left to wake it waits for ever",
-					tc.order, got, check, r.runsNothing(), stoppedBy)
+				t.Fatalf("after %v and a restart between each two: launches = %d, check = %+v, the checker runs nothing = %t, stop source = %q. Want two launches, an open look, a running checker, stop source %q, and a result held while parked as the cause if one arrived",
+					tc.order, got, check, r.runsNothing(), stoppedBy, tc.stoppedBy)
+			}
+			if tc.stoppedBy != "" && (issue.Phase != phase.Done || issue.Status != "done" || !check.Last || check.Looks != 3) {
+				t.Fatalf("the controller's stopped issue after close and restart is at %s/%s with check %+v. Want the issue closed and the check on its third and final look",
+					issue.Phase, issue.Status, check)
 			}
 			if pending := r.pendingLook(); pending == nil || pending.CheckLook.Look != check.Looks || pending.LookID != check.LookID {
 				t.Fatalf("after %v and a restart between each two: the checker of %s holds look %+v, want look %d with look ID %s, the look its check is on",

@@ -75,8 +75,10 @@ func VerificationParked(issue Issue) bool {
 	return issue.Phase == phase.Verifying && (issue.Status == "backlog" || issue.Status == "icebox")
 }
 
+// CheckerStartsIn allows a closed issue to verify an earlier merge while keeping its stop in force for workflow work.
 func CheckerStartsIn(issue Issue) bool {
-	return issue.StoppedBy == "" && !VerificationParked(issue)
+	return issue.Phase == phase.Done && issue.Status == DoneStatus ||
+		issue.StoppedBy == "" && !VerificationParked(issue)
 }
 
 func RunsAgain(issue Issue) bool {

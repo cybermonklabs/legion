@@ -15,6 +15,7 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 	if err != nil {
 		return 0, 0, err
 	}
+	now := e.now()
 	for _, check := range open {
 		if check.Project != e.cfg.Project {
 			continue
@@ -36,6 +37,18 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 				e.logOnCommit(ctx, "workflow: the boot gave an open production check the generation it opened at", "issue", issue.Key,
 					"mergeCommit", check.MergeSHA, "openedGeneration", opened, "generation", issue.Generation, "runsAgain", record.RunsAgain(*issue))
 			}
+		}
+		if !check.LookOpen && (check.Last || !now.Before(check.BoundAt)) &&
+			issue.StoppedBy != "" && record.CheckerStartsIn(*issue) && check.CanRunIn(*issue) {
+			if check.Last {
+				err = e.startLook(ctx, tx, *issue, &check, check.LastWakeKind, check.LastWakeDetail, true)
+			} else {
+				err = e.startBoundLook(ctx, tx, *issue, &check)
+			}
+			if err != nil {
+				return 0, 0, err
+			}
+			continue
 		}
 		reissue, why := false, ""
 		switch {
