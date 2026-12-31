@@ -112,8 +112,9 @@ func TestLegacyRetiredRegionalHistory(t *testing.T) {
 			scheduler := New(f.db, ports, f.clock)
 			tickErr := scheduler.Tick(f.ctx)
 			wantCentral := int64(1)
+			wantReason := central + ": UNKNOWN: retired generation " + generation + " at sequence 2 lacks a verified publication receipt"
 			if name == "versioned-receipt" {
-				wantCentral = 2
+				wantCentral, wantReason = 2, ""
 			}
 			var state, reason string
 			var issued int64
@@ -129,7 +130,7 @@ func TestLegacyRetiredRegionalHistory(t *testing.T) {
 				}
 				return
 			}
-			if tickErr != nil || state == "failing" || reason == "sequence-history-lost" || len(f.ports.failures) != 0 ||
+			if !onlyReadReason(tickErr, wantReason) || state == "failing" || reason == "sequence-history-lost" || len(f.ports.failures) != 0 ||
 				watermark(west) != 2 || watermark(central) != wantCentral || issued != 3 || len(builds) != 3 {
 				t.Fatalf("legacy Central retirement must leave Central at %d and let West proceed: state=%q reason=%q West=%d Central=%d issued=%d builds=%d alerts=%v error=%v",
 					wantCentral, state, reason, watermark(west), watermark(central), issued, len(builds), f.ports.failures, tickErr)

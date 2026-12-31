@@ -219,6 +219,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 			result, outcome = &verified, "ok"
 		}
 	}
+	var buildReadErr error
 	fallback := updateFallback(request.Kind, outcome)
 	if buildKind(request.Kind) && (result != nil || fallback) {
 		chain := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
@@ -226,9 +227,10 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if err := ownsLease(); err != nil {
 			return err
 		}
-		if err := s.checkIndexState(ctx, chain, &indexes, &err); err != nil {
-			return err
+		if historyErr := s.checkIndexState(ctx, chain, &indexes, &err); historyErr != nil {
+			return errors.Join(historyErr, err)
 		}
+		buildReadErr = err
 		if fallback {
 			fallbackReadErr = establishedIndexError(request.ChainID, indexes, err)
 		}
@@ -349,7 +351,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	if err == nil && failed != nil {
 		if historyIncident != nil {
 			s.ports.ObserveFailure(*failed, sequenceHistoryLost)
-			return errors.Join(historyIncident, readErr)
+			return errors.Join(historyIncident, readErr, buildReadErr)
 		}
 		s.ports.ObserveFailure(*failed, outcome)
 	}
@@ -357,6 +359,9 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if deleteErr := s.bundles.DeleteBundle(ctx, *request.Bundle, generation); deleteErr != nil {
 			err = fmt.Errorf("delete closed attempt's source bundle: %w", deleteErr)
 		}
+	}
+	if !errors.Is(err, buildReadErr) {
+		err = errors.Join(err, buildReadErr)
 	}
 	return errors.Join(err, readErr)
 }

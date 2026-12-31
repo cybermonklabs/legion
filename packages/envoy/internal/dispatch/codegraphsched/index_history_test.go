@@ -468,7 +468,11 @@ func TestRegionalIndexVerificationRecoversExistingSeedFloor(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(f.ports.builds()) != 2 || f.latest().RunSequence != 14 {
+			wantReasons := map[string]string{
+				"central-denied":      "fixture denied Central index read",
+				"central-seed-denied": "us-central1: UNKNOWN: legacy index seed proof: fixture denied Central seed receipt read",
+			}
+			if !onlyReadReason(err, wantReasons[name]) || len(f.ports.builds()) != 2 || f.latest().RunSequence != 14 {
 				t.Fatalf("existing seed history stopped the upgraded chain: builds=%d alerts=%v error=%v", len(f.ports.builds()), f.ports.failures, err)
 			}
 			if got := testIndexWatermark(t, f, address, indexRegions[0], "fixture-"+indexRegions[0]); got != 7 {
@@ -583,4 +587,19 @@ func testIndexWatermark(t *testing.T, f *fixture, chain Chain, region, bucket st
 		where test = $1 and chain_id = $2 and repo = $3 and region = $4 and bucket = $5), 0)`,
 		chain.Source.Test, chain.ID, chain.Source.Repo, region, bucket).Scan(&sequence))
 	return sequence
+}
+
+func onlyReadReason(err error, reason string) bool {
+	if err == nil || reason == "" {
+		return err == nil && reason == ""
+	}
+	for _, line := range strings.Split(err.Error(), "\n") {
+		if job, rest, cut := strings.Cut(line, ": "); cut && strings.HasPrefix(job, "reconcile job ") {
+			line = rest
+		}
+		if line != reason {
+			return false
+		}
+	}
+	return true
 }

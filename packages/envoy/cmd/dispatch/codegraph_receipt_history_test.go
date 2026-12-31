@@ -262,7 +262,7 @@ func TestCodegraphReceiptSequenceHistory(t *testing.T) {
 			require.Equal(t, "ok", ports.result.Buckets["us-west1"].Result)
 
 			if !tc.wantHalt {
-				require.NoError(t, tickErr)
+				requireOnlyReadReason(t, tickErr, "us-central1: index-unreadable: gs://"+fixedRetryCentral+"/"+indexName)
 				var watermark int64
 				require.NoError(t, db.QueryRow(ctx, `select verified_sequence from codegraph_index_watermarks
 					where test and chain_id = $1 and repo = $2 and region = 'us-central1' and bucket = $3`,

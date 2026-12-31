@@ -291,10 +291,15 @@ func TestCodegraphReceiptHistorySurvivesFailedHaltWrite(t *testing.T) {
 		require.True(t, states[0].Readable, "West must remain usable during the outage")
 		require.Equal(t, &codegraphsched.Entry{Generation: entry.Generation, Commit: entry.Commit, RunSequence: entry.RunSequence}, states[0].Newest)
 	}
+	centralReason := "us-central1: index-unreadable: gs://" + fixedRetryCentral + "/" + indexName
+	requireCentralReason := func(err error, step string, sequence int64) {
+		t.Helper()
+		requireOnlyReadReason(t, err, centralReason, "%s sequence %d during the Central outage", step, sequence)
+	}
 	settleDuringOutage := func(request codegraphsched.JobRequest, entry codegraphbases.Entry, centralResult string) {
 		t.Helper()
 		denied := deniedCentralReads.Load()
-		require.NoError(t, restarted.Tick(ctx), "settle sequence %d during the Central outage", request.RunSequence)
+		requireCentralReason(restarted.Tick(ctx), "settle", request.RunSequence)
 		require.Greater(t, deniedCentralReads.Load(), denied, "settlement must encounter the Central denial")
 		var finished *time.Time
 		var saved *codegraphsched.Result
@@ -313,7 +318,7 @@ func TestCodegraphReceiptHistorySurvivesFailedHaltWrite(t *testing.T) {
 	for sequence := int64(3); sequence <= 8; sequence++ {
 		markPush(sequence)
 		denied := deniedCentralReads.Load()
-		require.NoError(t, restarted.Tick(ctx), "allocate sequence %d during the Central outage", sequence)
+		requireCentralReason(restarted.Tick(ctx), "allocate", sequence)
 		require.Greater(t, deniedCentralReads.Load(), denied, "allocation or submission must encounter the Central denial")
 		request := readAttempt(sequence, codegraphsched.KindUpdate, west.Generation)
 		if sequence == 7 {

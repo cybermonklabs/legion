@@ -121,7 +121,7 @@ func (s *Scheduler) Repair(ctx context.Context) error {
 		}
 		state, readErr := s.ports.ReadState(ctx, chain.Chain)
 		if err := s.checkIndexState(ctx, chain.Chain, &state, &readErr); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, err, readErr)
 			continue
 		}
 		errs = append(errs, readErr, s.ports.ObserveLag(ctx, chain.Chain, head, state))
@@ -224,7 +224,7 @@ func indexInventoryError(chainID string, state [2]BucketState, readErr error) er
 
 func establishedIndexError(chainID string, state [2]BucketState, readErr error) error {
 	if missing := missingIndexRegions(state); len(missing) > 0 {
-		return fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", chainID, missing)
+		return errors.Join(fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", chainID, missing), readErr)
 	}
 	if !state[0].Readable && !state[1].Readable {
 		return indexInventoryError(chainID, state, readErr)
@@ -496,7 +496,11 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			state, readErr = s.ports.ReadState(ctx, snapshot.Chain)
 		}
 		historyErr := s.checkIndexState(ctx, snapshot.Chain, &state, &readErr)
-		if err := errors.Join(historyErr, establishedIndexError(snapshot.ID, state, readErr)); err != nil {
+		indexErr := establishedIndexError(snapshot.ID, state, readErr)
+		if indexErr == nil {
+			errs = append(errs, readErr)
+		}
+		if err := errors.Join(historyErr, indexErr); err != nil {
 			errs = append(errs, err)
 			continue
 		}
