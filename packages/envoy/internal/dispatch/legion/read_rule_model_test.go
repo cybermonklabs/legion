@@ -900,10 +900,14 @@ func (m *readRuleModel) finish() {
 	if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleSettle) {
 		m.record("end: take-over, so each message handed back with a delay comes back at once")
 		m.rig.stop()
+		began := time.Now()
 		m.startIntake()
 		if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleFloor) {
 			m.fail(index, 3, "%s after a take-over once INFRA caught up, the durable has not acknowledged every message through stream sequence %d: %+v; hand-backs by stream sequence %v",
 				readRuleFloor, last, m.rig.consumerInfo(), m.rig.handBacksOf())
+		}
+		if took := time.Since(began); took > readRuleFloor {
+			m.fail(index, 3, "the durable acknowledged every message through stream sequence %d %s after a take-over once INFRA caught up, want within %s", last, took, readRuleFloor)
 		}
 	}
 	mostHandBacks := 0

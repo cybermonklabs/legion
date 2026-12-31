@@ -83,7 +83,8 @@ These waits pass a span of real time, and stay:
 
 - `TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute`'s daemon answers each read 200 ms late in real time (`fakeDaemon.slows`).
 
-Every other wait here ends at its condition, or fails the test at the binary's own deadline (`testwait.Until`).
+Every other wait of the rig ends at its condition, or fails the test at the binary's own deadline (`testwait.Until`).
+The waits of this package that give up sooner are the ones through `testwait.Eventually`, after one minute, and `announcements` (`whole_read_test.go`), which waits 10 s for a notification of `StateChannel`.
 `rig.runUntil` also ends, and answers false, once the rig is quiet and nothing is due within its budget of moves.
 A seed goes on from that answer where the condition need not come:
 `stopsAnsweringStep` goes on to its checks, `finish` takes the durable over and waits again, and `awaitCaughtUp` has the daemon publish its next message where the cursor owes a failed read that no message holds.

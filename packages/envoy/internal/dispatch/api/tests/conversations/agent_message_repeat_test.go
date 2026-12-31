@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime/pprof"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -293,13 +292,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 			t.Fatalf("the send answered %d %s at the signal, while the listener still held it", early.Code, early.Body)
 		default:
 		}
-		var sending string
-		for _, trace := range goroutinetest.Traces() {
-			header, frames, _ := strings.Cut(trace, "\n")
-			if strings.Contains(header, strconv.Quote(listener.URL)) && strings.Contains(frames, "envoy.(*Client).Send(") {
-				sending = trace
-			}
-		}
+		sending := strings.Join(goroutinetest.Labelled("dispatch_test_listener", listener.URL, "envoy.(*Client).Send("), "\n\n")
 		return sending, strings.Contains(sending, " [select") && strings.Contains(sending, "(*persistConn).roundTrip(")
 	})
 	close(release)
