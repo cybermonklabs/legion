@@ -400,6 +400,24 @@ func TestAnIssueGetsTheEventOfADeployOnceUnderTwoSpellings(t *testing.T) {
 				t.Errorf("the write of the row that was listed first recorded the event again: %t (%v)", wrote, err)
 			}
 		}},
+		"a row that was listed is stored again before its write": {run: func(t *testing.T, s steps) {
+			s.stored(one, issue)
+			s.stored(other, issue)
+			s.ship()
+			listed, err := listUnrecordedShipped(s.ctx, s.pool, one)
+			if err != nil || len(listed) != 2 || listed[0].Repo != other {
+				t.Fatalf("the rows without the event of their deploy are %v (%v), want %s#1 and %s#1", listed, err, other, one)
+			}
+			s.eventRuns(t)
+			if _, err := s.pool.Exec(s.ctx, `delete from delivery_pull_requests where repo = $1 and number = 1`, other); err != nil {
+				t.Fatalf("delete the row of %s: %v", other, err)
+			}
+			s.stored(other, issue)
+			s.pass(t)
+			if wrote, err := recordDeployedEvent(s.ctx, s.pool, events.NewBroker(), listed[0]); err != nil || wrote {
+				t.Errorf("the write of the row that was stored again recorded the event again: %t (%v)", wrote, err)
+			}
+		}},
 		"one row moves to another issue after the event": {run: func(t *testing.T, s steps) {
 			s.stored(one, issue)
 			s.stored(other, issue)
