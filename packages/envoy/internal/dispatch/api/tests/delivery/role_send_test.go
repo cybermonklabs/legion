@@ -112,6 +112,11 @@ func readFails(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(`{"error":"the role store does not answer"}`))
 }
 
+func readUnavailable(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte(`{"error":"the role store is away"}`))
+}
+
 func readGetsNoAnswer(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
 type roleSendRig struct {

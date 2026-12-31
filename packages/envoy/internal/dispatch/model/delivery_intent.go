@@ -35,7 +35,7 @@ import (
 // an earlier event of its owner is tried long after its creation.
 //
 // LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
-// was tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
+// was tried, nil means that a send may have begun and nothing was recorded after it (rolesend.EarlierCause).
 //
 // PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
 // selects an intent, and the relay sets it where it cannot decode the intent's post, attempt or event
