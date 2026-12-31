@@ -317,6 +317,7 @@ test("another tab dismissing a thread while its Inbox Reply waits on an agent's 
       expect(posted, "the Reply still waited on the held agent-state read").toBe(0);
 
       await landReply(page, issue.key, thread, () => statesHeld.resolve());
+      expect(posted, "the Reply is posted once its agent-state read answers").toBe(1);
       await expectStillOnBody(
         page,
         offsets,
