@@ -28,19 +28,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func newRetroRig(t *testing.T) *pacedLaunchRig {
+func newRetroRig(t *testing.T, root string) *pacedLaunchRig {
 	t.Helper()
 	const retro = "generated/retro/1/default/build"
 	task := dispatch.WorkflowTask{ID: retro, BlockID: retro, Role: "retro", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
-	return newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
+	p := newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
 		s.PullRequests, s.Tasks[0].Serves = openPullAt(pacedLaunchHead), new("default/build")
 		grantOwnTeamPlan(s)
 	})
+	if root != "" {
+		p.asChildOf(root)
+	}
+	return p
 }
 
 func newClosedRetroRig(t *testing.T) *pacedLaunchRig {
 	t.Helper()
-	p := newRetroRig(t)
+	p := newRetroRig(t, "")
 	p.closeTheIssue()
 	return p
 }
@@ -89,15 +93,14 @@ func TestARetroQueuedWhenItsIssueClosesStarts(t *testing.T) {
 	t.Parallel()
 	t.Run("in the same daemon", func(t *testing.T) {
 		t.Parallel()
-		p := newRetroRig(t)
+		p := newRetroRig(t, "")
 		p.refusedThenClosed()
 		p.nextPacedRead(1)
 		p.started(pacedLaunchHead)
 	})
 	t.Run("a month after a child closed under a root that still runs", func(t *testing.T) {
 		t.Parallel()
-		p := newRetroRig(t)
-		p.asChildOf(closedRetroRoot)
+		p := newRetroRig(t, closedRetroRoot)
 		if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, closedRetroRoot, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +113,7 @@ func TestARetroQueuedWhenItsIssueClosesStarts(t *testing.T) {
 	})
 	t.Run("from the first roster of a restarted daemon", func(t *testing.T) {
 		t.Parallel()
-		p := newRetroRig(t)
+		p := newRetroRig(t, "")
 		p.refusedThenClosed()
 		p.restartFrom()
 		read := make(chan struct{}, 1)
@@ -154,10 +157,7 @@ func TestARetroStartsNoMoreOnceTheCleanupOfItsTreeHasBegun(t *testing.T) {
 		} {
 			t.Run(name+", "+when, func(t *testing.T) {
 				t.Parallel()
-				p := newRetroRig(t)
-				if root != "" {
-					p.asChildOf(root)
-				}
+				p := newRetroRig(t, root)
 				p.refusedThenClosed()
 				asked := 1
 				if tc.asItStarts {
@@ -196,7 +196,7 @@ func TestARetroThatStandsNoMoreWhenItsIssueClosesNeverStarts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := newRetroRig(t)
+			p := newRetroRig(t, "")
 			p.refusedThenClosed()
 			p.dispatch.change(func() { lose(p.dispatch.snapshot) })
 			p.nextPacedRead(1)
@@ -344,10 +344,7 @@ func TestARetroThatStartsAsItsIssueClosesOutlivesTheClosesStops(t *testing.T) {
 			for _, kind := range issue.kinds {
 				t.Run(fmt.Sprintf("%s %s, %s", issue.name, kind, before), func(t *testing.T) {
 					t.Parallel()
-					p := newRetroRig(t)
-					if issue.root != "" {
-						p.asChildOf(issue.root)
-					}
+					p := newRetroRig(t, issue.root)
 					tc.state(p)
 					p.takeTheClose(kind)
 					suspensions, spawns, launch := p.runTheClosesStops(), len(p.rt.CallsOf("Spawn")), p.launch()
@@ -418,10 +415,7 @@ func TestARetroThatWaitsItsTurnAsItsIssueClosesStartsAtThatTurn(t *testing.T) {
 		for _, kind := range []closeKind{verifiedClose, listedAlone} {
 			t.Run(name+" "+string(kind), func(t *testing.T) {
 				t.Parallel()
-				p := newRetroRig(t)
-				if root != "" {
-					p.asChildOf(root)
-				}
+				p := newRetroRig(t, root)
 				turn := p.waitsItsTurn()
 				p.takeTheClose(kind)
 				suspensions := p.runTheClosesStops()
@@ -441,7 +435,7 @@ func TestARetroThatWaitsItsTurnAsItsIssueClosesStartsAtThatTurn(t *testing.T) {
 
 func TestARetroWhoseTurnStartsNothingLetsItsMachineGo(t *testing.T) {
 	t.Parallel()
-	p := newRetroRig(t)
+	p := newRetroRig(t, "")
 	turn := p.waitsItsTurn()
 	p.takeTheClose(listedAlone)
 	p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
@@ -461,10 +455,7 @@ func TestAClosedIssuesRetroLeavesTheSessionOfAnotherModel(t *testing.T) {
 	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := newRetroRig(t)
-			if root != "" {
-				p.asChildOf(root)
-			}
+			p := newRetroRig(t, root)
 			p.dispatch.change(func() {
 				p.dispatch.snapshot.Attempts[0].Definition.Model = "a-provider/the-roles-model"
 				p.dispatch.refuse = func(report.Binding) error { return staleLaunch }
@@ -531,8 +522,7 @@ func TestTheRetroOfAClosedChildOutlivesItsRoot(t *testing.T) {
 		for _, queued := range []bool{true, false} {
 			t.Run("the root "+leave.name+map[bool]string{true: ", the retro queued", false: ", the retro at work"}[queued], func(t *testing.T) {
 				t.Parallel()
-				p := newRetroRig(t)
-				p.asChildOf(closedRetroRoot)
+				p := newRetroRig(t, closedRetroRoot)
 				if queued {
 					p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
 				}
@@ -560,8 +550,7 @@ func TestTheCloseSparesARunningRetroStoredUnderEitherKeyOfAChild(t *testing.T) {
 	for name, tree := range map[string]string{"its root's": closedRetroRoot, "its own": custodyTestIssue} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := newRetroRig(t)
-			p.asChildOf(closedRetroRoot)
+			p := newRetroRig(t, closedRetroRoot)
 			p.deliverSettled()
 			launch := p.launch()
 			for statement, args := range map[string][]any{
@@ -621,7 +610,7 @@ func TestTheCloseKeepsNoRetroThatWillNotStart(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := newRetroRig(t)
+			p := newRetroRig(t, "")
 			p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
 			p.deliverSettled()
 			if err := lose(p); err != nil {
@@ -695,10 +684,7 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 	check := func(name, under string, leave *rootLeave, tc podCase) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := newRetroRig(t)
-			if under != "" {
-				p.asChildOf(under)
-			}
+			p := newRetroRig(t, under)
 			if tc.refused {
 				p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
 				p.deliverSettled()

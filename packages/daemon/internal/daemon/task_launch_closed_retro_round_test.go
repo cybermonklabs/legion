@@ -110,10 +110,7 @@ func TestTheRetroOfAClosedIssueStartsOnceItsPodsRoundIsDone(t *testing.T) {
 		for _, kind := range kinds {
 			t.Run(name+" "+string(kind), func(t *testing.T) {
 				t.Parallel()
-				p := newRetroRig(t)
-				if root != "" {
-					p.asChildOf(root)
-				}
+				p := newRetroRig(t, root)
 				s := p.podLacksTheRole()
 				p.anotherWorkerIsIdleInThePod()
 				p.waitsForItsPodsRound()
@@ -124,10 +121,7 @@ func TestTheRetroOfAClosedIssueStartsOnceItsPodsRoundIsDone(t *testing.T) {
 		}
 		t.Run(name+", asked for after the daemon came back", func(t *testing.T) {
 			t.Parallel()
-			p := newRetroRig(t)
-			if root != "" {
-				p.asChildOf(root)
-			}
+			p := newRetroRig(t, root)
 			p.podLacksTheRole()
 			p.waitsForItsPodsRound()
 			p.takeTheClose(verifiedClose)
@@ -174,10 +168,7 @@ func TestARetroThatWaitsForItsPodsRoundLetsItsMachineGoOnceItIsLost(t *testing.T
 		} {
 			t.Run(name+", "+how, func(t *testing.T) {
 				t.Parallel()
-				p := newRetroRig(t)
-				if root != "" {
-					p.asChildOf(root)
-				}
+				p := newRetroRig(t, root)
 				s := p.podLacksTheRole()
 				p.waitsForItsPodsRound()
 				p.takeTheClose(verifiedClose)
@@ -202,7 +193,7 @@ func TestARetroThatWaitsForItsPodsRoundLetsItsMachineGoOnceItIsLost(t *testing.T
 
 func TestADispatchThatDoesNotAnswerEndsNoRetrosWait(t *testing.T) {
 	t.Parallel()
-	p := newRetroRig(t)
+	p := newRetroRig(t, "")
 	s := p.podLacksTheRole()
 	p.waitsForItsPodsRound()
 	p.takeTheClose(verifiedClose)
