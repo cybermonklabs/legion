@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -497,14 +497,11 @@
+@@ -520,14 +520,11 @@
  	if err != nil {
  		return nil, fmt.Errorf("copywrite: newest copy is unreadable; recovery is required: %w", err)
  	}
