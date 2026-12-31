@@ -154,6 +154,7 @@ const (
 	filter  = `{"type":"message","id":"c7","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"total":0.25}},"stopReason":"error","errorMessage":"Provider finish_reason: content_filter","errorId":36864}}`
 	shed    = `{"type":"message","id":"c8","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"total":0}},"stopReason":"error","errorStatus":429,"errorId":135168,"errorMessage":"429 rate_limit_error: Anthropic refused high calls in two or more minutes in a row"}}`
 	cooling = `{"type":"message","id":"c9","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"total":0}},"stopReason":"error","errorId":0,"errorMessage":"The route is cooling (error: 429 Anthropic refused high calls)."}}`
+	full    = `{"type":"message","id":"e5","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"total":0}},"stopReason":"error","errorStatus":400,"errorId":8388608,"errorMessage":"400 prompt is too long: 210000 tokens > 200000 maximum"}}`
 	busy    = `{"type":"message","id":"5490cfdb","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"input":0,"total":0}},"stopReason":"error","errorStatus":529,"errorMessage":"529 scripted failure"}}`
 )
 
@@ -186,22 +187,22 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused after it began to answer, of which Oh My Pi keeps no row": {
 			rows: []string{question, good}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Message: "the model refused the request", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "the model refused the request", Retryable: &no}},
 		},
 		"a model that refused at once": {
 			rows: []string{question, refused}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Message: "Refusal (cyber): This request breaks the policy.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Refusal (cyber): This request breaks the policy.", Retryable: &no}},
 		},
 		"a model whose answer its provider held back as sensitive, which Oh My Pi calls an end of the turn": {
 			rows: []string{question, strings.NewReplacer(`"type":"refusal"`, `"type":"sensitive"`, "Refusal (cyber): This request breaks the policy.", "The answer was held back.").Replace(refused)}, response: ended,
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Message: "The answer was held back.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "The answer was held back.", Retryable: &no}},
 		},
 		"a model that refused at once, twice, and Oh My Pi marks both answers as replaced": {
 			rows: []string{question, refused, strings.Replace(again, `"entryId":"c4"`, `"entryId":"c3"`, 1),
 				strings.NewReplacer(`"c3"`, `"d3"`, "Refusal (cyber)", "Retry budget exhausted after 1 retry: Refusal (cyber)").Replace(refused),
 				strings.NewReplacer(`"id":"c5"`, `"id":"d5"`, `"entryId":"c4"`, `"entryId":"d3"`).Replace(again)},
 			response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want:     journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Message: "Retry budget exhausted after 1 retry: Refusal (cyber): This request breaks the policy.", Retryable: &no}},
+			want:     journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Retry budget exhausted after 1 retry: Refusal (cyber): This request breaks the policy.", Retryable: &no}},
 		},
 		"a message for which Oh My Pi asked the model nothing, because it waits out a rate limit": {
 			rows: []string{strings.Replace(question, `"205cda59"`, `"f1"`, 1)}, response: ended,
@@ -213,7 +214,7 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused with that word": {
 			rows: []string{question, policy}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Message: "Refusal (cyber): This request was refused by policy.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Refusal (cyber): This request was refused by policy.", Retryable: &no}},
 		},
 		"a refused connection, which Oh My Pi 18 calls a refusal": {
 			rows: []string{question, cut}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
@@ -221,11 +222,11 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused after it began to answer, after a refused connection that Oh My Pi's own new try passed": {
 			rows: []string{question, cut, again}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Message: "the model refused the request", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "the model refused the request", Retryable: &no}},
 		},
 		"a content filter": {
 			rows: []string{question, filter}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Message: "Provider finish_reason: content_filter", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Provider finish_reason: content_filter", Retryable: &no}},
 		},
 		"a rate limit whose text says refused": {
 			rows: []string{question, shed}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
@@ -238,6 +239,10 @@ func TestEndingOfATurn(t *testing.T) {
 		"a refused connection also in Oh My Pi's own new try": {
 			rows: []string{question, cut, again, strings.Replace(cut, `"c4"`, `"d4"`, 1)}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: "503", Message: "503 upstream connect error: Connection refused", Retryable: &yes}},
+		},
+		"a full context": {
+			rows: []string{question, full}, response: ended,
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: journal.CodeContextOverflow, Message: "400 prompt is too long: 210000 tokens > 200000 maximum", Retryable: &no}},
 		},
 		"a cancelled turn": {
 			rows: []string{question, good}, response: acp.PromptResponse{StopReason: acp.StopReasonCancelled},
