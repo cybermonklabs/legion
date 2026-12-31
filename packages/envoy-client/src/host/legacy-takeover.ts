@@ -243,10 +243,7 @@ export function hasStarted(view: RecordView, identity: HandledIdentity): boolean
   return startedCopy(view, identity, undefined) !== undefined;
 }
 
-export function starterOf(
-  view: RecordView,
-  identity: HandledIdentity
-): CommandProcess | undefined {
+export function starterOf(view: RecordView, identity: HandledIdentity): CommandProcess | undefined {
   const command = startedCopy(view, identity, undefined);
   return command?.state === "started" ? command.process : undefined;
 }

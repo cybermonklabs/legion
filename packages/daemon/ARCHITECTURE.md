@@ -144,9 +144,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
   A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
 
-- The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy, the daemon's NATS grant and its `consumer_names`.
+- The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy and the daemon's NATS grant.
   One wake can stand on two of them with one event id, and it acts once by that id.
-  The two readers of the project's own wakes keep their fixed names in both naming modes, and they start at the beginning of their subject when they are new or lost.
+  The two readers of the project's own wakes start at the beginning of their subject when they are new or lost.
   They never start at the daemon's recorded place, since a newer wake that was applied moves that place past an older one that waits for its retry.
   So these readers read old wakes again.
   Whether a wake still has work is read before the project barrier: a marked wake, one that a discarded give-up of this project holds, and one for a session that no claim of the project holds end there, so an old wake holds up no other fact.
@@ -283,7 +283,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A receiver that does not serve the notice route leaves the row pending.
   The fixed intake fence and generic comment callers keep the ordinary comment route.
 
-- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
+- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`) and the changes read (`ArtifactChanges`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
@@ -806,6 +806,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - Legion holds a configured Claude Code role's model destination and proxy to the host's route.
   A role with `ANTHROPIC_API_KEY` uses Claude Code's native host-managed environment route.
   For `model_key_command`, the bridge gives Claude Code a per-process settings file with the native helper, the host proxy and the host's TLS trust or system defaults.
+  For a role in `acp_roles`, the launcher writes that file into the private directory of the generation and names it in the request that opens the conversation.
   The helper runs inside the role and Claude Code refreshes its output without putting it in the process environment.
   Claude Code still reads the role's other settings and the repository's hooks.
   Repository code runs as the role and can read what the role can.

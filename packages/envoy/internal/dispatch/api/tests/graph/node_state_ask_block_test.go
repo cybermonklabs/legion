@@ -4,9 +4,9 @@ package graph_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -83,12 +83,10 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 func TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk(t *testing.T) {
 	t.Parallel()
 	copied := uploadAskBlockCopy(t, "Copy of a question")
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+	testwait.Eventually(t, fmt.Sprintf("the copy's block %s to hold a current copied_from to ask %s", copied.blockNode, copied.askID), func() bool {
 		ties := apitest.CurrentTies(t, copied.database, copied.blockNode, graphstore.TupleCopiedFrom)
 		return len(ties) == 1 && ties[0].ToKind == graphstore.KindAsk && ties[0].ToID == copied.askID
-	}) {
-		t.Fatalf("the copy's block %s never held a current copied_from to ask %s", copied.blockNode, copied.askID)
-	}
+	})
 	if owned := apitest.CountRows(t, copied.database, `select count(*) from asks where block_artifact_id = $1::uuid`, copied.document.ID); owned != 0 {
 		t.Fatalf("the copy opened %d asks of its own, want none", owned)
 	}

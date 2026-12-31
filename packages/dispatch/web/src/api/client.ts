@@ -60,6 +60,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { everyComment } from "./comment-pages";
 import { noteDispatchTime } from "./dispatch-clock";
+import { noteEndedRoute } from "./event-compatibility";
 import { everyRow, type PagedList, pageSlots } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -640,12 +641,14 @@ export function projectAccessRequest(
   key: string,
   input: Body<"/api/v2/projects/{key}/access", "put">
 ) {
-  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+  const request = writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+  return { ...request, underKey: true } as const;
 }
 
 export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
   const path = "/api/v2/projects/{key}/access/persons/{email}";
-  return writeRequest(listed ? "put" : "delete", path, { key, email });
+  const request = writeRequest(listed ? "put" : "delete", path, { key, email });
+  return { ...request, underKey: true } as const;
 }
 
 const marksPrefix = "/api/v2/me/marks/";
@@ -1246,7 +1249,11 @@ export class DispatchApiClient {
         answer.ok ? quiet : undefined,
         init.signal
       );
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const refusal = await errorFrom(response);
+        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        throw refusal;
+      }
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {
