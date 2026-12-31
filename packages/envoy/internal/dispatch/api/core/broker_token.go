@@ -197,7 +197,11 @@ func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *h
 // the session runs in and its person, and the caller must be both. The workload is a person's pod,
 // by the Sandbox the broker attested its token to (ciphertoken.Caller.SandboxUID), or an OIDC
 // issuer's instance, by the instance the broker registered the session for
-// (ciphertoken.Caller.Instance). Every other token, and a session no move has assigned, passes.
+// (ciphertoken.Caller.Instance). An instance's token of a session no move has assigned is refused
+// too: Dispatch admits an instance only on its own record that the session runs there, so it does
+// not admit the new instance of a move it has not recorded. Every other token, and a person's
+// pod's token of a session no move has assigned, passes. BrokerTokenActor and BrokerCallerStands
+// both hold a token to this check.
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
 	workload := caller.SandboxUID
 	if !caller.PersonPod {
@@ -209,6 +213,10 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 	current, err := CurrentSessionMove(ctx, q, caller.Session)
 	if err != nil {
 		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
+	}
+	if current.Sandbox == "" && !caller.PersonPod {
+		return Errorf(apicode.BrokerTokenNotASession,
+			"no session move assigns this session to the instance the secrets broker registered this token for")
 	}
 	if current.Sandbox == "" || (workload == current.Sandbox && model.CanonicalLogin(caller.Person) == current.Person) {
 		return nil
