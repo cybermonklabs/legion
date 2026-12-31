@@ -127,7 +127,7 @@ trial_copy_files() {
     --slurpfile seed "$manifest" --args -- "$@"
   trial_file "$dir/prepare.json" "$at" '$seed[0] as $m
     | {snapshot: $m.window.to, instance: {name: instance}, seed: {dump_sha256: $m.seed.dump_sha256, issue: arg("--seed-issue")},
-       guard_before: "refused", mark: {sha256: $mark, instance: instance}, guard_after: "passed", guard_sha256: $guard,
+       guard_before: "refused", mark: {sha256: $mark, instance: instance}, guard_after: "passed", guard_sha256: $mark,
        search_items_search: ("made up " + $index), search_items_search_next: false, search_items_search_old: false, search_index_build: {outcome: "built", line: "made up"},
        steps: [{step: "trial", started_at: $at, ended_at: $at}], frozen_at: $at, finished_at: $at}' \
     --slurpfile seed "$manifest" --arg mark "$(sha256_of "$dir/$mark")" --arg guard "$(sha256_of "$dir/$guard")" --arg index "$SEARCH_INDEX_HEAD_DEFINITION" --args -- "$@"
