@@ -114,7 +114,7 @@ func RunningHolder(pr PullRequest, base string, producer AdmissionProducer, poli
 		}
 		settled.HeadChecks, settled.MergeChecks = head, merge
 	}
-	pr.GitHubReadiness = &settled
+	pr.GitHubReadiness, pr.Draft = &settled, false
 	if !GitHubAdmission(pr, base, producer, policy).Ready {
 		return nil, false
 	}
