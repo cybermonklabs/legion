@@ -56,6 +56,7 @@ type Result struct {
 	Header native.CopyHeader
 	Gap    native.FanoutGap
 	Err    error
+	own    bool
 }
 
 type request struct {
@@ -72,20 +73,20 @@ type session struct {
 }
 
 type position struct {
-	seq    uint64
-	at     int64
-	known  uint64
-	met    uint64
-	unread uint64
-	looked bool
-	read   entries
+	seq      uint64
+	at       int64
+	known    uint64
+	unread   uint64
+	looked   bool
+	otherLog bool
+	read     entries
 }
 
 // overtaken says whether another owner may have written something later of req's stay already. A gap does
 // not say where in the log it belongs, and the words of two projects can share a number.
 func (p *position) overtaken(req request) bool {
 	return slices.ContainsFunc(p.read, func(e Result) bool {
-		return e.Answer.Seq > p.known && e.Answer.Seq <= p.met && e.stay() == req.stay() && (e.isGap() || e.isRemoval() && e.number() == req.message.Seq)
+		return !e.own && e.Answer.Seq > p.known && e.stay() == req.stay() && (e.isGap() || e.isRemoval() && e.number() == req.message.Seq)
 	})
 }
 
@@ -334,8 +335,9 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			return covered, pos
 		}
 		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
-		toTheEnd := later || pos.overtaken(req)
-		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 && (toTheEnd || !pos.looked) {
+		removal := req.copy.Kind == native.SessionMailCopyKindProjectRemoved
+		toTheEnd := later || removal && pos.overtaken(req)
+		if (removal || req.copy.Kind == native.SessionLiveGap) && pos.unread != 0 && (toTheEnd || !pos.looked) {
 			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
 			if err != nil {
 				r.Err = err
@@ -343,7 +345,8 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			}
 			pos.unread, pos.looked, pos.read = 0, true, append(pos.read, read...)
 			if len(read) > 0 {
-				pos.unread = read[len(read)-1].Before
+				last := read[len(read)-1]
+				pos.unread, pos.looked = last.Before, !last.proves(req)
 			}
 			continue
 		}
@@ -379,7 +382,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			pos.seq, pos.at = ack.Sequence, r.At
 			if r.isRemoval() {
 				own := r
-				own.Copy = route.Copy{}
+				own.Copy, own.own = route.Copy{}, true
 				pos.read = append(pos.read, own)
 			}
 			return r, pos
@@ -394,9 +397,18 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			return r, pos
 		}
 		if len(read) > 0 {
-			pos.seq, pos.at, pos.met = read[0].Answer.Seq, read[0].At, read[0].Answer.Seq
+			pos.seq, pos.at = read[0].Answer.Seq, read[0].At
+			first := &read[len(read)-1]
+			first.own = first.Before == r.Before && first.stay() == req.stay() && first.Header.MessageID == req.copy.MessageID
 		}
 		pos.read = append(pos.read, read...)
+		pos.otherLog = pos.otherLog || slices.ContainsFunc(read, func(e Result) bool { return e.Answer.Seq > r.Before && e.Header.LogID != req.message.LogID })
+		if pos.otherLog && len(read) > 0 {
+			if err := w.owned(req.copy.Session); err != nil {
+				r.Err = errors.Join(failed, err)
+				return r, pos
+			}
+		}
 	}
 }
 
@@ -509,8 +521,8 @@ func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, err
 		return nil, fmt.Errorf("copywrite: known copy is unreadable; recovery is required: %w", err)
 	}
 	read, err := w.down(req.copy.Session, newest, func(e *Result) (bool, error) {
-		word := e.isRemoval() && (e.Header.LogID != req.message.LogID || e.number() >= req.message.Seq)
-		return e.Before != 0 && !e.proves(req) && (toTheEnd || e.isGap() || word), nil
+		earlier := e.Header.Kind == native.SessionMailCopyKindMessage && (e.stay() != req.stay() || e.number() < req.message.Seq)
+		return e.Before != 0 && !e.proves(req) && (toTheEnd || !earlier), nil
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		err = nil
