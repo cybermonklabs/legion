@@ -138,7 +138,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	taskForAttempt := *task
 	taskForAttempt.DependencyInputs = dependencies
-	id, err := w.insertTaskAttempt(ctx, tx, slot, taskForAttempt, take.TeamRun, project, inputs, fix, authority)
+	id, err := w.insertTaskAttempt(ctx, tx, slot, taskForAttempt, take.TeamRun, project, nil, fix, authority)
 	if err != nil {
 		return report.TaskGrant{}, false, err
 	}
