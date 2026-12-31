@@ -138,13 +138,20 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 		{number: 9090, ago: 19 * time.Hour, title: "feat: rowan jelly", delivered: world.plum, head: world.plum, session: vaultSession},
 		{number: 9091, ago: 20 * time.Hour, title: "fix: the ocelot wording of VAULT-999"},
 		{number: 9092, ago: 21 * time.Hour, title: "feat: coypu wording", branch: "legion/" + strings.ToLower(world.vault) + "-wording"},
+		{number: 9093, ago: 22 * time.Hour, title: "feat: markhor link", delivered: world.plum, head: world.plum},
+		{number: 9094, ago: 23 * time.Hour, title: "feat: kowari link"},
+		{number: 9095, ago: 24 * time.Hour, title: "feat: tuatara link"},
+		{number: 9096, ago: 25 * time.Hour, title: "feat: zebu link"},
 		{number: 9082, ago: 200 * time.Hour, title: "feat: potoroo", delivered: vaultWaits, head: vaultWaits},
 		{number: 9083, ago: 201 * time.Hour, title: "feat: sorrel", delivered: hubWaits, head: hubWaits},
 		{number: outsiderLeavingPull, ago: 7*24*time.Hour - 10*time.Minute, title: "feat: sloe wine", delivered: world.plum, head: world.plum},
 	} {
 		world.merge(t, pull)
 	}
-	for issue, linked := range map[string][]string{world.vault: {"pull/9085", "pull/9087", "pull/9088"}, world.plum: {"issues/9088", "pull/9081", "pull/9089", "pull/9098"}} {
+	for issue, linked := range map[string][]string{
+		world.vault: {"pull/9085", "pull/9087", "pull/9088", "pull/9093/files", "pull/9094#issuecomment-4001", "pull/9095#pullrequestreview-4002", "pull/9096/", "pull/90720/files"},
+		world.plum:  {"issues/9088", "pull/9081", "pull/9089", "pull/9098"},
+	} {
 		apitest.SeedExec(t, database, "the links of "+issue, `insert into issue_external_links (issue_key, url, kind)
 			select $1, 'https://github.com/acme/widgets/' || page, 'url' from unnest($2::text[]) as linked(page)`, issue, linked)
 	}
@@ -170,8 +177,8 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 	}
 	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": no such session")
 
-	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "margay", "caracal", "quoll", "ocelot", "coypu", "Pangolin", "Axolotl", "Potoroo",
-		"#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "#9085", "#9087", "#9088", "#9091", "#9092"}
+	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "margay", "caracal", "quoll", "ocelot", "coypu", "markhor", "kowari", "tuatara", "zebu", "Pangolin", "Axolotl", "Potoroo",
+		"#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "#9085", "#9087", "#9088", "#9091", "#9092", "#9093", "#9094", "#9095", "#9096"}
 	names = append(names, vaultSessionWords...)
 	world.vaultJobs = []string{"echidna", "kinkajou", "bilby", "jerboa", "degu", "jackal", "tarsier", "wallaby", "potto",
 		"runs/7101", "runs/7102", "runs/7103", "runs/7105", "runs/7106", "runs/7107", "runs/7108", "runs/7109", "runs/7110"}
