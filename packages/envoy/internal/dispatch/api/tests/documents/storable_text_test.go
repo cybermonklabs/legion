@@ -298,9 +298,6 @@ func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
 	}
 }
 
-// A refusal names the field it refuses without sending the caller's U+0000 back: a query parameter
-// whose own name holds one is named with the six characters \u0000, as a JSON member name holding
-// one is.
 // A credential decision's or lookup's typed code is relayed to the secrets broker, which reads it
 // against its own PostgreSQL, and Dispatch is the only caller of those routes: a code holding a NUL
 // is refused here and never relayed.
