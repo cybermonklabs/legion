@@ -1,0 +1,14 @@
+# nats-catchup-read-busy-looks-like-a-fault: a search that found no free reader counts as a failed call.
+# package: ./internal/catchup/
+# must fail: TestEachOutcomeOfAReadIsAnsweredAndCounted
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -194,7 +194,7 @@
+ 		return refusal, outcomeNoKnownEnd
+ 	case errors.Is(err, calls.ErrPlaceTooHigh):
+ 		return refusal, outcomeTooHigh
+-	case errors.Is(err, search.ErrBusy), errors.Is(err, calls.ErrBusy):
++	case errors.Is(err, calls.ErrBusy):
+ 		return refusal, outcomeBusy
+ 	}
+ 	return refusal, refusal.Code

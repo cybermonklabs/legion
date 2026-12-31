@@ -238,6 +238,12 @@ func TestAHubWithoutTheSessionRecordsServesThePresencesAlone(t *testing.T) {
 		requireTryAgain(h, a.asksForMail(native.SessionMailRequest{})())
 		requireTryAgain(h, a.asksToConfirm(a.upTo(place))())
 		requireTryAgain(h, a.asksToRefuse(session, place.Seq, native.SessionRefuseReason{})())
+		stored := native.SessionLogPlace{LogID: h.logName(), LogSeq: 1}
+		for _, request := range []native.SessionReadRequest{{Topic: ownTopic, Limit: 50}, {One: &native.SessionReadOne{SessionLogPlace: stored}}} {
+			answer, err := native.DecodeSessionReadPageAnswer(a.asksRead(request))
+			require.NoError(t, err)
+			requireTryAgain(h, answer)
+		}
 		status, body := r.get("/readyz")
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, last, h.lastNumber(), "nothing goes into the log")

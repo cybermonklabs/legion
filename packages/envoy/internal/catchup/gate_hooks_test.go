@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -26,13 +28,13 @@ var refusesEachBuild = natsversion.HubRule{
 func TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady(t *testing.T) {
 	t.Parallel()
 	b := startBench(t, benchWith{
-		calls:    givesMail(),
+		calls:    readsPages(func(context.Context) (calls.StoredPage, search.Cleanup, error) { return benchStored, noCleanup, nil }),
 		prepare:  func(s *catchup.Service) { s.GateBy(refusesEachBuild) },
 		notReady: "LoadLastSeq",
 	})
 	refusals := []*native.SessionCallRefusal{
 		b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Refusal,
-		b.mail(t).Refusal, b.receipt(t).Refusal, b.refuse(t).Refusal,
+		b.mail(t).Refusal, b.receipt(t).Refusal, b.refuse(t).Refusal, b.read(t).Refusal,
 	}
 	for _, refusal := range refusals {
 		require.NotNil(t, refusal)

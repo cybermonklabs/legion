@@ -3,7 +3,7 @@
 # must fail: TestARefusedBuildOrStoreStopsTheMailAlone
 --- a/packages/envoy/internal/catchup/list.go
 +++ b/packages/envoy/internal/catchup/list.go
-@@ -124,7 +124,10 @@
+@@ -147,7 +147,10 @@
  		outcome = answer.Refusal.Code
  	default:
  		var result Result
@@ -12,6 +12,6 @@
 +			err = s.askGate(ctx, p)
 +		}
 +		if err == nil {
- 			result, err = unlessEnded(ctx, func() (Result, error) { return form.carryOut(ctx, caller, request) }, nil)
- 		}
- 		if err != nil {
+ 			result, err = unlessEnded(ctx, func() (none Result, err error) {
+ 				if form.givesTexts && !s.knowsEnd(ctx, p.answer, judged.answer) {
+ 					return none, errNoKnownEnd

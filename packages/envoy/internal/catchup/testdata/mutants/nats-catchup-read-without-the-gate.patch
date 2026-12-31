@@ -1,0 +1,17 @@
+# nats-catchup-read-without-the-gate: a page of stored messages goes out without asking whether the server's build is the right one.
+# package: ./internal/catchup/
+# must fail: TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -147,7 +147,10 @@
+ 		outcome = answer.Refusal.Code
+ 	default:
+ 		var result Result
+-		if err = s.askGate(ctx, p); err == nil {
++		if form.verb != native.SessionCallVerbRead {
++			err = s.askGate(ctx, p)
++		}
++		if err == nil {
+ 			result, err = unlessEnded(ctx, func() (none Result, err error) {
+ 				if form.givesTexts && !s.knowsEnd(ctx, p.answer, judged.answer) {
+ 					return none, errNoKnownEnd

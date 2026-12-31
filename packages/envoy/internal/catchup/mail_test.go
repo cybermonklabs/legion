@@ -76,6 +76,8 @@ func bodyOf(t *testing.T, verb, session, id string) []byte {
 		body, err = native.EncodeSessionRefuseRequest(native.SessionRefuseRequest{
 			RequestID: id, MailboxID: benchMailbox, Session: session, Seq: 4, Reason: native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: native.RefuseKindHostRefused}},
 		})
+	case native.SessionCallVerbRead:
+		body, err = native.EncodeSessionReadRequest(native.SessionReadRequest{RequestID: id, Topic: "notifications.dispatch.issue.ALPHA.>", Limit: 50})
 	default:
 		t.Fatalf("no request of the verb %s", verb)
 	}
@@ -183,6 +185,7 @@ func TestATextGoesOutOnlyOnItsConnection(t *testing.T) {
 		} else {
 			row.meets()
 			judged <- struct{}{}
+			requireNoText(t, hear(t, b, id, native.DecodeSessionMailAnswer))
 			notSent++
 		}
 		b.awaitMetric(t, calledWith(native.SessionCallVerbMail, "page"), pages)
@@ -376,6 +379,10 @@ func TestAWrongCallOfAnyVerbIsRefusedAndLoggedOnceAMinute(t *testing.T) {
 		},
 		native.SessionCallVerbRefuse: func(raw []byte) (*native.SessionCallRefusal, error) {
 			answer, err := native.DecodeSessionRefuseAnswer(raw)
+			return answer.Refusal, err
+		},
+		native.SessionCallVerbRead: func(raw []byte) (*native.SessionCallRefusal, error) {
+			answer, err := native.DecodeSessionReadPageAnswer(raw)
 			return answer.Refusal, err
 		},
 	}
