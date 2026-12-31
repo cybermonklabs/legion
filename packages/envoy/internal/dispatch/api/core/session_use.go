@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -38,13 +39,17 @@ func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
-	return s.recordSessionUse(ctx, use)
+	return s.recordSessionUse(ctx, use, nil)
 }
 
 func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
 	if CredentialProvesSession(caller) {
 		return nil
 	}
+	return s.recordSessionUse(ctx, namedSessionUse(caller, session), nil)
+}
+
+func namedSessionUse(caller model.Actor, session string) store.SessionUse {
 	use := store.SessionUse{Session: session}
 	if caller.Owner != nil {
 		use.Person = model.CanonicalLogin(*caller.Owner)
@@ -52,7 +57,7 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 	if caller.Credential != nil {
 		use.Projects = caller.Credential.Projects
 	}
-	return s.recordSessionUse(ctx, use)
+	return use
 }
 
 func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
@@ -71,7 +76,11 @@ func (s *Server) ActThroughSession(r *http.Request, session string) error {
 
 // ReadThroughSession records a read that names session as a use of it: only where a personal token
 // makes the read, and only where session is not known to act for another person.
-func (s *Server) ReadThroughSession(r *http.Request, session string) error {
+//
+// A read that leaves something out while session has no record gives wholeUnrecorded, which tells
+// whether it is whole all the same. It is asked once the record failed. Where it says no, or fails,
+// the record gets the longer second try, and a record that fails again fails the read.
+func (s *Server) ReadThroughSession(r *http.Request, session string, wholeUnrecorded func(context.Context) (bool, error)) error {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
 		return ErrNoAdmittedCaller
@@ -85,7 +94,13 @@ func (s *Server) ReadThroughSession(r *http.Request, session string) error {
 		}
 		return err
 	}
-	return s.ActThroughSession(r, session)
+	accesslog.NoteActingSession(r.Context(), session)
+	err := s.recordSessionUse(r.Context(), namedSessionUse(caller, session), wholeUnrecorded)
+	if _, refused := errors.AsType[*apicode.Refused](err); err == nil || refused {
+		return err
+	}
+	return fmt.Errorf("%w: %w", Errorf(apicode.InternalError,
+		"the session's use could not be recorded, so nothing was read; retry the request"), err)
 }
 
 // HoldsPersonalToken is whether caller's credential is a personal token.
@@ -100,17 +115,18 @@ func RefusesAnotherPerson(err error) bool {
 	return errors.As(err, &refused) && refused.Code == apicode.ActorSessionMismatch
 }
 
-func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) error {
+func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, wholeUnrecorded func(context.Context) (bool, error)) error {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil
 	}
 	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.recorded(use) {
 		return nil
 	}
+	request := ctx
 	ctx = store.WithSystemWork(store.WithoutBeforeCommit(asof.WithoutCut(ctx)))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
-		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {
+		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 				"session", use.Session, "reason", reason, "count", s.SessionRecords.miss("use", reason), "error", err)
@@ -144,6 +160,16 @@ func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store
 	defer cancel()
 	required, err := access.SessionUseRequired(ctx, q, use)
 	return err == nil && !required
+}
+
+func (s *Server) readsWhole(ctx context.Context, wholeUnrecorded func(context.Context) (bool, error)) bool {
+	if wholeUnrecorded == nil {
+		return true
+	}
+	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
+	defer cancel()
+	whole, err := wholeUnrecorded(ctx)
+	return err == nil && whole
 }
 
 func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse) (bool, error) {

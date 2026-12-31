@@ -83,12 +83,15 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 
 // recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
 // query and have not read the list: a refused query is no use, and a list read before the record is
-// judged without it, while its cursor passes over what it left out.
+// judged without it, while its cursor passes over what it left out. So where the record fails, the
+// read goes on only if the caller finds the session without it.
 func (s *Server) recordAnswersRead(w http.ResponseWriter, r *http.Request, session string, hidden bool) bool {
 	if hidden {
 		return true
 	}
-	if err := s.ReadThroughSession(r, session); err != nil {
+	if err := s.ReadThroughSession(r, session, func(ctx context.Context) (bool, error) {
+		return s.ReadsRow(ctx, core.ProjectPathSessionForAPI, core.StepPath{"session_id": session})
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}

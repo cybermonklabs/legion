@@ -427,7 +427,7 @@ func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 	} else if session != "" {
-		if err := s.ReadThroughSession(r, session); err != nil {
+		if err := s.ReadThroughSession(r, session, nil); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}
