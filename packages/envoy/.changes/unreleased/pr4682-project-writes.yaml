@@ -10,8 +10,7 @@ body: |-
   in another project (`POST /api/v1/issues/{key}/status-change` and its dry run: a descendant that
   `include_children` moves, or a child that `unlink_children` unlinks), and a result on a check of another
   project's issue with its retraction (`POST /api/v1/issues/{key}/results`, its dry run, and
-  `POST /api/v1/results/{id}/retract`), which a parent of another project puts within reach. It
-  also turns on another project's proven-sessions setting (`PUT /api/v1/projects/{key}/proven-sessions`).
+  `POST /api/v1/results/{id}/retract`), which a parent of another project puts within reach.
   The one exception is a private project that the token does not name, which
   `access.CredentialCovers` tests with the visibility each write check reads of the target's
   project. Such a write writes nothing, and the token gets the answer of a target that does not

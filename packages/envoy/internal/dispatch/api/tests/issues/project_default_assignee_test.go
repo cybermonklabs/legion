@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -219,13 +218,8 @@ func TestPutProjectDefaultAssigneeNamesTheMovedLogins(t *testing.T) {
 
 	putBob := func(t *testing.T) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-assignee",
-			map[string]any{"assignee": "bob"}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("put default assignee bob: status=%d body=%s", response.Code, response.Body.String())
-		}
-		if answer := apitest.DecodeBody[access.ProjectDefaultAssigneeForTest](t, response); answer.Project != "CORE" || answer.Assignee != "bob" {
-			t.Fatalf("the put answered %#v, want CORE/bob", answer)
+		if answer := apitest.PutDefaultAssignee(t, handler, "CORE", "bob"); answer.Project != "CORE" || answer.Assignee != "bob" {
+			t.Fatalf("the patch answered %#v, want CORE/bob", answer)
 		}
 	}
 

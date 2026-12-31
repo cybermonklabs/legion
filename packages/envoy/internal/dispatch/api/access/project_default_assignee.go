@@ -46,49 +46,10 @@ func (s *Server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 	core.WriteJSON(w, http.StatusOK, defaults)
 }
 
-type projectDefaultAssigneeInput struct {
-	Assignee string `json:"assignee" required:"true"`
-}
-
-func (s *Server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.SettingsWriter(w, r, nil)
-	if !ok {
-		return
-	}
-	key := r.PathValue("key")
-	var input projectDefaultAssigneeInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	assignee, ok := s.allowedDefaultAssignee(w, r, "assignee", input.Assignee)
-	if !ok {
-		return
-	}
-
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
-}
-
-func (s *Server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, member, sent string) (string, bool) {
+func (s *Server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, sent string) (string, bool) {
 	if strings.TrimSpace(sent) == "" {
 		core.WriteError(w, r, apicode.InvalidProject,
-			member+" is required: a project always names the person its unowned work lands on, "+
+			"default_assignee is required: a project always names the person its unowned work lands on, "+
 				"so give a person's email; the default cannot be cleared")
 		return "", false
 	}

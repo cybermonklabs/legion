@@ -2,9 +2,6 @@
 
 package access
 
-// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 const AgentEventResponderForTest = agentEventResponder
 
 const AgentStreamReplayTimeoutForTest = agentStreamReplayTimeout
@@ -58,8 +55,6 @@ const MaxLiveReplayForTest = maxLiveReplay
 type MeV2ForTest = MeV2
 
 var NewAgentTokenForTest = newAgentToken
-
-type ProjectDefaultRepositoryForTest = projectDefaultRepository
 
 const SelectNowQueryForTest = SelectNowQuery
 

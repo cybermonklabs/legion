@@ -65,7 +65,7 @@ func (s *Server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request)
 	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.putArchitectureSourceFrom(w, r, core.V2Body[putArchitectureSourceInput](r), architectureSourceSaveChangesNothing)
+	s.putArchitectureSourceFrom(w, r, core.V2Body[putArchitectureSourceInput](r))
 }
 
 func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
