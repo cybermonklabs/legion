@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,7 +81,7 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 
 // RefuseRewording refuses an edit of the stored ask's words that the ask does not take from the editor.
 func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
-	if err := apiform.RefuseLongWriter(editor.of(ask)); err != nil {
+	if err := apiform.RefuseLongWriter(editor.of(ask), graphstore.MaxAddressBytes); err != nil {
 		return err
 	}
 	switch {

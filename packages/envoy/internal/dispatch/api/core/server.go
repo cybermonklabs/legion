@@ -953,7 +953,7 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
 	actor, noted, err := s.resolveSessionOfAnyLength(r, authenticated, supplied)
 	if err == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
-		err = apiform.RefuseLongWriter(actor)
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
 	}
 	if err != nil {
 		return model.Actor{}, "", err
@@ -976,7 +976,7 @@ func (s *Server) resolveSessionOfAnyLength(r *http.Request, authenticated model.
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
 	if err == nil {
-		err = apiform.RefuseLongWriter(actor)
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
 	}
 	if err != nil {
 		return model.Actor{}, err
