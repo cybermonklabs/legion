@@ -156,6 +156,7 @@ func (state *startupState) startOutboxDial() <-chan outboxDial {
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
 	go func() {
+		time.Sleep(10 * time.Second)
 		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) }, state.natsTries.First())
 		dialed <- outboxDial{path, err}
 	}()
