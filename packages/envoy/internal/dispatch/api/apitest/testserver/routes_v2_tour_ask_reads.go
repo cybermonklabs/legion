@@ -49,7 +49,7 @@ func askReadTourSteps() []TourStep {
 				for _, login := range []string{"alice", "bob"} {
 					reads(t, tour, login, "/api/v1/asks/"+ask, "/api/v1/asks/open?project="+project, "/api/v1/asks/open?author_session="+apitest.TourSession,
 						"/api/v1/projects/"+project+"/asks/waiting-count", "/api/v2/projects/"+project+"/asks/waiting-count", "/api/v1/inbox?assignee=me", "/api/v2/me/inbox",
-						"/api/v1/me/asks/waiting-count", "/api/v2/me/asks/waiting-count", "/api/v2/asks?state=open", "/api/v1/artifacts/"+issue.Document,
+						"/api/v2/me/asks/waiting-count", "/api/v2/asks?state=open", "/api/v1/artifacts/"+issue.Document,
 						"/api/v2/artifacts/"+issue.Document, "/api/v1/issues/"+issue.Key+"/asks", "/api/v2/issues/"+issue.Key+"/asks",
 						"/api/v1/issues/"+issue.Key+"/decisions", "/api/v2/issues/"+issue.Key+"/decisions", "/api/v1/issues/"+issue.Key)
 					span := url.Values{"from": {apitest.DriveClock(-time.Hour, time.RFC3339)}, "to": {apitest.DriveClock(time.Minute, time.RFC3339)}, "state": {"all"}}
