@@ -589,8 +589,11 @@ func routes() []apiRoute {
 		// whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
 		// Verify and record a Linux grading installation from its experiment identity, resolved
-		// workflow pins and exact push. The broker reads the push and the caller file from GitHub
-		// through its own App. A new operation must push after every admission of its run.
+		// workflow pins and exact push. Only a session that acts for a configured installer may
+		// admit, for a repository of the configured owner; any other session, the writer among
+		// them, is 403 install_unverified before any GitHub read and stores nothing. The broker
+		// reads the push and the caller file from GitHub through its own App. A new operation must
+		// push after every admission of its run.
 		{http.MethodPost, ordinaryInstallRoute, sessionAuth((*server).admitOrdinaryGrade)},
 		// List verified installations and their scheduled observation tickets, cutoffs and read
 		// budgets. With exactly one admission, observation and previous query parameter, resume
@@ -599,9 +602,11 @@ func routes() []apiRoute {
 		// Store a configured installer's request that the writer retire the stored admission of a
 		// run whose install push it names: a JSON body of run_uuid (32 lower-case hex digits) and
 		// push (the push's after revision, 40 lower-case hex digits), and no query. 200 answers the
-		// admission and the stored request, also for a repeat, which changes nothing. Any other
-		// session, the writer among them, is 403 install_unverified and stores nothing. No such
-		// admission is 404 install_unknown, and more than one is 409 install_ambiguous.
+		// admission and the stored request, also for a repeat, which changes nothing, even after a
+		// later push superseded the admission. Any other session, the writer among them, is 403
+		// install_unverified and stores nothing. No such admission is 404 install_unknown, more
+		// than one is 409 install_ambiguous, and one with no request that a later push of its run
+		// superseded is 409 install_superseded; none of these stores anything.
 		{http.MethodPost, ordinaryInstallRoute + "/retire-request", sessionAuth((*server).requestOrdinaryGradeRetirement)},
 		// Retire a stored admission once its run has ended: 204, also when it is already retired.
 		// No query and no body. A retired admission gets no ticket, resume, import or read. An

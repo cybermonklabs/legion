@@ -27,6 +27,9 @@ const (
 	// of the ref.
 	ordinaryGradeActivityPages = 3
 	ordinaryGradeAnswerLimit   = 2 << 20
+	// ordinaryGradeAdmissionInFlightWait is how long an admission's read waits before it asks
+	// again for a lease that the in-flight limit refused.
+	ordinaryGradeAdmissionInFlightWait = 50 * time.Millisecond
 )
 
 var errOrdinaryGradeNotFound = errors.New("ordinary grade GitHub resource not found")
@@ -285,16 +288,19 @@ func (s ordinaryGradeSources) get(ctx context.Context, req ordinarygrade.Install
 // spends the installation allowance under the reserve floor and the in-flight limit, as a roster
 // read does, and not the writer's forward limit. Without a current rate window it first reads
 // GitHub's rate through the request's repository and opens the window, as the roster does, so an
-// admission passes also while no roster reads the rate, as before the first admission. A refusal
-// of the budget, and any failure to read or open the window, is unavailable evidence, which the
-// route answers 503 so that the installer retries, never a refusal of the request. A repository
-// ID that the installation cannot read is the refusal ErrInstallUnverified, as in installToken.
+// admission passes also while no roster reads the rate, as before the first admission. A lease
+// that the in-flight limit refuses is asked for again while ctx lasts (reserveAdmissionLease), so
+// an admission waits for a slot that a roster's reads or the writer's forwards hold. Any other
+// refusal of the budget, the last in-flight refusal once ctx ends, and any failure to read or open
+// the window, is unavailable evidence, which the route answers 503 so that the installer retries,
+// never a refusal of the request. A repository ID that the installation cannot read is the
+// refusal ErrInstallUnverified, as in installToken.
 func (s ordinaryGradeSources) admissionLease(ctx context.Context, req ordinarygrade.InstallRequest) (store.OrdinaryGradeBudgetLease, error) {
 	if s.budget == nil {
 		return store.OrdinaryGradeBudgetLease{}, ordinarygrade.ErrForwardUnknown
 	}
 	installation := s.settings.GitHubInstallationID
-	lease, err := s.budget.ReserveOrdinaryGradeAdmissionBudget(ctx, installation)
+	lease, err := s.reserveAdmissionLease(ctx)
 	var refusal *store.OrdinaryGradeBudgetError
 	if errors.As(err, &refusal) && refusal.Reason == "unverified_rate" {
 		reading, rateErr := s.readRate(ctx, installation, req.RepositoryID)
@@ -309,12 +315,34 @@ func (s ordinaryGradeSources) admissionLease(ctx context.Context, req ordinarygr
 		if err := s.budget.SeedOrdinaryGradeBudget(ctx, reading); err != nil {
 			return store.OrdinaryGradeBudgetLease{}, errors.Join(ordinarygrade.ErrForwardUnknown, err)
 		}
-		lease, err = s.budget.ReserveOrdinaryGradeAdmissionBudget(ctx, installation)
+		lease, err = s.reserveAdmissionLease(ctx)
 	}
 	if err != nil {
 		return store.OrdinaryGradeBudgetLease{}, errors.Join(ordinarygrade.ErrForwardUnknown, err)
 	}
 	return lease, nil
+}
+
+// reserveAdmissionLease asks the durable budget for an admission read's lease. A lease that the
+// in-flight limit refuses is asked for again every ordinaryGradeAdmissionInFlightWait while ctx
+// lasts, as a roster read's is: a roster runs as many reads at once as the limit allows, and each
+// of its reads and each of the writer's forwards holds its slot for one request only. When ctx
+// ends first, it returns the last refusal. Any other answer it returns at once.
+func (s ordinaryGradeSources) reserveAdmissionLease(ctx context.Context) (store.OrdinaryGradeBudgetLease, error) {
+	for {
+		lease, err := s.budget.ReserveOrdinaryGradeAdmissionBudget(ctx, s.settings.GitHubInstallationID)
+		var refusal *store.OrdinaryGradeBudgetError
+		if !errors.As(err, &refusal) || refusal.Reason != "in_flight" {
+			return lease, err
+		}
+		wait := time.NewTimer(ordinaryGradeAdmissionInFlightWait)
+		select {
+		case <-wait.C:
+		case <-ctx.Done():
+			wait.Stop()
+			return store.OrdinaryGradeBudgetLease{}, err
+		}
+	}
 }
 
 // settleAdmissionLease settles an admission read's lease with no rate reading, also after its

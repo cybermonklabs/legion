@@ -111,8 +111,8 @@ func TestOrdinaryGradeObservationRecordsTheVerifiedProducer(t *testing.T) {
 				Writer:         OrdinaryGradeWriter{Service: "ordinary-writer", Issuer: "https://issuer.example", Subject: "grade-writer"},
 				InstallationID: 123, PublicationBucket: "example-copies",
 				AllowsRead: func(a ordinarygrade.InstallAdmission) bool { return a.AdmissionID == admission.AdmissionID },
-				InstallationToken: func(context.Context, int64, int64) (string, error) {
-					return transportToken, nil
+				RepositoryToken: func(context.Context, int64, int64) (string, string, error) {
+					return transportToken, "example/grades", nil
 				},
 			}, transport)
 
@@ -136,9 +136,9 @@ func TestOrdinaryGradeObservationRecordsTheVerifiedProducer(t *testing.T) {
 
 			want := ordinarygrade.PendingGrade{RunID: 90, JobID: tc.job, ProducerAttempt: tc.jobAttempt, Push: head,
 				CompletedAt: at.Add(10 * time.Second)}
-			recorded, err := st.ReadOrdinaryGradePendingProducer(ctx, admission.AdmissionID)
-			if err != nil || recorded == nil || *recorded != want {
-				t.Fatalf("recorded producer = %+v, %v; want %+v from the broker's own observation", recorded, err, want)
+			producers, err := st.ReadOrdinaryGradePendingProducers(ctx, []string{admission.AdmissionID})
+			if recorded, ok := producers[admission.AdmissionID]; err != nil || len(producers) != 1 || !ok || recorded != want {
+				t.Fatalf("recorded producers = %+v, %v; want only %+v from the broker's own observation", producers, err, want)
 			}
 			next, err := grades.Reads.Installs(ctx)
 			if err != nil || len(next.Rows) != 1 || next.Rows[0].PendingGrade == nil || *next.Rows[0].PendingGrade != want {

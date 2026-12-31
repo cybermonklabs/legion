@@ -540,6 +540,7 @@
       "403 install_unverified",
       "404 install_unknown",
       "409 install_ambiguous",
+      "409 install_superseded",
       "503 DATABASE_UNAVAILABLE",
       "503 HOLD_UNCHECKABLE",
       "503 ROSTER_UNAVAILABLE",

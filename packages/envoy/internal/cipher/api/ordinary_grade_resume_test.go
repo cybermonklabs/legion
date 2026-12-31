@@ -262,10 +262,17 @@ func TestOrdinaryGradeWriterRoutesRefuseTheWritersAccountUnderAnotherIssuer(t *t
 	}
 }
 
-// ordinaryGradeFailureLines are the errors of the records that are a "broker: <operation> failed"
-// line at ERROR, the line every 503 writes with the cause its answer leaves out.
-func ordinaryGradeFailureLines(records []slog.Record) []error {
-	var failures []error
+// ordinaryGradeFailure is one "broker: <operation> failed" line at ERROR: its message, which names
+// the operation, and the error it carries.
+type ordinaryGradeFailure struct {
+	message string
+	cause   error
+}
+
+// ordinaryGradeFailureLines are the records that are a "broker: <operation> failed" line at ERROR,
+// the line every 503 writes with the cause its answer leaves out, each with its message and error.
+func ordinaryGradeFailureLines(records []slog.Record) []ordinaryGradeFailure {
+	var failures []ordinaryGradeFailure
 	for _, record := range records {
 		if record.Level < slog.LevelError || !strings.HasPrefix(record.Message, "broker: ") || !strings.HasSuffix(record.Message, " failed") {
 			continue
@@ -277,14 +284,15 @@ func ordinaryGradeFailureLines(records []slog.Record) []error {
 			}
 			return true
 		})
-		failures = append(failures, cause)
+		failures = append(failures, ordinaryGradeFailure{message: record.Message, cause: cause})
 	}
 	return failures
 }
 
 // Each 503 of the ordinary grade routes writes one "broker: <operation> failed" line at ERROR with
 // its cause, which the answer leaves out, as the operate guide promises for every 503: a backend
-// that failed, and a broker with no ordinary grade service. The answer keeps its code and words.
+// that failed, and a broker with no ordinary grade service. The line names the route's own
+// operation, and the answer keeps its code and words.
 func TestOrdinaryGradeUnavailableAnswersLogTheirCause(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault).
 	capture := &logtest.Recorder{}
@@ -304,6 +312,17 @@ func TestOrdinaryGradeUnavailableAnswersLogTheirCause(t *testing.T) {
 		ordinaryGradeWriterRoutes()...)
 	routes = append(routes, ordinaryGradeTestRoute{"retire request", http.MethodPost, ordinaryInstallRoute + "/retire-request", retireRequest,
 		(*server).requestOrdinaryGradeRetirement})
+	// The line each route's 503 writes, which names the route's own operation.
+	messages := map[string]string{
+		"admit":          "broker: admit an ordinary grade installation failed",
+		"roster":         "broker: list the ordinary grade installations failed",
+		"resume":         "broker: resume an ordinary grade observation failed",
+		"runs":           "broker: read an ordinary grade observation's runs failed",
+		"forward":        "broker: forward an ordinary grade read to GitHub failed",
+		"import":         "broker: record an ordinary grade import failed",
+		"retire":         "broker: retire an ordinary grade installation failed",
+		"retire request": "broker: store an ordinary grade retire request failed",
+	}
 	type row struct {
 		name              string
 		route             ordinaryGradeTestRoute
@@ -311,9 +330,14 @@ func TestOrdinaryGradeUnavailableAnswersLogTheirCause(t *testing.T) {
 		service           func(*server)
 		err               error
 		code, description string
+		message           string
 	}
 	var rows []row
 	for _, route := range routes {
+		message, named := messages[route.name]
+		if !named {
+			t.Fatalf("the route %s has no line to expect", route.name)
+		}
 		who := writer
 		switch route.name {
 		case "admit":
@@ -326,15 +350,16 @@ func TestOrdinaryGradeUnavailableAnswersLogTheirCause(t *testing.T) {
 			code, description = "population_unknown", "the broker could not read its ordinary grade admissions"
 		}
 		rows = append(rows,
-			row{name: route.name + " whose backend failed", route: route, who: who, err: cause, code: code, description: description},
+			row{name: route.name + " whose backend failed", route: route, who: who, err: cause, code: code, description: description, message: message},
 			row{name: route.name + " on a broker with no ordinary grades", route: route, who: who,
-				service: func(s *server) { s.deps.OrdinaryGrades = nil }, code: "install_unverified", description: unavailable})
+				service: func(s *server) { s.deps.OrdinaryGrades = nil }, code: "install_unverified", description: unavailable, message: message})
 	}
 	rows = append(rows,
 		row{name: "roster whose evidence is unknown", route: routes[1], who: writer, err: errors.Join(ordinarygrade.ErrForwardUnknown, cause),
-			code: "install_unverified", description: unavailable},
+			code: "install_unverified", description: unavailable, message: "broker: list the ordinary grade installations failed"},
 		row{name: "resume on a broker with no continuations", route: routes[2], who: writer,
-			service: func(s *server) { s.deps.OrdinaryGrades.Continuations = nil }, code: "install_unverified", description: unavailable})
+			service: func(s *server) { s.deps.OrdinaryGrades.Continuations = nil }, code: "install_unverified", description: unavailable,
+			message: "broker: resume an ordinary grade observation failed"})
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			probe := newOrdinaryGradeBackendProbe()
@@ -351,11 +376,14 @@ func TestOrdinaryGradeUnavailableAnswersLogTheirCause(t *testing.T) {
 				t.Fatalf("answer %d %s; want 503 %s %q", w.Code, w.Body, r.code, r.description)
 			}
 			failures := ordinaryGradeFailureLines(capture.Records()[seen:])
-			if len(failures) != 1 || failures[0] == nil {
-				t.Fatalf("the 503 wrote %d \"broker: <operation> failed\" lines at ERROR with causes %v; want one with its cause", len(failures), failures)
+			if len(failures) != 1 || failures[0].cause == nil {
+				t.Fatalf("the 503 wrote %d \"broker: <operation> failed\" lines at ERROR, %+v; want one with its cause", len(failures), failures)
 			}
-			if r.err != nil && !errors.Is(failures[0], cause) {
-				t.Fatalf("the 503's line names the cause %v; want the backend's %v", failures[0], cause)
+			if failures[0].message != r.message {
+				t.Fatalf("the 503's line is %q; want %q", failures[0].message, r.message)
+			}
+			if r.err != nil && !errors.Is(failures[0].cause, cause) {
+				t.Fatalf("the 503's line names the cause %v; want the backend's %v", failures[0].cause, cause)
 			}
 		})
 	}

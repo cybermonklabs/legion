@@ -57,10 +57,17 @@ func (f *rosterFixture) session(t *testing.T, kind, runtime, subject, issuer, op
 
 // POST /v1/linux/ordinary/installs/retire-request stores a configured installer's request that the
 // writer retire the stored admission of a run whose install push it names, and the roster shows it
-// on that admission's row. Every other session, the writer and a pod that acts for no person, as an
-// experiment pod does, among them, is 403 install_unverified and stores nothing. A run with no such
-// admission is 404 install_unknown, one with two is 409 install_ambiguous, and a repeat answers the
-// stored request unchanged. Every name and address here is invented.
+// on that admission's row. A session the configured-installer check refuses, the writer and a pod
+// that acts for no person, as an experiment pod does, among them, is 403 install_unverified and
+// stores nothing. A run with no such admission is 404 install_unknown, one with two is 409
+// install_ambiguous, one whose such admission a later push superseded is 409 install_superseded,
+// and a repeat answers the stored request unchanged. Every name and address here is invented.
+//
+// The fixture's ConfiguredInstaller is a stub that stands for the configured check: it admits the
+// one operator below. So this test pins what the route does with the check's answer, and not the
+// real allow-list. TestOrdinaryGradeAdmissionStatusesOverHTTP in
+// packages/envoy/cmd/cipherd/ordinary_grade_admission_http_test.go pins that, through the broker's
+// own check, for this route and for the admission route.
 func TestOrdinaryGradeRetireRequestFromAConfiguredInstaller(t *testing.T) {
 	t.Parallel()
 	const (
@@ -69,6 +76,7 @@ func TestOrdinaryGradeRetireRequestFromAConfiguredInstaller(t *testing.T) {
 		otherPerson = "another@example.com"
 	)
 	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+		// A stub of the configured check, which admits the installer alone.
 		sources.ConfiguredInstaller = func(actor ordinarygrade.InstallActor) bool { return actor.Operator == installer }
 	})
 	ctx := t.Context()
@@ -202,5 +210,27 @@ func TestOrdinaryGradeRetireRequestFromAConfiguredInstaller(t *testing.T) {
 	}
 	if count := stored(); count != 1 {
 		t.Errorf("after the ambiguous retire request, %d admissions record one; want the first alone", count)
+	}
+
+	// A later push of the run supersedes its first admission, which no roster lists any more, so
+	// the writer would never see a request on it: a retire request naming the first admission's
+	// install push is 409 install_superseded and stores nothing.
+	superseded := ordinaryGradeTestInstallClaim(at)
+	superseded.Install.RunUUID, superseded.Install.Ref, superseded.Install.Push.EventID = fmt.Sprintf("%032x", 3), "refs/heads/sample-3", 302
+	if _, err := f.st.ClaimOrdinaryGradeInstall(ctx, superseded); err != nil {
+		t.Fatal(err)
+	}
+	later := superseded
+	later.Install.OperationID, later.Install.Push.EventID = "migration-later", 303
+	later.Install.Push.Before, later.Install.Push.After = superseded.Install.Push.After, strings.Repeat("9", 40)
+	later.Install.Push.Timestamp = at.Add(time.Second).Format(time.RFC3339)
+	if _, err := f.st.ClaimOrdinaryGradeInstall(ctx, later); err != nil {
+		t.Fatal(err)
+	}
+	if out := asInstaller(http.MethodPost, route, body(superseded.Install.RunUUID, superseded.Install.Push.After)); out.Code != http.StatusConflict || code(out) != "install_superseded" {
+		t.Errorf("retire request naming a superseded admission's install push = %d %s; want 409 install_superseded", out.Code, out.Body)
+	}
+	if count := stored(); count != 1 {
+		t.Errorf("after the retire request on a superseded admission, %d admissions record one; want the first alone", count)
 	}
 }

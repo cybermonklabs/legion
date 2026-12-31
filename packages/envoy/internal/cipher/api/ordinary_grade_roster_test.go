@@ -166,9 +166,15 @@ func (f *rosterFixture) roster(t *testing.T) (OrdinaryGradeRoster, map[string]js
 func (f *rosterFixture) rosterRequest(t *testing.T, deadline time.Duration) (*http.Request, context.CancelFunc) {
 	t.Helper()
 	ctx, cancel := f.clock.WithTimeout(t.Context(), deadline)
+	return f.rosterRequestUnder(t, ctx), cancel
+}
+
+// rosterRequestUnder is a signed roster request under ctx.
+func (f *rosterFixture) rosterRequestUnder(t *testing.T, ctx context.Context) *http.Request {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, rosterInstalls, nil).WithContext(ctx)
 	req.Header.Set("Proof", f.sign(http.MethodGet, req.URL.EscapedPath()))
-	return req, cancel
+	return req
 }
 
 // decodeRoster decodes a roster answer when it is 200.
@@ -183,26 +189,26 @@ func decodeRoster(t *testing.T, out *httptest.ResponseRecorder) OrdinaryGradeRos
 	return roster
 }
 
-// rosterWithin asks for a roster under a request deadline, as the broker's listener sets one on
-// every request. It decodes the answer when it is 200.
-func (f *rosterFixture) rosterWithin(t *testing.T, deadline time.Duration) (OrdinaryGradeRoster, *httptest.ResponseRecorder) {
-	t.Helper()
-	req, cancel := f.rosterRequest(t, deadline)
-	defer cancel()
-	out := httptest.NewRecorder()
-	f.mux.ServeHTTP(out, req)
-	return decodeRoster(t, out), out
-}
-
-// rosterTurning asks for a roster as rosterWithin does, on a fixture whose clock is fake, and
-// turns the fake while the roster runs. With first set, it first moves the fake to the first timer
-// armed within first of its present, as the rate read's. Then, each time four timers are armed
-// within the fixture's latency, as the four tip reads' waits on their replies, it moves the fake to
-// the earliest of them, until the roster answers.
+// rosterTurning asks for a roster under a request deadline on the fixture's clock, as the broker's
+// listener sets one on every request, on a fixture whose clock is fake, and turns the fake while
+// the roster runs. With first set, it first moves the fake to the first timer armed within first
+// of its present, as the rate read's. Then, each time four timers are armed within the fixture's
+// latency, as the four tip reads' waits on their replies, it moves the fake to the earliest of
+// them, until the roster answers.
 func (f *rosterFixture) rosterTurning(t *testing.T, fake *clocktest.Fake, deadline, first time.Duration) (OrdinaryGradeRoster, *httptest.ResponseRecorder) {
 	t.Helper()
 	req, cancel := f.rosterRequest(t, deadline)
 	defer cancel()
+	return f.serveTurning(t, fake, req, first, fmt.Sprintf("%d timers armed", ordinaryGradeRosterReaders), armedAtLeast(ordinaryGradeRosterReaders))
+}
+
+// serveTurning serves req, a roster request, on a fixture whose clock is fake, and turns the fake
+// while the roster runs. With first set, it first moves the fake to the first timer armed within
+// first of its present. Then, each time ready holds for the timers armed within the fixture's
+// latency, it moves the fake to the earliest of them, until the roster answers. what names the
+// state ready waits for. It decodes the answer when it is 200.
+func (f *rosterFixture) serveTurning(t *testing.T, fake *clocktest.Fake, req *http.Request, first time.Duration, what string, ready func(armed []time.Time) bool) (OrdinaryGradeRoster, *httptest.ResponseRecorder) {
+	t.Helper()
 	out := httptest.NewRecorder()
 	answered := make(chan struct{})
 	go func() {
@@ -210,38 +216,45 @@ func (f *rosterFixture) rosterTurning(t *testing.T, fake *clocktest.Fake, deadli
 		f.mux.ServeHTTP(out, req)
 	}()
 	if first > 0 {
-		turnRosterClock(t, fake, answered, first, 1)
+		turnRosterClock(t, fake, answered, first, "a timer armed", armedAtLeast(1))
 	}
-	for turnRosterClock(t, fake, answered, f.latency, ordinaryGradeRosterReaders) {
+	for turnRosterClock(t, fake, answered, f.latency, what, ready) {
 	}
 	return decodeRoster(t, out), out
 }
 
-// turnRosterClock waits until n timers are armed within step after the fake's present, and then
-// moves the fake to the earliest of them. A timer armed off the step, as a retry of a lease the
-// in-flight limit refused, still counts, so a roster whose reads fall out of step keeps turning.
-// It reports false, and moves nothing, once the roster has answered.
-func turnRosterClock(t *testing.T, fake *clocktest.Fake, answered <-chan struct{}, step time.Duration, n int) bool {
+// armedAtLeast is the turning rule that waits until n timers are armed.
+func armedAtLeast(n int) func(armed []time.Time) bool {
+	return func(armed []time.Time) bool { return len(armed) >= n }
+}
+
+// turnRosterClock waits until ready holds for the timers armed within step after the fake's
+// present, earliest first, and then moves the fake to the earliest of them. A timer armed off the
+// step, as a retry of a lease the in-flight limit refused, still counts, so a roster whose reads
+// fall out of step keeps turning. It reports false, and moves nothing, once the roster has
+// answered.
+func turnRosterClock(t *testing.T, fake *clocktest.Fake, answered <-chan struct{}, step time.Duration, what string, ready func(armed []time.Time) bool) bool {
 	t.Helper()
 	now := fake.Now()
 	end := now.Add(step)
 	var next time.Time
-	done := testwait.Until(t, fmt.Sprintf("%d timers armed within %s of %s, or the roster's answer", n, step, now.Format(time.RFC3339Nano)), func() (bool, bool) {
+	done := testwait.Until(t, fmt.Sprintf("%s within %s of %s, or the roster's answer", what, step, now.Format(time.RFC3339Nano)), func() (bool, bool) {
 		select {
 		case <-answered:
 			return true, true
 		default:
 		}
-		armed := 0
+		var armed []time.Time
 		for _, due := range fake.Armed() {
 			if due.After(now) && !due.After(end) {
-				if armed == 0 {
-					next = due
-				}
-				armed++
+				armed = append(armed, due)
 			}
 		}
-		return false, armed >= n
+		if len(armed) == 0 || !ready(armed) {
+			return false, false
+		}
+		next = armed[0]
+		return false, true
 	})
 	if done {
 		return false
@@ -357,6 +370,16 @@ func (f *rosterFixture) ledger(t *testing.T) (forwards, rosterReads int) {
 		t.Fatal(err)
 	}
 	return forwards, rosterReads
+}
+
+// leases counts the installation's budget leases in flight, held admission leases among them.
+func (f *rosterFixture) leases(t *testing.T) int {
+	t.Helper()
+	var leases int
+	if err := f.st.Pool.QueryRow(t.Context(), `select count(*) from ordinary_grade_budget_leases where installation_id = 123`).Scan(&leases); err != nil {
+		t.Fatal(err)
+	}
+	return leases
 }
 
 func rosterRef(sha string) string {
@@ -592,19 +615,26 @@ func TestOrdinaryGradeRetireInstall(t *testing.T) {
 	}
 }
 
-// A roster's GitHub reads end at its time budget: two thirds of the time to the request's
-// deadline, here 1 of 1.5 seconds, and at most 15 seconds. A row whose read the budget cut or
-// never started is unreached: it has no row and sets pending_evidence_unavailable, the oldest
-// unreached row with a pending grade is oldest_deferred, and the answer is still 200. The next
-// roster reads first the rows the last one did not reach, oldest pending grade first, and then the
-// others by their newest ticket, oldest first. Admission reads hold three of the four in-flight
-// slots, so the roster's reads wait for the one slot left and run one at a time, in the roster's
-// order. A roster asks for one installation token per repository.
+// A roster's GitHub reads end at its time budget, 15 seconds under the broker's 45-second request
+// deadline. A row whose read the budget cut or never started is unreached: it has no row and sets
+// pending_evidence_unavailable, the oldest unreached row with a pending grade is oldest_deferred,
+// and the answer is still 200. The next roster reads first the rows the last one did not reach,
+// oldest pending grade first, and then the others by their newest ticket, oldest first. Admission
+// reads hold three of the four in-flight slots, so the roster's reads wait for the one slot left
+// and run one at a time, in the roster's order. Each read takes 1.025 seconds, and the next row,
+// which asks for the slot again every 50 milliseconds, takes it 1.05 seconds after the row before
+// took it. So 14 reads answer inside the 15 seconds, the 14th at 14.675 seconds, and the 15th
+// starts at 14.7 seconds and is cut. A roster asks for one installation token per repository. The
+// roster runs on a fake clock, which the test turns each time the roster waits on it alone.
 func TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext(t *testing.T) {
 	t.Parallel()
 	const admissions = 20
 	tokens := &rosterTokens{}
-	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.RepositoryToken = tokens.source })
+	fake := clocktest.New(time.Now().Round(0))
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+		sources.RepositoryToken = tokens.source
+		sources.Clock = fake
+	})
 	refs := f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
 	f.seedBudget(t, 6000)
 	for range 3 {
@@ -618,77 +648,131 @@ func TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext(
 			}
 		})
 	}
-	f.latency = 100 * time.Millisecond
-	runOf := make(map[string]int, admissions)
-	for i, ref := range refs {
-		runOf[ref] = i + 1
+	// The reply comes 25 milliseconds before a retry of the next row, never with one: two timers
+	// due at one instant would race for the slot.
+	f.latency = 1025 * time.Millisecond
+	uuids := func(runs ...int) []string {
+		ids := make([]string, len(runs))
+		for i, run := range runs {
+			ids[i] = fmt.Sprintf("%032x", run)
+		}
+		return ids
 	}
-	uuid := func(run int) string { return fmt.Sprintf("%032x", run) }
+	reads := func(runs ...int) []string {
+		targets := make([]string, len(runs))
+		for i, run := range runs {
+			targets[i] = refs[run-1]
+		}
+		return targets
+	}
+	listed := func(roster OrdinaryGradeRoster) []string {
+		var runs []string
+		for _, row := range roster.Rows {
+			if row.ReadID == "" {
+				t.Errorf("listed run %s has no ticket", row.Install.RunUUID)
+			}
+			runs = append(runs, row.Install.RunUUID)
+		}
+		return runs
+	}
+	// roster asks for a roster under a real 45-second request deadline: the roster cannot read a
+	// deadline on the fake clock, whose contexts report their parent's. One read runs at a time.
+	// While it waits on its reply, two timers are armed: the reply's and the next row's retry for
+	// the slot; the later rows wait on the rows before them with no timer. From the reply until the
+	// read gives the slot back, only the retry is armed, so the fake moves on that one timer only
+	// once the store holds no lease but the three admission leases, and the retry finds the slot
+	// free. The roster's own timer at the end of its read budget, 15 seconds after its start, is no
+	// read's and is not counted, though the fake still moves to it. It returns the answer, its
+	// status, and how long the roster took on its clock.
+	roster := func() (OrdinaryGradeRoster, int, time.Duration) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		started := fake.Now()
+		budgetEnd := started.Add(15 * time.Second)
+		answer, out := f.serveTurning(t, fake, f.rosterRequestUnder(t, ctx), 0,
+			"a read's reply and the next row's retry, or the retry and a free slot,", func(armed []time.Time) bool {
+				waits := len(armed)
+				if slices.ContainsFunc(armed, budgetEnd.Equal) {
+					waits--
+				}
+				return waits >= 2 || waits == 1 && f.leases(t) == 3
+			})
+		return answer, out.Code, fake.Now().Sub(started)
+	}
 
-	first, out := f.rosterWithin(t, 1500*time.Millisecond)
-	if out.Code != http.StatusOK {
-		t.Fatalf("roster past its time budget = %d %s; want 200 with the unreached rows reported", out.Code, out.Body)
+	first, code, took := roster()
+	if code != http.StatusOK || took != 15*time.Second {
+		t.Fatalf("first roster answered %d after %v on its clock; want 200 once its reads end at 15 seconds", code, took)
 	}
-	reached := len(first.Rows)
-	if reached < 2 || reached >= admissions || !first.PendingEvidenceUnavailable {
-		t.Fatalf("first roster: %d of %d rows, pending_evidence_unavailable %t; want some rows unreached and the flag set",
-			reached, admissions, first.PendingEvidenceUnavailable)
+	if got, want := listed(first), uuids(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14); !slices.Equal(got, want) || !first.PendingEvidenceUnavailable {
+		t.Fatalf("first roster listed runs %v, pending_evidence_unavailable %t; want runs %v, read first because none has a ticket and their pending grades are the oldest, and the flag set",
+			got, first.PendingEvidenceUnavailable, want)
 	}
-	if d := first.OldestDeferred; d == nil || d.RunUUID != uuid(reached+1) || d.PendingGrade.JobID != int64(2001+reached) {
-		t.Fatalf("first roster listed %d rows; oldest_deferred = %+v, want the oldest unreached run %s and its pending grade",
-			reached, d, uuid(reached+1))
+	if d := first.OldestDeferred; d == nil || d.RunUUID != "0000000000000000000000000000000f" || d.PendingGrade.JobID != 2015 {
+		t.Fatalf("first roster's oldest_deferred = %+v; want the oldest unreached run 15 and its pending grade, job 2015", d)
 	}
 	if got := tokens.take(); len(got) != 2 || got[42] != 1 || got[43] != 1 {
 		t.Fatalf("first roster's installation token requests by repository = %v; want one for 42 and one for 43", got)
 	}
-	for i, row := range first.Rows {
-		if row.Install.RunUUID != uuid(i+1) || row.ReadID == "" {
-			t.Fatalf("first roster row %d = run %s, ticket %q; want run %s with a ticket: with no ticket yet, the oldest pending grade is read first",
-				i, row.Install.RunUUID, row.ReadID, uuid(i+1))
-		}
-	}
 	firstCalls := f.callsSince(0)
-	if len(firstCalls) < reached || len(firstCalls) > reached+1 || !slices.Equal(firstCalls, refs[:len(firstCalls)]) {
-		t.Fatalf("first roster read %v; want the refs of runs 1 to %d in order, and at most the next one, cut", firstCalls, reached)
+	if want := reads(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15); !slices.Equal(firstCalls, want) {
+		t.Fatalf("first roster read %v; want the refs of runs 1 to 14 in order, and run 15's, cut: %v", firstCalls, want)
 	}
 
-	// The runs the first roster did not reach come first, oldest first, then runs 1 to reached
-	// by their tickets, oldest first.
-	order := append(slices.Clone(refs[reached:]), refs[:reached]...)
-	second, out := f.rosterWithin(t, 1500*time.Millisecond)
-	if out.Code != http.StatusOK {
-		t.Fatalf("second roster = %d %s", out.Code, out.Body)
+	// The runs the first roster did not reach come first, oldest first, then runs 1 to 14 by their
+	// tickets, oldest first.
+	second, code, took := roster()
+	if code != http.StatusOK || took != 15*time.Second {
+		t.Fatalf("second roster answered %d after %v on its clock; want 200 once its reads end at 15 seconds", code, took)
 	}
-	secondCalls := f.callsSince(len(firstCalls))
-	if len(secondCalls) == 0 || !slices.Equal(secondCalls, order[:min(len(secondCalls), len(order))]) {
-		t.Fatalf("second roster read %v; want first the refs of the runs the first roster did not reach, oldest first, then the others by their tickets: %v",
-			secondCalls, order)
+	if want := reads(15, 16, 17, 18, 19, 20, 1, 2, 3, 4, 5, 6, 7, 8, 9); !slices.Equal(f.callsSince(len(firstCalls)), want) {
+		t.Fatalf("second roster read %v; want first the refs of the runs the first roster did not reach, oldest first, then the others by their tickets, run 9's cut: %v",
+			f.callsSince(len(firstCalls)), want)
 	}
-	listed := len(second.Rows)
-	if listed == 0 || listed > len(secondCalls) {
-		t.Fatalf("second roster listed %d rows after %d reads", listed, len(secondCalls))
+	if got, want := listed(second), uuids(1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 19, 20); !slices.Equal(got, want) || !second.PendingEvidenceUnavailable {
+		t.Fatalf("second roster listed runs %v, pending_evidence_unavailable %t; want runs %v in pending grade order and the flag set",
+			got, second.PendingEvidenceUnavailable, want)
 	}
-	want := make([]int, 0, listed)
-	for _, ref := range order[:listed] {
-		want = append(want, runOf[ref])
-	}
-	slices.Sort(want)
-	for i, row := range second.Rows {
-		if row.Install.RunUUID != uuid(want[i]) || row.ReadID == "" {
-			t.Fatalf("second roster row %d = run %s, ticket %q; want run %s with a ticket, rows in pending grade order", i, row.Install.RunUUID, row.ReadID, uuid(want[i]))
-		}
-	}
-	if listed < admissions {
-		oldest := admissions
-		for _, ref := range order[listed:] {
-			oldest = min(oldest, runOf[ref])
-		}
-		if d := second.OldestDeferred; d == nil || d.RunUUID != uuid(oldest) || !second.PendingEvidenceUnavailable {
-			t.Fatalf("second roster: oldest_deferred = %+v, flag %t; want the oldest unreached run %s and the flag", d, second.PendingEvidenceUnavailable, uuid(oldest))
-		}
+	if d := second.OldestDeferred; d == nil || d.RunUUID != "00000000000000000000000000000009" || d.PendingGrade.JobID != 2009 {
+		t.Fatalf("second roster's oldest_deferred = %+v; want the oldest unreached run 9 and its pending grade, job 2009", d)
 	}
 	if got := tokens.take(); len(got) != 2 || got[42] != 1 || got[43] != 1 {
 		t.Fatalf("second roster's installation token requests by repository = %v; want one for 42 and one for 43", got)
+	}
+	f.mu.Lock()
+	most := f.maxInFlight
+	f.mu.Unlock()
+	if most != 1 {
+		t.Fatalf("tip reads in flight at once = %d; want 1, the one in-flight slot the admission leases leave", most)
+	}
+}
+
+// A roster's reads end 15 seconds after its start, or two thirds of the way to the request's
+// deadline when that is sooner.
+func TestOrdinaryGradeRosterReadsEndAtTwoThirdsOfTheTimeToTheDeadlineAndAtMostFifteenSeconds(t *testing.T) {
+	t.Parallel()
+	started := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		// deadline is the request's deadline after started, or 0 for none.
+		deadline time.Duration
+		want     time.Duration
+	}{
+		{name: "a deadline 1.5 seconds away", deadline: 1500 * time.Millisecond, want: time.Second},
+		{name: "a deadline 21 seconds away", deadline: 21 * time.Second, want: 14 * time.Second},
+		{name: "a deadline 45 seconds away", deadline: 45 * time.Second, want: 15 * time.Second},
+		{name: "no deadline", want: 15 * time.Second},
+	} {
+		ctx, cancel := t.Context(), context.CancelFunc(func() {})
+		if tc.deadline > 0 {
+			ctx, cancel = context.WithDeadline(ctx, started.Add(tc.deadline))
+		}
+		got := rosterReadsEnd(ctx, started)
+		cancel()
+		if want := started.Add(tc.want); !got.Equal(want) {
+			t.Errorf("%s: the reads end %v after the start; want %v", tc.name, got.Sub(started), tc.want)
+		}
 	}
 }
 
@@ -874,9 +958,10 @@ func TestOrdinaryGradeRosterTokenFailureDropsThatRepository(t *testing.T) {
 // More than 1,000 current admissions take turns: the roster selects at most 1,000, first each
 // admission with no ticket, then the others by their newest ticket, oldest first, so an admission
 // past the first 1,000 by run UUID still gets its ticket in its turn. Here runs 1 to 1,000 hold
-// tickets of earlier rosters, run 1's the oldest, run 1,001 has none, and the budget allows two
-// tip reads: they go to run 1,001 and then run 1. The admissions and the earlier tickets are
-// written to the store directly, so the test stays fast.
+// tickets of earlier rosters in the reverse of their rank order, run 1,000's the oldest and run 1's
+// the newest, run 1,001 has none, and the budget allows two tip reads: they go to run 1,001 and
+// then run 1,000, while run 1, first in rank order, waits for its turn. The admissions and the
+// earlier tickets are written to the store directly, so the test stays fast.
 func TestOrdinaryGradeRosterTurnsOverMoreThanAThousandAdmissions(t *testing.T) {
 	t.Parallel()
 	const admissions = 1001
@@ -904,7 +989,7 @@ func TestOrdinaryGradeRosterTurnsOverMoreThanAThousandAdmissions(t *testing.T) {
 	// The roster reads only an earlier ticket's expiry.
 	if _, err := f.st.Pool.Exec(t.Context(), `insert into ordinary_grade_observations (observation_id, admission_id, scope, envelope, expires_at)
 		select gen_random_uuid()::text, admission_id, '\x01'::bytea, '\x01'::bytea,
-			now() + interval '10 minutes' + row_number() over (order by run_uuid) * interval '1 millisecond'
+			now() + interval '10 minutes' + row_number() over (order by run_uuid desc) * interval '1 millisecond'
 		from ordinary_grade_installs where run_uuid <> $1`, last); err != nil {
 		t.Fatal(err)
 	}
@@ -925,17 +1010,17 @@ func TestOrdinaryGradeRosterTurnsOverMoreThanAThousandAdmissions(t *testing.T) {
 			t.Errorf("listed run %s has no ticket", row.Install.RunUUID)
 		}
 	}
-	if want := []string{fmt.Sprintf("%032x", 1), last}; !slices.Equal(runs, want) {
-		t.Errorf("roster over %d admissions with two tip reads listed runs %v; want %v: run %s has no ticket yet, and run 1's is the oldest",
-			admissions, runs, want, last)
+	if want := []string{"000000000000000000000000000003e8", "000000000000000000000000000003e9"}; !slices.Equal(runs, want) {
+		t.Errorf("roster over %d admissions with two tip reads listed runs %v; want %v: run 1,001 has no ticket yet, and run 1,000's is the oldest",
+			admissions, runs, want)
 	}
 	if roster.PendingEvidenceUnavailable || roster.OldestDeferred != nil {
 		t.Errorf("roster flag %t, oldest_deferred %+v; want neither: the budget deferred the rest", roster.PendingEvidenceUnavailable, roster.OldestDeferred)
 	}
 	calls := f.callsSince(0)
 	slices.Sort(calls)
-	if want := []string{"/repos/example/grades/git/ref/heads/sample-1", "/repos/example/grades/git/ref/heads/sample-1001"}; !slices.Equal(calls, want) {
-		t.Errorf("roster read %v; want the tips of runs 1 and %d", calls, admissions)
+	if want := []string{"/repos/example/grades/git/ref/heads/sample-1000", "/repos/example/grades/git/ref/heads/sample-1001"}; !slices.Equal(calls, want) {
+		t.Errorf("roster read %v; want the tips of runs 1,000 and 1,001: %v", calls, want)
 	}
 }
 
@@ -943,33 +1028,46 @@ func TestOrdinaryGradeRosterTurnsOverMoreThanAThousandAdmissions(t *testing.T) {
 // token request for the admission's repository ID, still names that repository so, compared without
 // regard to case, as an admission compares it. A repository renamed since its admission, whose old
 // name another repository can hold now, gets no row and sets pending_evidence_unavailable, and the
-// roster reads nothing under the old name. The other repository's row keeps its ticket.
+// roster reads nothing under the old name. A token answer that names no repository is the same
+// unknown evidence. The other repository's row keeps its ticket.
 func TestOrdinaryGradeRosterRefusesARenamedRepository(t *testing.T) {
 	t.Parallel()
-	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
-		sources.RepositoryToken = func(_ context.Context, _, repositoryID int64) (string, string, error) {
-			if repositoryID == 42 {
-				return transportToken, "example/renamed", nil
+	for _, tc := range []struct {
+		name string
+		// named is the name the token source reports for repository 42.
+		named string
+	}{
+		{name: "renamed", named: "example/renamed"},
+		{name: "token names no repository", named: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+				sources.RepositoryToken = func(_ context.Context, _, repositoryID int64) (string, string, error) {
+					if repositoryID == 42 {
+						return transportToken, tc.named, nil
+					}
+					return transportToken, "Example/Second", nil
+				}
+			})
+			refs := f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), 2)
+			upstream := f.upstream
+			f.upstream = func(uri string) (int, string) {
+				if uri == refs[0] {
+					// Another repository holds example/grades now, at a tip of its own.
+					return http.StatusOK, fmt.Sprintf(`{"ref":"refs/heads/sample-1","object":{"type":"commit","sha":"%s"}}`, strings.Repeat("9", 40))
+				}
+				return upstream(uri)
 			}
-			return transportToken, "Example/Second", nil
-		}
-	})
-	refs := f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), 2)
-	upstream := f.upstream
-	f.upstream = func(uri string) (int, string) {
-		if uri == refs[0] {
-			// Another repository holds example/grades now, at a tip of its own.
-			return http.StatusOK, fmt.Sprintf(`{"ref":"refs/heads/sample-1","object":{"type":"commit","sha":"%s"}}`, strings.Repeat("9", 40))
-		}
-		return upstream(uri)
-	}
-	f.seedBudget(t, 6000)
-	roster, _ := f.roster(t)
-	if len(roster.Rows) != 1 || roster.Rows[0].Install.RepositoryID != 43 || roster.Rows[0].ReadID == "" || !roster.PendingEvidenceUnavailable {
-		t.Errorf("roster with repository 42 renamed = %d rows %+v, flag %t; want only repository 43's row, with a ticket, and the flag",
-			len(roster.Rows), roster.Rows, roster.PendingEvidenceUnavailable)
-	}
-	if calls := f.callsSince(0); !slices.Equal(calls, refs[1:]) {
-		t.Errorf("roster read %v; want only %v, nothing under the renamed repository's old name", calls, refs[1:])
+			f.seedBudget(t, 6000)
+			roster, _ := f.roster(t)
+			if len(roster.Rows) != 1 || roster.Rows[0].Install.RepositoryID != 43 || roster.Rows[0].ReadID == "" || !roster.PendingEvidenceUnavailable {
+				t.Errorf("roster with repository 42 named %q = %d rows %+v, flag %t; want only repository 43's row, with a ticket, and the flag",
+					tc.named, len(roster.Rows), roster.Rows, roster.PendingEvidenceUnavailable)
+			}
+			if calls, want := f.callsSince(0), []string{"/repos/example/second/git/ref/heads/sample-2"}; !slices.Equal(calls, want) {
+				t.Errorf("roster read %v; want only %v, nothing under the name example/grades", calls, want)
+			}
+		})
 	}
 }

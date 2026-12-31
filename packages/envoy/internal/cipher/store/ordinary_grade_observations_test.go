@@ -448,11 +448,13 @@ func TestOrdinaryGradeObservationNewestTicketPerAdmission(t *testing.T) {
 
 // The sweep deletes, oldest first and at most limit at a time, each expired observation that no
 // reader can use. A ticket that has not expired stays. A current admission keeps its newest ticket,
-// which orders the roster, each closure, which a resume can name as its previous observation, and
-// each observation with a pending grade, whose import the writer can still acknowledge. Every
-// expired observation of a superseded or retired admission goes, its closures, pending grades and
-// newest ticket too: such an admission is never current again, and every reader asks for a current
-// one. The kept closure and pending grade still serve their resume and import after the sweep.
+// which orders the roster, a closure that no resume from a later closure has superseded, which a
+// resume can still name as its previous observation, and an observation with a pending grade whose
+// producer has no import receipt and no later ticket, whose import the writer can still
+// acknowledge. Every expired observation of a superseded or retired admission goes, its closures,
+// pending grades and newest ticket too: such an admission is never current again, and every reader
+// asks for a current one. The kept closure and pending grade still serve their resume and import
+// after the sweep.
 func TestOrdinaryGradeObservationSweepKeepsWhatAReaderCanUse(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
@@ -557,5 +559,105 @@ func TestOrdinaryGradeObservationSweepKeepsWhatAReaderCanUse(t *testing.T) {
 	if err := st.AcknowledgeOrdinaryGradeImport(ctx, current.AdmissionID, acknowledgeable.ObservationID, ordinarygrade.GradeImportReceipt{
 		PendingGrade: *pendingOf(current), JournalSequence: 1, JournalGeneration: 1, JournalDigest: strings.Repeat("a", 64)}); err != nil {
 		t.Fatalf("acknowledge the kept pending grade after the sweep: %v", err)
+	}
+}
+
+// The sweep bounds what a current admission keeps. An expired closure goes once an observation of
+// the admission resumed from a closure that expires later, since the writer resumes only from its
+// journal's newest closure; the newest closure that a resume names stays. An expired pending grade
+// goes once its producer has an import receipt, or once a later ticket holds the same producer,
+// since the writer acknowledges only through the current roster's ticket; the last ticket of a
+// producer with no receipt stays. After the sweep, the kept pending grade is still acknowledged
+// and the resume from the kept closure still replays.
+func TestOrdinaryGradeObservationSweepDropsSupersededClosuresAndSettledPendingGrades(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
+	names := map[string]string{}
+	ticket := func(name string, pending *ordinarygrade.PendingGrade) ordinarygrade.ForwardScope {
+		t.Helper()
+		obs, err := st.CreateScheduledOrdinaryGradeObservation(ctx, observationScope(admission), ordinaryBudgetNow(t, st).Add(10*time.Minute), pending)
+		if err != nil {
+			t.Fatalf("ticket %s: %v", name, err)
+		}
+		names[obs.Scope.ObservationID] = name
+		return obs.Scope
+	}
+	closed := func(name string) ordinarygrade.ForwardScope {
+		t.Helper()
+		scope := ticket(name, nil)
+		closeObservationActivity(t, st, scope)
+		return scope
+	}
+	expire := func(scope ordinarygrade.ForwardScope, secondsAgo int) {
+		t.Helper()
+		if _, err := st.Pool.Exec(ctx, `update ordinary_grade_observations
+			set expires_at = clock_timestamp() - $2::int * interval '1 second' where observation_id = $1`,
+			scope.ObservationID, secondsAgo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acknowledge := func(scope ordinarygrade.ForwardScope, grade ordinarygrade.PendingGrade) error {
+		return st.AcknowledgeOrdinaryGradeImport(ctx, admission.AdmissionID, scope.ObservationID, ordinarygrade.GradeImportReceipt{
+			PendingGrade: grade, JournalSequence: 1, JournalGeneration: 1, JournalDigest: strings.Repeat("a", 64)})
+	}
+	p1 := ordinarygrade.PendingGrade{RunID: 801, JobID: 802, ProducerAttempt: 1, Push: strings.Repeat("8", 40),
+		CompletedAt: time.Date(2025, 1, 15, 2, 0, 20, 0, time.UTC)}
+	p2 := ordinarygrade.PendingGrade{RunID: 901, JobID: 902, ProducerAttempt: 1, Push: strings.Repeat("8", 40),
+		CompletedAt: time.Date(2025, 1, 15, 2, 0, 40, 0, time.UTC)}
+
+	c1 := closed("C1")
+	c2 := closed("C2")
+	r1 := closed("R1")
+	if _, err := st.Pool.Exec(ctx, `update ordinary_grade_observations set resumed_from = $2 where observation_id = $1`,
+		r1.ObservationID, c2.ObservationID); err != nil {
+		t.Fatal(err)
+	}
+	r2 := ticket("R2", nil)
+	if _, err := st.ResumeOrdinaryGradeObservation(ctx, admission.AdmissionID, r2.ObservationID, r1.ObservationID); err != nil {
+		t.Fatalf("resume R2 from R1: %v", err)
+	}
+	acknowledged := ticket("P1 acknowledged", &p1)
+	if err := acknowledge(acknowledged, p1); err != nil {
+		t.Fatalf("acknowledge P1: %v", err)
+	}
+	older := ticket("P2 older", &p2)
+	newer := ticket("P2 newer", &p2)
+	expire(c1, 600)
+	expire(c2, 500)
+	expire(r1, 400)
+	expire(acknowledged, 300)
+	expire(older, 250)
+	expire(newer, 200)
+
+	deleted, err := st.SweepOrdinaryGradeObservations(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.Pool.Query(ctx, `select observation_id from ordinary_grade_observations`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, id := range ids {
+		left = append(left, names[id])
+	}
+	slices.Sort(left)
+	if want := []string{"P2 newer", "R1", "R2"}; !slices.Equal(left, want) {
+		t.Fatalf("observations left after the sweep = %q, want %q", left, want)
+	}
+	if deleted != 4 {
+		t.Fatalf("the sweep deleted %d observations, want 4", deleted)
+	}
+	if err := acknowledge(newer, p2); err != nil {
+		t.Fatalf("acknowledge P2 through the kept ticket after the sweep: %v", err)
+	}
+	if _, err := st.ResumeOrdinaryGradeObservation(ctx, admission.AdmissionID, r2.ObservationID, r1.ObservationID); err != nil {
+		t.Fatalf("replay the resume of R2 from the kept closure R1 after the sweep: %v", err)
 	}
 }

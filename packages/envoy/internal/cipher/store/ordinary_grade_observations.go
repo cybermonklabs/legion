@@ -373,11 +373,20 @@ const OrdinaryGradeObservationSweepBatch = 100
 // budget's hold check, resume, import) asks for a current admission, and a ticket that has not
 // expired can still be reserved, so only an expired observation goes. A superseded or retired
 // admission is never current again, so each of its expired observations goes. A current admission
-// keeps its newest ticket, which orders the roster (ReadOrdinaryGradeNewestTickets), each closure,
-// which a resume can name as its previous observation at any age, and each observation with a
-// pending grade, whose import the writer can acknowledge, or acknowledge again, after the ticket
-// expired. An expired observation never becomes usable again, so the row of one that another
-// transaction holds is skipped and goes at a later sweep.
+// keeps its newest ticket, which orders the roster (ReadOrdinaryGradeNewestTickets). Any other
+// expired observation of a current admission goes when two things hold. First, it holds no
+// closure, or its closure is superseded: an observation of the admission resumed from a closure
+// of the admission that expires later than this observation. The writer resumes only from its
+// journal's newest closure, so once it has resumed from a later closure it never names this one
+// again. Second, it holds no pending grade, or its producer is settled: the admission has an
+// import receipt for the same run, job, attempt and push, or an observation of the admission that
+// expires later holds the same producer. The writer acknowledges an import only through the
+// current roster's ticket, so it never acknowledges through this older ticket again. So, until a
+// later push supersedes it or the writer retires it, a current admission keeps its newest ticket;
+// the newest closure that an observation's resume names and every closure that expires after it,
+// or every closure while no resume names one; and, for each producer with no receipt, the
+// observation that holds it and expires last. An expired observation never becomes usable again,
+// so the row of one that another transaction holds is skipped and goes at a later sweep.
 func (s *Store) SweepOrdinaryGradeObservations(ctx context.Context, limit int) (int64, error) {
 	if limit < 1 {
 		return 0, errors.New("ordinary grade observation sweep limit must be positive")
@@ -385,10 +394,27 @@ func (s *Store) SweepOrdinaryGradeObservations(ctx context.Context, limit int) (
 	tag, err := s.Pool.Exec(ctx, `delete from ordinary_grade_observations where observation_id in (
 		select o.observation_id from ordinary_grade_observations o
 		join ordinary_grade_installs on ordinary_grade_installs.admission_id = o.admission_id
-		where o.expires_at <= statement_timestamp() and (not (`+ordinaryGradeInstallCurrent+`)
-			or (o.continuation_envelope is null and o.pending_grade is null and o.expires_at < (
-				select max(newest.expires_at) from ordinary_grade_observations newest
-				where newest.admission_id = o.admission_id)))
+		where o.expires_at <= statement_timestamp() and (not (`+ordinaryGradeInstallCurrent+`) or (
+			o.expires_at < (select max(newest.expires_at) from ordinary_grade_observations newest
+				where newest.admission_id = o.admission_id)
+			and (o.continuation_envelope is null or exists (
+				select from ordinary_grade_observations resumed
+				join ordinary_grade_observations closed on closed.observation_id = resumed.resumed_from
+				where resumed.admission_id = o.admission_id and closed.admission_id = o.admission_id
+					and closed.continuation_envelope is not null and closed.expires_at > o.expires_at))
+			and (o.pending_grade is null or exists (
+				select from ordinary_grade_imports imported
+				where imported.admission_id = o.admission_id
+					and imported.run_id = (o.pending_grade->>'run_id')::bigint
+					and imported.job_id = (o.pending_grade->>'job_id')::bigint
+					and imported.producer_attempt = (o.pending_grade->>'producer_attempt')::bigint
+					and imported.push = o.pending_grade->>'push') or exists (
+				select from ordinary_grade_observations later
+				where later.admission_id = o.admission_id and later.expires_at > o.expires_at
+					and (later.pending_grade->>'run_id')::bigint = (o.pending_grade->>'run_id')::bigint
+					and (later.pending_grade->>'job_id')::bigint = (o.pending_grade->>'job_id')::bigint
+					and (later.pending_grade->>'producer_attempt')::bigint = (o.pending_grade->>'producer_attempt')::bigint
+					and later.pending_grade->>'push' = o.pending_grade->>'push'))))
 		order by o.expires_at limit $1
 		for update of o skip locked)`, limit)
 	if err != nil {

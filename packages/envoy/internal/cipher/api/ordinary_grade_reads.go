@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -34,10 +35,10 @@ const (
 	// under the request's context. The budget does not cut the first rate read: its own bounds are
 	// 8 seconds for the installation token and 8 seconds for /rate_limit (cipherd's
 	// ordinaryGradeProviderTimeout), so it can take up to about 16 seconds. A rate read through a
-	// later repository, after the first one failed, starts only inside the 15 seconds and ends with
-	// them. The rate reads count against the 15 seconds, which run from the roster's start, so a slow
-	// rate read leaves less time, or none, for the row reads, and the answer still arrives inside 25
-	// seconds.
+	// later repository, after GitHub reported that the installation cannot read the one before,
+	// starts only inside the 15 seconds and ends with them. The rate reads count against the 15
+	// seconds, which run from the roster's start, so a slow rate read leaves less time, or none, for
+	// the row reads, and the answer still arrives inside 25 seconds.
 	// A request whose deadline is nearer than 22.5 seconds gives its roster two thirds of the time
 	// it has left; under the broker's 45-second request deadline the budget is 15 seconds.
 	ordinaryGradeRosterBudget = 15 * time.Second
@@ -50,12 +51,13 @@ const (
 )
 
 // OrdinaryGradeSources supplies the broker's own inputs for grade reads. AllowsRead applies the
-// deployment's static scope to an admission and performs no I/O. InstallationToken gives the
-// broker an already-scoped read token for the exact installation and repository. RepositoryToken
-// gives the same token with the repository's full name as GitHub reports it for that ID; when it
-// is set, every read takes its token from it, and the roster reads a repository only while that
-// name is the admission's (compared without regard to case). NewOrdinaryGrades requires it. ReadRate
-// supplies trusted rate evidence when the installation lacks a current allowance.
+// deployment's static scope to an admission and performs no I/O. RepositoryToken gives the broker
+// an already-scoped read token for the exact installation and repository, with the repository's
+// full name as GitHub reports it for that ID: every read takes its token from it, and the roster
+// reads a repository only while that name is the admission's (compared without regard to case).
+// Both constructors require it. ReadRate supplies trusted rate evidence when the installation
+// lacks a current allowance; its error wraps secrets.ErrRepositoryUnreadable when GitHub reports
+// that the installation cannot read the repository.
 // PublicationBucket names the protected publication's retained result bucket, and
 // SharedLayoutRepository the one repository (owner/name, compared without regard to case) whose
 // retained results use the shared layout. ConfiguredInstaller reports whether an actor acts for a
@@ -71,7 +73,6 @@ type OrdinaryGradeSources struct {
 	SharedLayoutRepository string
 	AllowsRead             func(ordinarygrade.InstallAdmission) bool
 	ConfiguredInstaller    func(ordinarygrade.InstallActor) bool
-	InstallationToken      func(ctx context.Context, installationID, repositoryID int64) (string, error)
 	RepositoryToken        func(ctx context.Context, installationID, repositoryID int64) (token, repository string, err error)
 	ReadRate               func(ctx context.Context, installationID, repositoryID int64) (store.OrdinaryGradeRateReading, error)
 	Transport              http.RoundTripper
@@ -82,25 +83,19 @@ type OrdinaryGradeSources struct {
 // are configured, RepositoryToken among them. Its routes remain unavailable when the returned
 // service is nil.
 func NewOrdinaryGrades(st *store.Store, sources OrdinaryGradeSources) *OrdinaryGrades {
-	if sources.RepositoryToken == nil {
-		return nil
+	transport := sources.Transport
+	if transport == nil {
+		transport = ordinaryGradeHTTPS
 	}
-	if sources.Transport != nil {
-		return newOrdinaryGrades(st, sources, sources.Transport)
-	}
-	return newOrdinaryGrades(st, sources, ordinaryGradeHTTPS)
+	return newOrdinaryGrades(st, sources, transport)
 }
 
+// newOrdinaryGrades is NewOrdinaryGrades with the transport given, and refuses the same missing
+// sources: without RepositoryToken there is no token, and no name to check a repository by.
 func newOrdinaryGrades(st *store.Store, sources OrdinaryGradeSources, transport http.RoundTripper) *OrdinaryGrades {
-	if named := sources.RepositoryToken; named != nil {
-		sources.InstallationToken = func(ctx context.Context, installationID, repositoryID int64) (string, error) {
-			token, _, err := named(ctx, installationID, repositoryID)
-			return token, err
-		}
-	}
 	writer := sources.Writer
 	if st == nil || st.Pool == nil || writer.Service == "" || writer.Issuer == "" || writer.Subject == "" ||
-		sources.InstallationID <= 0 || sources.AllowsRead == nil || sources.InstallationToken == nil || transport == nil {
+		sources.InstallationID <= 0 || sources.AllowsRead == nil || sources.RepositoryToken == nil || transport == nil {
 		return nil
 	}
 	if sources.Clock == nil {
@@ -129,11 +124,30 @@ func (s *ordinaryGradeReadService) allowed(admission ordinarygrade.InstallAdmiss
 	return admission.InstallationID == s.sources.InstallationID && s.sources.AllowsRead(admission)
 }
 
+// forwardToken gives the broker's read token for a forward of the reservation r, from
+// RepositoryToken, only while GitHub names the repository ID with the name the forward reads under
+// (the scope's repository), compared without regard to case, as an admission and the roster
+// compare it (readCallerTip). A ticket the roster issued before a rename so reads nothing under the
+// old name, which another repository can hold now, and an installation token can read any public
+// repository. A renamed repository, and a token answer that names no repository, are unknown
+// evidence.
+func (s *ordinaryGradeReadService) forwardToken(ctx context.Context, r store.OrdinaryGradeObservationReservation) (string, error) {
+	token, current, err := s.sources.RepositoryToken(ctx, r.Admission.InstallationID, r.Scope.RepositoryID)
+	if err != nil || !strings.EqualFold(current, r.Scope.Repository) {
+		return "", ordinarygrade.ErrForwardUnknown
+	}
+	return token, nil
+}
+
 // readBudget reads the installation's stored allowance. When it is unverified, it reads GitHub's
-// rate limit through the first of repositories, and through the next one when that repository's
-// token or rate read fails, so that one repository the App can no longer read does not stop the
-// others. The first rate read has its own bounds; a later one starts only before readsEnd, the end
-// of the roster's read budget, and ends there.
+// rate limit through the first of repositories, and through the next one only when the rate read
+// fails because GitHub reports that the installation cannot read that repository
+// (secrets.ErrRepositoryUnreadable), so that one repository the App can no longer read does not
+// stop the others. Any other failure, such as a secret-store read, a refused App key or a failed
+// /rate_limit read, does not depend on the repository, so the next repository would fail the same
+// way: the rate read stops there with that failure, as it does once ctx ends. The first rate read
+// has its own bounds; a later one starts only before readsEnd, the end of the roster's read
+// budget, and ends there.
 func (s *ordinaryGradeReadService) readBudget(ctx context.Context, repositories []int64, readsEnd time.Time) (int, int, error) {
 	installationID := s.sources.InstallationID
 	remaining, writerRemaining, err := s.store.ReadOrdinaryGradeBudget(ctx, installationID)
@@ -152,7 +166,7 @@ func (s *ordinaryGradeReadService) readBudget(ctx context.Context, repositories 
 		}
 		reading, err = s.sources.ReadRate(readCtx, installationID, repositoryID)
 		cancel()
-		if err == nil {
+		if err == nil || ctx.Err() != nil || !errors.Is(err, secrets.ErrRepositoryUnreadable) {
 			break
 		}
 	}
@@ -212,15 +226,15 @@ type ordinaryGradeRosterCandidate struct {
 // whose read the time budget cut or never started is unreached: it has no row and sets
 // PendingEvidenceUnavailable. The oldest deferred, unreached or excluded admission with a pending
 // grade is OldestDeferred. Without a verified allowance the roster reads GitHub's rate limit
-// through the first selected admission's repository, and through the next repository when that
-// one's token or rate read fails. When no rate read succeeds, the rows carry no ticket and the
-// roster reads nothing more from GitHub.
+// through the first selected admission's repository, and through the next repository only when
+// GitHub reports that the installation cannot read that one (readBudget). When no rate read
+// succeeds, the rows carry no ticket and the roster reads nothing more from GitHub.
 func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeRoster, error) {
 	started := s.clock.Now()
 	roster := OrdinaryGradeRoster{Rows: []OrdinaryGradeRow{}}
-	var candidates []ordinaryGradeRosterCandidate
 	// Every row of one roster shares the broker's clock at its start, in whole seconds.
 	cutoff := started.UTC().Truncate(time.Second)
+	var listed []ordinarygrade.InstallAdmission
 	for after := ""; ; {
 		admissions, err := s.store.ListOrdinaryGradeInstalls(ctx, after, ordinaryGradeRosterLimit)
 		if err != nil {
@@ -234,28 +248,41 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 				// Pushed within the roster's own second: the next roster lists it.
 				continue
 			}
-			pending, err := s.store.ReadOrdinaryGradePendingProducer(ctx, admission.AdmissionID)
-			if err != nil {
-				return OrdinaryGradeRoster{}, err
-			}
-			row, err := s.ordinaryGradeRow(admission, cutoff, ordinaryGradeKnownCallers(admission, pending), pending)
-			if err == nil {
-				err = store.CheckOrdinaryGradeObservationScope(s.ticketScope(admission, row))
-			}
-			if err != nil {
-				roster.PendingEvidenceUnavailable = true
-				continue
-			}
-			rank := ordinaryGradeRank{runUUID: admission.Install.RunUUID}
-			if pending != nil {
-				rank.completed = pending.CompletedAt
-			}
-			candidates = append(candidates, ordinaryGradeRosterCandidate{rank: rank, admission: admission, row: row})
+			listed = append(listed, admission)
 		}
 		if len(admissions) < ordinaryGradeRosterLimit {
 			break
 		}
 		after = admissions[len(admissions)-1].Install.RunUUID
+	}
+	// One read of the store gives every listed admission's pending producer.
+	ids := make([]string, len(listed))
+	for i, admission := range listed {
+		ids[i] = admission.AdmissionID
+	}
+	producers, err := s.store.ReadOrdinaryGradePendingProducers(ctx, ids)
+	if err != nil {
+		return OrdinaryGradeRoster{}, err
+	}
+	var candidates []ordinaryGradeRosterCandidate
+	for _, admission := range listed {
+		var pending *ordinarygrade.PendingGrade
+		if grade, ok := producers[admission.AdmissionID]; ok {
+			pending = &grade
+		}
+		row, err := s.ordinaryGradeRow(admission, cutoff, ordinaryGradeKnownCallers(admission, pending), pending)
+		if err == nil {
+			err = store.CheckOrdinaryGradeObservationScope(s.ticketScope(admission, row))
+		}
+		if err != nil {
+			roster.PendingEvidenceUnavailable = true
+			continue
+		}
+		rank := ordinaryGradeRank{runUUID: admission.Install.RunUUID}
+		if pending != nil {
+			rank.completed = pending.CompletedAt
+		}
+		candidates = append(candidates, ordinaryGradeRosterCandidate{rank: rank, admission: admission, row: row})
 	}
 	selected, tickets, err := s.rosterSelection(ctx, candidates, &roster)
 	if err != nil {
@@ -480,10 +507,10 @@ type ordinaryGradeRosterToken struct {
 	err        error
 }
 
-// rosterToken gives the roster's token for the installation and repository, and the repository's
-// full name as GitHub reported it for the ID with the token, or "" when the token source reports
-// no name (RepositoryToken unset). The first caller asks the token source and the others wait for
-// its answer, a failure included, while ctx lasts.
+// rosterToken gives the roster's token for the installation and repository from RepositoryToken,
+// and the repository's full name as GitHub reported it for the ID with the token, which can be ""
+// when the token source names no repository. The first caller asks the token source and the others
+// wait for its answer, a failure included, while ctx lasts.
 func (r *ordinaryGradeRosterReads) rosterToken(ctx context.Context, installationID, repositoryID int64) (string, string, error) {
 	key := [2]int64{installationID, repositoryID}
 	r.mu.Lock()
@@ -494,14 +521,7 @@ func (r *ordinaryGradeRosterReads) rosterToken(ctx context.Context, installation
 	}
 	r.mu.Unlock()
 	if !asked {
-		if named := r.service.sources.RepositoryToken; named != nil {
-			entry.token, entry.repository, entry.err = named(ctx, installationID, repositoryID)
-			if entry.err == nil && entry.repository == "" {
-				entry.token, entry.err = "", ordinarygrade.ErrForwardUnknown
-			}
-		} else {
-			entry.token, entry.err = r.service.sources.InstallationToken(ctx, installationID, repositoryID)
-		}
+		entry.token, entry.repository, entry.err = r.service.sources.RepositoryToken(ctx, installationID, repositoryID)
 		close(entry.ready)
 	}
 	select {
@@ -635,8 +655,9 @@ var ordinaryGradeObjectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // reads by the admission's repository name only while GitHub named the admission's repository ID
 // so with the token, compared without regard to case, as an admission compares it: a repository
 // renamed since its admission is unknown evidence, and its old name, which another repository can
-// hold now, is not read. An empty revision means the ref is gone, and an empty blob means the
-// caller file is absent there. A revision in known costs no blob read.
+// hold now, is not read. A token answer that names no repository is unknown evidence too. An empty
+// revision means the ref is gone, and an empty blob means the caller file is absent there. A
+// revision in known costs no blob read.
 func (r *ordinaryGradeRowReads) readCallerTip(ctx context.Context, admission ordinarygrade.InstallAdmission, known map[string]string) (revision, blob string, err error) {
 	install := admission.Install
 	branch, isBranch := strings.CutPrefix(install.Ref, "refs/heads/")
@@ -645,7 +666,7 @@ func (r *ordinaryGradeRowReads) readCallerTip(ctx context.Context, admission ord
 		return "", "", ordinarygrade.ErrForwardUnknown
 	}
 	token, current, err := r.roster.rosterToken(ctx, admission.InstallationID, install.RepositoryID)
-	if err != nil || (current != "" && !strings.EqualFold(current, install.Repository)) {
+	if err != nil || !strings.EqualFold(current, install.Repository) {
 		return "", "", ordinarygrade.ErrForwardUnknown
 	}
 	repository := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
@@ -877,9 +898,9 @@ func (s *ordinaryGradeReadService) fetch(ctx context.Context, r store.OrdinaryGr
 	if permit.RunDiscovery() != discover {
 		return nil, ordinarygrade.ForwardResponse{}, ordinarygrade.ErrForwardDenied
 	}
-	token, err := s.sources.InstallationToken(ctx, r.Admission.InstallationID, r.Scope.RepositoryID)
+	token, err := s.forwardToken(ctx, r)
 	if err != nil {
-		return nil, ordinarygrade.ForwardResponse{}, ordinarygrade.ErrForwardUnknown
+		return nil, ordinarygrade.ForwardResponse{}, err
 	}
 	budget := ordinaryGradeLeasedBudget{Store: s.store, observation: &r}
 	response, remaining, err := forwardOrdinaryGradeWithTransport(ctx, budget, r.Admission.InstallationID, token, f, permit, s.transport)

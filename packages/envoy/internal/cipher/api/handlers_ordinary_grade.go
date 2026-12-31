@@ -370,7 +370,10 @@ func (s *server) retireOrdinaryGradeInstall(w http.ResponseWriter, r *http.Reque
 // requestOrdinaryGradeRetirement stores a configured installer's request that the writer retire
 // the stored admission of the named run whose install push is the named push. Any other session is
 // 403 install_unverified before the body is read, and nothing is stored. No such admission is 404
-// install_unknown, and more than one is 409 install_ambiguous. A repeat answers the stored request.
+// install_unknown, and more than one is 409 install_ambiguous. One that holds no request and that
+// a later push of its run superseded is 409 install_superseded: no roster lists it, so the writer
+// would never see the request. None of these stores anything. A repeat answers the stored
+// request, also after a later push superseded its admission.
 func (s *server) requestOrdinaryGradeRetirement(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
 	w.Header().Set("Cache-Control", "no-store")
 	deps := s.deps.OrdinaryGrades
@@ -397,6 +400,8 @@ func (s *server) requestOrdinaryGradeRetirement(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusNotFound, "install_unknown", "no stored admission of the run has that install push")
 	case errors.Is(err, store.ErrOrdinaryGradeInstallAmbiguous):
 		writeError(w, http.StatusConflict, "install_ambiguous", "more than one stored admission of the run has that install push")
+	case errors.Is(err, store.ErrOrdinaryGradeInstallSuperseded):
+		writeError(w, http.StatusConflict, "install_superseded", "a later push of the run superseded the admission with that install push: name the run's newest install push")
 	case err != nil:
 		ordinaryGradeError(w, ordinaryGradeRetireRequestOp, err)
 	default:
@@ -478,9 +483,12 @@ func (s *server) ordinaryGradeRuns(w http.ResponseWriter, r *http.Request, who r
 	writeJSON(w, http.StatusOK, hints)
 }
 
-// ordinaryGradeGitHub answers a permitted read with GitHub's answer as GitHub gave it
-// (writeCarried), with the headers the writer reads: GitHub's 404 of a deleted ref and its 410 of
-// an expired archive are GitHub's answers, and no refusal of the broker.
+// ordinaryGradeGitHub answers a permitted read with what the forward made of GitHub's answer
+// (writeCarried), with the headers the writer reads. Only three GitHub statuses pass through: a
+// 200 that passed the forward's check of its kind, with its body as the forward shaped it; the 404
+// of a ref whose deletion the observation's activity shows; and the 404 or 410 of an artifact ZIP.
+// The two 404s and the 410 carry no body, and they are GitHub's answers, no refusal of the broker.
+// Every other GitHub answer is ordinarygrade.ErrForwardUnknown (Forward.Observe), answered 503.
 func (s *server) ordinaryGradeGitHub(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
 	reader, ok := s.ordinaryGradeReader(w, r, who, ordinaryGradeForwardOp)
 	if !ok {

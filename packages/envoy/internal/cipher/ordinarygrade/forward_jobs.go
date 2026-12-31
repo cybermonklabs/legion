@@ -247,15 +247,17 @@ type forwardRoster struct {
 	Merge, Publisher *forwardJob
 }
 
-// readForwardRoster names the fresh merge job and publisher of a complete jobs listing. Two fresh
-// merge jobs make the producer ambiguous: the roster names neither, never the last of them, so no
-// producer is recorded or read. A publisher is named only when it is the one fresh job.
+// readForwardRoster names the fresh merge job and publisher of a complete jobs listing. A listing
+// holds at most one fresh merge job: observeJobs refuses, as unknown evidence, a page that would
+// give its listing a second fresh job of either protected name, so two fresh merge jobs never
+// reach the roster and no producer is recorded or read for them. A publisher is named only when it
+// is the one fresh job.
 func readForwardRoster(jobs forwardPageEvidence[forwardJob], run forwardRunEvidence) forwardRoster {
 	if !jobs.complete() {
 		return forwardRoster{}
 	}
 	var roster forwardRoster
-	freshJobs, merges := 0, 0
+	freshJobs := 0
 	for _, job := range jobs.Rows {
 		fresh, known := currentForwardJob(job, run)
 		if !known {
@@ -267,14 +269,10 @@ func readForwardRoster(jobs forwardPageEvidence[forwardJob], run forwardRunEvide
 		freshJobs++
 		switch job.Name {
 		case forwardMergeJob:
-			merges++
 			roster.Merge = &job
 		case forwardPublishJob:
 			roster.Publisher = &job
 		}
-	}
-	if merges != 1 {
-		roster.Merge = nil
 	}
 	if freshJobs != 1 {
 		roster.Publisher = nil

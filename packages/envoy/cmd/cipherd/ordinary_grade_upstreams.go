@@ -36,14 +36,13 @@ func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation,
 		return "", "", ordinarygrade.ErrForwardUnknown
 	}
 	// The store keys an agent secret by its slug, as the policy and the unservable-secrets gauge do.
+	// The secret must have the one shape the gauge leaves out (policy.BrokerCredentialFault): no
+	// owner or tier tag, a GitHub App type, a source and a current value.
 	secret, err := s.secretStore.Describe(ctx, s.secretPrefix+slug, secretstore.ReadOptions{})
-	if err != nil || secret.Source == "" || !secret.HasCurrentValue || secret.Tags[policy.TagOwner] != "" || secret.Tags[policy.TagTier] != "" {
+	if err != nil || policy.BrokerCredentialFault(secret) != "" || secret.OnKey == nil {
 		return "", "", ordinarygrade.ErrForwardUnknown
 	}
 	kind := secret.Tags[policy.TagType]
-	if !policy.ActsAsGitHubApp(kind) || secret.OnKey == nil {
-		return "", "", ordinarygrade.ErrForwardUnknown
-	}
 	onKey, err := secret.OnKey(ctx)
 	if err != nil || !onKey {
 		return "", "", ordinarygrade.ErrForwardUnknown

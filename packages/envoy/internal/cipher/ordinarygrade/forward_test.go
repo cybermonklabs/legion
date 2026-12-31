@@ -275,7 +275,7 @@ func TestForwardActiveGradingOnlyAdmitsExactAttemptJobs(t *testing.T) {
 			r.record(fixtureRun, forwardJSON(run))
 			r.deny(fixtureOriginJobs)
 			r.deny(fixtureInventory)
-			active := fixtureJob(71, 2, forwardMergeJob)
+			active := fixtureJob(71, 2, "grade / merge")
 			active["status"], active["conclusion"], active["steps"] = status, nil, []any{}
 			active["completed_at"] = nil
 			r.record(fixtureJobs, fixtureList("jobs", active))
@@ -349,9 +349,12 @@ func TestForwardCrossedScopeAndUnobservedCursors(t *testing.T) {
 	r.deny(fixtureActivity + "&after=seen%2Bcursor")
 }
 
-// A forwarded target names the admitted repository. The same route with no repository in its
-// path, or under another one, is refused, also where the broker would send it only to the
-// admitted repository.
+// A forwarded target names the admitted repository, and the broker sends every permitted read to
+// that repository alone. A request target with no repository in its path is refused only by the
+// prefix check in Authorize. A target under another repository, or under the numeric repository
+// route, fails that check too, and without it would still match no route the broker forwards.
+// Whatever the request names, Authorize builds the permit's upstream target under the admitted
+// repository, which the literal targets below pin.
 func TestForwardRefusesATargetOutsideTheAdmittedRepository(t *testing.T) {
 	t.Parallel()
 	r := newForwardRig(t, nil)
@@ -362,15 +365,26 @@ func TestForwardRefusesATargetOutsideTheAdmittedRepository(t *testing.T) {
 	for _, target := range outside(fixtureActivity) {
 		r.deny(target)
 	}
+	const activity = "/repos/example/grades/activity?ref=refs/heads/runs/sample/progress&per_page=100"
+	if got := r.permit(fixtureActivity).Target(); got != activity {
+		t.Fatalf("activity permit target = %q, want %q", got, activity)
+	}
 	r.currentRun()
 	for _, target := range outside(fixtureJobs) {
 		r.deny(target)
+	}
+	const jobs = "/repos/example/grades/actions/runs/90/attempts/2/jobs?per_page=100&page=1"
+	if got := r.permit(fixtureJobs).Target(); got != jobs {
+		t.Fatalf("jobs permit target = %q, want %q", got, jobs)
 	}
 	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
 	for _, target := range outside(fixtureProducer) {
 		r.deny(target)
 	}
-	r.permit(fixtureProducer)
+	const producer = "/repos/example/grades/actions/jobs/71/steps/9/logs"
+	if got := r.permit(fixtureProducer).Target(); got != producer {
+		t.Fatalf("producer log permit target = %q, want %q", got, producer)
+	}
 }
 
 func TestForwardActivityReturnsOnlyRowsInTheObservationWindow(t *testing.T) {
@@ -1271,13 +1285,13 @@ func TestForwardRefusesAnAttemptThatEndedAfterTheCutoff(t *testing.T) {
 		r.rejectResponse(fixtureRun, forwardJSON(run))
 		r.deny(fixtureJobs)
 	})
-	for _, name := range []string{forwardMergeJob, "check-inputs"} {
+	for _, name := range []string{"grade / merge", "check-inputs"} {
 		t.Run(name+" completed after the cutoff", func(t *testing.T) {
 			r := newForwardRig(t, nil)
 			r.currentRun()
 			merge := fixtureMerge(2)
 			jobs := []any{merge}
-			if name == forwardMergeJob {
+			if name == "grade / merge" {
 				merge["completed_at"] = late
 			} else {
 				check := fixtureJob(76, 2, name, fixtureStep(3, "Diagnose fixed grading inputs"))
@@ -1369,7 +1383,7 @@ func TestForwardJobsAnswerHoldsOnlyTheGradingJobs(t *testing.T) {
 	r.currentRun()
 	merge := fixtureMerge(2)
 	merge["runner_name"] = "grading runner"
-	publish := fixtureJob(72, 2, forwardPublishJob, fixtureStep(5, "Record retained grade publication"))
+	publish := fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))
 	check := fixtureJob(76, 2, "check-inputs", fixtureStep(3, "Diagnose fixed grading inputs"),
 		fixtureStep(4, "Refuse grade — graded inputs changed"))
 	other := fixtureJob(77, 2, "unrelated", fixtureStep(1, "Print the unrelated job's notes"))

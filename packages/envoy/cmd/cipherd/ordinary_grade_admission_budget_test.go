@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -45,6 +46,8 @@ type admissionBudgetBroker struct {
 	admit func(t *testing.T, run int) (status int, code string)
 	mu    sync.Mutex
 	calls map[string]int
+	// tokenSeen, when set, is closed at the next installation token request (nextToken).
+	tokenSeen chan struct{}
 }
 
 // take returns the GitHub requests by kind since the last take.
@@ -54,6 +57,15 @@ func (b *admissionBudgetBroker) take() map[string]int {
 	calls := b.calls
 	b.calls = map[string]int{}
 	return calls
+}
+
+// nextToken returns a channel that the GitHub fixture closes when it next answers an installation
+// token request, before it sends the answer.
+func (b *admissionBudgetBroker) nextToken() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tokenSeen = make(chan struct{})
+	return b.tokenSeen
 }
 
 // budget reads the installation's durable budget row: the allowance left, the reads that spent it
@@ -164,6 +176,10 @@ func newAdmissionBudgetBroker(t *testing.T) *admissionBudgetBroker {
 		}
 		b.mu.Lock()
 		b.calls[kind]++
+		if kind == "token" && b.tokenSeen != nil {
+			close(b.tokenSeen)
+			b.tokenSeen = nil
+		}
 		b.mu.Unlock()
 		body, err := json.Marshal(answer)
 		if err != nil {
@@ -281,5 +297,82 @@ func TestOrdinaryGradeAdmissionRefusedByTheBudgetReadsNothing(t *testing.T) {
 	}
 	if remaining, reads, forwards, leases := b.budget(t); remaining != 5000 || reads != 0 || forwards != 0 || leases != 0 {
 		t.Errorf("budget row after the refused admission: remaining %d, reads %d, forwards %d, leases %d; want 5000, 0, 0, 0", remaining, reads, forwards, leases)
+	}
+}
+
+// An admission whose read finds every in-flight slot held, as while a roster reads four rows at
+// once, waits for a slot and is admitted; it is not answered 503 at once. Here four leases taken
+// directly hold every slot of a current window, so the admission reads no rate. One of them is
+// settled 300 ms after the admission's first installation token request, after which its first
+// read asks for a lease. Until then the admission reads nothing of the repository. Its three reads
+// then each take and settle a lease, and the three leases still held stay outstanding.
+func TestOrdinaryGradeAdmissionWaitsForAnInFlightSlot(t *testing.T) {
+	t.Parallel()
+	b := newAdmissionBudgetBroker(t)
+	ctx := t.Context()
+	var now time.Time
+	if err := b.st.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.st.SeedOrdinaryGradeBudget(ctx, store.OrdinaryGradeRateReading{InstallationID: admissionBudgetInstallation,
+		Remaining: 9000, ObservedAt: now, ResetAt: now.Add(30 * time.Minute).Truncate(time.Second)}); err != nil {
+		t.Fatalf("seed a current rate window: %v", err)
+	}
+	held := make([]store.OrdinaryGradeBudgetLease, 4)
+	for i := range held {
+		lease, err := b.st.ReserveOrdinaryGradeAdmissionBudget(ctx, admissionBudgetInstallation)
+		if err != nil {
+			t.Fatalf("hold in-flight slot %d: %v", i+1, err)
+		}
+		held[i] = lease
+	}
+	// The control: a fifth lease is refused for the in-flight limit, so every slot is held.
+	var refusal *store.OrdinaryGradeBudgetError
+	if _, err := b.st.ReserveOrdinaryGradeAdmissionBudget(ctx, admissionBudgetInstallation); !errors.As(err, &refusal) || refusal.Reason != "in_flight" {
+		t.Fatalf("a fifth lease while four are held = %v; want the in_flight refusal", err)
+	}
+	type release struct {
+		reads int
+		err   error
+	}
+	token, answered, released := b.nextToken(), make(chan struct{}), make(chan release, 1)
+	go func() {
+		select {
+		case <-token:
+		case <-answered:
+		}
+		select {
+		case <-token:
+		default:
+			released <- release{err: errors.New("the admission was answered before it asked for an installation token")}
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		b.mu.Lock()
+		reads := b.calls["read"]
+		b.mu.Unlock()
+		released <- release{reads: reads, err: b.st.FinishOrdinaryGradeBudget(ctx, held[0], nil)}
+	}()
+	status, code := b.admit(t, 1)
+	close(answered)
+	settled := <-released
+	if settled.err != nil {
+		t.Fatalf("settle one held lease: %v", settled.err)
+	}
+	if settled.reads != 0 {
+		t.Errorf("the admission read the repository %d times while every in-flight slot was held; want none", settled.reads)
+	}
+	if status != http.StatusOK {
+		t.Errorf("admission while every in-flight slot is held = %d %q, want 200", status, code)
+	}
+	if got, want := b.take(), map[string]int{"token": 2, "read": 3}; !maps.Equal(got, want) {
+		t.Errorf("GitHub requests of the admission that waited for a slot = %v, want %v", got, want)
+	}
+	var stored int
+	if err := b.st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_installs`).Scan(&stored); err != nil || stored != 1 {
+		t.Errorf("stored admissions = %d, %v; want 1", stored, err)
+	}
+	if remaining, reads, forwards, leases := b.budget(t); remaining != 8993 || reads != 7 || forwards != 0 || leases != 3 {
+		t.Errorf("budget row after the admission that waited: remaining %d, reads %d, forwards %d, leases %d; want 8993, 7, 0, 3", remaining, reads, forwards, leases)
 	}
 }

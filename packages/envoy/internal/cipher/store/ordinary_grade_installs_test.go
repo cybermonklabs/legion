@@ -307,3 +307,85 @@ func TestOrdinaryGradeInstallRetirement(t *testing.T) {
 		t.Fatalf("listed after a newer admission = %+v, %v; want the newer admission", listed, err)
 	}
 }
+
+// A retire request on an admission that a later push of its run superseded, and that holds no
+// request, is ErrOrdinaryGradeInstallSuperseded and stores nothing: no roster lists that
+// admission. A request stored before a later push superseded its admission is answered unchanged
+// on a repeat, whoever asks. An admission the writer retired that is still its run's latest takes
+// a request.
+func TestOrdinaryGradeRetireRequestOnASupersededAdmission(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	const (
+		operator = "operator@example.com"
+		another  = "another@example.com"
+	)
+	requestedPush := func(admissionID string) *string {
+		t.Helper()
+		var push *string
+		if err := st.Pool.QueryRow(ctx, `select retire_requested_push from ordinary_grade_installs where admission_id = $1`, admissionID).Scan(&push); err != nil {
+			t.Fatal(err)
+		}
+		return push
+	}
+
+	// Run aaaa…: a request stored on the first admission, then a later push supersedes it.
+	first := ordinaryInstallClaim()
+	requested, err := st.ClaimOrdinaryGradeInstall(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.RequestOrdinaryGradeRetirement(ctx, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", strings.Repeat("8", 40), operator)
+	if err != nil || stored.AdmissionID != requested.AdmissionID || stored.Push != strings.Repeat("8", 40) || stored.Operator != operator {
+		t.Fatalf("retire request on the run's latest admission = %+v, %v; want admission %s, push %s and %s", stored, err, requested.AdmissionID, strings.Repeat("8", 40), operator)
+	}
+	successor := first
+	successor.Install.OperationID = "another-operation"
+	successor.Install.Push.Before = strings.Repeat("8", 40)
+	successor.Install.Push.After = strings.Repeat("9", 40)
+	successor.Install.Push.Timestamp = "2025-01-16T03:00:00Z"
+	successor.Install.Push.EventID = 101
+	if _, err := st.ClaimOrdinaryGradeInstall(ctx, successor); err != nil {
+		t.Fatal(err)
+	}
+	again, err := st.RequestOrdinaryGradeRetirement(ctx, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", strings.Repeat("8", 40), another)
+	if err != nil || again.AdmissionID != stored.AdmissionID || again.Push != stored.Push || again.Operator != operator || !again.RequestedAt.Equal(stored.RequestedAt) {
+		t.Errorf("repeated retire request after a later push = %+v, %v; want the stored request %+v unchanged", again, err, stored)
+	}
+
+	// Run bbbb…: a later push supersedes the first admission before any request.
+	older := ordinaryInstallClaim()
+	older.Install.RunUUID, older.Install.Ref, older.Install.Push.EventID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "refs/heads/second", 102
+	olderAdmission, err := st.ClaimOrdinaryGradeInstall(ctx, older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := older
+	newer.Install.OperationID = "another-operation"
+	newer.Install.Push.Before = strings.Repeat("8", 40)
+	newer.Install.Push.After = strings.Repeat("9", 40)
+	newer.Install.Push.Timestamp = "2025-01-16T03:00:00Z"
+	newer.Install.Push.EventID = 103
+	newerAdmission, err := st.ClaimOrdinaryGradeInstall(ctx, newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused, err := st.RequestOrdinaryGradeRetirement(ctx, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", strings.Repeat("8", 40), operator); !errors.Is(err, store.ErrOrdinaryGradeInstallSuperseded) {
+		t.Errorf("retire request on a superseded admission = %+v, %v; want ErrOrdinaryGradeInstallSuperseded", refused, err)
+	}
+	if push := requestedPush(olderAdmission.AdmissionID); push != nil {
+		t.Errorf("the superseded admission records a retire request for push %s; want none", *push)
+	}
+	if push := requestedPush(newerAdmission.AdmissionID); push != nil {
+		t.Errorf("the latest admission records a retire request for push %s; want none", *push)
+	}
+	if err := st.RetireOrdinaryGradeInstall(ctx, newerAdmission.AdmissionID); err != nil {
+		t.Fatal(err)
+	}
+	retired, err := st.RequestOrdinaryGradeRetirement(ctx, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", strings.Repeat("9", 40), operator)
+	if err != nil || retired.AdmissionID != newerAdmission.AdmissionID || retired.Push != strings.Repeat("9", 40) || retired.Operator != operator {
+		t.Errorf("retire request on a retired admission that is still its run's latest = %+v, %v; want admission %s, push %s and %s",
+			retired, err, newerAdmission.AdmissionID, strings.Repeat("9", 40), operator)
+	}
+}

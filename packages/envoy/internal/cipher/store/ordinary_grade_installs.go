@@ -13,12 +13,17 @@ import (
 const ordinaryGradeInstallColumns = `admission_id, install, actor, installation_id,
 	protected_workflow, protected_workflow_ref, event_type`
 
-// ordinaryGradeInstallCurrent selects an admission whose push is the run's unambiguous latest
-// and that the writer has not retired.
-const ordinaryGradeInstallCurrent = `not exists (
+// ordinaryGradeInstallLatest selects an admission whose push is the run's unambiguous latest: no
+// other admission of the run, with another event, was pushed at the same time or later. An
+// admission it does not select is superseded.
+const ordinaryGradeInstallLatest = `not exists (
 	select from ordinary_grade_installs other where other.run_uuid = ordinary_grade_installs.run_uuid
 	and other.event_id <> ordinary_grade_installs.event_id and other.pushed_at >= ordinary_grade_installs.pushed_at
-) and not exists (
+)`
+
+// ordinaryGradeInstallCurrent selects an admission whose push is the run's unambiguous latest
+// (ordinaryGradeInstallLatest) and that the writer has not retired.
+const ordinaryGradeInstallCurrent = ordinaryGradeInstallLatest + ` and not exists (
 	select from ordinary_grade_install_retirements retired where retired.admission_id = ordinary_grade_installs.admission_id
 )`
 
@@ -168,6 +173,10 @@ var (
 	// ErrOrdinaryGradeInstallAmbiguous is a retire request whose run has more than one stored
 	// admission with the install push it names, as after a force-push back to an earlier commit.
 	ErrOrdinaryGradeInstallAmbiguous = errors.New("more than one stored ordinary grade admission of the run has that install push")
+	// ErrOrdinaryGradeInstallSuperseded is a retire request whose run has one stored admission
+	// with the install push it names, holding no request, and a later push of the run superseded
+	// it. No roster lists a superseded admission, so the writer would never see a request on it.
+	ErrOrdinaryGradeInstallSuperseded = errors.New("a later push of the run superseded the stored admission with that install push")
 )
 
 // OrdinaryGradeRetireRequest is a configured installer's stored request that the writer retire an
@@ -180,12 +189,17 @@ type OrdinaryGradeRetireRequest struct {
 }
 
 // RequestOrdinaryGradeRetirement stores a configured installer's request that the writer retire
-// the stored admission of runUUID whose install push ends at push, current or not. It records
-// operator, the person the installer acted for, and the time in whole seconds. A request for an
-// admission that already has one changes nothing and returns the stored request, whoever asks: a
-// stored request is never changed or withdrawn. No match is ErrOrdinaryGradeInstallUnknown, and
-// more than one is ErrOrdinaryGradeInstallAmbiguous; neither stores anything. The request waits
-// on the run's binding row, as a claim does, so it sees every admission of the run that committed.
+// the stored admission of runUUID whose install push ends at push. It records operator, the person
+// the installer acted for, and the time in whole seconds. A request for an admission that already
+// has one changes nothing and returns the stored request, whoever asks and whatever push of the
+// run came since: a stored request is never changed or withdrawn. No match is
+// ErrOrdinaryGradeInstallUnknown, and more than one is ErrOrdinaryGradeInstallAmbiguous. One match
+// that holds no request and that a later push of its run superseded (ordinaryGradeInstallLatest)
+// is ErrOrdinaryGradeInstallSuperseded: no roster lists it, so the writer would never see the
+// request. None of the three stores anything. A match the writer retired but that is still its
+// run's latest admission takes the request as any other. The request waits on the run's binding
+// row, as a claim does, so it sees every admission of the run that committed, and no later push
+// of the run is admitted while it decides.
 func (s *Store) RequestOrdinaryGradeRetirement(ctx context.Context, runUUID, push, operator string) (OrdinaryGradeRetireRequest, error) {
 	if operator == "" {
 		return OrdinaryGradeRetireRequest{}, errors.New("an ordinary grade retire request names no operator")
@@ -208,6 +222,14 @@ func (s *Store) RequestOrdinaryGradeRetirement(ctx context.Context, runUUID, pus
 			return ErrOrdinaryGradeInstallUnknown
 		case len(matches) > 1:
 			return ErrOrdinaryGradeInstallAmbiguous
+		}
+		var held, latest bool
+		if err := tx.QueryRow(ctx, `select retire_requested_push is not null, `+ordinaryGradeInstallLatest+`
+			from ordinary_grade_installs where admission_id = $1`, matches[0]).Scan(&held, &latest); err != nil {
+			return err
+		}
+		if !held && !latest {
+			return ErrOrdinaryGradeInstallSuperseded
 		}
 		if _, err := tx.Exec(ctx, `update ordinary_grade_installs
 			set retire_requested_push = $2, retire_requested_by = $3, retire_requested_at = date_trunc('second', now())

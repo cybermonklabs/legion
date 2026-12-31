@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -209,6 +211,37 @@ func TestOrdinaryGradeTransportSettlesAnExpiredReservationWithoutForwarding(t *t
 	if !errors.Is(err, ordinarygrade.ErrForwardUnknown) || answer.Status != 0 || remaining != 0 ||
 		budget.reserves != 1 || len(budget.finishes) != 1 || !budget.finishes[0].Deadline.Equal(deadline) || budget.readings[0] != nil {
 		t.Fatalf("expired reservation = %v, reservations %d, settlements %d", err, budget.reserves, len(budget.finishes))
+	}
+}
+
+// A lease's deadline is in real time, whatever clock bounds the caller's context. A context that
+// the fake clock bounds reports its parent's deadline, not its own fake one (clocktest), so the
+// attempt's own deadline at the lease's end is what ends the attempt: here its context ends about
+// 100 ms after it starts, in real time, while the fake clock stands still and the caller's 45 s
+// bound on it never ends.
+func TestOrdinaryGradeAttemptEndsAtItsLeaseDeadlineUnderAFakeClock(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	readCtx, cancel := fake.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	deadline := time.Now().Add(100 * time.Millisecond)
+	budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{deadline}}
+	attempt, err := startOrdinaryGradeHTTPAttempt(readCtx, budget, transportInstallationID)
+	if err != nil {
+		t.Fatalf("startOrdinaryGradeHTTPAttempt = %v; want an attempt under the lease", err)
+	}
+	defer attempt.cancel()
+	if _, ended := testwait.Within(attempt.ctx.Done(), 5*time.Second); !ended {
+		t.Fatal("the attempt's context did not end within 5 s of real time, with its lease's deadline 100 ms away and the fake clock standing still")
+	}
+	if err := attempt.ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the attempt's context ended with %v; want context.DeadlineExceeded", err)
+	}
+	if at, bounded := attempt.ctx.Deadline(); !bounded || !at.Equal(deadline) {
+		t.Fatalf("the attempt's deadline = %s, %t; want the lease's %s", at, bounded, deadline)
+	}
+	if err := readCtx.Err(); err != nil {
+		t.Fatalf("the caller's context ended with %v; want it live, since the fake clock did not move", err)
 	}
 }
 

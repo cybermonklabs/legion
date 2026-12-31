@@ -32,11 +32,13 @@ import (
 // request, 403 for a refusal, and 503 for evidence the broker could not read. Only a session that
 // acts for a configured installer admits: the installer's pod, whose account BROKER_POD_OPERATORS
 // maps to the installer, and the installer's own session. The writer, a pod that acts for another
-// person, a pod of the installer's account that acts for no person or for another, and a machine's
-// session, as an experiment pod's is, are refused before any GitHub read, whatever GitHub would
-// confirm, and store nothing. Only the writer retires a real admission. The GitHub fixture answers
-// only the activity, caller file, workflow, rate and token requests: any other read fails the
-// request. Every name and address here is invented.
+// person, a pod of an account that no setting maps, a pod of the installer's account that acts for
+// no person or for another, a pod whose enrollment records the installer but whose account no
+// setting maps any more, and a machine's session, as an experiment pod's is, are refused before
+// any GitHub read, whatever GitHub would confirm, and store nothing. The same sessions are refused
+// a retire request, so this test pins the real allow-list of both routes. Only the writer retires
+// a real admission. The GitHub fixture answers only the activity, caller file, workflow, rate and
+// token requests: any other read fails the request. Every name and address here is invented.
 func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	t.Parallel()
 	const (
@@ -105,6 +107,7 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 		"refs/heads/another":      {"id": 930, "activity_type": "branch_creation", "before": zero},
 		"refs/heads/ownerless":    {"id": 940, "activity_type": "branch_creation", "before": zero},
 		"refs/heads/reassigned":   {"id": 950, "activity_type": "branch_creation", "before": zero},
+		"refs/heads/unmapped":     {"id": 960, "activity_type": "branch_creation", "before": zero},
 	}
 	var providerCalls atomic.Int64
 	// mintStatus, when set, is GitHub's status for the installation token request.
@@ -190,7 +193,7 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 		Proof: &proof.Verifier{Skew: time.Minute, Lookup: enroller.Lookup, Replay: enroller.Replay},
 		// BROKER_POD_OPERATORS maps the installer's account to the installer and another account
 		// to another person, so a pod of either acts for its person while its enrollment records
-		// that person (requests.Machine.unmappedPersonPod).
+		// that person (requests.Machine.unmappedPersonPod). It maps no other account.
 		Machine: &requests.Machine{ServicesByAccount: map[string]string{account: service},
 			Persons: &enroll.Service{PodOperators: map[string]string{installer: operator, another: otherPerson}}},
 	})
@@ -238,6 +241,10 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	// another person than the one the account is mapped to, which so acts for no person.
 	ownerlessPod := enroll("pod", "ownerless-pod", "example-installer", installer, issuer, "")
 	reassignedPod := enroll("pod", "reassigned-pod", "person-operator", installer, issuer, otherPerson)
+	// A pod whose enrollment records the installer, as after BROKER_POD_OPERATORS dropped its
+	// account, which the setting now maps to no one: it acts for no person
+	// (requests.Machine.unmappedPersonPod), so it carries no operator and is no installer.
+	unmappedPod := enroll("pod", "unmapped-pod", "person-operator", "system:serviceaccount:example:former", issuer, operator)
 
 	request := func(mode ordinarygrade.InstallMode, run int, ref string, event int64) ordinarygrade.InstallRequest {
 		req := ordinarygrade.InstallRequest{
@@ -332,6 +339,7 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 		{"a machine's session with the installer pod's account and issuer", machineSession, 10, "refs/heads/machine", 910},
 		{"a pod of the installer's account that acts for no person", ownerlessPod, 13, "refs/heads/ownerless", 940},
 		{"a pod of the installer's account whose enrollment names another person", reassignedPod, 14, "refs/heads/reassigned", 950},
+		{"a pod whose enrollment names the installer but whose account no setting maps", unmappedPod, 15, "refs/heads/unmapped", 960},
 	} {
 		calls := providerCalls.Load()
 		expect("dedicated launch from "+tc.name, post(tc.session, request(ordinarygrade.InstallDedicatedLaunch, tc.run, tc.ref, tc.event)), http.StatusForbidden, "install_unverified")
@@ -374,11 +382,13 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_installs`).Scan(&stored); err != nil || stored != 2 {
 		t.Errorf("stored admissions = %d, %v; want the installer pod's launch and the installer's own session's", stored, err)
 	}
-	// A retire request takes the same configured-installer check as an admission. The writer, a
-	// pod that acts for another person, a machine's session, as an experiment pod's is, and a pod
-	// of the installer's account that acts for no person are refused, and nothing is stored. The
-	// installer's pod is answered with the stored request, and the installer's own session with the
-	// same request unchanged; the store records the operator the first one acted for.
+	// A retire request takes the same configured-installer check as an admission, and this is the
+	// test that pins its real allow-list. The writer, a pod that acts for another person, a pod of
+	// an account that no setting maps, a machine's session, as an experiment pod's is, a pod of
+	// the installer's account that acts for no person or for another, and a pod whose enrollment
+	// names the installer but whose account no setting maps are refused, and nothing is stored.
+	// The installer's pod is answered with the stored request, and the installer's own session
+	// with the same request unchanged; the store records the operator the first one acted for.
 	retireRequest := installs + "/retire-request"
 	launchPush := map[string]string{"run_uuid": fmt.Sprintf("%032x", 1), "push": after}
 	requested := func() int {
@@ -410,8 +420,11 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	}{
 		{"the writer pod", writer},
 		{"a pod that acts for another person", anotherPod},
+		{"a pod of an account that no setting maps", strangerPod},
 		{"a machine's session with the installer pod's account and issuer", machineSession},
 		{"a pod of the installer's account that acts for no person", ownerlessPod},
+		{"a pod of the installer's account whose enrollment names another person", reassignedPod},
+		{"a pod whose enrollment names the installer but whose account no setting maps", unmappedPod},
 	} {
 		if status, answer, raw := askRetirement(tc.session); status != http.StatusForbidden || answer.Code != "install_unverified" {
 			t.Errorf("retire request from %s = %d %s, want 403 install_unverified", tc.name, status, raw)

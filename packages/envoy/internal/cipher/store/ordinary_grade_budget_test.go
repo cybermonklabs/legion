@@ -242,7 +242,8 @@ func TestOrdinaryGradeBudgetFourSlotsSurviveExpiryAndDuplicateFinish(t *testing.
 // A lease whose broker died during its request is never settled. Well past its deadline it
 // counts as spent, without refund, and no longer as running: three days after one forward, a new
 // rate window opens and the next forward is reserved, whether that forward was settled or its
-// broker died before it settled. A late settlement of the dead broker's lease changes nothing.
+// broker died before it settled. A late settlement of the dead broker's lease changes nothing,
+// even with a current reading of the new window that is far below its allowance.
 func TestOrdinaryGradeBudgetLeaseOfADeadBrokerCountsAsSpent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -282,7 +283,9 @@ func TestOrdinaryGradeBudgetLeaseOfADeadBrokerCountsAsSpent(t *testing.T) {
 				t.Fatalf("new lease deadline %v is %v away, want at most 30 seconds", forward.Deadline, life)
 			}
 			if !tc.settled {
-				finishOrdinaryBudget(t, st, lease, &next)
+				late := next
+				late.Remaining = 100
+				finishOrdinaryBudget(t, st, lease, &late)
 			}
 			remaining, writerRemaining, err := st.ReadOrdinaryGradeBudget(t.Context(), ordinaryBudgetInstallation)
 			if err != nil || remaining != 14999 || writerRemaining != 1999 {
@@ -298,6 +301,48 @@ func TestOrdinaryGradeBudgetLeaseOfADeadBrokerCountsAsSpent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A reserve settles the leases of a broker that died, as a seed does. Inside a rate window that is
+// still open, four leases more than 30 seconds past their deadline no longer hold the four
+// in-flight slots, so the next reserve succeeds and runs alone. The dead leases stay spent,
+// without refund, and count as finished at the end of their 30-second lapse.
+func TestOrdinaryGradeBudgetReserveSettlesLeasesOfADeadBroker(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 6000))
+	for range 4 {
+		reserveOrdinaryBudget(t, st)
+	}
+	refuseOrdinaryBudget(t, st, "in_flight")
+	var moved int
+	var deadline time.Time
+	if err := st.Pool.QueryRow(t.Context(), `with moved as (
+		update ordinary_grade_budget_leases set forward_deadline = statement_timestamp() - interval '1 minute'
+		where installation_id = $1 returning forward_deadline)
+		select count(*), max(forward_deadline) from moved`, ordinaryBudgetInstallation).Scan(&moved, &deadline); err != nil || moved != 4 {
+		t.Fatalf("put the four outstanding deadlines a minute in the past: %d leases, %v; want 4", moved, err)
+	}
+	lease := reserveOrdinaryBudget(t, st)
+	remaining, writerRemaining, err := st.ReadOrdinaryGradeBudget(t.Context(), ordinaryBudgetInstallation)
+	if err != nil || remaining != 5995 || writerRemaining != 1995 {
+		t.Fatalf("remaining, writer remaining after four dead leases and one more = %d, %d, %v; want 5995, 1995, nil", remaining, writerRemaining, err)
+	}
+	var forwards int
+	var finished *time.Time
+	if err := st.Pool.QueryRow(t.Context(), `select forwards, last_finished_at from ordinary_grade_budgets where installation_id = $1`,
+		ordinaryBudgetInstallation).Scan(&forwards, &finished); err != nil || forwards != 5 || finished == nil ||
+		!finished.Equal(deadline.Add(30*time.Second)) {
+		t.Fatalf("ledger forwards, last finished = %d, %v, %v; want 5 and the dead deadline %v plus 30 seconds", forwards, finished, err, deadline)
+	}
+	var leases, forwardNumber, earlierActive int
+	if err := st.Pool.QueryRow(t.Context(), `select count(*), coalesce(min(forward_number), 0), coalesce(min(earlier_active), -1)
+		from ordinary_grade_budget_leases where installation_id = $1`, ordinaryBudgetInstallation).Scan(&leases, &forwardNumber, &earlierActive); err != nil ||
+		leases != 1 || forwardNumber != 5 || earlierActive != 0 {
+		t.Fatalf("outstanding leases = %d, forward number %d, earlier active %d, %v; want 1 lease, the fifth, with none running before it",
+			leases, forwardNumber, earlierActive, err)
+	}
+	finishOrdinaryBudget(t, st, lease, nil)
 }
 
 func TestOrdinaryGradeBudgetFailedForwardReleasesSlotWithoutRefund(t *testing.T) {

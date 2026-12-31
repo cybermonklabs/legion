@@ -96,15 +96,16 @@ func TestOrdinaryGradePendingProducerIsTheNewestUnacknowledged(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
 	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
-	read := func() *ordinarygrade.PendingGrade {
+	read := func() (ordinarygrade.PendingGrade, bool) {
 		t.Helper()
-		pending, err := st.ReadOrdinaryGradePendingProducer(ctx, admission.AdmissionID)
+		pending, err := st.ReadOrdinaryGradePendingProducers(ctx, []string{admission.AdmissionID})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return pending
+		grade, ok := pending[admission.AdmissionID]
+		return grade, ok
 	}
-	if pending := read(); pending != nil {
+	if pending, ok := read(); ok {
 		t.Fatalf("pending producer of a fresh admission = %+v, want none", pending)
 	}
 	at := admission.Install.Push.At().Add(30 * time.Second).UTC()
@@ -123,8 +124,8 @@ func TestOrdinaryGradePendingProducerIsTheNewestUnacknowledged(t *testing.T) {
 	for _, grade := range []ordinarygrade.PendingGrade{older, tied, newest} {
 		record(grade)
 	}
-	if pending := read(); pending == nil || *pending != newest {
-		t.Fatalf("pending producer = %+v, want the newest %+v", pending, newest)
+	if pending, ok := read(); !ok || pending != newest {
+		t.Fatalf("pending producer = %+v, %t; want the newest %+v", pending, ok, newest)
 	}
 	obs, err := st.CreateScheduledOrdinaryGradeObservation(ctx, observationScope(admission), ordinaryBudgetNow(t, st).Add(time.Minute), &newest)
 	if err != nil {
@@ -134,8 +135,69 @@ func TestOrdinaryGradePendingProducerIsTheNewestUnacknowledged(t *testing.T) {
 		PendingGrade: newest, JournalSequence: 1, JournalGeneration: 1, JournalDigest: strings.Repeat("a", 64)}); err != nil {
 		t.Fatal(err)
 	}
-	if pending := read(); pending != nil {
+	if pending, ok := read(); ok {
 		t.Fatalf("pending producer after the newest was imported = %+v, want none", pending)
+	}
+}
+
+// One read gives the pending producer of every listed admission: the newest recorded producer of
+// each, by completion time, then run and job ID, whatever order the producers were recorded in.
+// An admission whose newest producer has an import receipt has no entry, even while an older
+// producer has none; so have an admission with no producer and an ID with no admission. No ID
+// gives an empty map.
+func TestOrdinaryGradePendingProducersReadsEachAdmissionsNewestUnacknowledged(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	admit := func(run, ref string, event int64) ordinarygrade.InstallAdmission {
+		claim := ordinaryInstallClaim()
+		claim.Install.RunUUID, claim.Install.Ref = strings.Repeat(run, 32), ref
+		claim.Install.Push.EventID += event
+		return claimObservationInstall(t, st, claim)
+	}
+	pending := admit("a", "refs/heads/pending", 1)
+	imported := admit("b", "refs/heads/imported", 2)
+	unproduced := admit("c", "refs/heads/unproduced", 3)
+	record := func(admission ordinarygrade.InstallAdmission, grade ordinarygrade.PendingGrade) {
+		t.Helper()
+		if _, err := st.Pool.Exec(ctx, `insert into ordinary_grade_producers
+			(admission_id, run_id, job_id, producer_attempt, push, completed_at) values ($1, $2, $3, $4, $5, $6)`,
+			admission.AdmissionID, grade.RunID, grade.JobID, grade.ProducerAttempt, grade.Push, grade.CompletedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(pending, ordinarygrade.PendingGrade{RunID: 1103, JobID: 1104, ProducerAttempt: 2, Push: strings.Repeat("b", 40),
+		CompletedAt: time.Date(2025, 1, 15, 2, 0, 20, 0, time.UTC)})
+	record(pending, ordinarygrade.PendingGrade{RunID: 1101, JobID: 1102, ProducerAttempt: 1, Push: strings.Repeat("a", 40),
+		CompletedAt: time.Date(2025, 1, 15, 2, 0, 10, 0, time.UTC)})
+	importedNewest := ordinarygrade.PendingGrade{RunID: 1203, JobID: 1204, ProducerAttempt: 1, Push: strings.Repeat("d", 40),
+		CompletedAt: time.Date(2025, 1, 15, 2, 0, 30, 0, time.UTC)}
+	record(imported, importedNewest)
+	record(imported, ordinarygrade.PendingGrade{RunID: 1201, JobID: 1202, ProducerAttempt: 1, Push: strings.Repeat("c", 40),
+		CompletedAt: time.Date(2025, 1, 15, 2, 0, 10, 0, time.UTC)})
+	obs, err := st.CreateScheduledOrdinaryGradeObservation(ctx, observationScope(imported), ordinaryBudgetNow(t, st).Add(time.Minute), &importedNewest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AcknowledgeOrdinaryGradeImport(ctx, imported.AdmissionID, obs.Scope.ObservationID, ordinarygrade.GradeImportReceipt{
+		PendingGrade: importedNewest, JournalSequence: 1, JournalGeneration: 1, JournalDigest: strings.Repeat("a", 64)}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.ReadOrdinaryGradePendingProducers(ctx, []string{
+		unproduced.AdmissionID, imported.AdmissionID, "no-such-admission", pending.AdmissionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grade, ok := got[pending.AdmissionID]
+	if len(got) != 1 || !ok || grade.RunID != 1103 || grade.JobID != 1104 || grade.ProducerAttempt != 2 ||
+		grade.Push != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ||
+		!grade.CompletedAt.Equal(time.Date(2025, 1, 15, 2, 0, 20, 0, time.UTC)) {
+		t.Fatalf("pending producers = %+v; want only %s with run 1103, job 1104, attempt 2, push b*40, completed 2025-01-15T02:00:20Z",
+			got, pending.AdmissionID)
+	}
+	if got, err := st.ReadOrdinaryGradePendingProducers(ctx, nil); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("pending producers of no admission = %#v, %v; want an empty map", got, err)
 	}
 }
 
@@ -161,8 +223,9 @@ func TestOrdinaryGradeSettlementRecordsTheVerifiedProducer(t *testing.T) {
 	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_producers where admission_id = $1`, admission.AdmissionID).Scan(&recorded); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := st.ReadOrdinaryGradePendingProducer(ctx, admission.AdmissionID)
-	if err != nil || recorded != 1 || pending == nil || !pending.SameJob(producer) || !pending.CompletedAt.Equal(producer.CompletedAt) {
+	pending, err := st.ReadOrdinaryGradePendingProducers(ctx, []string{admission.AdmissionID})
+	got, ok := pending[admission.AdmissionID]
+	if err != nil || recorded != 1 || len(pending) != 1 || !ok || !got.SameJob(producer) || !got.CompletedAt.Equal(producer.CompletedAt) {
 		t.Fatalf("recorded producers %d, pending %+v, %v; want the one settled producer %+v", recorded, pending, err, producer)
 	}
 	obs := makeObservation(t, st, admission)

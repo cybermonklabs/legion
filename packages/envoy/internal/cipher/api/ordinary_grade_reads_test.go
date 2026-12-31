@@ -110,7 +110,7 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 		AllowsRead: func(a ordinarygrade.InstallAdmission) bool {
 			return a.Install.RunUUID == admission.Install.RunUUID && a.Install.Ref == admission.Install.Ref
 		},
-		InstallationToken: func(_ context.Context, installation, repo int64) (string, error) {
+		RepositoryToken: func(_ context.Context, installation, repo int64) (string, string, error) {
 			tokenReads++
 			if installation != 123 || repo != 42 {
 				t.Fatalf("crossed token scope: %d/%d", installation, repo)
@@ -124,7 +124,7 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 					t.Fatal(err)
 				}
 			}
-			return transportToken, nil
+			return transportToken, "example/grades", nil
 		},
 	}
 	key, err := proof.NewKey()
@@ -270,5 +270,34 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 	get(prefix+fourth+"/github"+activityURI, 403, true)
 	if calls != spent || tokenReads != tokens+1 {
 		t.Fatalf("after supersession in token lookup: %d outbound legs, %d token reads", calls, tokenReads)
+	}
+}
+
+// Both constructors refuse to assemble the read service without a RepositoryToken source: the
+// roster could not check that a repository still has its admitted name, so the routes stay
+// unavailable. With the source, they assemble it.
+func TestNewOrdinaryGradesRequiresARepositoryTokenSource(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	sources := OrdinaryGradeSources{
+		Writer:         OrdinaryGradeWriter{Service: "ordinary-writer", Issuer: "https://issuer.example", Subject: "grade-writer"},
+		InstallationID: 123,
+		AllowsRead:     func(ordinarygrade.InstallAdmission) bool { return true },
+	}
+	transport := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("a constructor made a GitHub request")
+		return nil, io.EOF
+	})
+	if grades := NewOrdinaryGrades(st, sources); grades != nil {
+		t.Errorf("NewOrdinaryGrades without RepositoryToken = %+v; want nil", grades)
+	}
+	if grades := newOrdinaryGrades(st, sources, transport); grades != nil {
+		t.Errorf("newOrdinaryGrades without RepositoryToken = %+v; want nil", grades)
+	}
+	sources.RepositoryToken = func(context.Context, int64, int64) (string, string, error) {
+		return transportToken, "example/grades", nil
+	}
+	if NewOrdinaryGrades(st, sources) == nil || newOrdinaryGrades(st, sources, transport) == nil {
+		t.Errorf("constructors with RepositoryToken gave nil; want the read service")
 	}
 }
