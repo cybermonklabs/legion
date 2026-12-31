@@ -301,6 +301,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch decides verified close from its own evidence and commits the issue status.
   The daemon takes the closed state from Dispatch.
 
+- When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
+  It keeps a retro's task.
+  It also keeps a task whose launch the worker of an open production check holds (`record.LingerCheckWorkers`), until that check closes, so the checker stays live and messageable between looks.
+  A stop of the issue, a cancel of the task or a release under way still releases either.
+  When the checker's process ends while its check is open, Dispatch readies the launch of the check's current, unreported attempt again, and the reconcile starts it again, as it starts a retro after the close (`taskgraph.Decide`, `taskLaunchStands`); Dispatch readies no other task of a closed issue.
+  The check's close ends its worker with an `issue_close` row; the outbox then wakes the task reconcile of the issue whose task that worker holds, because nothing else reads a done issue again, and that reconcile releases the checker's task.
+  Each new decision logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_close_checkers.go`).
+
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.

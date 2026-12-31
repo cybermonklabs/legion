@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the process of a done issue's production checker ends while its check is open, the daemon starts the checker again once Dispatch readies its launch, as it starts a retro after the close. A refused confirm of that launch waits for the next read of the issue.
+time: 2026-12-31T08:41:18Z
+custom:
+    Issue: INFRA-10393

@@ -78,6 +78,9 @@ type outbox struct {
 	wakeFoldTasks         func(string)
 	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
+	// wakeTaskSlot wakes the task reconcile of each issue whose task the claim holds. An issue close ends the
+	// claim's process with no task observation, and a done issue is read by no roster pass.
+	wakeTaskSlot          func(supervise.Claim)
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
 	reportSender          func(context.Context, notify.Message) error
@@ -3607,6 +3610,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
+		}
+		if r.wakeTaskSlot != nil {
+			r.wakeTaskSlot(held)
 		}
 		r.forgetIssuePods(ctx, row.Issue)
 		return nil
