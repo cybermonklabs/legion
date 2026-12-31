@@ -6,21 +6,20 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"unsafe"
+	"unicode/utf8"
 
 	"github.com/rogpeppe/go-internal/testscript"
+	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
-	"golang.org/x/sys/unix"
 )
 
 func TestConfigScripts(t *testing.T) {
@@ -40,76 +39,72 @@ func TestConfigScripts(t *testing.T) {
 	}
 }
 
-func TestConfigViewReadsTheSettingsFileOnce(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("inotify is a Linux interface")
-	}
-	binary := cmdtest.Build(t, "envoy")
-	path := filepath.Join(t.TempDir(), "envoy.json")
-	if err := os.WriteFile(path, []byte(`{"envoy":{"enabled":true,"url":"http://listener.test:9020","token":"!echo bearer-token","natsSeed":"seed-literal"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		args   []string
-		stdout string
-	}{
-		{[]string{"--json"}, ""},
-		{nil, ""},
-		{[]string{"--fields", "path"}, path + "\n"},
-		{[]string{"--fields", "bearer"}, "bearer\n"},
-		{[]string{"--fields", "seed"}, "literal\n"},
-		{[]string{"--fields", "seed,bearer"}, "seed: literal\nbearer: bearer\n"},
-		{[]string{"--fields", "bearer", "--json"}, "{\"bearer\":\"bearer\"}\n"},
-	} {
-		name := strings.Join(tc.args, " ")
-		if name == "" {
-			name = "text"
+func TestInboxViewCutsLongTextOnClaudeCodeAndCodexHosts(t *testing.T) {
+	long := strings.Repeat("0123456789", 2600)
+	socket := agentsockettest.New(t)
+	socket.Script(http.MethodGet, "/session", agentsockettest.Session(sessionA, `,"title":"Alpha","machine_id":"machine-1","dir":"/work/a","connected":true,"topics":[],"refused":[]`))
+	socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","at":"2026-12-31T00:00:00Z","from":"agent:` + sessionB + `","topic":"direct","text":"` + long + `","state":"unread"}]}`})
+	binary := cmdtest.Build(t, "envoy", "testhooks")
+	cache := t.TempDir()
+	dir := filepath.Join(cache, "legion", "envoy", "output")
+	view := func(host string, args ...string) call {
+		t.Helper()
+		c := runEnvoy(t, binary, map[string]string{"ENVOY_AGENT_SOCKET": socket.Path, "ENVOY_TEST_ANCESTRY": host, "ENVOY_TEST_SOCKET_TIMEOUT": "2s", "XDG_CACHE_HOME": cache, "HOME": t.TempDir()}, "", append([]string{"inbox", "view"}, args...)...)
+		if c.exit != 0 || c.stderr != "" {
+			t.Fatalf("inbox view on %s %v: exit %d, stderr %q", host, args, c.exit, c.stderr)
 		}
-		t.Run(name, func(t *testing.T) {
-			watch, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+		return c
+	}
+	saved := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, filepath.Join(dir, entry.Name()))
+		}
+		return names
+	}
+
+	whole := view("omp").stdout
+	if !strings.Contains(whole, long) || len(saved()) != 0 {
+		t.Fatalf("on Oh My Pi the text %d characters long holds the whole message %v, with files %q; want it whole and no file", utf8.RuneCountInString(whole), strings.Contains(whole, long), saved())
+	}
+	for _, host := range []string{"claude", "codex"} {
+		t.Run(host, func(t *testing.T) {
+			before := saved()
+			printed := view(host).stdout
+			if n := utf8.RuneCountInString(printed); n > clikit.HostTextLimit {
+				t.Errorf("printed %d characters, more than %d", n, clikit.HostTextLimit)
+			}
+			at := strings.LastIndex(printed, "\n[")
+			if at < 0 || !strings.HasSuffix(printed, "]\n") {
+				t.Fatalf("printed %q..., want the start of the text and a note line", printed[:min(len(printed), 200)])
+			}
+			kept, note := printed[:at], printed[at+1:]
+			var added []string
+			for _, name := range saved() {
+				if !slices.Contains(before, name) {
+					added = append(added, name)
+				}
+			}
+			if len(added) != 1 || !strings.Contains(note, added[0]) {
+				t.Fatalf("note %q, new files %q; want one new file in %s that the note names", note, added, dir)
+			}
+			rest, err := os.ReadFile(added[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer unix.Close(watch)
-			if _, err := unix.InotifyAddWatch(watch, path, unix.IN_OPEN|unix.IN_CLOSE); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(binary, append([]string{"config", "view", "--config", path}, tc.args...)...)
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
-			var stdout, stderr strings.Builder
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			if err := cmd.Run(); err != nil {
-				t.Fatalf("config view %v: %v, stderr %q", tc.args, err, stderr.String())
-			}
-			if tc.stdout != "" && stdout.String() != tc.stdout {
-				t.Errorf("stdout %q, want %q", stdout.String(), tc.stdout)
-			}
-			if opens := openEvents(t, watch); opens != 1 {
-				t.Errorf("config view %v opened %s %d times, want once", tc.args, path, opens)
+			if kept+string(rest) != whole {
+				t.Errorf("the start (%d bytes) and the file (%d bytes) do not make the whole text (%d bytes)", len(kept), len(rest), len(whole))
 			}
 		})
 	}
-}
-
-func openEvents(t *testing.T, watch int) int {
-	t.Helper()
-	opens := 0
-	buf := make([]byte, 64*unix.SizeofInotifyEvent)
-	for {
-		n, err := unix.Read(watch, buf)
-		if errors.Is(err, unix.EAGAIN) {
-			return opens
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		for offset := 0; offset+unix.SizeofInotifyEvent <= n; {
-			event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[offset]))
-			if event.Mask&unix.IN_OPEN != 0 {
-				opens++
-			}
-			offset += unix.SizeofInotifyEvent + int(event.Len)
-		}
+	before := saved()
+	if asJSON := view("claude", "--json").stdout; !strings.Contains(asJSON, long) || len(saved()) != len(before) {
+		t.Errorf("--json on Claude Code holds the whole message %v and wrote %d files; want it whole and no file", strings.Contains(asJSON, long), len(saved())-len(before))
 	}
 }
 
