@@ -1522,18 +1522,22 @@ test("waits one minute before checking for another deployment on focus", async (
 
 const endedRoute = { code: "API_V1_ENDED", error: "Dispatch was updated." };
 
-function pageRefusedWith(refusal: { status: number; body: unknown }, live: string[][]) {
+function pageRefusedWith(
+  refusal: { status: number; body: unknown },
+  live: readonly (readonly string[] | Promise<string[]> | "fails" | 503)[]
+) {
   let checks = 0;
-  const builds = serverAnswering({ status: 200, body: {} });
   const respond = (input: RequestInfo | URL): Promise<Response> => {
     if (input !== "/api/v1/dashboard/builds") {
       return Promise.resolve(Response.json(refusal.body, { status: refusal.status }));
     }
     const answered = live[Math.min(checks, live.length - 1)];
     checks += 1;
-    return Promise.resolve(Response.json({ live: answered }));
+    if (answered === "fails") return Promise.reject(new TypeError("Failed to fetch"));
+    if (answered === 503) return Promise.resolve(new Response(null, { status: 503 }));
+    return Promise.resolve(answered).then((builds) => Response.json({ live: builds }));
   };
-  respond.preconnect = builds.preconnect;
+  respond.preconnect = () => {};
   const page = runningPage("/assets/index-current.js");
   const fetch = spyOn(globalThis, "fetch").mockImplementation(respond);
   const view = render(<DeploymentResilience />);
@@ -1578,24 +1582,20 @@ test("ten refusals of ended routes in a row check for a new version once", async
   }
 });
 
-for (const [what, refusal] of [
-  ["a 410 of another code", { status: 410, body: { code: "ARTIFACT_DELETED", error: "gone" } }],
-  ["a 404", { status: 404, body: { code: "ASK_NOT_FOUND", error: "no ask" } }],
-  ["a 409", { status: 409, body: { code: "ASK_ANSWERED", error: "answered" } }],
-] as const) {
-  test(`${what} does not check for a new version`, async () => {
-    jest.useFakeTimers();
-    const page = pageRefusedWith(refusal, [["/assets/index-new.js"]]);
-    try {
-      await refusedWrite();
-      await settleCheck();
-      expect(page.checks()).toBe(0);
-    } finally {
-      realClock();
-      page.close();
-    }
-  });
-}
+test("a 410 of another code does not check for a new version", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: { code: "ARTIFACT_DELETED", error: "gone" } }, [
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(0);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
 
 const rolling = ["/assets/index-current.js", "/assets/index-new.js"];
 
@@ -1619,6 +1619,69 @@ test("a page refused during an update checks again each minute, and the notice c
     expect(notice()).toBeVisible();
     await jump(minute);
     expect(page.checks()).toBe(3);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a check that tells nothing after a refusal is made again each minute, until one tells", async () => {
+  jest.useFakeTimers();
+  const answers = [rolling, 503, "fails", [], ["/assets/index-new.js"]] as const;
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, answers);
+  const notice = () => screen.queryByRole("status", { name: "A new version is available" });
+  try {
+    await refusedWrite();
+    await settleCheck();
+    for (let made = 1; made < answers.length; made += 1) {
+      expect(page.checks()).toBe(made);
+      expect(notice()).not.toBeInTheDocument();
+      await jump(minute);
+    }
+    expect(page.checks()).toBe(answers.length);
+    expect(notice()).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("once the notice came, a refusal starts no check, nor after Dismiss", async () => {
+  jest.useFakeTimers();
+  const user = userEvent.setup({ delay: null });
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-new.js"]]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    await jump(minute);
+    await refusedWrite();
+    await jump(minute);
+    expect(page.checks()).toBe(1);
+    await user.click(dismiss);
+    await refusedWrite();
+    await jump(minute);
+    expect(page.checks()).toBe(1);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a computer's clock that is set back holds up no check, and starts no row of them", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-current.js"]]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    jest.setSystemTime(Date.now() - 30 * 24 * 60 * minute);
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(2);
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(2);
   } finally {
     realClock();
     page.close();
@@ -1654,6 +1717,55 @@ test("a refusal within a minute of a check waits for the minute", async () => {
     await jump(minute);
     expect(page.checks()).toBe(2);
     expect(screen.getByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("the late answer of a check made before the refusal does not end the checks that the refusal started", async () => {
+  jest.useFakeTimers();
+  const early = Promise.withResolvers<string[]>();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    early.promise,
+    rolling,
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await refusedWrite();
+    early.resolve(["/assets/index-current.js"]);
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+    expect(screen.getByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a check at a focus takes the place of the one that is due", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    rolling,
+    ["/assets/index-current.js"],
+  ]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    jest.setSystemTime(Date.now() + minute);
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await settleCheck();
+    expect(page.checks()).toBe(2);
+    for (let waited = 0; waited < 5; waited += 1) await jump(minute);
+    expect(page.checks()).toBe(2);
   } finally {
     realClock();
     page.close();

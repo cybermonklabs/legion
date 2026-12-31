@@ -8,7 +8,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
+import { subscribeEndedRoute, subscribeReload } from "../../api/event-compatibility";
 import { focusOwnStop } from "../../components/focus-place";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
@@ -33,7 +33,7 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-export async function readDeployment(): Promise<"changed" | "rolling" | "same"> {
+export async function readDeployment(): Promise<"changed" | "rolling" | "same" | "unknown"> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
@@ -44,7 +44,7 @@ export async function readDeployment(): Promise<"changed" | "rolling" | "same"> 
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     });
     if (response.status !== 200) {
-      return "same";
+      return "unknown";
     }
     body = await response.text();
   } finally {
@@ -52,7 +52,7 @@ export async function readDeployment(): Promise<"changed" | "rolling" | "same"> 
   }
   const { live } = JSON.parse(body) as { live?: unknown };
   if (!Array.isArray(live) || live.length === 0) {
-    return "same";
+    return "unknown";
   }
   if (live.length > 1) {
     return "rolling";
@@ -284,14 +284,18 @@ export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const reload = usePersonReload();
   const dismissed = useRef(false);
+  const noticed = useRef(false);
   const lastVersionCheckAt = useRef(0);
   const bannerRef = useRef<HTMLElement>(null);
   useFootInset(bannerRef, updateAvailable, "banner");
 
+  useEffect(() => {
+    if (updateAvailable) noticed.current = true;
+  }, [updateAvailable]);
+
   useEffect(
     () =>
       subscribeReload((reason) => {
-        if (reason === "route-ended") return;
         const retired = reason === "build-retired";
         if (
           retired &&
@@ -309,37 +313,45 @@ export function DeploymentResilience(): ReactNode {
   );
 
   useEffect(() => {
-    let checksLeft = 0;
+    let row: { checksLeft: number } | undefined;
     let nextCheck: ReturnType<typeof setTimeout> | undefined;
-    const untilNextCheck = () =>
-      lastVersionCheckAt.current + VERSION_CHECK_INTERVAL_MS - Date.now();
+    const untilNextCheck = () => {
+      const sinceLast = Date.now() - lastVersionCheckAt.current;
+      return sinceLast < 0 ? 0 : VERSION_CHECK_INTERVAL_MS - sinceLast;
+    };
     const checkForUpdate = () => {
       if (untilNextCheck() > 0) {
         return;
       }
+      clearTimeout(nextCheck);
       lastVersionCheckAt.current = Date.now();
+      const checkedFor = row;
       void readDeployment()
-        .catch(() => "same" as const)
+        .catch(() => "unknown" as const)
         .then((deployment) => {
           if (deployment === "changed" && !dismissed.current) {
             setUpdateAvailable(true);
           }
-          if (deployment !== "rolling") checksLeft = 0;
-          if (checksLeft > 0) {
-            checksLeft -= 1;
-            checkInTurn();
+          if (checkedFor === undefined || checkedFor !== row) return;
+          const told = deployment === "changed" || deployment === "same";
+          if (told || checkedFor.checksLeft === 0) {
+            row = undefined;
+            return;
           }
+          checkedFor.checksLeft -= 1;
+          checkInTurn();
         });
     };
     const checkInTurn = () => {
       clearTimeout(nextCheck);
+      if (noticed.current) return;
       const wait = untilNextCheck();
       if (wait > 0) nextCheck = setTimeout(checkInTurn, wait);
       else checkForUpdate();
     };
-    const unsubscribe = subscribeReload((reason) => {
-      if (reason !== "route-ended" || checksLeft > 0) return;
-      checksLeft = CHECKS_WHILE_ROLLING;
+    const unsubscribe = subscribeEndedRoute(() => {
+      if (row !== undefined) return;
+      row = { checksLeft: CHECKS_WHILE_ROLLING };
       checkInTurn();
     });
 
@@ -348,7 +360,7 @@ export function DeploymentResilience(): ReactNode {
       window.removeEventListener("focus", checkForUpdate);
       unsubscribe();
       clearTimeout(nextCheck);
-      checksLeft = 0;
+      row = undefined;
     };
   }, []);
 
