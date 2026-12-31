@@ -42,21 +42,16 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 	if stage.Imported {
 		return w.forwardTaskWorkflowReports(ctx, issue, stage.Payload)
 	}
-	var input dispatch.TaskWorkflowImport
 	source, err := decodeTaskImportSource(issue, stage)
 	if err != nil {
 		return err
 	}
 	if stage.Payload == nil {
-		bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
-		if err != nil {
-			return err
-		}
 		team, err := store.ReserveImportedTaskTeam(ctx, w.pool, issue)
 		if err != nil {
 			return err
 		}
-		input, err = convertTaskWorkflow(issue, stage, team, source, bindings)
+		input, err := stagedTaskImportInput(ctx, w.pool, issue, stage, source, team)
 		if err != nil {
 			return err
 		}
@@ -82,8 +77,9 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 			return err
 		}
 	}
-	if err := json.Unmarshal(stage.Payload, &input); err != nil {
-		return fmt.Errorf("decode saved import of %s: %w", issue, err)
+	input, err := stagedTaskImportInput(ctx, w.pool, issue, stage, source, "")
+	if err != nil {
+		return err
 	}
 	processes := source.processes(issue, input)
 	if err := w.withTaskImportArchitect(ctx, issue, processes, nil); err != nil {
@@ -307,20 +303,33 @@ func pendingImportProcesses(ctx context.Context, st *store.Store, c supervise.Cl
 		}
 		return continuedTaskProcesses(issue, source, input, next)
 	}
-	var input dispatch.TaskWorkflowImport
-	if stage.Payload == nil {
-		bindings, err := store.ReadLegacyTaskBindings(ctx, st.Pool(), issue)
-		if err != nil {
-			return nil, err
-		}
-		input, err = convertTaskWorkflow(issue, stage, "", source, bindings)
-		if err != nil {
-			return nil, err
-		}
-	} else if err := json.Unmarshal(stage.Payload, &input); err != nil {
+	team, err := st.TaskTeamRun(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	input, err := stagedTaskImportInput(ctx, st.Pool(), issue, stage, source, team)
+	if err != nil {
 		return nil, err
 	}
 	return source.processes(issue, input), nil
+}
+
+// stagedTaskImportInput is the import of a staged first import of the issue from its decoded source: the sealed
+// payload where the stage holds one, else the conversion of the source with the issue's team.
+func stagedTaskImportInput(ctx context.Context, pool store.TxPool, issue string, stage store.TaskWorkflowImportStage, source legacyTaskWorkflow,
+	team string) (dispatch.TaskWorkflowImport, error) {
+	var input dispatch.TaskWorkflowImport
+	if stage.Payload != nil {
+		if err := json.Unmarshal(stage.Payload, &input); err != nil {
+			return input, fmt.Errorf("decode saved import of %s: %w", issue, err)
+		}
+		return input, nil
+	}
+	bindings, err := store.ReadLegacyTaskBindings(ctx, pool, issue)
+	if err != nil {
+		return input, err
+	}
+	return convertTaskWorkflow(issue, stage, team, source, bindings)
 }
 
 const uncountedRunGapLine = "legion task import opened no run of a step the release before left running; the import gives the step no attempt"
