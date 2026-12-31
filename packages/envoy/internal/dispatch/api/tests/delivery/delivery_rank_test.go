@@ -158,7 +158,7 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 		)
 		insert into issue_links (issue_key, kind, target_key)
 		select key, 'blocked_by', case when number = 3 then $2::text else $1 || '-' || (number - 1) end
-		from dependents
+		from dependents where number <> 35
 	`, project, candidate, links)
 	apitest.SeedExec(t, rig.Database, "the delivery rank board ranks", `
 		update issues
