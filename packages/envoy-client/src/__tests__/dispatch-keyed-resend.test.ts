@@ -160,8 +160,8 @@ test("accept resends the explicit invocation key and first handoff proof after a
   const key = "50ea8ecd-8c18-4e56-a11a-c8a13aba3364";
   const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const actor = { kind: "session" as const, id: "session-1" };
-  const path = "/api/v1/messages/message-1/deliveries/2/accept";
-  const accepted = routeAnswer("POST /api/v1/messages/{id}/deliveries/{attempt}/accept", {
+  const path = "/api/v2/messages/message-1/deliveries/2/state";
+  const accepted = routeAnswer("PUT /api/v2/messages/{id}/deliveries/{attempt}/state", {
     message_id: "message-1",
     session_id: "session-1",
     attempt: 2,
@@ -206,8 +206,8 @@ test("accept resends the explicit invocation key and first handoff proof after a
 
   expect(sent).toHaveLength(2);
   for (const { body, ...request } of sent) {
-    expect(request).toEqual({ method: "POST", path, key });
-    expect(JSON.parse(body)).toEqual({ actor, first_handling: token });
+    expect(request).toEqual({ method: "PUT", path, key });
+    expect(JSON.parse(body)).toEqual({ state: "accepted", actor, first_handling: token });
   }
   expect(sent[1]?.body).toBe(sent[0]?.body);
 });

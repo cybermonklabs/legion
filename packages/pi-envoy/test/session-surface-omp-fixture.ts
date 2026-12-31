@@ -212,7 +212,7 @@ async function startSession(
         items: [],
       });
     }
-    const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);
+    const accept = url.pathname.match(/^\/api\/v2\/messages\/([^/]+)\/deliveries\/(\d+)\/state$/);
     if (accept !== null) {
       const messageID = accept[1] as string;
       const message = stored.get(messageID);

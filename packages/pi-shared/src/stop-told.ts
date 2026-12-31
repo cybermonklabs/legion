@@ -207,6 +207,7 @@ export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | und
 function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
   if (refusal.reason === "handled")
     return isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+  if (refusal.reason === "already-accepted") return true;
   if (refusal.reason !== "failed") return false;
   const { error } = refusal;
   return refusedForGood(error)

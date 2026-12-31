@@ -1,4 +1,4 @@
-import { NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_REUSED, NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
@@ -33,6 +33,7 @@ export const ACCEPT_WITHDRAWN = "ACCEPT_WITHDRAWN";
 
 export type UserTurnRefusal =
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
+  | { readonly reason: "already-accepted"; readonly delivery: DispatchDelivery }
   | { readonly reason: "withdrawn"; readonly delivery: DispatchDelivery }
   | { readonly reason: "no-body"; readonly delivery: DispatchDelivery }
   | {
@@ -140,6 +141,15 @@ function givesNoTurn(error: unknown, requestIsNew: boolean): boolean {
   );
 }
 
+function keyGivesNoAnswer(error: unknown): boolean {
+  return (
+    error instanceof DispatchWriteLandedError ||
+    (error instanceof DispatchServiceError &&
+      error.fromDispatch &&
+      error.code === IDEMPOTENCY_KEY_REUSED)
+  );
+}
+
 function acceptanceTiming(
   frame: UserTurnAcceptFrame | undefined
 ): RetainedUserTurnRequest["timing"] {
@@ -162,6 +172,15 @@ function isWithdrawn(accepted: unknown): boolean {
   );
 }
 
+function wasAcceptedBefore(accepted: unknown): boolean {
+  return (
+    typeof accepted === "object" &&
+    accepted !== null &&
+    "already_accepted" in accepted &&
+    accepted.already_accepted === true
+  );
+}
+
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
   const parsed = AcceptedPostSchema.safeParse(accepted);
   if (!parsed.success) return undefined;
@@ -178,6 +197,11 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
  * turn, which is so too where an earlier accept took the attempt. No route proves that for the
  * delivery that made the request alone: a take sent for an earlier delivery of the frame can be
  * stored though its answer was lost.
+ *
+ * A request that was retained before this delivery never led to a turn, so it gives one also where
+ * Dispatch says that it accepted the attempt before. Where its key can no longer get the answer,
+ * the take goes again under a new key, without the first-handling proof, which holds for the
+ * retained key alone.
  */
 export async function acceptUserTurn(
   options: UserTurnAcceptOptions
@@ -229,25 +253,35 @@ export async function acceptUserTurn(
         : request.proof === undefined
           ? undefined
           : { token: request.proof, key: request.key };
-    const take = {
-      actor: { id: options.actorId, kind: "session" as const },
-      ...(firstHandling === undefined ? {} : { firstHandling }),
-    };
-    const args = [
-      delivery.id,
-      delivery.attempt,
-      take,
-      options.checkRecipient,
-      timing,
-      request?.key,
-    ] as const;
-    let accepted: unknown;
-    if (delivery.resource === "comment") {
-      const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(...args);
-      accepted = { id, ...answer };
-    } else {
+    const send = async (
+      proof: { readonly token: string; readonly key: string } | undefined,
+      requestKey: string | undefined
+    ): Promise<unknown> => {
+      const args = [
+        delivery.id,
+        delivery.attempt,
+        {
+          actor: { id: options.actorId, kind: "session" as const },
+          ...(proof === undefined ? {} : { firstHandling: proof }),
+        },
+        options.checkRecipient,
+        timing,
+        requestKey,
+      ] as const;
+      if (delivery.resource === "comment") {
+        const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(...args);
+        return { id, ...answer };
+      }
       const { message_id: id, ...answer } = await dispatch.acceptMessageDelivery(...args);
-      accepted = { id, ...answer };
+      return { id, ...answer };
+    };
+    const wasRetained = request !== undefined && !requestIsNew;
+    let accepted: unknown;
+    try {
+      accepted = await send(firstHandling, request?.key);
+    } catch (error) {
+      if (!wasRetained || !keyGivesNoAnswer(error)) throw error;
+      accepted = await send(undefined, crypto.randomUUID());
     }
     if (request !== undefined) {
       const owner = RetainedAccept.safeParse(accepted);
@@ -263,6 +297,11 @@ export async function acceptUserTurn(
       }
     }
     if (isWithdrawn(accepted)) return await endAsWithdrawn();
+    if (wasAcceptedBefore(accepted) && !wasRetained) {
+      if (request !== undefined) await options.retained?.forget(delivery);
+      options.warn({ delivery, reason: "already-accepted" });
+      return undefined;
+    }
     const turn = turnFromAccept(accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });

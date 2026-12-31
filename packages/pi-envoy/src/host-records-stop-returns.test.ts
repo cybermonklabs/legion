@@ -296,7 +296,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const dispatch = service();
       const answer = dispatch.answer.bind(dispatch);
       dispatch.answer = (url, init) =>
-        dispatch.silent && url.pathname.endsWith("/accept")
+        dispatch.silent && url.pathname.endsWith("/state")
           ? Response.json({ code: "UNAVAILABLE", error: "no answer" }, { status: 503 })
           : answer(url, init);
       dispatch.silent = true;
@@ -559,7 +559,7 @@ async function afterAnUnsavedCard(label: string, body = WORDS) {
   dispatch.stores(raw);
   const answer = dispatch.answer.bind(dispatch);
   dispatch.answer = (url, init) =>
-    /\/deliveries\/\d+\/(?:accept|state)$/.test(url.pathname)
+    /\/deliveries\/\d+\/state$/.test(url.pathname)
       ? Response.json({ code: "FORBIDDEN", error: "not yet" }, { status: 403 })
       : answer(url, init);
   const journal = new ConfirmedJournal();

@@ -379,7 +379,7 @@ async function checkManagedLifecycle(
   let providerFailure: unknown
   const claimToken = "legion-fixture-managed-codex-implementer"
   const messageRoute = `/api/v1/messages/${fixtureMessage}`
-  const acceptRoute = `${messageRoute}/deliveries/1/accept`
+  const acceptRoute = `/api/v2/messages/${fixtureMessage}/deliveries/1/state`
   const acceptCrash =
     variant ===
     "committed Dispatch accept waits out an outage of Dispatch, then recovers its retained body before handoff journaling"
@@ -390,7 +390,7 @@ async function checkManagedLifecycle(
   const capacity = variant === "pinned native queue capacity refusal retries the same managed ID"
   const failedAdd = unsent || refused || capacity
   const retried = variant === "a person's Retry of a taken message shows once, as a card"
-  const retryRoute = `/api/v1/messages/${fixtureMessage}/deliveries/2/accept`
+  const retryRoute = `/api/v2/messages/${fixtureMessage}/deliveries/2/state`
   const retryPosts: unknown[] = []
   const lostAccept =
     variant ===
@@ -720,11 +720,14 @@ async function checkManagedLifecycle(
           })
         }
         case acceptRoute: {
-          expect(request.method).toBe("POST")
+          expect(request.method).toBe("PUT")
           expect(request.headers.get("Authorization")).toBe(`DPoP ${brokerToken}`)
           const posted = { key: request.headers.get("Idempotency-Key"), body: await request.text() }
           const body = JSON.parse(posted.body)
-          expect(body).toMatchObject({ actor: { kind: "session", id: threadId } })
+          expect(body).toMatchObject({
+            state: "accepted",
+            actor: { kind: "session", id: threadId },
+          })
           const original = acceptPosts[0]
           acceptPosts.push(posted)
           const answer = {

@@ -79,24 +79,29 @@ export class Services {
     return answer.body as StoredMessage;
   }
 
-  async #asAgent(path: string, body: object): Promise<{ status: number; body: unknown }> {
+  async #asAgent(
+    method: "POST" | "PUT",
+    path: string,
+    body: object
+  ): Promise<{ status: number; body: unknown }> {
     const token = readFileSync(this.#rig.dispatchTokenFile, "utf8").trim();
     return this.#json(`${this.#rig.dispatchUrl}${path}`, {
       body: JSON.stringify(body),
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      method: "POST",
+      method,
     });
   }
 
   sendAsAgent(session: string, body: string): Promise<{ status: number; body: unknown }> {
-    return this.#asAgent(`/api/v1/agents/${encodeURIComponent(session)}/messages`, {
+    return this.#asAgent("POST", `/api/v1/agents/${encodeURIComponent(session)}/messages`, {
       body,
       delivery: "steer",
     });
   }
 
   accept(id: string, attempt: number, session: string): Promise<{ status: number; body: unknown }> {
-    return this.#asAgent(`/api/v1/messages/${id}/deliveries/${attempt}/accept`, {
+    return this.#asAgent("PUT", `/api/v2/messages/${id}/deliveries/${attempt}/state`, {
+      state: "accepted",
       actor: { id: session, kind: "session" },
     });
   }

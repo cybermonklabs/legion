@@ -961,8 +961,8 @@ describe("the Codex router of a person's messages", () => {
     const landed = new DispatchWriteLandedError(
       IDEMPOTENCY_KEY_COMMITTED,
       409,
-      "POST",
-      `https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/accept`,
+      "PUT",
+      `https://dispatch.test/api/v2/messages/${MESSAGE}/deliveries/1/state`,
     )
     const session = await harness("unused", { acceptThrows: landed })
     expect(await session.prepare(send("steer", "ship it"))).toBeUndefined()

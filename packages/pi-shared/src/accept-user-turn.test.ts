@@ -3,6 +3,7 @@ import {
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_REUSED,
 } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
@@ -281,6 +282,180 @@ test.each([
   expect(forgotten).toEqual(refused.keeps ? [] : [`${MESSAGE}#1`]);
 });
 
+const ACCEPTED = {
+  body: "Ship it.",
+  delivery: "steer",
+  session_id: SESSION,
+  attempt: 1,
+  accepted_at: "2026-09-30T00:00:01Z",
+  accepted_as: "user_turn",
+} as const;
+
+const SAVED: RetainedUserTurnRequest = {
+  key: "0b9d9d5e-6a58-4c0b-a0a5-3a5d8a7f9c11",
+  proof: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  timing: undefined,
+};
+
+function savedTake() {
+  const forgotten: string[] = [];
+  return {
+    forgotten,
+    retained: {
+      request: async () => SAVED,
+      forget: async ({ id, attempt }: DispatchDelivery) => {
+        forgotten.push(`${id}#${attempt}`);
+      },
+    },
+  };
+}
+
+for (const [kind, frame, route, id] of [
+  ["message", personSends("Ship it?"), "accept", "message_id"],
+  ["post", personPosts("Ship it?"), "take", "comment_id"],
+] as const) {
+  const acceptedBefore = () => ({ ...ACCEPTED, [id]: MESSAGE, already_accepted: true });
+
+  test.each([false, true])(
+    `a new take of a ${kind} that Dispatch accepted before is no turn, where the session retains its requests: %p`,
+    async (retains) => {
+      const session = host({ [route]: acceptedBefore });
+      const forgotten: string[] = [];
+      const accepted = await acceptUserTurn({
+        rendered: renderInbound(frame, SESSION, DIRECT),
+        ...(retains
+          ? {
+              retained: {
+                request: async (_delivery, create) => create?.(),
+                forget: async (delivery) => {
+                  forgotten.push(delivery.id);
+                },
+              },
+            }
+          : {}),
+        ...session,
+      });
+
+      expect(accepted).toBeUndefined();
+      expect(session.order).toEqual([
+        `handle:${MESSAGE}#1`,
+        `${route}:${MESSAGE}#1`,
+        "warn:already-accepted",
+      ]);
+      expect(forgotten).toEqual(retains ? [MESSAGE] : []);
+    }
+  );
+
+  test(`a saved take of a ${kind} that Dispatch accepted before is the turn`, async () => {
+    const session = host({ [route]: acceptedBefore, handledAlready: [`${MESSAGE}#1`] });
+    const { forgotten, retained } = savedTake();
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(frame, SESSION, DIRECT),
+      retained,
+      ...session,
+    });
+
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    expect(session.refusals).toEqual([]);
+    expect(forgotten).toEqual([]);
+  });
+}
+
+const keyGivesNoAnswer = [
+  ["another address used the key", new DispatchServiceError(IDEMPOTENCY_KEY_REUSED, 422, "reused")],
+  [
+    "the server lost its answer",
+    new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "PUT", "https://dispatch.test"),
+  ],
+  [
+    "the answer was not kept",
+    new DispatchWriteLandedError(IDEMPOTENCY_ANSWER_NOT_KEPT, 200, "PUT", "https://dispatch.test"),
+  ],
+] as const;
+
+test.each([...keyGivesNoAnswer])(
+  "a saved take goes again under a new key, without its proof, where %s",
+  async (_, refusal) => {
+    const sent: { readonly key: string | undefined; readonly proof: unknown }[] = [];
+    const session = host({
+      handledAlready: [`${MESSAGE}#1`],
+      accept: (...[, , { firstHandling }, , , key]) => {
+        sent.push({ key, proof: firstHandling });
+        if (key === SAVED.key) throw refusal;
+        return { ...ACCEPTED, message_id: MESSAGE, already_accepted: true };
+      },
+    });
+    const { forgotten, retained } = savedTake();
+    const comes = () =>
+      acceptUserTurn({
+        rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+        retained,
+        ...session,
+      });
+
+    for (const accepted of [await comes(), await comes()]) {
+      expect(taken(accepted)?.turn).toEqual({
+        body: "Ship it.",
+        messageId: MESSAGE,
+        mode: "steer",
+      });
+    }
+    const first = { key: SAVED.key, proof: { token: SAVED.proof, key: SAVED.key } };
+    const again = { key: expect.any(String), proof: undefined };
+    expect(sent).toEqual([first, again, first, again]);
+    expect(new Set(sent.map(({ key }) => key)).size).toBe(3);
+    expect(session.refusals).toEqual([]);
+    expect(forgotten).toEqual([]);
+  }
+);
+
+test("a saved take that Dispatch refuses under its new key is a card, and its request is forgotten", async () => {
+  const session = host({
+    handledAlready: [`${MESSAGE}#1`],
+    accept: (...[, , , , , key]) => {
+      throw key === SAVED.key
+        ? new DispatchServiceError(IDEMPOTENCY_KEY_REUSED, 422, "reused")
+        : new DispatchServiceError("ACCEPT_STALE", 409, "more than a minute ago");
+    },
+  });
+  const { forgotten, retained } = savedTake();
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+    retained,
+    ...session,
+  });
+
+  expect(accepted).toBeUndefined();
+  expect(session.order).toEqual([`accept:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:failed"]);
+  expect(forgotten).toEqual([`${MESSAGE}#1`]);
+});
+
+test.each([...keyGivesNoAnswer])(
+  "a take that this delivery made is not sent under a second key where %s",
+  async (_, refusal) => {
+    const session = host({
+      accept: () => {
+        throw refusal;
+      },
+    });
+    const forgotten: string[] = [];
+    const accepting = acceptUserTurn({
+      rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+      retained: {
+        request: async (_delivery, create) => create?.(),
+        forget: async (delivery) => {
+          forgotten.push(delivery.id);
+        },
+      },
+      ...session,
+    });
+
+    await expect(accepting).rejects.toBe(refusal);
+    expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`]);
+    expect(forgotten).toEqual([]);
+  }
+);
+
 for (const [kind, frame] of [
   ["message", personSends("!make deploy")],
   ["post", personPosts("!make deploy")],
@@ -334,7 +509,8 @@ for (const [kind, frame] of [
     expect(accepted?.turn).toEqual(
       isKept ? { body: "!make deploy", messageId: MESSAGE, mode: "steer" } : undefined
     );
-    expect(back.refusals.map(({ reason }) => reason)).toEqual(isKept ? [] : ["failed"]);
+    const refused = kind === "message" ? "already-accepted" : "failed";
+    expect(back.refusals.map(({ reason }) => reason)).toEqual(isKept ? [] : [refused]);
     expect(kept === undefined).toBe(!isKept);
   });
 }
