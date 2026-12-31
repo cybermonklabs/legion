@@ -417,7 +417,8 @@ func refusedAfterANewerOne(t *testing.T, newer []string, unread bool, answer int
 // pass ends arrives. Where the entry cannot be read after the removal, the pass stores the topic
 // again, and a later one removes it from a session that did not register. In the control no registration
 // comes, and the topic leaves. The known-session record is completed from the row while the topic is out
-// of it, and names the topic after the pass only where the record's own projects hold the repository.
+// of it, and names the topic after the pass only where the record's own projects hold the repository,
+// with the point from which the session follows it.
 func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -451,6 +452,7 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 			c.rig.repositories.answer("PRIV", "acme/pub")
 			c.rig.repositories.answer("INFRA", "acme/priv", "acme/two")
 			c.rig.tick(t)
+			c.followedAfter(t, edgeRowTwo, 41)
 
 			var held, released, completed atomic.Bool
 			removing, letGo := make(chan struct{}), make(chan struct{})
@@ -506,6 +508,7 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 				}
 			}
 			if row.registers {
+				c.requireFollowedAfter(t, edgeRowTwo, 41)
 				requireFrames(t, c.standIn.receive(t, 1), stored)
 			}
 		})

@@ -134,7 +134,7 @@ func TestARecordTakesBackTheTopicsThatItAllows(t *testing.T) {
 				}
 				return nil
 			}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, rowTopics, nil, allowed); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, rowTopics, nil, &RestoredTopics{Allowed: allowed}); err != nil {
 				t.Fatalf("complete the record after the topic was stored again: %v", err)
 			}
 			if got := storedRecord(t, known, sessionID).Topics; !slices.Equal(got, row.want) {
@@ -142,6 +142,71 @@ func TestARecordTakesBackTheTopicsThatItAllows(t *testing.T) {
 			}
 			if !slices.EqualFunc(asked, row.asked, slices.Equal) {
 				t.Errorf("the completion asked for records of the projects %v, want %v", asked, row.asked)
+			}
+		})
+	}
+}
+
+// TestATopicThatComesBackKeepsTheStartThatItHad: the record names a topic with the point from which the
+// session follows it. The topic was taken out of the session's row and stored there again, and another
+// write of the record has left it out in between, which drops that point. The record names the topic
+// again from the same point, so the session is owed no message from before it. A point that the record
+// holds by then stands, as does a stream that was made again.
+func TestATopicThatComesBackKeepsTheStartThatItHad(t *testing.T) {
+	t.Parallel()
+	const stream, kept, returned = "stream-a", "notifications.team.kept", "notifications.team.returned"
+	const sessionID, principal = "ses_topic_comes_back", "person:ada@example.com"
+	both := []string{kept, returned}
+	for _, row := range []struct {
+		name           string
+		streamID       string
+		registers      [][]string
+		without, taken bool
+		want           []ExpiryFollow
+	}{
+		{name: "the record was completed without it", without: true, want: []ExpiryFollow{{Topic: returned, AfterSequence: 41}}},
+		{name: "a registration recorded itself without it", streamID: stream, registers: [][]string{{kept}}, want: []ExpiryFollow{{Topic: returned, AfterSequence: 41}}},
+		{name: "a registration follows it from a later point", streamID: stream, registers: [][]string{{kept}, both}, want: []ExpiryFollow{{Topic: returned, AfterSequence: 90}}},
+		{name: "a registration on a stream that was made again", streamID: "stream-b", registers: [][]string{{kept}}},
+		{name: "the row lost it again", without: true, taken: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			known, ctx := openKnown(t, stillNow()), testwait.Context(t)
+			registerAfter := func(streamID string, sequence uint64, topics []string) {
+				t.Helper()
+				if err := register(t, known, KnownSession{SessionID: sessionID, Topics: topics, Principal: principal, Expiry: &KnownExpiry{StreamID: streamID, RegisteredAfter: sequence}}); err != nil {
+					t.Fatalf("register with the topics %v: %v", topics, err)
+				}
+			}
+			reconcile := func(topics []string, restored *RestoredTopics) {
+				t.Helper()
+				if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return topics, true, nil }, nil, restored); err != nil {
+					t.Fatalf("complete the record from a row with %v: %v", topics, err)
+				}
+			}
+			registerAfter(stream, 5, []string{kept})
+			registerAfter(stream, 41, both)
+			before := storedRecord(t, known, sessionID).Expiry
+			if want := []ExpiryFollow{{Topic: returned, AfterSequence: 41}}; before == nil || !slices.Equal(before.Follows, want) {
+				t.Fatalf("UNKNOWN: the record holds the evidence %+v before the topic is taken out, want the points %+v", before, want)
+			}
+
+			if row.without {
+				reconcile([]string{kept}, nil)
+			}
+			for _, topics := range row.registers {
+				registerAfter(row.streamID, 90, topics)
+			}
+			rowTopics := both
+			if row.taken {
+				rowTopics = []string{kept}
+			}
+			reconcile(rowTopics, &RestoredTopics{Allowed: func(KnownSession) []string { return []string{returned} }, Followed: before})
+
+			record := storedRecord(t, known, sessionID)
+			if !slices.Equal(record.Topics, rowTopics) || !slices.Equal(record.Expiry.Follows, row.want) {
+				t.Errorf("the record holds topics %v from the points %+v, want %v from %+v", record.Topics, record.Expiry.Follows, rowTopics, row.want)
 			}
 		})
 	}
@@ -167,10 +232,10 @@ func TestADamagedRecordTakesNoTopicBack(t *testing.T) {
 		t.Fatalf("delete a chunk: %v", err)
 	}
 	rowTopics := append(slices.Clone(topics), returned)
-	if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return rowTopics, true, nil }, nil, func(KnownSession) []string {
+	if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return rowTopics, true, nil }, nil, &RestoredTopics{Allowed: func(KnownSession) []string {
 		t.Error("the completion asked which topics a damaged record may name")
 		return []string{returned}
-	}); err != nil {
+	}}); err != nil {
 		t.Fatalf("complete the record: %v", err)
 	}
 	requireKnownTopics(t, "a store that read the bucket afresh", openKnownOn(t, conn, stillNow()), sessionID, topics)

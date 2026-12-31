@@ -646,17 +646,24 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	})
 }
 
+// RestoredTopics is the topics that a caller took out of a session's interest row and stored there
+// again. Allowed answers which of them a record may name. Followed is the evidence of the record that
+// named them before they were taken out: a topic that comes back keeps the start that it had there.
+type RestoredTopics struct {
+	Allowed  func(record KnownSession) []string
+	Followed *KnownExpiry
+}
+
 // ReconcileTopicsWithin intersects a known record's full topic evidence with row's leader topics,
 // reading the record first and both again after a conditional-write conflict.
 // rowChanged forces a record write even when the intersection is unchanged, including a named
 // removal whose topic is already absent. A false judgment means the session is gone; an
 // unjudgeable row must return an error. No absent or undecodable record is created or replaced.
 //
-// restored answers which of the topics that the caller took out of the row and stored there again a
-// record may name, and is nil where the caller stored none. Another write of the record can have left
-// them out in between, so a full record takes back those that restored answers and the row holds. It is
-// called for each record that is read, again after a conflict, and never for a damaged one.
-func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored func(record KnownSession) []string) error {
+// restored is nil where the caller stored no topic again. Another write of the record can have left
+// those topics out in between, so a full record takes back those that Allowed answers and the row holds.
+// Allowed is called for each record that is read, again after a conflict, and never for a damaged one.
+func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored *RestoredTopics) error {
 	watcher := s.watch()
 	if sessionID == "" || watcher == nil {
 		return nil

@@ -38,7 +38,7 @@ type knownWrite struct {
 	seen         func(held, now int64) (int64, bool)
 	rows         func(context.Context) ([]string, bool, error)
 	rowChanged   bool
-	restored     func(record KnownSession) []string
+	restored     *RestoredTopics
 }
 
 func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSession, write bool) {
@@ -63,6 +63,9 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSes
 	case !held.found:
 		return KnownSession{}, false
 	case w.kind == knownInterest:
+		if w.restored != nil {
+			held.record.Expiry = held.record.Expiry.withFollowsOf(w.restored.Followed)
+		}
 		return w.reconciled(held, expired, now)
 	case expired:
 		return KnownSession{}, false
@@ -103,7 +106,7 @@ func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSe
 	next.Topics = slices.DeleteFunc(slices.Clone(held.record.Topics), func(topic string) bool { return !slices.Contains(held.rowTopics, topic) })
 	changed := w.rowChanged || held.damaged || len(next.Topics) < len(held.record.Topics)
 	if w.restored != nil && held.full && !held.damaged {
-		back := w.restored(held.record)
+		back := w.restored.Allowed(held.record)
 		topics := slices.DeleteFunc(slices.Clone(held.rowTopics), func(topic string) bool {
 			return !slices.Contains(next.Topics, topic) && !slices.Contains(back, topic)
 		})

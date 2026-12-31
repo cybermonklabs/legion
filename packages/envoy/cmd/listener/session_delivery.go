@@ -1506,10 +1506,14 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 	return removal.TookTopic || len(removal.Removed) > 0
 }
 
-func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSession) []string {
+func (d *listenerDeps) restoredTopics(topics []string, followed *session.KnownExpiry) *session.RestoredTopics {
 	if len(topics) == 0 {
 		return nil
 	}
+	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Followed: followed}
+}
+
+func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSession) []string {
 	return func(record session.KnownSession) []string {
 		if !record.ScopeRecorded() {
 			return nil
@@ -1532,7 +1536,7 @@ func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSessio
 	}
 }
 
-func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored func(session.KnownSession) []string) error {
+func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored *session.RestoredTopics) error {
 	entry, _ := d.sessions.Get(sessionID)
 	judged := false
 	readRow := func(ctx context.Context) ([]string, bool, error) {

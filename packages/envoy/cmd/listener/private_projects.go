@@ -105,9 +105,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	var originalFailure error
 	var completionErr error
 	var rowChanged bool
-	var restored []string
+	var restored *session.RestoredTopics
 	reconcileAfterFailure := func(sent bus.Sent) error {
-		err := reconcileFollowedTopics(ctx, d, sessionID, sent, true, d.allowedByRecord(restored))
+		err := reconcileFollowedTopics(ctx, d, sessionID, sent, true, restored)
 		if err != nil {
 			logger.Warn("known-session record not written after an interest change",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -145,6 +145,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 		if len(refused) > 0 {
 			mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")}
+			before, _ := d.known.Get(sessionID)
 			removal, err := d.registry.RemoveTopics(ctx, sessionID, refused, mutation)
 			failedStep = "remove the stored topics of a private project"
 			removed := err == nil
@@ -153,7 +154,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 					logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
 						slog.String("session_id", sessionID), slog.Any("topics", removal.Taken))
 				}
-				restored, err = keepNewerTopics(ctx, d, hold, held, removal, mutation)
+				var kept []string
+				kept, err = keepNewerTopics(ctx, d, hold, held, removal, mutation)
+				restored = d.restoredTopics(kept, before.Expiry)
 				rowChanged = true
 				failedStep = "keep the topics of a newer registration"
 			}
@@ -177,7 +180,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	}
 	if !filterHeld {
 		if originalFailure == nil {
-			completionErr = reconcileFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged, d.allowedByRecord(restored))
+			completionErr = reconcileFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged, restored)
 		}
 		if !errors.Is(completionErr, errInterestRowMissing) {
 			if originalFailure != nil {

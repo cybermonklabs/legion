@@ -192,6 +192,33 @@ func (c *accessCase) requireRecordFollowsPriv(t *testing.T, want bool) {
 	}
 }
 
+func (c *accessCase) followedAfter(t *testing.T, topic string, sequence uint64) {
+	t.Helper()
+	if err := c.rig.deps.known.UpdateExpiry(testwait.Context(t), accessSession, func(record *session.KnownSession, _ uint64) error {
+		expiry := session.KnownExpiry{StreamID: "stream-followed-after"}
+		if record.Expiry != nil {
+			expiry = *record.Expiry
+		}
+		expiry.Follows = []session.ExpiryFollow{{Topic: topic, AfterSequence: sequence}}
+		record.Expiry = &expiry
+		return nil
+	}); err != nil {
+		t.Fatalf("record the point from which the session follows %s: %v", topic, err)
+	}
+	c.requireFollowedAfter(t, topic, sequence)
+}
+
+func (c *accessCase) requireFollowedAfter(t *testing.T, topic string, sequence uint64) {
+	t.Helper()
+	record, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
+	if err != nil || !found {
+		t.Fatalf("read the known-session record: found %t, %v", found, err)
+	}
+	if record.Expiry == nil || !slices.Contains(record.Expiry.Follows, session.ExpiryFollow{Topic: topic, AfterSequence: sequence}) {
+		t.Errorf("the known-session record holds the evidence %+v; want %s followed after message %d", record.Expiry, topic, sequence)
+	}
+}
+
 func (c *accessCase) requireStoredProjects(t *testing.T, want ...string) {
 	t.Helper()
 	entry, found, err := c.rig.deps.sessions.StoredByWriter(testwait.Context(t), accessSession)
@@ -353,7 +380,8 @@ func (c *accessCase) requireRowFollowsPriv(t *testing.T, want bool) {
 // before the refused registration completes the record, since a stopped session sends no heartbeat that
 // would repair it, and where another listener stored the newer registration and the stop, and this
 // one's copy of the session's entry shows neither. The row keeps the topic where the session stops before
-// the refused registration judges the stored topic once more: no entry refuses it then.
+// the refused registration judges the stored topic once more: no entry refuses it then. The topic keeps
+// the point from which the session follows it.
 func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
@@ -439,6 +467,7 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 			}
 			c.registerForProof(t, both...)
 			c.requireRecordFollowsPriv(t, true)
+			c.followedAfter(t, c.topics("PRIV")[0], 41)
 
 			armed.Store(true)
 			c.rig.harness.sessionClock.Advance(time.Millisecond)
@@ -453,6 +482,7 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 			}
 			c.requireRowFollowsPriv(t, true)
 			c.requireRecordFollowsPriv(t, true)
+			c.requireFollowedAfter(t, c.topics("PRIV")[0], 41)
 		})
 	}
 }
