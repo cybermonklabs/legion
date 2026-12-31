@@ -92,6 +92,10 @@ func Kind(path string) (script, compiled bool, err error) {
 // ResolveSessionAgent returns the program that runs for the Oh My Pi entry at path.
 // Behind a marked wrapper it is a compiled omp.real: the one beside the wrapper, or, where an
 // image wraps Oh My Pi twice and that one is a script, the one beside path.
+//
+// For the memory guard: where the entry the start names resolves to no such file, because a file
+// the launcher checks is missing, unreadable or unsafe, or because neither file is compiled, the
+// launcher expects no executable, and that role has no agent.
 func ResolveSessionAgent(path string) (string, error) {
 	agent, err := filepath.EvalSymlinks(path)
 	if err != nil || filepath.Base(agent) != "omp" {
