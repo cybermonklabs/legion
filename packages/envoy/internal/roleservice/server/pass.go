@@ -110,7 +110,7 @@ func (p *Pass) handOver(ctx context.Context, caller Caller, request native.RoleS
 	case errors.Is(err, nats.ErrNoResponders):
 		return unavailable(request, "", noListener)
 	case err != nil:
-		return unavailable(request, native.RoleUnavailableMaybeStored, noAnswer)
+		return refused(request, native.RoleSendRefusalTooLarge)
 	}
 	passed, err := native.DecodeRolePassAnswer(reply.Data)
 	if err != nil {
