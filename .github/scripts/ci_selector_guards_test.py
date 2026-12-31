@@ -26,9 +26,11 @@ def assigned(text, name, value):
     return ''.join(lines[:nodes[0].lineno - 1]) + f'{name} = {value}\n' + ''.join(lines[nodes[0].end_lineno:])
 
 
-def selector_text(*failures, always_required=False):
+def selector_text(*failures, always_required=False, demotion_exceptions=()):
     text = assigned(SCRIPT.read_text(), 'KNOWN_FAILURES', '{\n' + ''.join(f'    {label!r},\n' for label in failures) + '}')
-    text = assigned(text, 'DEMOTION_EXCEPTIONS', 'set()')
+    text = assigned(text, 'DEMOTION_EXCEPTIONS', repr(set(demotion_exceptions)))
+    text = assigned(text, 'GAZELLE_TEST', repr('//:gazelle_test'))
+    text = assigned(text, 'NOTE_CHECK', repr('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'))
     return text if always_required else assigned(text, 'ALWAYS_REQUIRED', 'set()')
 
 
@@ -138,7 +140,7 @@ case "$*" in
                 if [ "$pattern" = "$*" ]; then pattern=${*#*'attr("size", "'}; fi
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
-                    for guard in check_go_mod_tidy check_go_modules_listed check_go_work_sum; do
+                    for guard in check_go_mod_tidy check_go_modules_listed check_go_pins check_go_work_sum; do
                         case "$*" in *"//bazel/go:$guard"*) printf '{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard" ;; esac
                     done
                 fi
@@ -197,7 +199,7 @@ esac
 exit "$status"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        self.write('.github/scripts/ci-required.py', selector_text('//scripts:known_failure'))
+        self.write_selector()
         self.write('.github/scripts/ci-selection-inputs.py', SCRIPT.with_name('ci-selection-inputs.py').read_text())
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
@@ -208,6 +210,10 @@ exit "$status"
         notes = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
         self.results(f'sh_test rule {notes}', path='notes')
         self.base = self.commit()
+
+    def write_selector(self, *, known_failures=('//scripts:known_failure',), demotion_exceptions=()):
+        self.write('.github/scripts/ci-required.py',
+                   selector_text(*known_failures, demotion_exceptions=demotion_exceptions))
 
     def write(self, path, data=''):
         file = self.root / path
@@ -340,8 +346,85 @@ class RequiredTest(RequiredFixture):
         head = self.commit()
         self.comparison(root)
         result = self.select(head, root, fails=True)
-        self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
+        self.assertNotIn('Removed or renamed required test:', result.stderr)
         self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+
+    def test_changing_a_note_requires_a_small_notes_test_even_when_the_base_has_no_small_test(self):
+        note = '.dispatch/architecture/dispatch-events.md'
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        label = f'//{package}:notes_front_matter_test'
+        self.write(f'{package}/BUILD.bazel', 'test_suite(name = "notes_front_matter_test")\n')
+        (self.root / 'notes').unlink()
+        self.write(note)
+        self.base = self.commit()
+        self.write(note, 'changed')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\nsh_test rule //:other_test\n'
+        self.comparison(rows)
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+
+    def test_renaming_the_notes_test_is_refused_even_when_no_note_changed(self):
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        build = f'source file //{package}:BUILD.bazel\n'
+        old = f'//{package}:notes_front_matter_test'
+        new = f'//{package}:renamed_notes_test'
+        self.write(f'{package}/BUILD.bazel', '# declares the original test\n')
+        self.base = self.commit()
+        self.write(f'{package}/BUILD.bazel', '# declares the new test only\n')
+        head = self.commit()
+        self.comparison(build + f'sh_test rule {old}\n')
+        rows = build + f'sh_test rule {new}\n'
+        self.results(rows, path='present')
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {old}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+        self.assertNotIn('DEMOTION_EXCEPTIONS', result.stderr)
+
+    def test_a_known_failure_cannot_hide_the_removal_of_the_notes_test(self):
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        label = f'//{package}:notes_front_matter_test'
+        self.write_selector(known_failures=(label,))
+        self.write(f'{package}/BUILD.bazel', '# declares the original test\n')
+        self.base = self.commit()
+        self.write(f'{package}/BUILD.bazel', '# declares the replacement only\n')
+        head = self.commit()
+        build = f'source file //{package}:BUILD.bazel\n'
+        self.comparison(build + f'sh_test rule {label}\n')
+        rows = build + f'sh_test rule //{package}:replacement_test\n'
+        self.results(rows, path='present')
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+
+    def test_a_directory_with_a_go_suffix_does_not_select_gazelle(self):
+        self.write('pkg/x.go/fixture')
+        self.base = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        self.write('pkg/added')
+        without_go = self.commit()
+        self.write('pkg/real.go', 'package pkg\n')
+        with_go = self.commit()
+        self.git('checkout', '-q', '--detach', without_go)
+        self.comparison(build)
+        self.assertEqual('', self.select(without_go, build).stdout)
+        self.git('checkout', '-q', '--detach', with_go)
+        self.assertEqual('//:gazelle_test\n', self.select(with_go, build).stdout)
+
+    def test_replacing_a_go_file_with_a_submodule_selects_gazelle(self):
+        changed = runpy.run_path(str(SCRIPT))['gazelle_changed']
+        path = 'pkg/x.go'
+        self.write(path, 'package pkg\n')
+        with_go = self.commit()
+        (self.root / path).unlink()
+        self.git('update-index', '--cacheinfo', f'160000,{self.base},{path}')
+        self.git('commit', '-qm', 'replace Go file with submodule')
+        with_gitlink = self.git('rev-parse', 'HEAD')
+        self.assertEqual(f'T\t{path}', self.git('diff', '--name-status', with_go, with_gitlink))
+        with contextlib.chdir(self.root):
+            self.assertFalse(changed(self.base, with_gitlink))
+            self.assertTrue(changed(with_go, with_gitlink))
 
     def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
@@ -491,6 +574,18 @@ class SelectionGuardTest(RequiredFixture):
         result = self.select(head, build, mode=('larger',))
         self.assertEqual([], result.stdout.splitlines())
         self.assertNotIn('Cannot follow shared Bazel inputs:', result.stderr)
+
+    def test_larger_selects_workspace_guards_for_dockerfile_changes(self):
+        self.comparison('')
+        self.env['WORKSPACE_GUARD_SIZE'] = 'medium'
+        self.write('Dockerfile', 'FROM scratch\n')
+        head = self.commit('Dockerfile')
+        result = self.select(head, 'source file //:BUILD.bazel\n', mode=('larger',))
+        self.assertEqual([
+            '//bazel/go:check_go_modules_listed',
+            '//bazel/go:check_go_pins',
+            '//bazel/go:check_go_work_sum',
+        ], result.stdout.splitlines())
 
     def test_larger_selects_both_proofs_for_root_go_work_changes(self):
         rows = 'source file //:BUILD.bazel\n'
@@ -1216,3 +1311,27 @@ runner(name = "runner", version = "1")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(paths, result.stdout.splitlines(), result.stderr)
         self.assertEqual(paths == ['//...'], 'Cannot follow shared Bazel inputs:' in result.stderr, result.stderr)
+
+
+class NativeVetTest(RequiredFixture):
+    def setUp(self):
+        super().setUp()
+        self.write('go.work', 'go 1.30.1\n')
+        self.base = self.commit()
+
+    def test_a_directory_with_a_go_suffix_does_not_require_native_vet(self):
+        self.write('scripts/new-module/go.mod', 'module example.com/new-module\n')
+        self.write('scripts/new-module/x.go/fixture')
+        self.base = self.commit()
+        build = 'source file //scripts:BUILD\n'
+        self.write('scripts/new-module/readme')
+        without_go = self.commit()
+        self.write('scripts/new-module/real.go', 'package newmodule\n')
+        with_go = self.commit()
+        self.git('checkout', '-q', '--detach', without_go)
+        self.comparison(build)
+        self.assertEqual('', self.select(without_go, build).stdout)
+        self.git('checkout', '-q', '--detach', with_go)
+        result = self.select(with_go, build, fails=True)
+        self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
+        self.assertIn('scripts/new-module/real.go', result.stderr)
