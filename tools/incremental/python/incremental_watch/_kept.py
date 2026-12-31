@@ -125,7 +125,7 @@ class Kept:
 
     def is_in_a_fork(self) -> None:
         """What is changed here is not what the stage's own process has."""
-        self._reach.end()
+        self._reach.is_in_a_fork()
 
     def pause(self) -> None:
         """The stage is over. The host can change variables from here on."""
