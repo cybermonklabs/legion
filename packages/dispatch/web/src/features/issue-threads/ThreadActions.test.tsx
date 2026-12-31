@@ -792,7 +792,7 @@ test.each([
 const NOT_LOADED = [
   { status: 403, why: "is not theirs any more" },
   { status: 503, why: "was never read" },
-] as const;
+];
 
 async function drawNotLoaded(status: number) {
   const client = seeded(ROOT, { closed_at: null });
