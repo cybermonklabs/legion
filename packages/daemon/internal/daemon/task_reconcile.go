@@ -2177,6 +2177,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
+	failures = append(failures, w.reopenStoppedTasks(ctx, snapshot, local, team))
 	return errors.Join(outsideErr, errors.Join(failures...))
 }
 
@@ -2329,9 +2330,8 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 }
 
 func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string, now time.Time) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
-	managed := snapshot.Labeled || snapshot.Parent != nil
 	closed := snapshot.Status == "done"
-	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
+	stopped := taskIssueStopped(snapshot, local)
 	taskSlots := snapshot.Tasks
 	releasingPlan := snapshot.PlanTask != nil && snapshot.PlanTask.ReleaseRequired && team != "" && snapshot.PlanTask.TeamRun == team
 	if releasingPlan {
@@ -2376,6 +2376,11 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		slots[slot.Key] = slot
 	}
 	return facts, slots, waitingOn
+}
+
+func taskIssueStopped(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
+	managed := snapshot.Labeled || snapshot.Parent != nil
+	return local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && snapshot.Status != "done"
 }
 
 func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {

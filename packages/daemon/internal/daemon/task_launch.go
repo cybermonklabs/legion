@@ -1561,7 +1561,57 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 	if err != nil || team == "" || team != slot.TeamRun || slot.Attempt == "" {
 		return err
 	}
-	return w.releaseTaskGrant(ctx, client, snapshot, slot, team, "")
+	release := ""
+	if slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && snapshot.Open {
+		local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
+		if err != nil {
+			return err
+		}
+		if local.stoppedBy != "" || dispatch.Parked(snapshot.Status) {
+			release = stopTaskReleaseID(snapshot.Issue, slot)
+		}
+	}
+	return w.releaseTaskGrant(ctx, client, snapshot, slot, team, release)
+}
+
+func stopTaskReleaseID(issue string, slot dispatch.WorkflowTaskSlot) string {
+	return taskReleaseID("stop", 0, issue, issue, slot)
+}
+
+func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string) error {
+	if !snapshot.Open || team == "" || !local.admitted || taskIssueStopped(snapshot, local) {
+		return nil
+	}
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return nil
+	}
+	for _, slot := range snapshot.Tasks {
+		if slot.ClosedAt == nil || slot.Cancelled || slot.Attempt == "" || slot.TeamRun != team ||
+			slot.ReleaseID != stopTaskReleaseID(snapshot.Issue, slot) {
+			continue
+		}
+		ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot)
+		if err != nil {
+			return err
+		}
+		if !ended {
+			continue
+		}
+		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
+		if taskCustodyRefusal(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if owned {
+			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
