@@ -48,7 +48,9 @@ func referenceWalk(sql string, visitor *Visitor, parse func(string) (string, err
 }
 
 func (w *referenceWalker) walkStatements(sql, tree string) error {
+	profileDone := walkProfile.enterBase("statement decode", len(tree))
 	statements, err := referenceStatements(sql, tree)
+	profileDone(len(statements))
 	if err != nil {
 		return err
 	}
@@ -104,7 +106,9 @@ func referenceStatementText(sql string, start, length int) (string, int) {
 }
 
 func (w *referenceWalker) walkSQLTree(tree json.RawMessage) error {
+	profileDone := walkProfile.enterBase("tree decode", len(tree))
 	nodes, err := fullDecodeNodes(tree)
+	profileDone(len(nodes))
 	if err != nil {
 		return fmt.Errorf("decode PostgreSQL parse tree: %w", err)
 	}
@@ -150,8 +154,11 @@ func (w *referenceWalker) report(reason, query string, expr json.RawMessage, exe
 
 func (w *referenceWalker) readNested(sql string) error {
 	walk := func() error {
+		profileDone := walkProfile.enterBase("parse sql", len(sql))
 		tree, err := parseSQLJSON(sql)
+		profileDone(len(tree))
 		if err != nil {
+			walkProfile.enterBase("parse sql failed", len(sql))(0)
 			return err
 		}
 		return (&referenceWalker{visitor: w.visitor}).walkStatements(sql, tree)
@@ -419,7 +426,9 @@ func referenceRowtypesAsRecord(source string) (string, error) {
 }
 
 func (w *referenceWalker) readPLpgSQL(source, body string) error {
+	profileDone := walkProfile.enterBase("parse plpgsql", len(source))
 	tree, err := parsePLpgSQLJSON(source)
+	profileDone(len(tree))
 	if err != nil {
 		if referenceFatal(err) {
 			return err
@@ -467,7 +476,9 @@ func (w *referenceWalker) readPLpgSQL(source, body string) error {
 	outerTree, outerIntegers := w.plpgsqlTree, w.integers
 	w.plpgsqlTree, w.integers = json.RawMessage(tree), integers
 	defer func() { w.plpgsqlTree, w.integers = outerTree, outerIntegers }()
+	decodeDone := walkProfile.enterBase("plpgsql tree decode", len(tree))
 	fields, err := decodeJSONFields(json.RawMessage(tree))
+	decodeDone(fullFieldCount(fields))
 	if err != nil {
 		return fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
 	}
@@ -513,7 +524,9 @@ func referenceCursorLoopRecords(action json.RawMessage) (map[int]bool, error) {
 	if len(action) == 0 {
 		return loops, nil
 	}
+	profileDone := walkProfile.enterBase("cursor loop decode", len(action))
 	nodes, err := fullDecodeNodes(action)
+	profileDone(len(nodes))
 	if err != nil {
 		return nil, err
 	}
@@ -677,7 +690,9 @@ func (w *referenceWalker) readDynamicQuery(raw json.RawMessage, execute bool) er
 
 func referenceSelectedValue(expression string) (json.RawMessage, bool, error) {
 	source := "select " + expression
+	profileDone := walkProfile.enterBase("parse selected value", len(source))
 	tree, err := parseSQLJSON(source)
+	profileDone(len(tree))
 	if err != nil {
 		if referenceFatal(err) {
 			return nil, false, err
@@ -803,7 +818,9 @@ func referenceFormatOfSessionNames(value json.RawMessage) (string, bool, error) 
 	if !ok || count != len(args) {
 		return "", false, nil
 	}
+	profileDone := walkProfile.enterBase("parse session statement", len(statement))
 	tree, err := parseSQLJSON(statement)
+	profileDone(len(tree))
 	if err != nil {
 		if referenceFatal(err) {
 			return "", false, err

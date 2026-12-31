@@ -20,7 +20,9 @@ type parsedStatement struct {
 }
 
 func (p *ParseCache) walkSQL(sql string, visitor *Visitor, parse func(string) (string, error)) error {
+	profileDone := observeParse(p, "statement decode", len(sql))
 	statements, err := parseStatements(sql, parse)
+	profileDone(len(statements))
 	if err != nil {
 		return err
 	}
@@ -57,6 +59,15 @@ func parsePLpgSQLJSON(source string) (string, error) {
 	return parseWithRecovery(pgparser.ParsePlPgSqlToJSON, source)
 }
 
+var parserObserver func(p *ParseCache, kind string, in int) func(out int)
+
+func observeParse(p *ParseCache, kind string, in int) func(int) {
+	if parserObserver == nil {
+		return func(int) {}
+	}
+	return parserObserver(p, kind, in)
+}
+
 type parsedTrees map[string]string
 
 func (trees *parsedTrees) parse(source string, parse func(string) (string, error)) (string, error) {
@@ -77,12 +88,36 @@ func (p *ParseCache) nestedSQL(sql string) (string, error) {
 	if p == nil {
 		return parseSQLJSON(sql)
 	}
+	if _, cached := p.sql[sql]; parserObserver != nil && !cached {
+		profileDone := observeParse(p, "parse sql", len(sql))
+		tree, err := p.sql.parse(sql, parseSQLJSON)
+		profileDone(len(tree))
+		if err != nil {
+			observeParse(p, "parse sql failed", len(sql))(0)
+		}
+		return tree, err
+	}
+	if parserObserver != nil {
+		observeParse(p, "parse sql cache hit", len(sql))(0)
+	}
 	return p.sql.parse(sql, parseSQLJSON)
 }
 
 func (p *ParseCache) routine(source string) (string, error) {
 	if p == nil {
 		return parsePLpgSQLJSON(source)
+	}
+	if _, cached := p.routines[source]; parserObserver != nil && !cached {
+		profileDone := observeParse(p, "parse plpgsql", len(source))
+		tree, err := p.routines.parse(source, parsePLpgSQLJSON)
+		profileDone(len(tree))
+		if err != nil {
+			observeParse(p, "parse plpgsql failed", len(source))(0)
+		}
+		return tree, err
+	}
+	if parserObserver != nil {
+		observeParse(p, "parse plpgsql cache hit", len(source))(0)
 	}
 	return p.routines.parse(source, parsePLpgSQLJSON)
 }
@@ -176,7 +211,9 @@ func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
 			return w.visitor.SQLNodes[kind] != nil || w.sqlNodeReader(kind) != nil, true
 		}
 	}
+	profileDone := observeParse(w.parses, "tree decode", len(tree))
 	nodes, err := treeNodes(tree, selectNode)
+	profileDone(len(nodes))
 	if err != nil {
 		return fmt.Errorf("decode PostgreSQL parse tree: %w", err)
 	}
@@ -668,9 +705,11 @@ func (w *sqlWalker) cursorLoopRecords(action json.RawMessage) (map[int]bool, err
 	if len(action) == 0 {
 		return loops, nil
 	}
+	profileDone := observeParse(w.parses, "cursor loop decode", len(action))
 	nodes, err := treeNodes(action, func(kind string) (bool, bool) {
 		return kind == "PLpgSQL_stmt_forc", true
 	})
+	profileDone(len(nodes))
 	if err != nil {
 		return nil, err
 	}
@@ -694,10 +733,12 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
+	profileDone := observeParse(w.parses, "plpgsql tree decode", len(raw))
 	nodes, err := treeNodes(raw, func(kind string) (bool, bool) {
 		keep := w.plNodeReader(kind) != nil
 		return keep, !keep
 	})
+	profileDone(len(nodes))
 	if err != nil {
 		return fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
 	}

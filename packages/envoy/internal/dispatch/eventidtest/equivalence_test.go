@@ -14,12 +14,14 @@ import (
 
 func TestSQLWalkMatchesFullDecode(t *testing.T) {
 	t.Parallel()
+	defer walkProfile.whole(t)()
 	projection := sourceFile(t, projectionCaller)
 	store := sourceFile(t, functionCaller)
 	kinds := projectionSQLKinds(t, projection)
 	migrations := migrationWalkInputs(t)
 	operands := map[string]string{}
 	t.Run("fixtures", func(t *testing.T) {
+		defer walkProfile.subtest(t)()
 		inputs := projectionWalkFixtures(t, projection, migrations)
 		inputs = append(inputs, storeWalkFixtures(t, store)...)
 		seen := checkWalks(t, inputs, kinds, operands)
@@ -30,19 +32,24 @@ func TestSQLWalkMatchesFullDecode(t *testing.T) {
 		}
 	})
 	t.Run("migrations", func(t *testing.T) {
+		defer walkProfile.subtest(t)()
 		checkWalks(t, migrations, kinds, operands)
 	})
 	t.Run("catalogue", func(t *testing.T) {
+		defer walkProfile.subtest(t)()
 		fixtures := declaration(t, store, "TestAFunctionMadeByAnExecuteDiffersFromTheList")
 		checkWalks(t, catalogueWalkInputs(t, fixtures), kinds, operands)
 	})
 	t.Run("dynamic PL/pgSQL", func(t *testing.T) {
+		defer walkProfile.subtest(t)()
 		checkFixedWalks(t, dynamicPLpgSQLWalkInputs, kinds, operands)
 	})
 	t.Run("SQL text in function calls", func(t *testing.T) {
+		defer walkProfile.subtest(t)()
 		checkFixedWalks(t, functionTextWalkInputs, kinds, operands)
 	})
 	t.Run("operand queries", func(t *testing.T) {
+		defer walkProfile.subtest(t)()
 		inputs := canonicalOperandFixtures(t, projection)
 		if len(operands) == 0 {
 			t.Fatal("no operand queries were read from PL/pgSQL")
@@ -198,6 +205,7 @@ func observeWalk(t *testing.T, walk func(string, *Visitor, func(string) (string,
 	}}
 	if kinds == nil {
 		visitor.SQLNode = func(kind string, raw json.RawMessage, statement string, at int) error {
+			defer walkProfile.enterBase("visitor", len(raw))(0)
 			node := sqlVisit{kind, string(raw)}
 			location := statementLocation{statement, at}
 			trace.all[location] = append(trace.all[location], node)
@@ -207,6 +215,7 @@ func observeWalk(t *testing.T, walk func(string, *Visitor, func(string) (string,
 		visitor.SQLNodes = make(map[string]func(json.RawMessage) error, len(kinds))
 		for _, kind := range kinds {
 			visitor.SQLNodes[kind] = func(raw json.RawMessage) error {
+				defer walkProfile.enterBase("named visitor", len(raw))(0)
 				trace.named[sqlVisit{kind, string(raw)}]++
 				return nil
 			}
@@ -224,12 +233,16 @@ func observeWalk(t *testing.T, walk func(string, *Visitor, func(string) (string,
 func checkWalks(t *testing.T, inputs []walkInput, kinds []string, operands map[string]string) map[string]int {
 	t.Helper()
 	var parses ParseCache
+	walkProfile.own(&parses, nil, inputs)
 	accepted := 0
 	seenKinds := map[string]int{}
 	for _, input := range inputs {
+		walkProfile.at("top-level parse")
 		raw, err := parseSQLJSON(input.sql)
 		parse := func(string) (string, error) { return raw, err }
+		walkProfile.at("reference walk")
 		want := observeWalk(t, referenceWalk, input, nil, parse)
+		walkProfile.at("bookkeeping")
 		if want.err == "" {
 			accepted++
 		}
@@ -249,14 +262,19 @@ func checkWalks(t *testing.T, inputs []walkInput, kinds []string, operands map[s
 				}
 			}
 		}
+		walkProfile.at("walker walk")
 		all := observeWalk(t, parses.walkSQL, input, nil, parse)
+		walkProfile.at("compare")
 		if diff := cmp.Or(eventDifference(all, want), visitDifference(all.all, want.all)); diff != "" {
 			t.Fatalf("%s: the walk of every node and the full decode differ: %s", input.name, diff)
 		}
+		walkProfile.at("walker named walk")
 		named := observeWalk(t, parses.walkSQL, input, kinds, parse)
+		walkProfile.at("compare")
 		if diff := cmp.Or(eventDifference(named, want), namedDifference(named.named, wanted)); diff != "" {
 			t.Fatalf("%s: the walk of named nodes and the full decode differ: %s", input.name, diff)
 		}
+		walkProfile.at("other")
 	}
 	if len(inputs) == 0 || accepted == 0 {
 		t.Fatalf("no readable input observed among %d SQL texts", len(inputs))
@@ -380,6 +398,7 @@ func fullDecodeNodes(raw json.RawMessage) ([]treeNode, error) {
 }
 
 func decodeJSONFields(raw json.RawMessage) ([]fullJSONField, error) {
+	walkProfile.count("json values decoded", len(raw))
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("empty JSON tree")
