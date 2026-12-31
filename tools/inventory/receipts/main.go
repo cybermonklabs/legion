@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -479,8 +480,8 @@ func readReplacementEvidence(path, mapPath, baselineRevision, currentRevision st
 	}
 	approved := make(map[testPair]replacement)
 	for i, raw := range entries {
-		fields, err := readObject(raw)
-		if err != nil {
+		var fields map[string]any
+		if err := jsonv2.Unmarshal(raw, &fields); err != nil {
 			return nil, fmt.Errorf("%s: replacement evidence row %d: %w", path, i+1, err)
 		}
 		pair, ok := testPairOf(fields)
@@ -607,22 +608,36 @@ type observedTerminal struct {
 	Verdict string `json:"verdict,omitempty"`
 }
 
-func (r *packageRun) selectedAncestorTerminal(target testID) (observedTerminal, bool) {
+func (r *packageRun) selectedAncestorProblem(target testID) (observedTerminal, bool) {
 	if !r.complete() || !r.invocation.selectsTest(target.name) {
 		return observedTerminal{}, false
 	}
-	if o := r.tests[target.name]; o != nil && o.start != 0 {
-		return observedTerminal{}, false
-	}
+	leaf := r.tests[target.name]
+	started := leaf != nil && leaf.start != 0
 	for name := target.name; ; {
 		slash := strings.LastIndexByte(name, '/')
 		if slash < 0 {
 			return observedTerminal{}, false
 		}
 		name = name[:slash]
-		if o := r.tests[name]; o != nil && (o.terminal == "fail" || o.terminal == "skip") &&
-			o.problem() == "" && r.selected[testID{target.pkg, name}] {
+		o := r.tests[name]
+		if o == nil || !r.selected[testID{target.pkg, name}] {
+			continue
+		}
+		if started && (o.start >= leaf.start || o.end != 0 && o.end <= leaf.start) {
+			continue
+		}
+		if o.problem() != "" {
+			if started {
+				return observedTerminal{}, true
+			}
+			continue
+		}
+		if o.terminal == "fail" || o.terminal == "skip" {
 			return observedTerminal{name, r.file, o.end, strings.ToUpper(o.terminal)}, true
+		}
+		if started && leaf.end != 0 && o.end <= leaf.end {
+			return observedTerminal{}, true
 		}
 	}
 }
@@ -630,7 +645,7 @@ func (r *packageRun) selectedAncestorTerminal(target testID) (observedTerminal, 
 func observedTerminals(runs []*packageRun, target testID) []observedTerminal {
 	var events []observedTerminal
 	for _, r := range runs {
-		if ancestor, observed := r.selectedAncestorTerminal(target); observed {
+		if ancestor, _ := r.selectedAncestorProblem(target); ancestor.Verdict != "" {
 			events = append(events, ancestor)
 		}
 		root := r.tests[target.name]
@@ -713,7 +728,7 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 			incomplete = true
 			files = append(files, r.file)
 		}
-		_, observed := r.selectedAncestorTerminal(target)
+		_, observed := r.selectedAncestorProblem(target)
 		for name := range r.tests {
 			if name == target.name || strings.HasPrefix(name, prefix) {
 				observed = true
@@ -766,10 +781,11 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 			result.MissingCurrentTests = slices.Compact(result.MissingCurrentTests)
 			if result.Verdict == "UNKNOWN" {
 				result.ObservedCurrentFailures = observedFailures(terminals)
-				if ancestor, ok := found[0].selectedAncestorTerminal(target); ok {
+				ancestor, ancestorProblem := found[0].selectedAncestorProblem(target)
+				if ancestor.Verdict != "" {
 					result.ObservedCurrentVerdict = ancestor.Verdict
 				}
-				if result.ObservedCurrentVerdict != "" {
+				if result.ObservedCurrentVerdict != "" || ancestorProblem {
 					result.ObservedCurrentTerminals = terminals
 				}
 			}
@@ -842,6 +858,11 @@ func currentRunOutcome(r *packageRun, target testID, historical []string, approv
 	slices.Sort(result.MissingCurrentTests)
 	result.MissingCurrentTests = slices.Compact(result.MissingCurrentTests)
 	result.Verdict, result.CurrentStatus, result.MissingSubtests = packageOutcome(r, target, incomplete, required)
+	if result.Verdict == "PASS" {
+		if _, ancestorProblem := r.selectedAncestorProblem(target); ancestorProblem {
+			result.Verdict, result.CurrentStatus = "UNKNOWN", "ambiguous-observation"
+		}
+	}
 	if result.Verdict != "UNKNOWN" && (len(result.MissingSubtests) > 0 || len(result.MissingCurrentTests) > 0) {
 		if result.Verdict != "PASS" {
 			result.ObservedCurrentVerdict = result.Verdict
