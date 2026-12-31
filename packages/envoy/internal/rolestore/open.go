@@ -105,6 +105,10 @@ func losesRecords(bucket string, config jetstream.StreamConfig) error {
 	switch {
 	case config.MaxMsgsPerSubject < KeptValues && !outcomes:
 		return fmt.Errorf("bucket %s keeps %d values of a key, not %d (max_msgs_per_subject)", bucket, config.MaxMsgsPerSubject, KeptValues)
+	case config.MaxAge != 0 && !outcomes:
+		return fmt.Errorf("bucket %s drops a record after %s (max_age)", bucket, config.MaxAge)
+	case config.Discard != jetstream.DiscardNew:
+		return fmt.Errorf("bucket %s drops a record to make room (discard)", bucket)
 	case config.AllowRollup:
 		return fmt.Errorf("bucket %s lets one message delete others (allow_rollup_hdrs)", bucket)
 	case config.AllowMsgTTL:

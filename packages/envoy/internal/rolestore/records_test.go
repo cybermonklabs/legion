@@ -550,6 +550,9 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		"groups that are not written yet": {groupsStream, "has no records of the groups yet", func(c *nats.StreamConfig) {
 			c.Metadata = map[string]string{topology.RoleGroupKeysMetadataKey: topology.RoleGroupKeysUnwritten}
 		}},
+		"leases that end by their age":     {leasesStream, "max_age", func(c *nats.StreamConfig) { c.MaxAge = 72 * time.Hour }},
+		"leases that make room":            {leasesStream, "to make room", func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }},
+		"outcomes that make room":          {outcomesStream, "to make room", func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }},
 		"links that can end by themselves": {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = true }},
 		"groups that a roll-up empties":    {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
 		"outcomes that a roll-up empties":  {outcomesStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
