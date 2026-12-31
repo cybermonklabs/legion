@@ -74,7 +74,7 @@ func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 			a := newSession(t, "ses_a", 15*time.Minute)
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: paths, NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
 			require.NoError(t, err)
-			require.Equal(t, today, decision.Grant)
+			require.Equal(t, joined(today, roleSends(t, a)), decision.Grant)
 		})
 	}
 }

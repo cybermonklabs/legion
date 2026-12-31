@@ -173,6 +173,25 @@ func TestTheAdmissionRecordsAPersonsMovePastAChecksCloseFromTheListing(t *testin
 	}
 }
 
+// A pass of admission records a listing that leaves the status of the child as it is. It locks the row that it read before
+// it writes the row, and the stamp has to reach that write.
+func TestAPassOfAdmissionRecordsAPersonsMovePastAChecksClose(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedChildAwaitingItsClose(t, pool, true)
+
+	runPass(t, pool, quiet(t, 1), func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
+		_, err := admission.Recover(ctx, tx, []intake.DispatchIssue{listedMove("testing", 2, false, "smoke")}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
+		return err
+	})
+
+	after := issue(t, pool, pastCloseChild)
+	if stored := storedWaitOfRecord(t, after); after.LastDispatchSeq != 2 || stored.PersonMovedAtSeq != 2 || stored.ClosedAtSeq != 1 {
+		t.Errorf("the pass left %s at sequence %d, closed at %d and moved by a person at %d, want 2, 1 and 2", pastCloseChild,
+			after.LastDispatchSeq, stored.ClosedAtSeq, stored.PersonMovedAtSeq)
+	}
+}
+
 // R41 (dispatch://INFRA-3570/spec#b-w-close-tree): a child that is still at work holds its parent,
 // and nothing about the move past a close changes that. Such a child has no close of its own and
 // no close request, so no stamp is written and none is needed: ChildOpen reads it open from its
