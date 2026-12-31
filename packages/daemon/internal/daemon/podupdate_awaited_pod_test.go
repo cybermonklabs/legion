@@ -115,6 +115,9 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	}
 	resumes := rig.rt.CallsOf("Resume")
 	refused := resumes[len(resumes)-1].Spec.Generation
+	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
+	rig.workers[claim.RoleImplementer] = fake.NewConn()
+	rig.conns.Register(token, rig.workers[claim.RoleImplementer])
 
 	rig.tick()
 	opened := rig.awaitRound(claim.RoleImplementer, podUpdateRound)
@@ -130,14 +133,11 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	for _, ask := range rig.asks() {
 		t.Errorf("the round asked %s (%+v), want nothing asked of a claim that records no process", ask.Role, ask)
 	}
-	rig.awaitClaim(claim.RoleImplementer, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-
-	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
-	rig.workers[claim.RoleImplementer] = fake.NewConn()
-	rig.conns.Register(token, rig.workers[claim.RoleImplementer])
-	rig.retryLaunch()
-	if c := rig.claimOf(claim.RoleImplementer); podOf(c.Locator) != podUpdateReplacementPod || c.AwaitsPod != nil {
-		t.Fatalf("the try after the round is at %+v waiting on %+v, want it in the pod %s and waiting on none",
+	c := rig.awaitClaim(claim.RoleImplementer, "the round's end to start the claim again", func(c supervise.Claim) bool {
+		return c.UpdateRound == "" && c.Locator != nil
+	})
+	if podOf(c.Locator) != podUpdateReplacementPod || c.AwaitsPod != nil {
+		t.Fatalf("the start at the round's end is at %+v waiting on %+v, want it in the pod %s and waiting on none",
 			c.Locator, c.AwaitsPod, podUpdateReplacementPod)
 	}
 	rig.registerInto(claim.RoleImplementer, podUpdateReplacementPod)
