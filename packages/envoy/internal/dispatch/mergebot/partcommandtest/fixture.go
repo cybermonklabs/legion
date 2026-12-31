@@ -28,7 +28,8 @@ const OtherLabel = "//pkg:other_test"
 // Bazel is a fake bazel for the part command. Its part is //:gazelle_test, and also OtherLabel
 // when SPECIMEN_OTHER is true. //:gazelle_test depends on //:tree where the checkout has the base
 // hook, and fails with the attempts of SPECIMEN_ATTEMPTS, or with the build failure
-// SPECIMEN_FAILURE.
+// SPECIMEN_FAILURE. When SPECIMEN_OOM_KILL is true, its test run raises the out-of-memory kill
+// count in the proc/vmstat of MB_OOM_ROOT from 0 to 1.
 const Bazel = `#!/usr/bin/env bash
 set -euo pipefail
 labels=(//:gazelle_test)
@@ -71,6 +72,9 @@ info)
 test)
 	if [[ -n ${SPECIMEN_BAZEL_ARGS:-} ]]; then
 		printf '%s\n' "$@" > "$SPECIMEN_BAZEL_ARGS"
+	fi
+	if [[ ${SPECIMEN_OOM_KILL:-} == true ]]; then
+		printf 'oom_kill 1\n' >"$MB_OOM_ROOT/proc/vmstat"
 	fi
 	[[ ${*: -${#labels[@]}} == "${labels[*]}" ]]
 	base='' metadata_base='' other=''
@@ -214,6 +218,20 @@ func Write(t *testing.T, dir, name, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// OOMRoot writes the files that the part command reads the kernel's out-of-memory kill counts
+// from, proc/vmstat, proc/self/cgroup and the job cgroup's memory.events, under a new directory,
+// each count at 0, and returns the directory. The part command reads them there when MB_OOM_ROOT
+// names it, so the counts do not come from the machine that runs the test: a gVisor sandbox has
+// none, and another process's kill would change them.
+func OOMRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	Write(t, root, "proc/vmstat", "nr_free_pages 1\noom_kill 0\n")
+	Write(t, root, "proc/self/cgroup", "0::/specimen\n")
+	Write(t, root, "sys/fs/cgroup/specimen/memory.events", "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n")
+	return root
 }
 
 // Run runs name with args in dir, git with GitEnv, and returns its trimmed output.

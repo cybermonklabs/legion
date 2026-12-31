@@ -172,9 +172,11 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 		name, class, detail, phase string
 		exit                       int32
 		verdict                    StagingVerdict
+		oomKill                    bool
 	}{
 		{name: "worker_prepare_retries_same_staging", class: rigPrepareClass, detail: rigPrepareDetail, phase: "before action dispatch"},
 		{name: "returned_action_failure_is_attributed", class: ownBuildFailureClass, detail: rigCompileDetail, exit: 1, verdict: StagingLeaves},
+		{name: "out_of_memory_kill_is_red", class: ownBuildFailureClass, detail: rigCompileDetail, exit: 1, verdict: StagingSplits, oomKill: true},
 		{name: "ambiguous_worker_failure_is_red", class: "worker.REQUEST_FAILURE",
 			detail: `{"message":"request write failed","worker":{"code":"REQUEST_FAILURE"}}`, verdict: StagingSplits},
 		{name: "unknown_worker_failure_is_red", class: "worker.FUTURE_FAILURE",
@@ -220,7 +222,8 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					cmd.Dir = checkout
 					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
 						"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive,
-						"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+tc.detail)
+						"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+tc.detail,
+						"MB_OOM_ROOT="+partcommandtest.OOMRoot(t), fmt.Sprintf("SPECIMEN_OOM_KILL=%t", tc.oomKill))
 					cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
 					if out, err := cmd.CombinedOutput(); err != nil {
 						t.Fatalf("the part command: %v\n%s", err, out)
@@ -250,6 +253,10 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					target.Exit != tc.exit || target.Log != actionLog || target.Infrastructure != (tc.exit == 0) {
 					t.Fatalf("pinned-writer target %+v; want %s (%s), action exit %d and its stderr", target, label, tc.class, tc.exit)
 				}
+				const oomMark = "the kernel's out-of-memory killer ended 1 process while the run lasted (/proc/vmstat oom_kill 0 to 1)"
+				if strings.Contains(file.Infrastructure, "out-of-memory") != tc.oomKill || tc.oomKill && file.Infrastructure != oomMark {
+					t.Fatalf("failed-target file marked %q; want the out-of-memory mark only where the run raised the count", file.Infrastructure)
+				}
 				writerDigest := sha256Hex(read(BuildFailedObject))
 				if !slices.ContainsFunc(r.jr.kinds(BuildEvidence), func(e BuildEvent) bool {
 					return e.Job == job && e.Push == n && e.Digest == sha256Hex(read(BuildManifestObject)) && e.GroupExit == "1" &&
@@ -271,7 +278,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 							t.Fatalf("departures %+v; want only member #1 at the tested head with the real action's failure", left)
 						}
 					} else if len(left) != 0 {
-						t.Fatalf("ambiguous worker failure named members: %+v", left)
+						t.Fatalf("a split named members: %+v", left)
 					}
 					continue
 				}
