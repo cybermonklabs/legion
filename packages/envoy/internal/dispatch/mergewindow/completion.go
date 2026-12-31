@@ -312,11 +312,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	v.priority = slices.Clone(w.priority)
 	// The world shares w's pull requests until a fact changes one (pr), so a world of answers,
 	// readiness, offers or carries alone copies none.
-	copiedPrs := false
 	pr := func(i int) *PullRequest {
-		if !copiedPrs {
-			v.prs, copiedPrs = slices.Clone(w.prs), true
-		}
 		return &v.prs[i]
 	}
 	if len(ranks) > 0 {
