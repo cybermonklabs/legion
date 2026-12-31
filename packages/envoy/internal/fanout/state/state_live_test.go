@@ -56,6 +56,7 @@ func clusterState(t *testing.T) (*State, bus.KeyValue, nats.JetStreamContext) {
 }
 
 func TestRowConditionAndLeaderRead(t *testing.T) {
+	t.Parallel()
 	s, _, _ := clusterState(t)
 	ctx := context.Background()
 	first := native.FanoutRow{LogID: "log"}
@@ -78,6 +79,7 @@ func TestRowConditionAndLeaderRead(t *testing.T) {
 }
 
 func TestOwnerConditionAndLeaderRead(t *testing.T) {
+	t.Parallel()
 	s, _, _ := clusterState(t)
 	ctx := context.Background()
 	owner, answer, err := s.TakeOwner(ctx, 0, "first", 0)
@@ -95,6 +97,7 @@ func TestOwnerConditionAndLeaderRead(t *testing.T) {
 }
 
 func TestPlaceConditionFencesFormerOwner(t *testing.T) {
+	t.Parallel()
 	s, kv, js := clusterState(t)
 	ctx := context.Background()
 	old, answer, err := s.TakeOwner(ctx, 0, "old", 0)
@@ -137,6 +140,7 @@ func TestPlaceConditionFencesFormerOwner(t *testing.T) {
 }
 
 func TestLaterPlaceKeepsTheFirstBegan(t *testing.T) {
+	t.Parallel()
 	s, kv, _ := clusterState(t)
 	ctx := context.Background()
 	owner, answer, err := s.TakeOwner(ctx, 0, "first", 0)
@@ -165,6 +169,7 @@ func TestLaterPlaceKeepsTheFirstBegan(t *testing.T) {
 }
 
 func TestAPlaceWithoutAReadableBeganStartsAtNumberZero(t *testing.T) {
+	t.Parallel()
 	s, kv, _ := clusterState(t)
 	ctx := context.Background()
 	owner, answer, err := s.TakeOwner(ctx, 0, "first", 0)
@@ -221,6 +226,7 @@ func (j *lostAnswer) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jets
 }
 
 func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
+	t.Parallel()
 	for name, instead := range map[string]*jetstream.PubAck{"no answer": nil, "the answer of a write to another stream": {Stream: "ENVOY_MAILBOXES", Sequence: 77}} {
 		t.Run(name, func(t *testing.T) { unknownWriteIsSettled(t, instead) })
 	}
@@ -254,6 +260,7 @@ func unknownWriteIsSettled(t *testing.T, instead *jetstream.PubAck) {
 }
 
 func TestInvalidOwnerDoesNotWritePlace(t *testing.T) {
+	t.Parallel()
 	s, _, _ := clusterState(t)
 	answer, err := s.WritePlace(context.Background(), 0, placeAt(1), Owner{})
 	if err == nil || answer.Outcome != Unknown {
@@ -262,6 +269,7 @@ func TestInvalidOwnerDoesNotWritePlace(t *testing.T) {
 }
 
 func TestRowCarriesItsOwn144HourTTL(t *testing.T) {
+	t.Parallel()
 	s, _, js := clusterState(t)
 	ctx := context.Background()
 	row := native.FanoutRow{Copy: 7, StoredAt: 123456789, MailboxID: "mailbox", LogID: "log", LogSeq: 11, LogTime: 123456000, MessageID: rowMessageID, Change: 2, FromChange: 1, FromListLogSeq: 9, Steps: []uint64{3, 0}}

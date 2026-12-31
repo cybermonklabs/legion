@@ -99,17 +99,11 @@ func TestAnEndWithNoTimeLeftLeavesTheServerNoSubscriptionOfTheQueue(t *testing.T
 
 func queueClient(t *testing.T, granted ...string) (*Client, *nats.Conn) {
 	t.Helper()
-	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
+	client := connectRefused(t, testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: []string{">"}},
 		Subscribe: testnats.GrantRules{Allow: append(granted, "_INBOX.>")},
 	})
-	conn := testnats.Connect(t, server.URL())
-	t.Cleanup(conn.Close)
-	client := &Client{name: t.Name()}
-	conn.SetErrorHandler(func(nc *nats.Conn, _ *nats.Subscription, err error) { client.onAsyncError(nc, err) })
-	t.Cleanup(func() { forgetClient(client) })
-	require.NoError(t, client.install(conn, false, true))
-	return client, conn
+	return client, client.Connection()
 }
 
 func TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone(t *testing.T) {
@@ -150,14 +144,24 @@ func TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone(t *testing.T) {
 	}
 }
 
-func TestAQueueSubscriptionRevokedBeforeItIsKeptDoesNotStand(t *testing.T) {
+func TestAQueueSubscriptionEndsByItsOwnRefusalBeforeItIsKept(t *testing.T) {
 	t.Parallel()
 	const served = "envoy.queue.served"
-	client, conn := queueClient(t, served)
-	requireRevokedBeforeKept(t, client, conn, served)
+	t.Run("its own right was revoked", func(t *testing.T) {
+		t.Parallel()
+		client, conn := queueClient(t, served)
+		requireRevokedBeforeKept(t, client, conn, served)
+	})
+	t.Run("another met the limit", func(t *testing.T) {
+		t.Parallel()
+		client, conn := queueClient(t, served)
+		subscriptions, err := renewWithALateError(t, client, conn, served, nats.ErrMaxSubscriptionsExceeded)
+		require.NoError(t, err, "another subscription's limit ended a granted one")
+		require.True(t, subscriptions.Stand(), "another subscription's limit ended a granted one")
+	})
 }
 
-func requireRevokedBeforeKept(t *testing.T, client *Client, conn *nats.Conn, served string) {
+func renewWithALateError(t *testing.T, client *Client, conn *nats.Conn, served string, late error) (*QueueSubscriptions, error) {
 	t.Helper()
 	subscriptions := client.QueueSubscriptions("test-queue", []string{served}, func(*nats.Msg) {})
 	judging := make(chan struct{})
@@ -178,10 +182,18 @@ func requireRevokedBeforeKept(t *testing.T, client *Client, conn *nats.Conn, ser
 		trace, _ := goroutinetest.Trace(renewing)
 		return trace, strings.Contains(trace, ".(*QueueSubscriptions).keep(")
 	})
-	client.heard.hear(conn, fmt.Errorf(`%w: Permissions Violation for Subscription to %q (sid "1")`, nats.ErrPermissionViolation, served))
+	client.heard.hear(conn, late)
 	settle()
+	return subscriptions, testwait.Receive(t, "the renewal to end", renewed)
+}
 
-	err := testwait.Receive(t, "the renewal to end", renewed)
+func requireRevokedBeforeKept(t *testing.T, client *Client, conn *nats.Conn, served string) {
+	t.Helper()
+	subscriptions, err := renewWithALateError(t, client, conn, served, revokedSubscription(served))
 	require.False(t, subscriptions.Stand(), "a subscription stands that the server ended before it was kept; the renewal answered %v", err)
 	require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+served+`"`)
+}
+
+func revokedSubscription(served string) error {
+	return fmt.Errorf(`%w: Permissions Violation for Subscription to %q (sid "1")`, nats.ErrPermissionViolation, served)
 }
