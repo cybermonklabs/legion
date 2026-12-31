@@ -1162,6 +1162,9 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.Pod.ControllerServiceAccount != "" {
 		return errors.New("runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
 	}
+	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.Pod.RecordedControllerSandbox != "" {
+		return errors.New("runtime.kubernetes.pod.recorded_controller_sandbox names the Sandbox of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
+	}
 	return nil
 }
 

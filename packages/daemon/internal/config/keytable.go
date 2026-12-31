@@ -818,6 +818,14 @@ var nestedKeys = []memberGroup{
 			Description: "The ServiceAccount the agents' pods run as; it needs no permission of its own, and its projected token can be the model route's credential."},
 		{Name: "controller_service_account", Default: "the controller's pod runs as `service_account`", RequiredBy: "no",
 			Description: "The ServiceAccount the daemon-launched controller's pod runs as in place of `service_account`, so that pod presents a cloud identity of its own; only `controller: daemon` may set it, since `controller: operator` launches no controller pod."},
+		{Name: "recorded_controller_sandbox", Default: "every pod starts its launcher directly", RequiredBy: "no",
+			Description: "Starts the daemon-launched controller's launcher through the Sessions recorder's `agent-start`, which reads the session ID the recorder bound to the pod, behind a Cloud SQL Auth Proxy that reads the transcripts as `reader_service_account`; the daemon refuses a Sandbox other than its own controller's, a controller without the Cloud SQL IAM session writer, and a controller in a microVM. Only `controller: daemon` may set it."},
+	}},
+	{Path: podKey + ".recorded_controller_sandbox", Members: []member{
+		{Name: "sandbox", Default: "none: the opt-in names its Sandbox", RequiredBy: "yes",
+			Description: "The name of the daemon-launched controller's Sandbox, the one Sandbox whose launcher starts through `agent-start`."},
+		{Name: "reader_service_account", Default: "none: the opt-in names its reader", RequiredBy: "yes",
+			Description: "The Google service account the controller pod's Cloud SQL Auth Proxy impersonates to read transcripts from the session database, whose Cloud SQL IAM login is that email without `.gserviceaccount.com`."},
 	}},
 	{Path: podKey + ".volumes[]", Members: []member{
 		{Name: "name", Default: "none: a volume that names no name is refused", RequiredBy: "yes",

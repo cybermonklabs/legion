@@ -121,6 +121,11 @@ type Pod struct {
 	VolumeMounts             []corev1.VolumeMount
 	ServiceAccount           string
 	ControllerServiceAccount string
+	// RecordedControllerSandbox names the controller Sandbox whose launcher starts through the
+	// Sessions recorder's agent-start (recorded.go), and RecordedReaderServiceAccount the account
+	// its transcript reader signs in as; both are empty where no Sandbox is selected.
+	RecordedControllerSandbox    string
+	RecordedReaderServiceAccount string
 }
 
 type ProvisionTokens interface {
