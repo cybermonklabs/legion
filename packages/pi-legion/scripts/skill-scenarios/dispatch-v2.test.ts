@@ -8,7 +8,6 @@ import { bet992Refusal } from "./bet-992";
 import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { declaredAt } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -386,7 +385,7 @@ test("the block schema and an issue's comments, oldest first, are answered at bo
   });
 });
 
-test("the reads the skills name are answered from the addresses a recording holds, once the document declares them", async () => {
+test("the reads the skills name are answered from the addresses a recording holds", async () => {
   const review = {
     actor: alice,
     artifact_id: "art-1",
@@ -400,6 +399,13 @@ test("the reads the skills name are answered from the addresses a recording hold
     reason: null,
     state: "approved",
     version: 1,
+  };
+  const listedReview = {
+    ...review,
+    document: { id: "art-1", name: "Spec", project: "DEMO", slug: "spec" },
+    project: "DEMO",
+    ref: "dispatch://DEMO-1/artifact/spec@v1",
+    root: "DEMO-1",
   };
   const answered = {
     ask_id: "ask-1",
@@ -426,7 +432,7 @@ test("the reads the skills name are answered from the addresses a recording hold
     capturedAnswer("/api/v1/artifacts/art-1/reviews", [review, { ...review, id: "rev-1" }]),
     capturedAnswer("/api/v1/me/answers?limit=50&offset=0", recorded([answered])),
     capturedAnswer(`/api/v1/me/answers?${held}`, recorded([answered])),
-    capturedAnswer(`/api/v1/me/reviews?${held}`, recorded([review])),
+    capturedAnswer(`/api/v1/me/reviews?${held}`, recorded([listedReview])),
   ]);
   const body = async (route: string) => (await server.get(route)).body;
   expect(await body("/api/v2/issues/DEMO-1?exclude=artifacts")).toMatchObject({
@@ -438,18 +444,11 @@ test("the reads the skills name are answered from the addresses a recording hold
   expect(await body("/api/v2/me/answers")).toEqual(page([answered]));
   for (const [name, row] of [
     ["answers", answered],
-    ["reviews", review],
+    ["reviews", listedReview],
   ] as const) {
-    const asked = (to: string) =>
-      `/api/v2/me/${name}?project=DEMO&to=${to}&through_token=false&limit=50&offset=0`;
-    const declared = declaredAt("GET", `/api/v2/me/${name}`)?.route[2].query;
-    expect(await body(asked(cut))).toMatchObject(
-      declared === undefined
-        ? { code: "NO_ROUTE" }
-        : declared.has("to")
-          ? page([row])
-          : { code: "QUERY_KEY_UNKNOWN" }
-    );
+    expect(
+      await body(`/api/v2/me/${name}?project=DEMO&to=${cut}&through_token=false&limit=50&offset=0`)
+    ).toMatchObject(page([row]));
   }
 });
 
