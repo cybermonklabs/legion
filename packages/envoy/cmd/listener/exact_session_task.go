@@ -300,10 +300,6 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	defer cancel()
 	if answer.status < http.StatusOK || answer.status >= http.StatusMultipleChoices {
 		// Nothing was sent, so release the hold: the next repeat or check tries again at once.
-		hold.ExpiresAt = 0
-		if _, err := writeTaskClaim(writeCtx, store, key, hold, held); err != nil {
-			logger.Warn("listener could not release a task it failed to send as a message", slog.String("task_id", taskID))
-		}
 		answer.relay(w)
 		return
 	}
