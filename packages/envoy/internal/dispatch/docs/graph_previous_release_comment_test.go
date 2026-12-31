@@ -10,11 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
