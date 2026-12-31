@@ -95,6 +95,9 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 		{number: 9079, ago: 11 * time.Hour, title: "feat: dingo audit", delivered: world.plum, head: world.vault},
 		{number: 9080, ago: 12 * time.Hour, title: "fix: the tayra wording of " + world.vault, delivered: world.plum, head: world.plum},
 		{number: 9081, ago: 13 * time.Hour, title: "feat: fossa wording", branch: "legion/" + world.vault + "-wording"},
+		{number: 9085, ago: 14 * time.Hour, title: "feat: caracal sweep", linked: []string{world.vault}},
+		{number: 9086, ago: 15 * time.Hour, title: "feat: quoll sweep", delivered: world.plum, head: world.plum, linked: []string{world.vault, world.plum}},
+		{number: 9087, ago: 16 * time.Hour, title: "feat: medlar sweep", linked: []string{world.plum}},
 		{number: 9082, ago: 200 * time.Hour, title: "feat: potoroo", delivered: vaultWaits, head: vaultWaits},
 		{number: 9083, ago: 201 * time.Hour, title: "feat: sorrel", delivered: hubWaits, head: hubWaits},
 		{number: outsiderLeavingPull, ago: 7*24*time.Hour - 10*time.Minute, title: "feat: sloe wine", delivered: world.plum, head: world.plum},
@@ -107,9 +110,9 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": no such session")
 	world.agentToken = apitest.MintListingToken(t, rig.Handler, listedMember, "an agent of the listed member's", []string{"HUB"})
 
-	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "Pangolin", "Okapi", "Axolotl", "Potoroo"}
+	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "caracal", "quoll", "Pangolin", "Okapi", "Axolotl", "Potoroo"}
 	world.vaultMarkers = append([]string{"potoroo", "no such session"}, names...)
-	world.shownToListed = append([]string{vaultSession, "#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081"}, names...)
+	world.shownToListed = append([]string{vaultSession, "#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "#9085", "#9086"}, names...)
 	return world
 }
 
@@ -127,6 +130,7 @@ type outsiderMerge struct {
 	ago                      time.Duration
 	title, branch            string
 	delivered, head, session string
+	linked                   []string
 }
 
 func (world *outsiderViewWorld) merge(t *testing.T, pull outsiderMerge) {
@@ -141,6 +145,10 @@ func (world *outsiderViewWorld) merge(t *testing.T, pull outsiderMerge) {
 		apitest.WriteHeadOnBase(t, world.rig.Database, pr.Repo, pull.number, fmt.Sprintf("%040d", pull.number), "merged", pull.head, "main")
 		apitest.SeedExec(t, world.rig.Database, "the pull request's own title and branch", `update pull_request_heads
 			set title = $1, head_ref = coalesce(nullif($2, ''), head_ref) where number = $3`, pull.title, pull.branch, pull.number)
+	}
+	for _, issue := range pull.linked {
+		apitest.SeedExec(t, world.rig.Database, issue+"'s link to the pull request", `insert into issue_external_links (issue_key, url, kind)
+			values ($1, $2, 'url')`, issue, pr.URL)
 	}
 }
 
@@ -303,14 +311,14 @@ func requireAnError(t *testing.T, what string, body json.RawMessage) {
 // two full members. Both hold the timeline, the measures and the pipeline over real sockets, and so
 // does an agent of the listed member whose token names HUB alone. The listed member's timeline shows
 // VAULT's issue, its unowned P0, its component, its session, the issue of its pull request that waited
-// for a deploy as the window began, and seven pull requests that VAULT hides: by the issue of the
-// delivery, of the stored head or of both, beside one of HUB's too, or by a key in the pull request's
-// own title or branch. Each view tells the listed member the last error, which names VAULT's issue.
-// The outsider's and the agent's views show none of that, nor the key of the VAULT parent that HUB's
-// Fig repair has its priority from: they keep what HUB holds, the pull request that names no issue,
-// and that there is an error. Another error of VAULT's, a P0 and a merge then reach the listed member,
-// and no frame that the two others are sent up to HUB's next P0 names them. The error is all that the
-// pipeline shows anybody of a project.
+// for a deploy as the window began, and nine pull requests that VAULT hides: by the issue of the
+// delivery, of the stored head or of both, beside one of HUB's too, by a key in the pull request's own
+// title or branch, or by a link of VAULT's issue alone or beside HUB's. Each view tells the listed
+// member the last error, which names VAULT's issue. The outsider's and the agent's views show none of
+// that, nor the key of the VAULT parent that HUB's Fig repair has its priority from: they keep what
+// HUB holds, the pull request that names no issue, and that there is an error. Another error of
+// VAULT's, a P0 and a merge then reach the listed member, and no frame that the two others are sent up
+// to HUB's next P0 names them. The error is all that the pipeline shows anybody of a project.
 func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
@@ -326,7 +334,7 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 			requireAnError(t, page.who+"'s "+view, body)
 		}
 		requireAllOf(t, page.who+"'s timeline", page.bodies["timeline"], []string{"Plum harvest", "plum jam", "Fig repair", "fig repair",
-			"Cherry outage", "Orchard", "kiwi bump", "Sorrel backlog", "#9072", "#9075", "#9077"})
+			"Cherry outage", "Orchard", "kiwi bump", "Sorrel backlog", "medlar sweep", "#9072", "#9075", "#9077", "#9087"})
 		requireAllOf(t, page.who+"'s measures", page.bodies["measures"], []string{"Cherry outage", "Fig repair"})
 	}
 
