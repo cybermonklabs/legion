@@ -16,7 +16,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
 		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: fmt.Sprintf("`%d`", defaultSharedPoolSize), Required: "no", Integer: poolConnections,
-			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the decision step holds one shared connection for its lock while its statements take another. Where the process's roles include `worker`, the size also counts the pool of %d connections that its background index builds take their sessions and lock watches from, so its shared pool is the size less %d and its minimum is %d. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize, store.IndexBuildConnections, store.IndexBuildConnections, 2+store.IndexBuildConnections)},
+			Description: fmt.Sprintf("Shared pool size, default %d and minimum 3: a meaning graph build holds one shared connection, for hours where a project is large, and leaves two, since the decisions step holds one for its lock while its statements take the other. Where the process's roles include `worker`, the size also counts the pool of %d connections that its background index builds take their sessions and lock watches from, so its shared pool is the size less %d and its minimum is %d. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize, store.IndexBuildConnections, store.IndexBuildConnections, 3+store.IndexBuildConnections)},
 		{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no", Integer: poolConnections,
 			Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no", Integer: poolConnections,
@@ -78,7 +78,7 @@ var _ = declareSettingGroup(settingGroup{
 				"Dispatch uses its canonical origin when it needs to build links. The reference index, document " +
 				"reconciliation, spec form and API URL parameters share the same list of origins. " +
 				"On `GET /api/v1/references` the parameters are `to` and `from`. On `GET /api/v1/reference-targets` " +
-				"the parameter is `ref`. On `GET /api/v1/block-links` the parameters are `from` and `to`. " +
+				"the parameter is `ref`. On `GET /api/v2/block-links` the parameters are `from` and `to`. " +
 				"Each of these parameters accepts a dashboard URL at the canonical origin or at a served or former origin. " +
 				"Link matching ignores case in the scheme and host and treats the default port as an omitted port. Dispatch trims " +
 				"one trailing slash. Otherwise each entry must use the exact spelling a browser sends in `Origin`. " +

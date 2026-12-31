@@ -105,24 +105,6 @@ func textNotFound(err error) error {
 
 const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
 
-func (s *Server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	path, err := s.Deps.Docs.BlockPath(r.Context(), artifact.ID, r.PathValue("block_id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, path)
-}
-
 func (s *Server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {
 	var holds bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `
@@ -173,36 +155,32 @@ func (s *Server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 		s.WriteHandlerError(w, r, err)
 		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
 	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
-	}
-	refused := func(err error) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool, bool) {
-		_ = tx.Rollback(ctx)
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
-	}
 	var target core.ArtifactTarget
-	open := true
 	switch {
 	case artifact.IssueKey != nil:
-		target = core.ArtifactTarget{IssueKey: artifact.IssueKey}
-		if open, err = IssueArtifactWriteOpen(ctx, *artifact.IssueKey, core.LockedOwnerRead(tx), markWrite); err != nil {
-			return refused(err)
-		}
+		target.IssueKey = artifact.IssueKey
 	case artifact.Project != "":
-		target = core.ArtifactTarget{Project: artifact.Project}
-		if err := docs.LockProjectArtifacts(ctx, tx, artifact.Project); err != nil {
-			return refused(err)
-		}
-		if err := store.LockOwner(ctx, tx, store.ArtifactOwner(artifact.ID)); err != nil {
-			return refused(err)
-		}
+		target.Project = artifact.Project
 	}
-	locked, err := ArtifactWriteRow(ctx, tx, artifact.ID, markWrite)
+	var locked model.Artifact
+	open := true
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		switch {
+		case target.IssueKey != nil:
+			open, err = IssueArtifactWriteOpen(ctx, *target.IssueKey, core.LockedOwnerRead(tx), markWrite)
+		case target.Project != "":
+			if err = docs.LockProjectArtifacts(ctx, tx, target.Project); err == nil {
+				err = store.LockOwner(ctx, tx, store.ArtifactOwner(artifact.ID))
+			}
+		}
+		if err == nil {
+			locked, err = ArtifactWriteRow(ctx, tx, artifact.ID, markWrite)
+		}
+		return err
+	})
 	if err != nil {
-		return refused(err)
+		s.WriteHandlerError(w, r, err)
+		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
 	}
 	return tx, locked, target, open, true
 }

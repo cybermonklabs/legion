@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -31,6 +32,14 @@ var apiV1Requests = []apiV1Request{
 func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, nil))
+	return response
+}
+
+func serveAPage(handler http.Handler, method, path string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, "http://dispatch.test"+path, nil)
+	request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-earlier.js")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
 	return response
 }
 
@@ -67,6 +76,8 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
 		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/schema/blocks"},
 		{"a path below a route", http.MethodGet, "/api/v1/schema/blocks/x"},
+		{"a deleted read among routes that stay", http.MethodGet, "/api/v1/artifacts/5a660655-04ad-4ce0-8a9b-93dd03c412b7/references"},
+		{"a deleted write by a document's slug", http.MethodPost, "/api/v1/issues/CORE-1/artifacts/spec/edits"},
 		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
 	} {
 		response := serveAt(handler, request.method, request.path)
@@ -92,6 +103,43 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	if body := requireCodedRefusal(t, "an unknown /api/v2 path", v2, http.StatusNotFound, "NO_ROUTE"); body.Error != "no route for GET "+v2Path || body.Hint != "GET /api/v2 lists every route" {
 		t.Errorf("GET %s answered %s, want its no-route answer", v2Path, v2.Body.String())
 	}
+}
+
+func TestAPageThatCallsAnEndedAPIV1AddressIsToldToReload(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	for _, call := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/no-such-route"},
+		{http.MethodPost, "/api/v1/no-such-route"},
+	} {
+		program := requireCodedRefusal(t, "a program", serveAt(handler, call.method, call.path), http.StatusGone, "API_V1_ENDED")
+		page := requireCodedRefusal(t, "a page", serveAPage(handler, call.method, call.path), http.StatusGone, "API_V1_ENDED")
+		if !strings.Contains(page.Error, "reload") || strings.Contains(page.Error, "/api/") {
+			t.Errorf("%s %s told a page %q, want words for a person that say to reload it", call.method, call.path, page.Error)
+		}
+		if page.Hint != program.Error {
+			t.Errorf("%s %s gave a page the hint %q, want what a program reads in error: %q", call.method, call.path, page.Hint, program.Error)
+		}
+	}
+	const awaited = "/api/v1/agents/s-alpha/comments"
+	if body := requireCodedRefusal(t, "a page at an awaited address", serveAPage(handler, http.MethodGet, awaited), http.StatusNotFound, "NOT_FOUND"); body.Error != "no route for GET "+awaited {
+		t.Errorf("a page at an awaited address got %q, want the 404 that a client sends again", body.Error)
+	}
+}
+
+func TestAnEncodedSlashMovesNoPathIntoOrOutOfAPIV1(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	const under = "/api/v1/no-such-route/..%2F..%2Fv2/x"
+	ended := serveAt(handler, http.MethodGet, under)
+	requireCodedRefusal(t, under, ended, http.StatusGone, "API_V1_ENDED")
+	if link := ended.Header().Values("Link"); !slices.Equal(link, []string{v2IndexLink}) {
+		t.Errorf("GET %s carries Link %q, want the Link to /api/v2", under, link)
+	}
+	const outside = "/api%2Fv1/no-such-route"
+	unserved := serveAt(handler, http.MethodGet, outside)
+	requireCodedRefusal(t, outside, unserved, http.StatusNotFound, "NOT_FOUND")
+	requireNoAPIV1Headers(t, outside, unserved.Header())
 }
 
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {

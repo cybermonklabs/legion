@@ -421,41 +421,6 @@ export function proposedBody() {
   };
 }
 
-export function premortemReportBody() {
-  const risk = (number: number, heading: string, preventedBy: string[], reason: string) => ({
-    number,
-    address: null,
-    heading,
-    early_warning: "A third issue parked until the graph lands.",
-    prevention: "Every slice ships one visible change.",
-    prevented_by: preventedBy,
-    reason,
-  });
-  return {
-    document: {
-      address: `dispatch://${ISSUE}/artifact/premortem-md`,
-      id: ARTIFACT_ID,
-      version: 1,
-      moved_to: null,
-    },
-    dry_run: true,
-    already_converted: false,
-    lens: { address: null, kind: "pre-mortem", on: `dispatch://${ISSUE}`, verdict: "Ship it." },
-    risks: [
-      risk(
-        0,
-        "Risk 0, the rewrite eats the quarter",
-        [`dispatch://${ISSUE}/artifact/verification-md#b-k1`],
-        "k1 fails a slice that ships nothing a user sees."
-      ),
-      risk(1, "1\\. Two indexers, one truth", [], "No check covers a second indexer yet."),
-    ],
-    summary:
-      `Dry run, nothing written: converting dispatch://${ISSUE}/artifact/premortem-md (version 1) ` +
-      `writes one pre-mortem lens under ${ISSUE} with 2 risks and moves the document's address to that lens.`,
-  };
-}
-
 export function lensesBody() {
   const spec = `dispatch://${ISSUE}/spec`;
   const premortem = `dispatch://lens/${OTHER_UUID}`;
@@ -571,46 +536,39 @@ export function stepsBody() {
   };
 }
 
-export function plansBody() {
+export function finishedIssueBody() {
   return {
-    project: "INFRA",
-    total: 1,
-    finished_total: 1,
-    issues: [
-      {
-        issue: "INFRA-1",
-        title: "Retry failed webhook deliveries",
-        closed_at: AT,
-        plan: {
-          id: UUID,
-          issue: "INFRA-1",
-          generation: 1,
-          source: "default",
-          artifact_id: null,
-          version: null,
-          tasks: [
-            {
-              id: "default",
-              steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
-            },
-          ],
+    issue: "INFRA-1",
+    title: "Retry failed webhook deliveries",
+    closed_at: AT,
+    plan: {
+      id: UUID,
+      issue: "INFRA-1",
+      generation: 1,
+      source: "default",
+      artifact_id: null,
+      version: null,
+      tasks: [
+        {
+          id: "default",
+          steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
         },
-        ratings: [
-          {
-            rating: 4,
-            reason: "The plan fit the work.",
-            step_id: OTHER_UUID,
-            ended_at: "2026-01-02T02:40:05Z",
-          },
-        ],
-        started_at: "2026-01-02T01:31:05Z",
-        ended_at: "2026-01-02T03:01:05Z",
-        duration_seconds: 5400,
-        failed_steps: 1,
-        set_model_steps: { on: 3, off: 1, unknown: 2 },
-        fixes: 1,
+      ],
+    },
+    ratings: [
+      {
+        rating: 4,
+        reason: "The plan fit the work.",
+        step_id: OTHER_UUID,
+        ended_at: "2026-01-02T02:40:05Z",
       },
     ],
+    started_at: "2026-01-02T01:31:05Z",
+    ended_at: "2026-01-02T03:01:05Z",
+    duration_seconds: 5400,
+    failed_steps: 1,
+    set_model_steps: { on: 3, off: 1, unknown: 2 },
+    fixes: 1,
   };
 }
 

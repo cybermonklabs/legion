@@ -527,7 +527,7 @@ row_name_free() {
 row_session_refused() {
   tree
   upload "issue:$key" "Spare notes"
-  request person POST "/api/v1/me/agent-tokens" "$(jq -cn --arg n "document-delete $row $stamp" '{name: $n, scopes: ["read"]}')"
+  request person POST "/api/v2/me/agent-tokens" "$(jq -cn --arg n "document-delete $row $stamp" '{name: $n, scopes: ["read"]}')"
   want_status 201 "$row" "$person mints a read-only token"
   jq -er '.token' "$work/body" >"$rowdir/read-only" || fail "$row" "$person mints a read-only token" "$(body)"
   printf 'Authorization: Bearer %s\n' "$(<"$rowdir/read-only")" >"$rowdir/read-only.auth"
@@ -823,7 +823,7 @@ cut_leaves_out() {
 }
 
 coverage_filled() {
-  get "/api/v1/search/coverage"
+  get "/api/v2/search-coverage"
   [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
 }
 
@@ -831,7 +831,7 @@ embedder() {
   wait_until "the server's search coverage is filled" 120 coverage_filled
   want_status 200 "$row" "read the search coverage"
   [[ -n "$(jq -r '.identity // ""' "$work/body")" ]] ||
-    fail "$row" "the server has an embedder" "GET /api/v1/search/coverage answers identity null: run with DISPATCH_E2E_EMBEDDER=1"
+    fail "$row" "the server has an embedder" "GET /api/v2/search-coverage answers identity null: run with DISPATCH_E2E_EMBEDDER=1"
   pass "$row" "the server embeds with $(jq -r '.identity' "$work/body")"
 }
 
@@ -901,14 +901,11 @@ walk() {
   if [[ "$owner" == project:* ]]; then
     route "GET $by_slug/{slug}/summary" agent GET "$by_slug/$slug/summary"
   fi
-  route "POST $by_slug/{slug}/edits" agent POST "$by_slug/$slug/edits" "$edit_body"
-  route "POST $by_slug/{slug}/versions" agent POST "$by_slug/$slug/versions" "$version_body"
   route "GET /api/v1/artifacts/{id}" agent GET "/api/v1/artifacts/$id"
   route "POST /api/v1/artifacts/{id}/approval-requests" agent POST "/api/v1/artifacts/$id/approval-requests" \
     "$(jq -cn --argjson w "$w" '{actor: $w, summary: "Approve the walk."}')"
   route "POST /api/v1/artifacts/{id}/asks" agent POST "/api/v1/artifacts/$id/asks" "$ask_body"
   route "GET /api/v1/artifacts/{id}/blocks" agent GET "/api/v1/artifacts/$id/blocks"
-  route "GET /api/v1/artifacts/{id}/blocks/{block_id}" agent GET "/api/v1/artifacts/$id/blocks/$block"
   route "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep" person POST "/api/v1/artifacts/$id/blocks/$block/keep" \
     '{"text_sha256": "0000000000000000000000000000000000000000000000000000000000000000"}'
   route "GET /api/v1/artifacts/{id}/changes" agent GET "/api/v1/artifacts/$id/changes?from=1&to=2"
@@ -920,8 +917,6 @@ walk() {
   route "POST /api/v1/artifacts/{id}/reviews" person POST "/api/v1/artifacts/$id/reviews" "$review"
   route "GET /api/v1/artifacts/{id}/spec-form" agent GET "/api/v1/artifacts/$id/spec-form"
   route "GET /api/v1/artifacts/{id}/subscribers" person GET "/api/v1/artifacts/$id/subscribers"
-  route "DELETE /api/v1/artifacts/{id}/subscribers/{session_id}" person DELETE \
-    "/api/v1/artifacts/$id/subscribers/$session"
   route "GET /api/v1/artifacts/{id}/text" agent GET "/api/v1/artifacts/$id/text"
   route "POST /api/v1/artifacts/{id}/versions" agent POST "/api/v1/artifacts/$id/versions" "$version_body"
   route "GET /api/v1/artifacts/{id}/versions/{number}" agent GET "/api/v1/artifacts/$id/versions/1"
@@ -1016,9 +1011,6 @@ walk_reaching() {
   route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its lens" agent POST \
     "/api/v1/issues/$key/nodes/$(q "$lens")/pointers" \
     "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "retarget", from: "pre-mortem", to: "trade-off", actor: $w}')"
-  route "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert, a dry run" agent POST \
-    "/api/v1/issues/$key/artifacts/$slug/premortem-convert" \
-    "$(jq -cn --argjson w "$w" '{prevented_by: [], dry_run: true, actor: $w}')"
 }
 
 suggest() {
@@ -1105,7 +1097,6 @@ live_reads() {
       "v2-issue-references|kept|agent|/api/v2/issues/$key/references"
       "comment|same|agent|/api/v1/comments/$comment"
       "v2-comment|same|agent|/api/v2/comments/$comment"
-      "people-nodes|kept|person|/api/v1/people/$person/nodes"
       "v2-nodes|kept|person|/api/v2/nodes?person=$person"
     )
   fi
@@ -1128,10 +1119,10 @@ references_mark() {
       "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '[$k, $i, "string", true]')" --arg l "$link_ref" \
       '[(.node // .items[0].node // {}) as $n | $n.deleted_by.kind, $n.deleted_by.id, ($n.deleted_at | type),
         ([.. | objects | .document? | strings] | any(. == $l))]'
-    get "/api/$v/block-links?from=$(q "$link_ref")&to=$(q "$2")"
-    want_status 200 "$row" "GET /api/$v/block-links from the link to the marked document answers (Live)"
-    pass "$row" "GET /api/$v/block-links from the link to the marked document answers 200 (Live)"
   done
+  get "/api/v2/block-links?from=$(q "$link_ref")&to=$(q "$2")"
+  want_status 200 "$row" "GET /api/v2/block-links from the link to the marked document answers (Live)"
+  pass "$row" "GET /api/v2/block-links from the link to the marked document answers 200 (Live)"
 }
 
 marks_leave_out() {

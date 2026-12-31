@@ -202,7 +202,7 @@ const (
 		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
-		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
+		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.OutgoingRows and loadArtifactsByRefKey), " +
 		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
 		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
@@ -238,12 +238,14 @@ var NoTextAtPath = map[string]map[string]string{
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,
 	},
-	"GET /api/v2/issues/{key}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v2/messages/{id}":         {"reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
-	"GET /api/v2/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/issues/{key}/messages":        {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/message-threads": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/messages/{id}":                {"message.reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v2/messages/{id}":                {"reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v1/issues/{key}/comments":        {"threads.[].comment.reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/comment-threads": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -319,7 +321,6 @@ var NoTextAtPath = map[string]map[string]string{
 		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
 		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
 	},
-	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v2/artifacts/{id}/references": {
 		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
 		"items.[].artifact.markdown":         noTextOnACitedDocument,
@@ -367,7 +368,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 	if place.Piece {
 		markdown, as = pmdoc.PieceMarkdown(place.Text), "a piece"
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(markdown, place.Mode))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(markdown, place.Mode, nil))
 	if snippetFields[reflect.TypeOf(path.Entry.Row)] == path.Entry.Field {
 		want = SameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.Text), MarkStart, MarkEnd, place.Mode))
 	}
@@ -420,7 +421,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	payload, _ := event["payload"].(map[string]any)
 	add := func(object map[string]any, prefix, field string, mode pmdoc.DisplayMode) {
 		if text, ok := object[field].(string); ok && text != "" {
-			want[prefix+"."+field] = SameShape(t, pmdoc.DisplayJSON(text, mode))
+			want[prefix+"."+field] = SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
 		}
 	}
 	child := func(object map[string]any, name string) map[string]any {
@@ -458,7 +459,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		for index, raw := range selected {
 			if text, ok := raw.(string); ok && text != "" {
 				at := "payload.previous_answer.selected." + strconv.Itoa(index)
-				want[at] = SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+				want[at] = SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 			}
 		}
 	case "comment.created", "comment.edited":

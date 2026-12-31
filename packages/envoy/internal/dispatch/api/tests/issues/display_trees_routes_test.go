@@ -163,12 +163,11 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensFindingReadForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensReadKindForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "Heading", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "EarlyWarning", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "Prevention", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
+	{Row: core.RiskTextsForTest{}, Field: "Heading", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses and the risk write", Only: nil},
+	{Row: core.RiskTextsForTest{}, Field: "EarlyWarning", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses and the risk write", Only: nil},
+	{Row: core.RiskTextsForTest{}, Field: "Prevention", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses and the risk write", Only: nil},
 	{Row: issues.LensInvokedForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the lens write", Only: nil},
 	{Row: issues.LensFindingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the lens and finding writes", Only: nil},
-	{Row: apiMoveDocuments.PremortemLens{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the pre-mortem conversion", Only: nil},
 	{Row: core.LensKindReadForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
 	{Row: core.LensKindSourceReadForTest{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
 	{Row: core.LensKindSourceReadForTest{}, Field: "Reference", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
@@ -338,7 +337,7 @@ var storedTextReads = map[string]storedTextRead{
 // table under /api/v1 and /api/v2, and the two reads served over POST, for the paths at which a
 // stored text of the registry stands in the Go type the route answers. For each such path, on each
 // variant of the read: the emitted document of that version declares the tree beside it, a request
-// carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
+// carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout makes of exactly the text
 // beside it, and a request without the header is answered no tree at all.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed

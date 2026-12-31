@@ -44,7 +44,6 @@ import { dispatch_parent_approve } from "./dispatch_parent_approve";
 import { dispatch_plan_approve } from "./dispatch_plan_approve";
 import { dispatch_plans } from "./dispatch_plans";
 import { dispatch_pointer } from "./dispatch_pointer";
-import { dispatch_premortem_convert } from "./dispatch_premortem_convert";
 import { dispatch_priorities } from "./dispatch_priorities";
 import { dispatch_project } from "./dispatch_project";
 import { dispatch_projects } from "./dispatch_projects";
@@ -174,6 +173,5 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_state(),
       dispatch_settle(),
       dispatch_proposed(),
-      dispatch_premortem_convert(),
     ] as const satisfies readonly DispatchToolSpec[]
 );

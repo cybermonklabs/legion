@@ -240,7 +240,7 @@ send_as_writer() {
 
 mint_personal_token() {
   local name="$1" scopes="$2" secret
-  person_send POST "/api/v1/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
+  person_send POST "/api/v2/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
     --argjson s "$scopes" '{name: $n, scopes: $s}')"
   [[ "$status" == "201" ]] || fixture_fail "mint alice's ${name} token" "HTTP ${status}: $(api_code) $(api_error)"
   secret="$(jq -er '.token' "$work/body")" || fixture_fail "mint alice's ${name} token" "the answer holds no token"
@@ -976,18 +976,6 @@ run_spec_for_doc() {
     row_pass "$row"
   fi
 
-  row="v1-${doc_key}-edit-by-slug"
-  make_spec_fixture "$doc_key" 0 0
-  new_text="Edited v1 by slug of ${spec_doc_name} by ${session}."
-  send POST "/api/v1/issues/${tree_child}/artifacts/${spec_doc_slug}/edits" "$(jq -cn \
-    --arg w "$new_text" --argjson a "$(actor_json)" \
-    '{ops: [{op: "replace", find: "Alpha marker sentence.", with: $w}], actor: $a}')"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_doc_version_and_text "$row" "$spec_doc_id" "$new_text"; then
-    row_pass "$row"
-  fi
-
   row="v1-${doc_key}-named-version"
   make_spec_fixture "$doc_key" 0 0
   send POST "/api/v1/artifacts/${spec_doc_id}/versions" "$(jq -cn --argjson a "$(actor_json)" \
@@ -995,16 +983,6 @@ run_spec_for_doc() {
   if [[ "$status" != "201" ]]; then
     row_fail_http "$row"
   elif check_doc_version_and_text "$row" "$spec_doc_id" "" "Named v1 version by ses-other"; then
-    row_pass "$row"
-  fi
-
-  row="v1-${doc_key}-named-version-by-slug"
-  make_spec_fixture "$doc_key" 0 0
-  send POST "/api/v1/issues/${tree_child}/artifacts/${spec_doc_slug}/versions" "$(jq -cn --argjson a "$(actor_json)" \
-    '{summary: "Named v1 slug version by ses-other", actor: $a}')"
-  if [[ "$status" != "201" ]]; then
-    row_fail_http "$row"
-  elif check_doc_version_and_text "$row" "$spec_doc_id" "" "Named v1 slug version by ses-other"; then
     row_pass "$row"
   fi
 
@@ -1153,9 +1131,7 @@ run_spec_inventory() {
   local -A spec_routes=(
     ['route_api_v1_issues_{key}_artifacts+post.go']="v1-spec-upload v1-verification-upload"
     ['route_api_v1_artifacts_{id}_edits+post.go']="v1-spec-edit v1-verification-edit"
-    ['route_api_v1_issues_{key}_artifacts_{slug}_edits+post.go']="v1-spec-edit-by-slug v1-verification-edit-by-slug"
     ['route_api_v1_artifacts_{id}_versions+post.go']="v1-spec-named-version v1-verification-named-version"
-    ['route_api_v1_issues_{key}_artifacts_{slug}_versions+post.go']="v1-spec-named-version-by-slug v1-verification-named-version-by-slug"
     ['route_api_v1_asks_{id}+patch.go']="v1-spec-edit-ask v1-verification-edit-ask"
     ['route_api_v1_asks_{id}_resolve+post.go']="v1-spec-resolve-ask v1-spec-retract-ask v1-verification-resolve-ask v1-verification-retract-ask"
     ['route_api_v1_comments_{id}_accept+post.go']="v1-spec-accept-suggestion v1-verification-accept-suggestion"
@@ -1778,7 +1754,7 @@ unsubscribe_refused() {
 
 reads_private_project() {
   local row="private-project" hidden path family issue_base issue_path doc_base doc_path
-  local -a paths
+  local -a paths removals
   local -A not_found
   make_project P
   hidden="$side_project"
@@ -1792,6 +1768,7 @@ reads_private_project() {
   make_private "$hidden"
   paths=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers"
     "/api/v1${doc_path}/subscribers" "/api/v2${doc_path}/subscribers")
+  removals=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers" "/api/v2${doc_path}/subscribers")
   not_found=(["/api/v1${issue_path}/subscribers"]=ISSUE_NOT_FOUND ["/api/v2${issue_path}/subscribers"]=ISSUE_NOT_FOUND
     ["/api/v1${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND ["/api/v2${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND)
 
@@ -1813,7 +1790,7 @@ reads_private_project() {
       return
     fi
   done
-  for path in "${paths[@]}"; do
+  for path in "${removals[@]}"; do
     send DELETE "${path}/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
     if [[ "$status" != "404" || "$(api_code)" != "${not_found[$path]}" ]]; then
       row_fail "$row" "$status" "$(api_code)" "${session}'s removal of its own subscription, DELETE ${path}/${session}, must be 404 ${not_found[$path]}: $(api_error)"
@@ -1845,7 +1822,6 @@ run_reads() {
 
   unsubscribe_refused unsubscribe-own-issue-v1 v1 issue "$session"
   unsubscribe_refused unsubscribe-own-issue-v2 v2 issue "$session"
-  unsubscribe_refused unsubscribe-own-document-v1 v1 document "$session"
   unsubscribe_refused unsubscribe-own-document-v2 v2 document "$session"
   unsubscribe_refused unsubscribe-other-issue-v1 v1 issue "$watcher_session"
   unsubscribe_refused unsubscribe-other-issue-v2 v2 issue "$watcher_session"
@@ -1904,7 +1880,6 @@ readonly -a openapi_expected_losers=(
   'GET /api/v1/issues/{key}/subscribers'
   'GET /api/v1/artifacts/{id}/subscribers'
   'DELETE /api/v1/issues/{key}/subscribers/{session_id}'
-  'DELETE /api/v1/artifacts/{id}/subscribers/{session_id}'
   'PATCH /api/v2/artifacts/{id}'
   'PUT /api/v2/comments/{id}/state authority body:state=open'
   'PUT /api/v2/comments/{id}/state authority body:state=accepted'
@@ -2256,6 +2231,7 @@ kept_subscription_other() {
   make_private "$hidden"
   for version in v1 v2; do
     for target in visible-document private-document private-issue; do
+      [[ "$version" == "v2" || "$target" == "private-issue" ]] || continue
       case "$target" in
         visible-document) path="$visible_document"; topic_base="$visible_base" ;;
         private-issue) path="$private_issue"; topic_base="$issue_base" ;;

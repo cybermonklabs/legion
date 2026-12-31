@@ -15,9 +15,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -221,7 +224,12 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		if err := builds.database.Pool.QueryRow(testwait.Context(t), `select slug from artifacts where id = $1`, id).Scan(&slug); err != nil {
 			t.Fatalf("read the pre-mortem slug: %v", err)
 		}
-		writer.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts/"+slug+"/premortem-convert", `{"prevented_by":[{"risk":0,"checks":[],"reason":"No check is needed for the fixture's risk."}]}`, http.StatusOK)
+		if _, err := (apitest.PremortemConversion{
+			Database: builds.database.Pool, Reader: model.ServerReader, Issue: issue, Slug: slug,
+			Entries: []documents.PremortemEntry{{Risk: 0, Checks: []string{}, Reason: "No check is needed for the fixture's risk."}},
+		}).Run(testwait.Context(t)); err != nil {
+			t.Fatalf("convert the pre-mortem %s: %v", id, err)
+		}
 		committed = time.Now()
 		requireRoomEndedBy(t, a.ended, committed, 2*time.Second, "retirement at previous build")
 		requireRoomEndedBy(t, b.ended, committed, 2*time.Second, "retirement at current build")

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -487,7 +488,9 @@ func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) 
 			"name": f.Document.Name, "content": "before\n\nsecond", "precondition": base,
 		})
 	}()
-	f.WaitForWriteToEngage(t)
+	if response, early := storetest.AwaitWriterInMemory(t, f.Database, "the second upload of the base", seconds); early {
+		t.Fatalf("the second upload answered while the first was held: status=%d body=%s", response.Code, response.Body.String())
+	}
 	f.Persistence.Release()
 
 	first := apitest.AwaitWithin(t, firsts, cancel, "the first upload of the base")

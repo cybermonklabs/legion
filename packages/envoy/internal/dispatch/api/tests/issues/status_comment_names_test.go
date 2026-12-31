@@ -110,7 +110,6 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 				{"/api/v2/reference-targets?" + targets.Encode(), slices.Concat(comments, blocks)},
 				{"/api/v1/issues/" + visible + "/references", comments},
 				{"/api/v2/issues/" + visible + "/references?relation=linked_from", nil},
-				{"/api/v1/artifacts/" + document + "/references", comments},
 				{"/api/v2/artifacts/" + document + "/references", comments},
 				{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+visible), nil},
 			} {
@@ -398,7 +397,7 @@ func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
 				defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
 				return defined, defined.State != core.DefinitionDefiningForTest
 			})
-			rewrite := as(http.MethodPost, "/api/v1/asks/"+ask+"/rewrites", nil)
+			rewrite := as(http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil)
 			apitest.RequireTaken(t, "rewrite the ask", rewrite, http.StatusAccepted)
 			apitest.WaitAskRewrite(t, rig.Database, ask, "rewritten")
 			calls := stand.Requests()[before:]

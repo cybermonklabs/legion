@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -81,7 +82,7 @@ func TestEveryAskCreateStoresItsNode(t *testing.T) {
 func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
-	direct := []string{graphstore.PartyPerson("alice"), "session:s1"}
+	direct := []string{"person:alice", "session:s1"}
 
 	requireObjectNode(t, database, graphstore.KindMessage, root.ID, graphstore.SupertagMessage, "", direct,
 		eventNaming(t, database, "message.created", root.ID))
@@ -177,7 +178,7 @@ func requireCommentProject(t *testing.T, database *store.Store, id, project stri
 	if node.Project != project || node.Parties != nil {
 		t.Errorf("comment %s's node carries project %q and parties %v, want %q and none", id, node.Project, node.Parties, project)
 	}
-	value, stated, err := graphstore.CurrentValue(context.Background(), database.Pool, graphstore.KindComment, id, graphstore.AttributeProject)
+	value, stated, err := graphstoretest.CurrentValue(context.Background(), database.Pool, graphstore.KindComment, id, graphstore.AttributeProject)
 	if err != nil || !stated || value != project {
 		t.Errorf("comment %s states project %q (stated %t, %v), want %q", id, value, stated, err, project)
 	}

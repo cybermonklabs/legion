@@ -523,14 +523,10 @@ func TestArtifactRoutesResolveUUIDsAndIssueScopedSlugs(t *testing.T) {
 		{name: "edit", method: http.MethodPost, suffix: "/edits", body: map[string]any{"ops": []any{}}},
 	} {
 		t.Run(route.name, func(t *testing.T) {
-			for _, target := range []string{
-				"/api/v2/artifacts/" + upload.Artifact.ID + route.suffix,
-				"/api/v1/issues/" + issue.Key + "/artifacts/" + upload.Artifact.Slug + route.suffix,
-			} {
-				response := apitest.DispatchRequest(t, handler, route.method, target, route.body, "alice")
-				if response.Code != http.StatusOK && response.Code != http.StatusCreated {
-					t.Fatalf("%s %s: status=%d body=%s", route.method, target, response.Code, response.Body.String())
-				}
+			target := "/api/v2/artifacts/" + upload.Artifact.ID + route.suffix
+			response := apitest.DispatchRequest(t, handler, route.method, target, route.body, "alice")
+			if response.Code != http.StatusOK && response.Code != http.StatusCreated {
+				t.Fatalf("%s %s: status=%d body=%s", route.method, target, response.Code, response.Body.String())
 			}
 		})
 	}

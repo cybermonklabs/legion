@@ -6,10 +6,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"net/textproto"
 	"strings"
 	"testing"
 	"time"
@@ -219,11 +217,11 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		{"edit document: insert", nulRequest{method: http.MethodPost, target: spec + "/edits", body: map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": nulText}}}}, "ops[0].markdown"},
 		{"edit document: retype attribute", nulRequest{method: http.MethodPost, target: spec + "/edits", body: map[string]any{"ops": []map[string]any{{"op": "retype", "block": f.block, "type": "callout", "attributes": map[string]any{"title": nulText}}}}}, "ops[0].attributes.title"},
 		{"edit document: summary", nulRequest{method: http.MethodPost, target: spec + "/edits", body: map[string]any{"summary": nulText, "ops": []map[string]any{{"op": "replace", "find": "before", "with": "after"}}}}, "summary"},
-		{"edit issue document by slug", nulRequest{method: http.MethodPost, target: issue + "/artifacts/spec/edits", body: map[string]any{"ops": []map[string]any{{"op": "replace", "find": "before", "with": nulText}}}}, "ops[0].with"},
-		{"edit project document by slug", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts/" + f.projectSlug + "/edits", body: map[string]any{"ops": []map[string]any{{"op": "replace", "find": "before", "with": nulText}}}}, "ops[0].with"},
+		{"edit issue document by slug", nulRequest{method: http.MethodPost, target: "/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, f.issue, "spec") + "/edits", body: map[string]any{"ops": []map[string]any{{"op": "replace", "find": "before", "with": nulText}}}}, "ops[0].with"},
+		{"edit project document by slug", nulRequest{method: http.MethodPost, target: "/api/v2/artifacts/" + apitest.ProjectDocumentID(t, handler, "TEST", f.projectSlug) + "/edits", body: map[string]any{"ops": []map[string]any{{"op": "replace", "find": "before", "with": nulText}}}}, "ops[0].with"},
 		{"name version: summary", nulRequest{method: http.MethodPost, target: spec + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
-		{"name issue document version by slug", nulRequest{method: http.MethodPost, target: issue + "/artifacts/spec/versions", body: map[string]any{"summary": nulText}}, "summary"},
-		{"name project document version by slug", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts/" + f.projectSlug + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
+		{"name issue document version by slug", nulRequest{method: http.MethodPost, target: "/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, f.issue, "spec") + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
+		{"name project document version by slug", nulRequest{method: http.MethodPost, target: "/api/v2/artifacts/" + apitest.ProjectDocumentID(t, handler, "TEST", f.projectSlug) + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
 		{"rebuild document: markdown", nulRequest{method: http.MethodPost, target: spec + "/rebuilds", body: map[string]any{"markdown": nulText}}, "markdown"},
 		{"review document: reason", nulRequest{method: http.MethodPost, target: spec + "/reviews", body: map[string]any{"state": "changes_requested", "reason": nulText}}, "reason"},
 		{"request approval: summary", nulRequest{method: http.MethodPost, target: spec + "/approval-requests", body: map[string]any{"summary": nulText}}, "summary"},
@@ -253,6 +251,7 @@ func TestAReadRefusesANulInItsParameters(t *testing.T) {
 		{"/api/v1/issues/" + issue.Key + "/artifacts/" + nulPath, "path parameter slug"},
 		{"/api/v1/issues?label=" + nulPath, "query parameter label"},
 		{"/api/v1/search?q=" + nulPath + "cd", "query parameter q"},
+		{"/api/v1/issues?x%00y=v", `query parameter x\u0000y`},
 	} {
 		t.Run(row.target, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, row.target, nil, "alice")
@@ -297,43 +296,6 @@ func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
 	if markdown.Code != http.StatusCreated {
 		t.Fatalf("a markdown file whose part Content-Type holds 0xFF: status=%d body=%s, want 201 as on main", markdown.Code, markdown.Body.String())
 	}
-}
-
-// A refusal names the field it refuses without sending the caller's U+0000 back: a multipart field
-// whose own name spells one (RFC 2231's name* form, x%00y) is named with the six characters
-// \u0000, as a JSON member name or a query parameter name holding one is.
-func TestARefusalSendsBackNoNul(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Field name NUL", "before\n")
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("name", "r.md"); err != nil {
-		t.Fatal(err)
-	}
-	field, err := writer.CreatePart(textproto.MIMEHeader{"Content-Disposition": {"form-data; name*=UTF-8''x%00y"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := field.Write([]byte("v\x00")); err != nil {
-		t.Fatal(err)
-	}
-	file, err := writer.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="file"; filename="r.md"`}, "Content-Type": {"text/markdown"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := file.Write([]byte("# ok\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", &body)
-	request.Header.Set("Content-Type", writer.FormDataContentType())
-	request.Header.Set("X-Dispatch-User", "alice")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	apitest.AssertRefusal(t, "upload with a field named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `x\u0000y`)
 }
 
 // A credential decision's or lookup's typed code is relayed to the secrets broker, which reads it

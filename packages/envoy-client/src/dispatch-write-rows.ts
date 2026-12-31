@@ -329,10 +329,7 @@ export const WRITE_ROWS = {
     })
   ),
   syncArchitectureSources: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSources", () =>
-    z.union([z.array(architectureSource), writeObject({ value: z.array(architectureSource) })])
-  ),
-  syncArchitectureSource: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSource", () =>
-    architectureSource.extend(writeRecipientFields)
+    writeObject({ items: z.array(architectureSource).nullable() })
   ),
   requestApproval: /* @__PURE__ */ lazySchema("WRITE_ROWS.requestApproval", () =>
     writeObject({
@@ -354,14 +351,12 @@ export const WRITE_ROWS = {
   ),
   recordDeploy: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordDeploy", () =>
     writeObject({
-      deploy: z.looseObject({
-        program: z.string(),
-        commit: z.string(),
-        deployed_at: z.string(),
-        source: z.string(),
-        url: z.string(),
-        recorded_by: actor,
-      }),
+      program: z.string(),
+      commit: z.string(),
+      deployed_at: z.string(),
+      source: z.string(),
+      url: z.string(),
+      recorded_by: actor,
     })
   ),
   reviewArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.reviewArtifact", () =>
@@ -379,10 +374,8 @@ export const WRITE_ROWS = {
   dryRunCarryResult: checkResultDryRun,
   retractResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.retractResult", () =>
     writeObject({
-      result_id: z.string(),
-      reason: z.string(),
-      created_at: z.string(),
-      actor,
+      id: z.string(),
+      retracted: z.looseObject({ reason: z.string(), created_at: z.string(), actor }),
     })
   ),
   recordSpecCheckResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordSpecCheckResult", () =>
@@ -468,9 +461,6 @@ export const WRITE_ROWS = {
       token: z.string().optional(),
       advice: caughtAdvice,
     })
-  ),
-  nameArtifactVersion: /* @__PURE__ */ lazySchema("WRITE_ROWS.nameArtifactVersion", () =>
-    writeObject({})
   ),
   renameArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.renameArtifact", () =>
     writeObject({
@@ -587,25 +577,6 @@ export const WRITE_ROWS = {
         state: z.string(),
         visibility: z.string(),
       }),
-    })
-  ),
-  convertPremortem: /* @__PURE__ */ lazySchema("WRITE_ROWS.convertPremortem", () =>
-    z.looseObject({
-      summary: z.string(),
-      dry_run: z.boolean(),
-      already_converted: z.boolean(),
-      document: z.looseObject({ address: z.string() }),
-      lens: z.looseObject({ address: z.string().nullable() }),
-      risks: z
-        .array(
-          z.looseObject({
-            number: z.number().int(),
-            address: z.string().nullable(),
-            heading: z.string(),
-            prevented_by: z.array(z.string()).nullable(),
-          })
-        )
-        .nullable(),
     })
   ),
 } satisfies Record<string, z.ZodType>;

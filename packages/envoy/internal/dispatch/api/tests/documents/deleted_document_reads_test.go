@@ -266,8 +266,8 @@ func byID(version, suffix string, body func(*deletedFixture, deletedSubject) any
 	}}
 }
 
-func bySlug(kind deletedSubjectKind, suffix string, body func(*deletedFixture, deletedSubject) any) deletedRoute {
-	return deletedRoute{kinds: []deletedSubjectKind{kind}, body: body, target: func(f *deletedFixture, s deletedSubject) string {
+func bySlug(kind deletedSubjectKind, suffix string) deletedRoute {
+	return deletedRoute{kinds: []deletedSubjectKind{kind}, target: func(f *deletedFixture, s deletedSubject) string {
 		owner := "/api/v1/issues/" + f.issue
 		if kind == deletedProjectDocument {
 			owner = "/api/v1/projects/" + f.project
@@ -334,7 +334,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/artifacts/{id}/asks":                        byID("v1", "/asks", nil),
 	"POST /api/v1/artifacts/{id}/asks":                       byID("v1", "/asks", fixed(walkAsk)),
 	"GET /api/v1/artifacts/{id}/blocks":                      byID("v1", "/blocks", nil),
-	"GET /api/v1/artifacts/{id}/blocks/{block_id}":           byID("v1", "/blocks/{block_id}", nil),
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":     byID("v1", "/blocks/{block_id}/keep", fixed(map[string]any{"text_sha256": walkDigest})),
 	"GET /api/v1/artifacts/{id}/changes":                     byID("v1", "/changes?from=1&to=2", nil),
 	"GET /api/v1/artifacts/{id}/comments":                    byID("v1", "/comments", nil),
@@ -343,12 +342,10 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/artifacts/{id}/events":                      byID("v1", "/events?limit=200", nil),
 	"POST /api/v1/artifacts/{id}/plan-reviews":               byID("v1", "/plan-reviews", fixed(map[string]any{"version": 1})),
 	"POST /api/v1/artifacts/{id}/rebuild":                    byID("v1", "/rebuild", fixed(map[string]any{})),
-	"GET /api/v1/artifacts/{id}/references":                  byID("v1", "/references", nil),
 	"GET /api/v1/artifacts/{id}/reviews":                     byID("v1", "/reviews", nil),
 	"POST /api/v1/artifacts/{id}/reviews":                    byID("v1", "/reviews", fixed(walkReview)),
 	"GET /api/v1/artifacts/{id}/spec-form":                   byID("v1", "/spec-form", nil),
 	"GET /api/v1/artifacts/{id}/subscribers":                 byID("v1", "/subscribers", nil),
-	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}": byID("v1", "/subscribers/ses-walk-0123456789", nil),
 	"GET /api/v1/artifacts/{id}/text":                        byID("v1", "/text", nil),
 	"POST /api/v1/artifacts/{id}/versions":                   byID("v1", "/versions", fixed(walkVersion)),
 	"GET /api/v1/artifacts/{id}/versions/{number}":           byID("v1", "/versions/1", nil),
@@ -370,26 +367,21 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v2/artifacts/{id}/rebuilds":                   byID("v2", "/rebuilds", fixed(map[string]any{})),
 	"GET /api/v2/artifacts/{id}/blocks/{block_id}":           byID("v2", "/blocks/{block_id}", nil),
 	"GET /api/v2/artifacts/{id}/changes":                     byID("v2", "/changes?version_from=1&version_to=2", nil),
+	"GET /api/v2/artifacts/{id}/spec-form":                   byID("v2", "/spec-form", nil),
 	"GET /api/v2/artifacts/{id}/versions":                    byID("v2", "/versions", nil),
 	"GET /api/v2/artifacts/{id}/versions/{number}":           byID("v2", "/versions/1", nil),
 	"GET /api/v2/artifacts/{id}/subscribers":                 byID("v2", "/subscribers", nil),
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": byID("v2", "/subscribers/ses-walk-0123456789", nil),
 
-	"GET /api/v1/issues/{key}/artifacts/{slug}":                   bySlug(deletedIssueDocument, "", nil),
-	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":            bySlug(deletedIssueDocument, "/blocks", nil),
-	"GET /api/v1/issues/{key}/artifacts/{slug}/text":              bySlug(deletedIssueDocument, "/text", nil),
-	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": bySlug(deletedIssueDocument, "/versions/1", nil),
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":            bySlug(deletedIssueDocument, "/edits", fixed(walkEdit)),
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":         bySlug(deletedIssueDocument, "/versions", fixed(walkVersion)),
-	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": bySlug(deletedIssueDocument, "/premortem-convert",
-		fixed(map[string]any{"prevented_by": []any{}, "dry_run": true})),
-	"GET /api/v1/projects/{key}/artifacts/{slug}":                   bySlug(deletedProjectDocument, "", nil),
-	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            bySlug(deletedProjectDocument, "/blocks", nil),
-	"GET /api/v1/projects/{key}/artifacts/{slug}/text":              bySlug(deletedProjectDocument, "/text", nil),
-	"GET /api/v1/projects/{key}/artifacts/{slug}/summary":           bySlug(deletedProjectDocument, "/summary", nil),
-	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": bySlug(deletedProjectDocument, "/versions/1", nil),
-	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":            bySlug(deletedProjectDocument, "/edits", fixed(walkEdit)),
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         bySlug(deletedProjectDocument, "/versions", fixed(walkVersion)),
+	"GET /api/v1/issues/{key}/artifacts/{slug}":                     bySlug(deletedIssueDocument, ""),
+	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":              bySlug(deletedIssueDocument, "/blocks"),
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                bySlug(deletedIssueDocument, "/text"),
+	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":   bySlug(deletedIssueDocument, "/versions/1"),
+	"GET /api/v1/projects/{key}/artifacts/{slug}":                   bySlug(deletedProjectDocument, ""),
+	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            bySlug(deletedProjectDocument, "/blocks"),
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text":              bySlug(deletedProjectDocument, "/text"),
+	"GET /api/v1/projects/{key}/artifacts/{slug}/summary":           bySlug(deletedProjectDocument, "/summary"),
+	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": bySlug(deletedProjectDocument, "/versions/1"),
 
 	"GET /api/v1/issues/{key}/artifacts":    sentAt(issueDocument, issueTarget("v1", "/artifacts"), nil),
 	"GET /api/v2/issues/{key}/artifacts":    sentAt(issueDocument, issueTarget("v2", "/artifacts"), nil),
@@ -412,8 +404,9 @@ var deletedRoutes = map[string]deletedRoute{
 	"PUT /api/v2/comments/{id}/state": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/comments/" + s.suggestion + "/state"
 	}, fixed(map[string]any{"state": "accepted"})),
-	"GET /api/v1/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v1", "/decisions"), nil),
-	"GET /api/v2/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v2", "/decisions"), nil),
+	"GET /api/v1/issues/{key}/decisions":                    sentAt(decisionsOnly, issueTarget("v1", "/decisions"), nil),
+	"GET /api/v2/issues/{key}/decisions":                    sentAt(decisionsOnly, issueTarget("v2", "/decisions"), nil),
+	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": byID("v2", "/decisions/{block_id}/state", fixed(map[string]any{"state": "kept", "text_sha256": walkDigest})),
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": sentAt(decisionsOnly, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v2/issues/" + f.issue + "/decisions/" + s.decision + "/state"
 	}, fixed(map[string]any{"state": "kept", "text_sha256": walkDigest})),
@@ -444,9 +437,6 @@ var deletedRoutes = map[string]deletedRoute{
 	}, nil),
 	"GET /api/v1/issues/{key}/references": sentAt(issueDocument, issueTarget("v1", "/references"), nil),
 	"GET /api/v2/issues/{key}/references": sentAt(issueDocument, issueTarget("v2", "/references"), nil),
-	"GET /api/v1/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v1/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
-	}, nil),
 	"GET /api/v2/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
 	}, nil),
@@ -456,18 +446,19 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/reference-targets": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/reference-targets?ref=" + url.QueryEscape(s.ref)
 	}, nil),
-	"GET /api/v2/nodes":                    sentAt(issueDocument, fixedTarget("/api/v2/nodes?person=alice"), nil),
-	"GET /api/v1/people/{login}/nodes":     sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
-	"GET /api/v1/issues/{key}/comments":    sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
-	"GET /api/v2/issues/{key}/comments":    sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
-	"GET /api/v1/issues/{key}/asks":        sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
-	"GET /api/v2/issues/{key}/asks":        sentAt(issueDocument, issueTarget("v2", "/asks"), nil),
-	"GET /api/v2/issues/{key}/ask-threads": sentAt(issueDocument, issueTarget("v2", "/ask-threads"), nil),
-	"GET /api/v1/issues/{key}/results":     sentAt(issueDocument, issueTarget("v1", "/results"), nil),
-	"GET /api/v2/issues/{key}/checks":      sentAt(issueDocument, issueTarget("v2", "/checks"), nil),
-	"GET /api/v1/search":                   sentAt(bothDocuments, nil, nil),
-	"GET /api/v1/search/results":           sentAt(bothDocuments, nil, nil),
-	"GET /api/v2/search-results":           sentAt(bothDocuments, nil, nil),
+	"GET /api/v2/nodes":                        sentAt(issueDocument, fixedTarget("/api/v2/nodes?person=alice"), nil),
+	"GET /api/v1/people/{login}/nodes":         sentAt(issueDocument, fixedTarget("/api/v1/people/alice/nodes"), nil),
+	"GET /api/v1/issues/{key}/comments":        sentAt(issueDocument, issueTarget("v1", "/comments"), nil),
+	"GET /api/v2/issues/{key}/comments":        sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
+	"GET /api/v2/issues/{key}/comment-threads": sentAt(issueDocument, issueTarget("v2", "/comment-threads"), nil),
+	"GET /api/v1/issues/{key}/asks":            sentAt(issueDocument, issueTarget("v1", "/asks"), nil),
+	"GET /api/v2/issues/{key}/asks":            sentAt(issueDocument, issueTarget("v2", "/asks"), nil),
+	"GET /api/v2/issues/{key}/ask-threads":     sentAt(issueDocument, issueTarget("v2", "/ask-threads"), nil),
+	"GET /api/v1/issues/{key}/results":         sentAt(issueDocument, issueTarget("v1", "/results"), nil),
+	"GET /api/v2/issues/{key}/checks":          sentAt(issueDocument, issueTarget("v2", "/checks"), nil),
+	"GET /api/v1/search":                       sentAt(bothDocuments, nil, nil),
+	"GET /api/v1/search/results":               sentAt(bothDocuments, nil, nil),
+	"GET /api/v2/search-results":               sentAt(bothDocuments, nil, nil),
 	"GET /api/v1/projects/{key}/related": sentAt(bothDocuments,
 		projectTarget("v1", "/related?title=The+marbled+"+apitest.DeletedSearchWord+"&text=The+marbled+"+apitest.DeletedSearchWord+"+counts."), nil),
 	"POST /api/v1/projects/{key}/related":          sentAt(bothDocuments, projectTarget("v1", "/related"), fixed(relatedText)),

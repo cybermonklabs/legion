@@ -14,9 +14,6 @@ const (
 	ArtifactRolePlan         = "plan"
 )
 
-// ArtifactRoles are the non-empty document roles this build writes.
-var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
-
 // RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug
 // that names none of them.
 func RoleOfDocumentSlug(slug string) string {
@@ -186,8 +183,8 @@ type TextAsk struct {
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
 // /api/v1/artifacts/{id}/blocks, and /api/v2's document reads under include=blocks, list them
-// under the table: each row and cell placed as GET /api/v1/artifacts/{id}/blocks/{block_id} and
-// GET /api/v2/artifacts/{id}/blocks/{block_id} place it, from the same live tree.
+// under the table: each row and cell placed as GET /api/v2/artifacts/{id}/blocks/{block_id} places
+// it, from the same live tree.
 type BlockTable struct {
 	Rows []BlockTableRow `json:"rows"`
 }
@@ -220,10 +217,9 @@ type BlockReferences struct {
 	Asks     int `json:"asks"`
 }
 
-// BlockPath is where a block stands in its document: GET /api/v1/artifacts/{id}/blocks/{block_id}'s
-// and GET /api/v2/artifacts/{id}/blocks/{block_id}'s answer, and the anchor_block a comment's or
-// ask's single read carries for its anchor's block. Derived from the live document at read time;
-// nothing stores it.
+// BlockPath is where a block stands in its document: GET /api/v2/artifacts/{id}/blocks/{block_id}'s
+// answer, and the anchor_block a comment's or ask's single read carries for its anchor's block.
+// Derived from the live document at read time; nothing stores it.
 type BlockPath struct {
 	ID    string           `json:"id"`
 	Type  string           `json:"type"`
@@ -325,13 +321,38 @@ type EditPrecondition struct {
 	Document    string                  `json:"document,omitempty"`
 	Blocks      []EditBlockPrecondition `json:"blocks,omitempty"`
 	DeleteCount *int64                  `json:"-"`
+	Removal     RemovalRule             `json:"-"`
+}
+
+// RemovalRule says whether an edit without a token may remove text that it does not quote.
+type RemovalRule int
+
+const (
+	// RemovalNeedsNoToken applies such an edit.
+	RemovalNeedsNoToken RemovalRule = iota
+	// RemovalNeedsToken refuses it, since its caller may not have read that text.
+	RemovalNeedsToken
+)
+
+// WithRemoval returns p with its edit held to rule: p itself, which may be nil, under
+// RemovalNeedsNoToken, and else a copy.
+func (p *EditPrecondition) WithRemoval(rule RemovalRule) *EditPrecondition {
+	if rule == RemovalNeedsNoToken {
+		return p
+	}
+	var held EditPrecondition
+	if p != nil {
+		held = *p
+	}
+	held.Removal = rule
+	return &held
 }
 
 // ChecksContent reports whether p holds a write to the content its caller read: a document token
-// or block tokens. A precondition that names only DeleteCount does not, nor does nil. One that
-// names nothing at all does, so the write refuses it for naming neither token.
+// or block tokens. A precondition that names only DeleteCount or RemovalNeedsToken does not, nor
+// does nil. One that names nothing at all does, so the write refuses it for naming neither token.
 func (p *EditPrecondition) ChecksContent() bool {
-	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil)
+	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil && p.Removal == RemovalNeedsNoToken)
 }
 
 // EditBlockPrecondition identifies one stable block and its canonical-content token.

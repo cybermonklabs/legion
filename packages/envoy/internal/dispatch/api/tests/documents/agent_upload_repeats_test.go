@@ -754,7 +754,15 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 			body: []byte(`{"name":42,"actor":` + wrongActor + `}`), message: "invalid JSON body",
 		},
 		{
-			name: "media-multipart-extended-boundary", contentType: "multipart/form-data; boundary*=utf-8''agent-parser-error", code: "INVALID_JSON",
+			name: "media-multipart-extended-boundary", contentType: "multipart/form-data; boundary*=utf-8''agent-parser-error", code: "ARTIFACT_INPUT",
+			body: badMultipartActor, message: "invalid multipart body: no multipart boundary param in Content-Type",
+		},
+		{
+			name: "media-multipart-both-boundaries", contentType: `multipart/form-data; x="; boundary=other"; Boundary = "agent-parser-error"; boundary*=utf-8''other`, code: "INVALID_JSON",
+			body: badMultipartActor, message: "invalid multipart actor",
+		},
+		{
+			name: "media-multipart-numbered-boundary", contentType: "multipart/form-data; boundary=agent-parser-error; boundary*0=other", code: "INVALID_JSON",
 			body: badMultipartActor, message: "invalid multipart actor",
 		},
 		{

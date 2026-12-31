@@ -429,16 +429,16 @@ func TestArtifactReferencesKeepADocumentThatCitesOnlyABlock(t *testing.T) {
 	notes := testserver.CreateProjectDocument(t, handler, "CORE", "Notes", "Decision: "+blockRef+"\n")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See "+blockRef+" in dispatch://"+issue.Key+"/spec.")
 
-	spec := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/references", nil, "alice"))
-	sources := make([][2]string, len(spec.ReferencedBy))
-	for index, reference := range spec.ReferencedBy {
+	referencedBy := apitest.EveryRow[model.ReferencedBy](t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/references", "alice")
+	sources := make([][2]string, len(referencedBy))
+	for index, reference := range referencedBy {
 		sources[index] = [2]string{reference.Kind, reference.ID}
 	}
 	if want := [][2]string{{"artifact", notes.ID}, {"comment", comment.ID}}; !reflect.DeepEqual(sources, want) {
 		t.Fatalf("spec referenced_by = %v, want %v", sources, want)
 	}
 
-	outgoing := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/references", nil, "alice")).Outgoing
+	outgoing := apitest.EveryRow[model.OutgoingReference](t, handler, "/api/v2/artifacts/"+notes.ID+"/references?direction=out", "alice")
 	if len(outgoing) != 1 || outgoing[0].Kind != "block" || outgoing[0].ToID != issue.Key+"/spec#ship_it" || outgoing[0].Artifact == nil || outgoing[0].Artifact.ID != issue.PrimaryArtifactID {
 		t.Fatalf("notes outgoing = %#v, want the block ship_it carrying the spec", outgoing)
 	}
@@ -546,7 +546,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 		if toBlock != want {
 			t.Fatalf("%s: links of the notes to the block = %d, want %d", stage, toBlock, want)
 		}
-		outgoing := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/references", nil, "alice")).Outgoing
+		outgoing := apitest.EveryRow[model.OutgoingReference](t, handler, "/api/v2/artifacts/"+notes.ID+"/references?direction=out", "alice")
 		if len(outgoing) != want || listed && (outgoing[0].ToID != nodeID || outgoing[0].Artifact == nil || outgoing[0].Artifact.ID != core.PrimaryArtifactID) {
 			t.Fatalf("%s: notes outgoing = %#v, want %d entries for the block", stage, outgoing, want)
 		}
@@ -997,8 +997,8 @@ func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testi
 		t.Fatalf("the node's pin = %#v, want version 1's stored text %q, which calls no note, with its text_tree", pin, stored)
 	}
 	got := apitest.SameShape(t, json.RawMessage(pin.TextTree))
-	alone := apitest.SameShape(t, pmdoc.DisplayJSON(pin.Text, pmdoc.DisplayLatest))
-	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSON(apiMoveCore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest))
+	alone := apitest.SameShape(t, pmdoc.DisplayJSONWithout(pin.Text, pmdoc.DisplayLatest, nil))
+	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSONWithout(apiMoveCore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, alone) {
 		t.Errorf("the pin's text_tree, the seventeenth document's, is\n\t%s\nwant the tree of its stored text %q alone, as a block whose containers the block index does not record\n\t%s",
 			got, pin.Text, alone)

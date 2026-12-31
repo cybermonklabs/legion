@@ -93,7 +93,7 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 		t.Helper()
 		if response.Code == http.StatusOK {
 			stored, readErr := documentService.Text(context.Background(), issue.PrimaryArtifactID)
-			_, uploadErr := pmdoc.ParseForWrite(stored, nil)
+			_, _, _, uploadErr := pmdoc.ParseWritten(stored, nil)
 			t.Fatalf("%s: edit stored %q (read error %v); an upload returns %v; want 400 INVALID_OP, got %s",
 				what, stored, readErr, uploadErr, response.Body.String())
 		}
@@ -217,7 +217,7 @@ func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+			if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil {
 				t.Fatalf("the browser's text %q has no refused block", before)
 			}
 			edit := func(op map[string]any) *httptest.ResponseRecorder {
@@ -282,7 +282,7 @@ func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
+				if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
 					t.Fatalf("the browser's text %q returned %v, want its refused code language", before, err)
 				}
 				edit := func(with string) *httptest.ResponseRecorder {
@@ -326,7 +326,7 @@ func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+					if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
 						t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
 					}
 					const with = "<div>x</div>"
@@ -601,6 +601,43 @@ func listItemBoxes(tree *pmdoc.Node) []string {
 		return true
 	})
 	return items
+}
+
+func TestAMoveOfAnItemsOnlyParagraphBesideItsOwnItemLeavesTheDocument(t *testing.T) {
+	t.Parallel()
+	documentService, handler, _ := testserver.BrowserDocumentService(t)
+	const markdown = "- First\n- Second\n- Third\n"
+	for _, row := range []struct{ version, side, project string }{
+		{"/api/v1", "after", "MVA"}, {"/api/v1", "before", "MVB"},
+		{"/api/v2", "after", "MVC"}, {"/api/v2", "before", "MVD"},
+	} {
+		t.Run(row.version+" "+row.side, func(t *testing.T) {
+			document := apitest.CreateInteractionIssue(t, handler, row.project, "A move beside its own item", markdown).PrimaryArtifactID
+			peer := apitest.ConnectBrowserPeer(t, documentService, document)
+			testcleanup.Add(t, peer.Close)
+			peer.Barrier(t)
+			tree, err := pmdoc.Read(peer.Doc.GetXmlFragment("prosemirror"))
+			if err != nil {
+				t.Fatalf("read the browser peer's tree: %v", err)
+			}
+			item := tree.Children[0].Children[1]
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, row.version+"/artifacts/"+document+"/edits", map[string]any{
+				"ops": []map[string]any{{"op": "move", "block": item.Children[0].ID(), row.side: "block:" + item.ID()}},
+			}, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
+			}
+			answer := apitest.DecodeBody[struct {
+				UnchangedOps []int `json:"unchanged_ops"`
+			}](t, response)
+			if !slices.Equal(answer.UnchangedOps, []int{0}) {
+				t.Errorf("unchanged_ops = %v, want the move, as for each move to where its block stands", answer.UnchangedOps)
+			}
+			if got := testserver.DocumentMarkdown(t, handler, document); got != markdown {
+				t.Errorf("the document after the move = %q, want %q", got, markdown)
+			}
+		})
+	}
 }
 
 func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {

@@ -105,7 +105,19 @@ func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 		for _, content := range [][]byte{c.File.Second, c.File.Third} {
 			go func() { answers <- c.Upload(t, content, firstToken) }()
 		}
-		storetest.WaitForLockWaiters(t, holder, 2)
+		testwait.Until(t, "one upload to wait in memory behind the other at the lock (how many writes last waited at the lock and in memory)", func() ([2]int, bool) {
+			select {
+			case response := <-answers:
+				t.Fatalf("an upload answered while the lock was held: status=%d body=%s", response.Code, response.Body.String())
+			default:
+			}
+			atLock, err := storetest.LockWaiters(ctx, holder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inMemory := c.Database.Pool.WritersInMemoryForTest()
+			return [2]int{atLock, inMemory}, atLock > 0 && inMemory > 0
+		})
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release the lock: %v", err)
 		}
@@ -209,22 +221,19 @@ func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 		t.Fatalf("create the citing issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	citingIssue := apitest.DecodeBody[model.Issue](t, created)
-	citing := testserver.SeedUploadedDocument(t, handler, citingIssue.Key, "cites.md", "# Cites\n\nSee dispatch://"+issue.Key+"/artifact/notes-txt for the notes.\n")
+	testserver.SeedUploadedDocument(t, handler, citingIssue.Key, "cites.md", "# Cites\n\nSee dispatch://"+issue.Key+"/artifact/notes-txt for the notes.\n")
 
-	for _, route := range []string{
-		"/api/v1/artifacts/" + citing + "/references",
-		"/api/v1/issues/" + citingIssue.Key + "/references",
-	} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
-		if read.Code != http.StatusOK {
-			t.Fatalf("GET %s: status=%d body=%s", route, read.Code, read.Body.String())
-		}
-		if !strings.Contains(read.Body.String(), `"sha256":"`+strings.TrimPrefix(token, "sha256:")+`"`) {
-			t.Fatalf("GET %s does not list %s's version: %s", route, file.Name, read.Body.String())
-		}
-		if !strings.Contains(read.Body.String(), `"token":"`+token+`"`) {
-			t.Fatalf("GET %s lists %s's version with no token %s: %s", route, file.Name, token, read.Body.String())
-		}
+	route := "/api/v1/issues/" + citingIssue.Key + "/references"
+
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", route, read.Code, read.Body.String())
+	}
+	if !strings.Contains(read.Body.String(), `"sha256":"`+strings.TrimPrefix(token, "sha256:")+`"`) {
+		t.Fatalf("GET %s does not list %s's version: %s", route, file.Name, read.Body.String())
+	}
+	if !strings.Contains(read.Body.String(), `"token":"`+token+`"`) {
+		t.Fatalf("GET %s lists %s's version with no token %s: %s", route, file.Name, token, read.Body.String())
 	}
 }
 
