@@ -24,9 +24,8 @@ import (
 // per rune (unstorableTextByRunes): the same refusal at the same character, the same error, the
 // same reads of the source, both up to the answer and through the drain a multipart part gets after
 // it, and the same answers to UnreadRune and UnreadByte after it. It reads texts chosen for the
-// edges of the buffer, then texts drawn from fragments of each kind the scan tells apart. It is a
-// test and not a fuzz target because rules_go hands each fuzz target to every shard of
-// documents_test, and documents_test_shards_test refuses a case that more than one shard lists.
+// edges of the buffer, then texts drawn from fragments of each kind the scan tells apart. This
+// uses a regular test because rules_go runs each fuzz target in every shard of documents_test.
 func TestUnstorableTextReaderAnswersAsReadRuneDoes(t *testing.T) {
 	t.Parallel()
 	boundary := strings.Repeat("a", 4095)

@@ -598,7 +598,7 @@ func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treel
 	}
 	graph := workflowstore.NewDependencyGraph(tx, holder)
 	for _, task := range plan.Tasks {
-		if task.ChildIssue == "" {
+		if task.ChildIssue == "" && task.ProducesWork() {
 			repositories[task.ID] = strings.ToLower(cmp.Or(task.Repository, inheritedRepo))
 		}
 	}
@@ -617,7 +617,7 @@ func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treel
 			if len(inputs) < 2 {
 				continue
 			}
-			candidates := slices.Clone(inputs)
+			var candidates []string
 			add := func(id string) {
 				if candidateRepo, local := repositories[id]; local && candidateRepo == repo && !slices.Contains(candidates, id) {
 					candidates = append(candidates, id)
@@ -634,12 +634,12 @@ func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treel
 				}
 			}
 			slices.Sort(candidates)
-			joined, err := graph.JoinedAttestationTask(ctx, plan, candidates, inputs)
+			joined, err := graph.JoinedAttestationTask(ctx, plan, inputs, candidates)
 			if err != nil {
 				return err
 			}
 			if joined == "" {
-				return core.Errorf(apicode.PlanInput, "task %s attests %s without a joined revision. Add a join that needs these tasks and include it as an input",
+				return core.Errorf(apicode.PlanInput, "task %s attests %s without a joined revision. Add a join that needs these tasks and include it in attests",
 					check.ID, strings.Join(inputs, ", "))
 			}
 		}

@@ -284,7 +284,7 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 
 	t.Run("with the trees header each string's tree is beside its body, and counts in the limit", func(t *testing.T) {
 		tree := func(text string) json.RawMessage {
-			return apitest.SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+			return apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 		}
 		answer := decodeHandoffBodies(t, apitest.TreesRequest(t, handler, asking(treed.ID, planned.ID), true))
 		requireBodies(t, answer, []wireHandoffBody{stored(treed.ID, treedBody), stored(planned.ID, plannedBody)}, []string{})
@@ -323,7 +323,7 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 	t.Run("with the trees header a first body whose trees pass the limit is sent with them, and the rest are left", func(t *testing.T) {
 		body, markdown := denseMarkdownHandoff(t)
 		sent := len(apitest.EncodedForTest(t, body))
-		if trees := len(pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest)); sent > contracts.HandoffBodiesMaxBytes || sent+trees <= contracts.HandoffBodiesMaxBytes {
+		if trees := len(pmdoc.DisplayJSONWithout(markdown, pmdoc.DisplayLatest, nil)); sent > contracts.HandoffBodiesMaxBytes || sent+trees <= contracts.HandoffBodiesMaxBytes {
 			t.Fatalf("the body is sent as %d bytes and its tree is %d: the case needs a body within the limit of %d whose tree takes it past",
 				sent, trees, contracts.HandoffBodiesMaxBytes)
 		}

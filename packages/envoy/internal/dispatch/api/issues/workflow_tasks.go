@@ -303,7 +303,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	}
 	_, task := workflow.MatchTask(attempt.TaskKey)
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
-		!strings.EqualFold(core.TaskSourceRepository(workflow, *task), capability.Repository) ||
+		!strings.EqualFold(workflow.TaskSourceRepository(*task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
 		return "", core.ErrReportStale
 	}
@@ -491,7 +491,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if err != nil {
 		return nil, err
 	}
-	if opening != nil && !strings.EqualFold(core.TaskSourceRepository(workflow, workflowstore.PlanTask(a.Definition)), opening.Repository) {
+	if opening != nil && !strings.EqualFold(workflow.TaskSourceRepository(workflowstore.PlanTask(a.Definition)), opening.Repository) {
 		return nil, core.ErrReportStale
 	}
 	assigned := opening
@@ -504,7 +504,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			requested != "" && !strings.EqualFold(requested, delivery.Repository) {
 			return nil, core.ErrReportStale
 		}
-		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number}
+		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number,
+			RepositoryID: delivery.RepositoryID, PullID: delivery.PullID}
 		requested = delivery.Repository
 	}
 	if a.PreparedPlacement != nil && number == 1 {
@@ -520,7 +521,10 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	input.Repository = requested
 	var currentHead string
 	if assigned != nil {
-		pull := workflow.Pull(assigned.Repository, assigned.Number)
+		pull := delivery
+		if !production {
+			pull = workflow.Pull(assigned.Repository, assigned.Number)
+		}
 		if assigned.RepositoryID != 0 || assigned.PullID != 0 {
 			current, err := readLockedTaskPullHead(ctx, tx, assigned.Repository, assigned.Number)
 			if err != nil {
@@ -554,8 +558,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			return nil, core.ErrReportStale
 		}
 		active := !latest.Retired && latest.Number == number && latest.Session != "" && latest.Session == input.Session
+		legacyProduction := production && p.RepositoryID == 0 && p.PullID == 0
 		if assigned != nil && (p.PullRequest != assigned.Number || !strings.EqualFold(p.Repository, assigned.Repository) ||
-			!assigned.MatchesIdentity(p.RepositoryID, p.PullID) ||
+			!legacyProduction && !assigned.MatchesIdentity(p.RepositoryID, p.PullID) ||
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
@@ -568,6 +573,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 					return nil, core.ErrReportStale
 				}
 			}
+		}
+		if legacyProduction && number > latest.Number {
+			placement := *p
+			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID
+			return &placement, nil
 		}
 		return p, nil
 	}
@@ -585,13 +595,13 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
 	if assigned == nil && place.PullRequest == 0 {
-		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a)
+		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a, place.Repository)
 		if err != nil {
 			return nil, err
 		}
 		if len(unjoined) != 0 {
 			return nil, core.Errorf(apicode.RunReportInput,
-				"no attested task holds the others: add a task that joins them (%s)", strings.Join(unjoined, ", "))
+				"task %s has no reported join of its attested inputs (%s). Run a join that took those inputs", a.Definition.ID, strings.Join(unjoined, ", "))
 		}
 		if joined != nil {
 			place.Revision = joined.Report.Commit
@@ -791,6 +801,18 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	retainedOutside := workflow.RetainsOutsideLaunch(a, launch.Number)
 	historical := workflow.RevokedByFold(a) || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
+	if !historical && current && !retainedOutside {
+		teamIssue := a.TeamIssue
+		if teamIssue == "" {
+			teamIssue = write.Issue
+		}
+		switch err := core.RequireUnstoppedTaskLaunch(ctx, write.tx, core.RunReportTarget{Issue: write.Issue, Run: write.Run}, launch.Number, teamIssue); {
+		case errors.Is(err, core.ErrReportStale):
+			historical = true
+		case err != nil:
+			return nil, err
+		}
+	}
 	if !historical && !current {
 		return nil, core.ErrReportStale
 	}
@@ -907,17 +929,6 @@ func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 	events, err := core.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, []core.TaskNoticeMessage{{Session: architect, Body: body}})
 	write.events = append(write.events, events...)
 	return err
-}
-
-// noticeUntestedReport tells the architect that a tester's report gives no commit to test, so its
-// task stays in testing. Dispatch accepts a report once, so it tells the architect once.
-func (s *Server) noticeUntestedReport(ctx context.Context, tx pgx.Tx, issue string, attempt *workflowstore.TaskAttempt, receipt string) ([]model.Event, error) {
-	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
-	if err != nil || architect == "" {
-		return nil, err
-	}
-	body := fmt.Sprintf("Tester report `%s` for task `%s` names no commit, and its launch gives no pull request head or revision to test, so the task stays in testing.", receipt, attempt.Task)
-	return core.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, []core.TaskNoticeMessage{{Session: architect, Body: body}})
 }
 
 func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, attempt *workflowstore.TaskAttempt) error {

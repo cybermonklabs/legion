@@ -61,11 +61,15 @@ func checkedCommit(a *TaskAttempt) string {
 	return a.TestedCommit
 }
 
-// PullFreeTestingPlacements reads the bound revisions of selected testers and their retained passes.
+// PullFreeTestingPlacements reads the selected testers that use revision checks.
 func PullFreeTestingPlacements(ctx context.Context, q store.Queryer, issue string) ([]report.Placement, error) {
-	var placements []report.Placement
+	type candidate struct {
+		attempt string
+		launch  int64
+	}
+	var candidates []candidate
 	err := readTaskRows(ctx, q, issue, `
-		select a.task, launch.placement
+		select a.id::text, a.task, launch.launch
 		from issues i
 		join workflow_task_slots s on s.issue_key = i.key and not s.cancelled
 		join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = coalesce(s.attempt, s.result_attempt)
@@ -82,17 +86,42 @@ func PullFreeTestingPlacements(ctx context.Context, q store.Queryer, issue strin
 			  and r.state in ('accepted', 'applied') and r.task_decision = 'pass'
 		  ))
 		order by a.id`, func(row pgx.Rows) error {
+		var held candidate
 		var task storedTaskDefinition
-		var placement report.Placement
-		if err := row.Scan(&task, &placement); err != nil {
+		if err := row.Scan(&held.attempt, &task, &held.launch); err != nil {
 			return err
 		}
 		if task.PlanTask.Testing() {
-			placements = append(placements, placement)
+			candidates = append(candidates, held)
 		}
 		return nil
 	})
-	return placements, err
+	if err != nil || len(candidates) == 0 {
+		return nil, err
+	}
+	w, err := readTaskWorkflowFacts(ctx, q, issue)
+	if err != nil || !w.Open {
+		return nil, err
+	}
+	var placements []report.Placement
+	for _, held := range candidates {
+		a := w.Attempt(held.attempt)
+		if a == nil || w.TaskResultAttempt(w.Slot(a.TaskKey)) != a {
+			continue
+		}
+		launch := a.LatestLaunch()
+		if launch == nil || launch.Number != held.launch || launch.Placement == nil {
+			continue
+		}
+		placement := launch.Placement
+		revisionOnly := false
+		if w.visitTestingCheckTargets(a, placement, placement.Revision, func(_ string, _ *TaskPull, number int) {
+			revisionOnly = revisionOnly || number == 0
+		}) && revisionOnly {
+			placements = append(placements, *placement)
+		}
+	}
+	return placements, nil
 }
 
 func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
@@ -637,6 +666,20 @@ func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
 	return "checks_complete", nil
 }
 
+// reviewAwaitsChecks reports whether a review passed and its decision waits only for its checks.
+func (w *TaskWorkflow) reviewAwaitsChecks(a *TaskAttempt) bool {
+	return PlanTask(a.Definition).ReviewsWork() && w.byAttempt[a.ID].decision == report.TaskWaiting &&
+		a.Report != nil && a.Report.Verdict == "pass"
+}
+
+// keptWaitingReview reports whether an open slot keeps a released review that waits for its checks
+// as its result (OpenTask): its launch is retired, and its checks still decide it.
+func (w *TaskWorkflow) keptWaitingReview(a *TaskAttempt) bool {
+	slot := w.Slot(a.TaskKey)
+	return slot != nil && !slot.Cancelled && slot.ClosedAt == nil && slot.Attempt == "" &&
+		w.byTaskKey[slot.Key].resultAttempt == a.ID && w.reviewAwaitsChecks(a)
+}
+
 func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, evidence ReviewCIEvidenceReader) ([]string, error) {
 	var changed []string
 	if !w.Open {
@@ -645,8 +688,9 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		launch := a.LatestLaunch()
-		if !a.Current || !PlanTask(a.Definition).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
-			a.Report.Verdict != "pass" || launch == nil || launch.Retired || launch.Placement == nil ||
+		kept := w.keptWaitingReview(a)
+		if !a.Current && !kept || !PlanTask(a.Definition).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
+			a.Report.Verdict != "pass" || launch == nil || launch.Retired && !kept || launch.Placement == nil ||
 			a.Report.Commit != launch.Placement.Revision ||
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) || !w.InputsCurrent(a) {
 			continue
