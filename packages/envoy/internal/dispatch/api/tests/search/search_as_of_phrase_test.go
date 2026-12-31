@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -134,8 +135,8 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 
 const cutReadsBound = 1.5
 
-// phraseFilled is the full phrase corpus's template (searchcorpus.PhraseFilled). The case
-// requires a server restored from //bazel/postgres:search_corpus_snapshot (FromArchive).
+// phraseFilled is the full phrase corpus's template (searchcorpus.PhraseFilled). Bazel restores
+// it from //bazel/postgres:search_corpus_snapshot. Plain go test fills it on demand.
 // The race copy writes a smaller corpus through its own test server, on the real clock.
 func phraseFilled(t *testing.T) storetest.Filled {
 	return searchcorpus.PhraseFilled(phraseServer(t), searchcorpus.WaitClock{})
@@ -166,8 +167,10 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenFilled(t, phraseFilled(t))
-	if err := searchcorpus.FromArchive(ctx, database); err != nil {
-		t.Fatal(err)
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		if err := searchcorpus.FromArchive(ctx, database); err != nil {
+			t.Fatal(err)
+		}
 	}
 	corpus, err := searchcorpus.ReadPhrase(ctx, database)
 	if err != nil {
