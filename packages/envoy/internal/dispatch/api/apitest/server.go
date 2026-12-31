@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
@@ -54,6 +55,33 @@ func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
 }
 
 func PanicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+
+// contentWriteVerdict writes what the run's content-write census judged and returns the exit code it
+// calls for. The census judges a test run, and the side-by-side run's modes are none, so it judges
+// nothing in them.
+func ContentWriteVerdict(stderr io.Writer, census ContentWriteCensus, sideBySide bool) int {
+	switch {
+	case sideBySide:
+		return 0
+	case census.Requested == 0:
+		fmt.Fprintln(stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
+	case census.Answered == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
+			census.Requested)
+	case census.Seen == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
+			census.Answered, census.Requested)
+		return 1
+	case census.Routed == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
+			census.Seen)
+		return 1
+	default:
+		fmt.Fprintf(stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+			census.Recorded, census.Writing, census.Declared, census.Requested, census.Answered, census.Seen, census.Routed)
+	}
+	return 0
+}
 
 func SendDefaultLoggerToFile() error {
 	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
