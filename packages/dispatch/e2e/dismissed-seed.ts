@@ -11,6 +11,7 @@ export async function seedDismissedThreads({
   login = "alice",
   olderThan = 0,
   prefix,
+  observe,
   reuseDeferredPlans = false,
 }: {
   count: number;
@@ -18,13 +19,19 @@ export async function seedDismissedThreads({
   login?: string;
   olderThan?: number;
   prefix: string;
+  observe?:
+    | ((phase: "before seed" | "before dismiss" | "after dismiss") => Promise<void>)
+    | undefined;
   reuseDeferredPlans?: boolean;
 }): Promise<void> {
+  if (observe) await observe("before seed");
   await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix, reuseDeferredPlans });
+  if (observe) await observe("before dismiss");
   const { dismissed } = await dismissInbox(
     { dismiss_through: new Date().toISOString(), issue: issueKey },
     { login }
   );
+  if (observe) await observe("after dismiss");
   if (dismissed !== count) {
     throw new Error(`the dismissal of ${issueKey}'s ${count} threads changed ${dismissed}`);
   }

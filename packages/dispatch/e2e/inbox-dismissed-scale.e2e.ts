@@ -19,6 +19,31 @@ import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
+async function readDismissedFixtureStatements(): Promise<unknown> {
+  return JSON.parse(
+    await sql(`
+    select json_build_object(
+      'database', current_database(),
+      'pid', pg_backend_pid(),
+      'role', current_user,
+      'stamp_ms', floor(extract(epoch from clock_timestamp()) * 1000)::bigint,
+      'statements', coalesce((
+        select json_agg(statement order by toplevel desc, queryid, role)
+        from (
+          select queryid::text, toplevel, userid::regrole::text as role,
+                 calls, rows, plans, total_exec_time as exec_ms, total_plan_time as plan_ms,
+                 shared_blks_hit, shared_blks_read, wal_bytes,
+                 btrim(regexp_replace(query, '[[:space:]]+', ' ', 'g')) as sql
+          from pg_stat_statements
+          where dbid = (select oid from pg_database where datname = current_database())
+            and calls > 0
+        ) statement
+      ), '[]'::json)
+    )
+  `)
+  );
+}
+
 async function expectEmptyInbox(login: string): Promise<void> {
   const [{ total }, asks] = await Promise.all([
     listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }, { login }),
@@ -31,17 +56,41 @@ async function expectEmptyInbox(login: string): Promise<void> {
 // SLOW(>=2s): 5,000 threads seeded and dismissed, three more pages and 30 selection steps.
 test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
   browser,
-}) => {
+}, testInfo) => {
   test.setTimeout(300_000);
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
-  await seedDismissedThreads({
-    count: 5_000,
-    issueKey: pile.key,
-    prefix: "Mirror",
-    reuseDeferredPlans: true,
-  });
+  const profiling = process.env.DISPATCH_E2E_LEG_NAME === "full-shard-1048";
+  const phases: Record<string, unknown> = {};
+  if (profiling) {
+    await sql(
+      "create extension if not exists pg_stat_statements",
+      "set log_min_duration_statement = 0",
+      "set pg_stat_statements.track_planning = on"
+    );
+  }
+  try {
+    await seedDismissedThreads({
+      count: 5_000,
+      issueKey: pile.key,
+      prefix: "Mirror",
+      reuseDeferredPlans: true,
+      observe: profiling
+        ? async (phase) => {
+            phases[phase] = await readDismissedFixtureStatements();
+          }
+        : undefined,
+    });
+  } finally {
+    if (profiling) {
+      await testInfo.attach("Dismissed fixture SQL phases", {
+        body: JSON.stringify(phases),
+        contentType: "application/json",
+      });
+      await sql("reset log_min_duration_statement", "reset pg_stat_statements.track_planning");
+    }
+  }
   await sql("vacuum (analyze) public.comments, public.comment_list_marks, public.user_threads");
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
   await expectEmptyInbox("alice");
