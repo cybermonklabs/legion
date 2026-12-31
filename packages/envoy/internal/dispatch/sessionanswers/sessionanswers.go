@@ -964,7 +964,8 @@ func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 // (agent_sessions) or the listener's stored list places in a private project viewer does not see
 // lists nothing, unless viewer is that session; one that none of them places there keeps its list.
 // A post on a file of such a session's conversation is left out of every other session's list by
-// the same rule.
+// the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
+// are of the same moment.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -982,14 +983,16 @@ func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 // List reads the list the current state decides (query); a read that hands out a cursor reads it as
 // of its position instead (ListAsOf).
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
-	hidden, err := OutOfSight(ctx, pool, viewer, session)
+	var items []model.SessionAnswer
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		items, err = list(ctx, tx, viewer, session, since, nil, commandOutcomes)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
-	if hidden {
-		return []model.SessionAnswer{}, nil
-	}
-	return list(ctx, pool, viewer, session, since, nil, commandOutcomes)
+	return items, nil
 }
 
 // ListAsOf is a full read that hands out a cursor: the position at horizon, an event id at or below
@@ -1010,16 +1013,8 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 		if position, err = PositionAt(ctx, tx, viewer, horizon, floor); err != nil {
 			return err
 		}
-		hidden, err := OutOfSight(ctx, tx, viewer, session)
-		if err != nil {
-			return fmt.Errorf("read session %q answers: %w", session, err)
-		}
-		if hidden {
-			items = []model.SessionAnswer{}
-			return nil
-		}
 		if _, err = tx.Exec(ctx, listAsOfPlan); err != nil {
-			return fmt.Errorf("read session %q answers: %w", session, err)
+			return err
 		}
 		moved, err := movedAfter(ctx, tx, position.ID)
 		if err != nil {
@@ -1029,7 +1024,7 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 		return err
 	})
 	if err != nil {
-		return Position{}, nil, err
+		return Position{}, nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
 	return position, items, nil
 }
@@ -1058,14 +1053,17 @@ func movedAfter(ctx context.Context, db queryRower, bound int64) ([]string, erro
 	return moved, nil
 }
 
-// rowsQuerier is what list reads through: a pool, or ListAsOf's transaction.
-type rowsQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // list reads the list at a cut as of the cut (cutQuery), else as of the position asOf (asOfQuery),
-// or as the current state decides it where asOf is nil (query).
-func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session string, since time.Time, asOf *asOfPosition, commandOutcomes bool) ([]model.SessionAnswer, error) {
+// or as the current state decides it where asOf is nil (query). A session out of viewer's sight
+// (OutOfSight) lists nothing.
+func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session string, since time.Time, asOf *asOfPosition, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	hidden, err := OutOfSight(ctx, q, viewer, session)
+	if err != nil {
+		return nil, err
+	}
+	if hidden {
+		return []model.SessionAnswer{}, nil
+	}
 	seen := access.VisibilityArgument(viewer)
 	statement, arguments := query, []any{session, since, seen}
 	if commandOutcomes {
@@ -1083,15 +1081,15 @@ func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session stri
 			statement = commandAsOfQuery
 		}
 	}
-	rows, err := db.Query(ctx, statement, arguments...)
+	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
-		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+		return nil, err
 	}
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
 		return scan(row, session)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+		return nil, err
 	}
 	if items == nil {
 		items = []model.SessionAnswer{}
