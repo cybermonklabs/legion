@@ -10,6 +10,11 @@ is not on the list is `program:other` or `c:other`.
 
 What a stage left in its process counts for a later one with its words, as `earlier` says there.
 
+Pivot's own worker brings some words into each record, so an ability that names one of these concerns
+each stage. An empty stage on Linux has `c:c`, `c:ctypes`, `c:lmdb`, `c:numpy`, `c:other`,
+`c:pydantic_core`, `c:ssl`, `c:xxhash`, `c:yaml`, `c-thread-left`, `changes`, `earlier` and `library`
+beside those of the system, the machine and Python. The first stage of a worker has `imports` too.
+
 No word tells apart the stages that asked for the size, the time, the rights or the owner of a file,
 or for the free space of a disk: an ability for one of these concerns each stage that looks at a
 file, so each record.
