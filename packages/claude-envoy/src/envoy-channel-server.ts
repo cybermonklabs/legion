@@ -4134,7 +4134,7 @@ function installRoleRecord(
       if (sameRole(vars.heldRole, role)) return undefined
       return {
         role: vars.heldRole,
-        session_id: vars.roleTransferFrom ?? identity.id,
+        session_id: identity.id,
         left_by: options.clientInstanceID,
       }
     }
@@ -4158,6 +4158,7 @@ function installRoleRecord(
     const others = left.filter((each) => !sameRole(each.role, role))
     if (leaves !== undefined) {
       await writeLeft([...others.filter((each) => !sameRole(each.role, leaves.role)), leaves])
+      endRole({ identity, vars, followedTopics, role: leaves.role })
     } else if (others.length < left.length) await writeLeft(others)
     if (isClaimed) holdRole({ identity, vars, followedTopics, role })
     else vars.heldRole = undefined
@@ -4247,6 +4248,9 @@ function installRoleRecord(
     }
     const released = roleToLeave(role, own, (await olderRecord())?.record)?.role
     await writeRoleRecord(file, ownRecord(role))
+    if (vars.heldRole !== undefined) {
+      await giveBack({ role: vars.heldRole, session_id: identity.id, left_by: own })
+    }
     requestedRole = role
     return released
   }
@@ -4260,6 +4264,7 @@ function installRoleRecord(
     if (vars.shuttingDown) return
     await moveToRole(role, options.clientInstanceID, true)
     vars.roleTransferFrom = undefined
+    await giveBackLeft()
   }
 
   const tellOfRole = (role: string, text: string): void => {
