@@ -133,7 +133,7 @@ class _Load:
 
     def linked(self, source: str, made: str) -> None: ...
 
-    def write(self, path: str, *, anew: bool) -> None:
+    def write(self, path: str, *, anew: bool, source: str | None = None) -> None:
         self.note("file", path)
 
     def append(self, path: str, *, is_log: bool) -> None:

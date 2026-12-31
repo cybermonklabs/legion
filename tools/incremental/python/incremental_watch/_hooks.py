@@ -108,7 +108,10 @@ class Listener(Protocol):
         """Who reads it gives the same where nothing is there and where the file has nothing in it."""
 
     def load(self, path: str) -> None: ...
-    def write(self, path: str, *, anew: bool) -> None: ...
+    def write(self, path: str, *, anew: bool, source: str | None = None) -> None:
+        """`anew`: what was there goes. `source`: the file of a rename or link that gives the path
+        its content. Told before the change, so what is there is what was."""
+
     def append(self, path: str, *, is_log: bool) -> None:
         """It writes at the end of the file and can't read it. `is_log` is for one of `logging`."""
 
@@ -584,7 +587,7 @@ def _hear(
             if told.hears_all or not _asker().startswith(own):
                 told.hand_on(source)
             _tell_right(told, folder_of(made))
-            told.write(made, anew=True)
+            told.write(made, anew=True, source=source)
             if event == "os.rename":
                 _tell_right(told, folder_of(source))
                 told.remove(source)

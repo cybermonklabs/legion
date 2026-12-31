@@ -11,6 +11,7 @@ import atexit
 import collections
 import contextlib
 import functools
+import hashlib
 import itertools
 import os
 import posix
@@ -73,7 +74,12 @@ class Record(TypedDict):
     """The names of programs that were looked for along `PATH`. What counts is where it leads."""
     left: list[str]
     """Files that the stage read and also changed. What counts is what it left there, or for one that
-    `got` has too that nothing is there, as the stage found it before it made the file."""
+    `got` has too that nothing is there, as the stage found it before it made the file. A file that
+    it made from nothing, or emptied, before it read it, is none of these: what it read is its own."""
+    found_first: dict[str, str]
+    """For some of `left`, the sha256 of what was in the file at the stage's first change of it,
+    where the stage read that before, changed it in place, or took it from a file that it did not
+    make: what the stage ran on. Where nobody can tell that, the file is not here."""
     programs: list[str]
     """That were started."""
     missed: list[str]
@@ -184,6 +190,8 @@ _GOES_ON = (
 _CONTAINERS = {"docker", "podman", "nerdctl"}
 # How much older than its end a write can look: file systems take the time of the last tick.
 _TICK_NS = 10_000_000
+# In bytes: of a larger file that the stage changed, nobody keeps what it found there.
+_FOUND_AT_MOST = 64 << 20
 # In bytes. It has some 30,000 names, and to read them takes longer than many a stage.
 _LARGE_DIRECTORY = 1 << 20
 
@@ -258,6 +266,15 @@ class Seen:
         self.rights: dict[tuple[str, str], bool] = {}  # as it found them first, for `may`
         self.opens: dict[str, bool] = {}  # as it found them first, for `may_write`
         self.sets: set[str] = set()  # those of which it set the rights itself
+        # For each file that was there at the stage's first change of it, where that content can be
+        # what the stage ran on: its sha256 then, or None where nobody can tell (`_first_change`).
+        self.found_first: dict[str, str | None] = {}
+        # The files that it made from nothing, or emptied, before it read them: what it reads there
+        # afterwards is its own, and no input (`_first_change`).
+        self.from_nothing: set[str] = set()
+        # Each file as its first read found it (`_stamp`), so that the first change can tell whether
+        # somebody else changed it in between.
+        self.read_at: dict[str, tuple[int, int, int, int]] = {}
 
     def as_of_now(self) -> Seen:
         """A copy, for who goes through it. A thread that goes on can still be putting into this one
@@ -340,6 +357,7 @@ class Seen:
                     return
                 if not path.startswith(_places.root):
                     self.dated[path] = at.st_ctime_ns
+                self.read_at[path] = _stamp(at)
         if self.got.get(path) == _hooks.NOTHING and there(path) is not None:
             self.found(path, _hooks.SOMETHING)
 
@@ -366,13 +384,14 @@ class Seen:
         if not self.is_between:
             self.read(path)
 
-    def write(self, path: str, *, anew: bool) -> None:
+    def write(self, path: str, *, anew: bool, source: str | None = None) -> None:
         if anew:
             self.hollow.discard(path)
         else:
             self._looks_at_own(path, is_to_change=True)
         if path in self.wrote:
             return
+        self._first_change(path, empties=anew, source=source)
         self._changes(path)
         self.wrote.add(path)
         is_first = path not in self.reads
@@ -392,10 +411,56 @@ class Seen:
             self.missed[_hooks.AT_ITS_END.format(_places.short(path))] = None
         if path in self.wrote:
             return
+        self._first_change(path, empties=False)
         self._changes(path)
         self.wrote.add(path)
         if there(path, follow=False) is None:
             self.made.add(path)
+
+    def _first_change(self, path: str, *, empties: bool, source: str | None = None) -> None:
+        """Before the stage's first change of this file, while what was there still is: whether the
+        stage made it from nothing (`from_nothing`), or what it found there (`found_first`). What
+        the stage read there before, or what it changes in place, or what it took from a file that
+        it did not make, is what it ran on, beside what it left. Nobody can tell where somebody else
+        changed the file after the stage read it, where it is no regular file or larger than
+        `_FOUND_AT_MOST`, or where C code or a program changed it too (`_hear_change`)."""
+        if path in self.wrote:
+            return
+        if path in self.removed:  # its first change was the removal
+            if source is not None and source not in self.from_nothing:
+                self.from_nothing.discard(path)
+                self.found_first[path] = None  # what it got there it did not make
+            return
+        is_read = path in self.reads  # also where a look found nothing
+        if source is not None and not is_read:
+            # A rename or a link: the content is the source's, which the stage made or did not
+            if source in self.from_nothing:
+                self.from_nothing.add(path)
+            else:
+                self.found_first[path] = _content_of(source)
+            return
+        at = there(path, follow=False)
+        if at is None:
+            if not is_read:
+                self.from_nothing.add(path)
+            return  # where it looked and found nothing: `absent`, as the stage left it or not there
+        if not is_read:
+            if empties:
+                self.from_nothing.add(path)
+                return
+        elif not self._is_as_read(path, at):
+            self.found_first[path] = None
+            return
+        self.found_first[path] = _content_of(path)
+
+    def _is_as_read(self, path: str, at: os.stat_result) -> bool:
+        """Whether the file is as the stage's first read found it: nobody wrote it since. Its rights
+        the stage can have set itself, which moves the change time."""
+        then = self.read_at.get(path)
+        if then is None:
+            return False
+        now = _stamp(at)
+        return now[:3] == then[:3] and (now[3] == then[3] or path in self.sets)
 
     def hand_on(self, path: str) -> None:
         found = there(path)
@@ -509,6 +574,7 @@ class Seen:
             return False
         self.wrote.add(path)
         self.made.add(path)
+        self.from_nothing.add(path)  # as `_first_change` has it of a file that was not there
         return True
 
     def may(self, path: str, right: str) -> None:
@@ -553,6 +619,7 @@ class Seen:
 
     def remove(self, path: str) -> None:
         self.hollow.discard(path)
+        self._first_change(path, empties=True)
         self._changes(path)
         self.stands.clear()  # one of them can be below it
         self.removed.add(path)
@@ -692,7 +759,7 @@ class _Forked:
 
     def linked(self, source: str, made: str) -> None: ...  # the library hears it
 
-    def write(self, path: str, *, anew: bool) -> None:
+    def write(self, path: str, *, anew: bool, source: str | None = None) -> None:
         self._tell(b"w" if anew else b"b", path)
 
     def append(self, path: str, *, is_log: bool) -> None:
@@ -922,6 +989,33 @@ def _names(folder: str, kind: Callable[[os.DirEntry[str]], str] | None = None) -
             return {entry.name: (kind or _kind)(entry) for entry in entries}
     except OSError:
         return {}
+
+
+def _stamp(at: os.stat_result) -> tuple[int, int, int, int]:
+    """What changes with each write of a file, by anybody: its inode, size, and both times."""
+    return at.st_ino, at.st_size, at.st_mtime_ns, at.st_ctime_ns
+
+
+def _content_of(path: str) -> str | None:
+    """The sha256 of what is in this file now, as the engine gives it of a file; None where it is no
+    regular file, holds more than `_FOUND_AT_MOST` bytes, or can't be read. Nobody is told of this
+    read: it is the watch's own, inside a hook of Python."""
+    own = contextlib.nullcontext() if _held is None else _held.own_listing()
+    try:
+        with own, _hooks.quiet():
+            handle = posix.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                at = posix.fstat(handle)
+                if not stat.S_ISREG(at.st_mode) or at.st_size > _FOUND_AT_MOST:
+                    return None
+                digest = hashlib.sha256()
+                while chunk := posix.read(handle, 1 << 20):
+                    digest.update(chunk)
+                return digest.hexdigest()
+            finally:
+                posix.close(handle)
+    except OSError:
+        return None
 
 
 # As the library notes them.
@@ -1330,6 +1424,11 @@ def _hear_change(seen: Seen, kind: str, path: str) -> None:
     else:
         seen.ask(path)
         seen.found(path, _FOUND.get(kind, _hooks.SOMETHING))
+    if kind in "wabrh" and (path in seen.wrote or path in seen.removed):
+        # C code or a program read or changed it, and its note comes only now: in which order that
+        # was beside what Python heard, nobody knows
+        seen.from_nothing.discard(path)
+        seen.found_first[path] = None
 
 
 def _hear_right(seen: Seen, kind: str, path: str) -> None:
@@ -1533,6 +1632,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     gone = list[str]()
     for path in seen.again | seen.absent:
         is_kept = counts.outside_of_folders(path) and is_kept_there(path)
+        if path in seen.from_nothing and path not in seen.absent:
+            continue  # it made the file from nothing and then read its own: no input of it
         if path not in left and is_kept and os.path.isfile(path):
             left.append(path)
         elif path in seen.absent and is_kept and there(path, follow=False) is None:
@@ -1620,6 +1721,11 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "others_in": {short(path): made_in.get(path, []) for path in sorted(own_dirs)},
         "variables": sorted(asked.keys() - _OF_A_SESSION),
         "left": sorted(map(short, left)),
+        "found_first": {
+            short(path): found
+            for path in sorted(left)
+            if (found := seen.found_first.get(path)) is not None and path not in seen.absent
+        },
         "searched": sorted(seen.searched | before.searched),
         "programs": list(+seen.programs),
         "missed": [*seen.missed, *earlier_missed],

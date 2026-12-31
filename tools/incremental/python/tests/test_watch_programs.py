@@ -150,6 +150,26 @@ def test_a_library_that_cannot_be_written_is_named(library: str, tmp_path: pathl
     assert os.listdir(tmp_path) == [path.name]
 
 
+@pytest.mark.parametrize("program", [None, "open('held.txt', 'a').write('3')", "open('held.txt').read()"])
+def test_what_a_program_read_or_changed_too_is_not_what_the_stage_found(
+    program: str | None, root: pathlib.Path, stages: Stages
+) -> None:
+    """The stage read the file and changed it; Python's own calls are left out of the notes, so what
+    it found counts. A note of a program comes at the end: whether that was before or after what
+    Python heard, nobody knows."""
+    (root / "held.txt").write_text("1")
+    run = f"subprocess.run([sys.executable, '-c', {program!r}], check=True)" if program else ""
+    (one,) = stages(f"""
+        import pathlib, subprocess, sys
+        held = pathlib.Path("held.txt")
+        held.read_text()
+        held.write_text("2")
+        {run}
+    """)
+    assert "held.txt" in one["left"]
+    assert one["found_first"] == ({} if program else {"held.txt": hashlib.sha256(b"1").hexdigest()})
+
+
 def test_a_database_of_the_stage(stages: Stages) -> None:
     (one,) = stages("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()")
     assert one["files"] == ["words.txt", "words.txt-journal", "words.txt-wal"]

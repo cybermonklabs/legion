@@ -8,6 +8,7 @@ import ctypes
 import enum
 import functools
 import glob
+import hashlib
 import importlib.util
 import inspect
 import itertools
@@ -45,7 +46,7 @@ type Finish = Callable[..., watch.Record]
 OF_EACH = {
     *("earlier", "earlier_variables", "earlier_searched", "began", "ended", "as_of", "got"),
     *("wrote_in", "found_in", "own_changed", "own_seen", "own_listed", "own_lists"),
-    *("may", "may_write"),
+    *("may", "may_write", "found_first"),
 }
 
 
@@ -164,7 +165,9 @@ def test_a_file_that_it_read_and_then_wrote_counts_as_it_left_it(
 ) -> None:
     held = root / "held.txt"
     held.write_text("1")
-    assert used(stage(lambda: held.write_text(held.read_text() + "1"))) == {"left": ["held.txt"]}
+    record = stage(lambda: held.write_text(held.read_text() + "1"))
+    assert used(record) == {"left": ["held.txt"]}
+    assert record["found_first"] == {"held.txt": sha256(b"1")}
 
 
 def test_a_file_that_it_reads_and_adds_to_counts_as_it_left_it(
@@ -252,6 +255,98 @@ def test_a_file_that_it_made_and_then_read_counts_as_it_left_it(
         return held.read_text()
 
     assert used(stage(work)) == {"left": ["held.txt"]}
+
+
+def sha256(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+MADE_FROM_NOTHING = {
+    "open('held.txt', 'w').write('own')": "the file was there and it emptied it",
+    "os.truncate('held.txt', 0), open('held.txt', 'r+').write('own')": "emptied, then written in place",
+    "open('held.txt.beside', 'w').write('own'), os.replace('held.txt.beside', 'held.txt')": "its own file by another name",
+    "os.remove('held.txt'), open('held.txt', 'w').write('own')": "removed and made anew",
+    "open('new.txt', 'w').write('own')": "a new file",
+}
+
+
+@pytest.mark.parametrize("make", MADE_FROM_NOTHING)
+def test_what_it_made_from_nothing_and_then_read_is_its_own_and_no_input(
+    make: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """Another stage can declare the file, and its run put its own bytes back: this stage would
+    then run again and write over them, each time (row 242)."""
+    (root / "held.txt").write_text("of another")
+
+    def work() -> None:
+        eval(make, {"os": os})
+        path = "new.txt" if "new.txt" in make else "held.txt"
+        assert open(path).read() == "own"
+
+    record = stage(work)
+    assert used(record) == {}
+    assert record["found_first"] == {}
+
+
+IN_PLACE = {
+    "open('held.txt', 'a').write('2'); open('held.txt').read()": ("1", "12"),
+    "f = open('held.txt', 'r+'); f.seek(0); f.write('2'); f.close(); open('held.txt').read()": ("1", "2"),
+    "open('held.txt').read(); open('held.txt', 'w').write('2')": ("1", "2"),
+    "open('held.txt').read(); os.replace('other.txt', 'held.txt')": ("1", "of other"),
+    "os.replace('other.txt', 'held.txt'); open('held.txt').read()": ("of other", "of other"),
+    "open('held.txt').read(); os.remove('held.txt'); open('held.txt', 'w').write('2')": ("1", "2"),
+}
+
+
+@pytest.mark.parametrize("change", IN_PLACE)
+def test_what_it_found_in_a_file_that_it_read_and_changed_is_kept_beside_what_it_left(
+    change: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """It read what was there before its first change, changed it in place or added to it, or took
+    it from a file that it did not make: that is what it ran on."""
+    (root / "held.txt").write_text("1")
+    (root / "other.txt").write_text("of other")
+    found, left = IN_PLACE[change]
+    record = stage(lambda: exec(change, {"os": os}))
+    assert (root / "held.txt").read_text() == left
+    assert "held.txt" in record["left"]
+    assert record["found_first"]["held.txt"] == sha256(found.encode())
+
+
+def test_what_somebody_else_wrote_after_the_stage_read_it_is_not_what_it_found(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    held = root / "held.txt"
+    held.write_text("1")
+
+    def work() -> None:
+        held.read_text()
+        with _hooks.quiet():  # not the stage: nobody hears it
+            held.write_text("other")
+            os.utime(held, ns=(1, 1))
+        held.write_text("2")
+
+    record = stage(work)
+    assert record["left"] == ["held.txt"]
+    assert record["found_first"] == {}
+
+
+def test_what_it_found_in_a_large_file_is_not_kept(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_stage, "_FOUND_AT_MOST", 3)
+    (root / "small.txt").write_text("1")
+    (root / "large.txt").write_text("1234")
+
+    def work() -> None:
+        for name in ("small.txt", "large.txt"):
+            with open(name, "a") as file:
+                file.write("x")
+            open(name).read()
+
+    record = stage(work)
+    assert record["left"] == ["large.txt", "small.txt"]
+    assert record["found_first"] == {"small.txt": sha256(b"1")}
 
 
 def test_a_file_that_it_put_in_place_by_another_name_is_its_own(
