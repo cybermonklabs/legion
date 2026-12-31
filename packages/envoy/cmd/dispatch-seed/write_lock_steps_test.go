@@ -29,6 +29,7 @@ const (
 type seedLockFixture struct {
 	database *store.Store
 	run      *seedRun
+	batches  int
 }
 
 func newSeedLockFixture(t *testing.T) *seedLockFixture {
