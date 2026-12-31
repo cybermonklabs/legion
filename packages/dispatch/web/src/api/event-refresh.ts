@@ -481,12 +481,6 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
       targets.push(...itemBlockReads("comment", id));
     }
-    if (event.type === "comment.delivery") {
-      targets.push({
-        queryKey: ["comment"],
-        when: (data) => rowsOf(field(data, "replies")).some((reply) => field(reply, "id") === id),
-      });
-    }
   }
   const found =
     event.type === "comment.delivery"
