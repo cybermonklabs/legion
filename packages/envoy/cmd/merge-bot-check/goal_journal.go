@@ -309,6 +309,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 		}
 		for _, target := range file.Targets {
 			if target.BuildServiceFailure() {
+				out.unread("landed commit %s evidence target %s failed to build for a fault of the build service (%s), and the landed record holds no member change to show that none reaches it", land.Commit, target.Label, target.Class)
 				continue
 			}
 			if why := target.UnknownBuildFailure(); why != "" {
@@ -346,6 +347,7 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 		}
 		for _, target := range leg.cause.Targets {
 			if target.BuildService {
+				out.unread("landed commit %s evidence job %s failed target %s failed to build for a fault of the build service, and the landed record holds no member change to show that none reaches it", land.Commit, job.Name, target.Label)
 				continue
 			}
 			switch {

@@ -83,22 +83,30 @@ const interruptedExit = 8
 var buildServiceExits = []int32{32, 34, 36, 38, 39}
 
 func (f *FailedTargetsFile) noResult(members []MemberChange) bool {
-	if f.TargetsOnly || f.Infrastructure == "" || f.InfrastructureExit != interruptedExit && !slices.Contains(buildServiceExits, f.InfrastructureExit) ||
-		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
-			return slices.Contains(FailedStatuses, t.Status) && t.UnknownBuildFailure() != "" && !t.BuildServiceFailure()
-		}) {
+	if f.TargetsOnly || f.Infrastructure == "" {
 		return false
 	}
 	if f.InfrastructureExit == interruptedExit {
 		return true
 	}
-	if !f.HasGraph() {
+	if !slices.Contains(buildServiceExits, f.InfrastructureExit) || !f.HasGraph() || f.leavesOutAFailedTarget() ||
+		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
+			return slices.Contains(FailedStatuses, t.Status) && t.UnknownBuildFailure() != "" && !t.BuildServiceFailure()
+		}) {
 		return false
 	}
 	rule := newReachRule(f)
 	return !slices.ContainsFunc(members, rule.touchesGlobal) && !slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 		return slices.Contains(FailedStatuses, t.Status) && rule.reachedBy(members, t)
 	})
+}
+
+// LeftOutUnread ends the leg defect the failed-target writer records for a failed target it leaves
+// out of the file because the files the target reads did not read whole.
+const LeftOutUnread = " is left out, as the files it reads did not read whole"
+
+func (f *FailedTargetsFile) leavesOutAFailedTarget() bool {
+	return f.LegDefects == nil || slices.ContainsFunc(*f.LegDefects, func(d string) bool { return strings.HasSuffix(d, LeftOutUnread) })
 }
 
 // BuildServiceMark is whether the file's infrastructure mark is the one the writer gives a target

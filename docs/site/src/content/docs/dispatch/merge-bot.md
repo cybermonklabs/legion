@@ -496,19 +496,24 @@ coincided with a rise in the recorded machine or job-cgroup out-of-memory kill c
 treats the file as infrastructure evidence, and the cause is unknown.
 
 Where the writer marks the file for a Bazel exit none of 0, 1 and 3, it records the exit as
-`infrastructure_exit`. Exit 8, an interrupted run, means the job has no result. Exits 32 (an
-error of a remote environment, such as a module registry), 34 (a remote execution or cache error),
-36 (the local environment), 38 (publishing the build's events) and 39 (the remote cache evicted a
-blob) mean the job has no result only where the file names the build graph, no member's change
-reaches one of its failed targets, and no member changes a global file. A member's change can
-cause each of these exits, also before any target fails: a registry override in `MODULE.bazel`
-gives 32, a strategy in `.bazelrc` gives 36, and a Build Event Protocol file flag gives 38.
-Otherwise the exit is an unknown cause. The failed targets of a job that has no result name no
-member. A target beside such an exit that failed for a class an action's own work can cause makes
-the cause unknown. So does every other exit, since a member's change can cause it: 2 (a bad
-option), 4 (no test target), 7 (analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a
-broken `MODULE.bazel`) and the rest. The bot reads the members' changes for each file with a
-build graph and such a class or exit, so that it can apply these rules.
+`infrastructure_exit`. Exit 8, an interrupted run, means the job has no result, whatever its failed
+targets. Exits 32 (an error of a remote environment, such as a module registry), 34 (a remote
+execution or cache error), 36 (the local environment), 38 (publishing the build's events) and 39
+(the remote cache evicted a blob) mean the job has no result only where the file names the build
+graph, keeps every failed target, no member's change reaches one of its failed targets, and no
+member changes a global file. The file does not keep every failed target where the writer left one
+out because the files it reads did not read whole, or dropped the leg defects to cut targets to the
+reader's size. A member's change can cause each of these exits, also before any target fails: a
+registry override in `MODULE.bazel` gives 32, a block in the file that `--downloader_config` in
+`.bazelrc` names gives 32 during module resolution, a strategy in `.bazelrc` gives 36, and a Build
+Event Protocol file flag gives 38. So a global file includes each checkout file that `.bazelrc`, or
+a file it imports, names as an option value. Otherwise the exit is an unknown cause. The failed
+targets of a job that has no result name no member. A target beside exit 32, 34, 36, 38 or 39 that
+failed for a class an action's own work can cause makes the cause unknown. So does every other
+exit, since a member's change can cause it: 2 (a bad option), 4 (no test target), 7 (analysis), 33
+(Bazel out of memory), 37 (Bazel's crash), 48 (a broken `MODULE.bazel`) and the rest. The bot reads
+the members' changes for each file with a build graph and such a class or exit, so that it can
+apply these rules.
 
 For a recorded one-job staging run, the reader takes `bep.json` from the root of `bazel-bep`.
 The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed
@@ -1217,7 +1222,9 @@ retains the collected evidence, including an unsuccessful check.
   run GitHub lets through stands at the day's end on the head of a pull request open when the check runs, or one in the day's journal, that the bot was not merging; and checks the
   bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
   day, which GitHub's `main` must hold.
-- `goal` checks group timing, cancellations and new failures on exact landed trees.
+- `goal` checks group timing, cancellations and new failures on exact landed trees. It reads a
+  target that failed to build for a fault of the build service as unread, since the landed record
+  holds no member change to show that no member reaches it.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.

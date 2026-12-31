@@ -40,6 +40,8 @@ as a reason. A target whose own build failed keeps the verdict's failure class, 
 spawn's exit and whether its class is infrastructure, from which the reader names no member,
 as from a spawn a signal ended. The recorded out-of-memory kill counts (--oom-kills, from
 oom-kills.json) go in as oom_kills. A count it could not read is null; a rise in either marks the file.
+The global names include each checkout file that .bazelrc, or a file it imports, names as an
+option value, such as the --downloader_config file.
 Optional evidence: --outputs identifies each failed target's own test log, and --tree lists
 the targets that depend on //:tree. The file keeps comparable failure records, named paths
 for whole-tree targets, the leg's canonical Bazel options and separate leg and target defects.
@@ -208,7 +210,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			legDefect("%s reads %s, which the checkout does not hold", t.Label, strings.Join(missing, ", "))
 		}
 		if !ok || len(missing) > 0 || sharedErr != nil {
-			legDefect("%s is left out, as the files it reads did not read whole", t.Label)
+			legDefect("%s%s", t.Label, mergebot.LeftOutUnread)
 			continue
 		}
 		target := t.failedTarget(inputs)
@@ -245,7 +247,11 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	if err != nil {
 		legDefect("%v", err)
 	}
-	file.GlobalNames = append(slices.Clone(globalNames), names...)
+	rcNames, err := bazelrcFileNames(in.workspace)
+	if err != nil {
+		legDefect("%v", err)
+	}
+	file.GlobalNames = append(append(slices.Clone(globalNames), names...), rcNames...)
 	slices.Sort(file.GlobalNames)
 	file.GlobalNames = slices.Compact(file.GlobalNames)
 	file.Complete = len(reasons) == 0
@@ -696,4 +702,70 @@ func moduleFileNames(workspace string) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+func bazelrcFileNames(workspace string) ([]string, error) {
+	var names []string
+	seen := map[string]bool{".bazelrc": true}
+	queue := []string{".bazelrc"}
+	for len(queue) > 0 {
+		file := queue[0]
+		queue = queue[1:]
+		b, err := os.ReadFile(filepath.Join(workspace, file))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s is unreadable: %v", file, err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 || strings.HasPrefix(fields[0], "#") {
+				continue
+			}
+			for _, field := range fields[1:] {
+				if strings.HasPrefix(field, "#") {
+					break
+				}
+				value := field
+				if strings.HasPrefix(value, "-") {
+					_, v, ok := strings.Cut(value, "=")
+					if !ok {
+						continue
+					}
+					value = v
+				}
+				p, ok := checkoutFileNamed(workspace, strings.Trim(value, `"'`))
+				if !ok || seen[p] {
+					continue
+				}
+				seen[p] = true
+				names = append(names, path.Base(p))
+				if fields[0] == "import" || fields[0] == "try-import" {
+					queue = append(queue, p)
+				}
+			}
+		}
+	}
+	return names, nil
+}
+
+func checkoutFileNamed(workspace, value string) (string, bool) {
+	value = strings.TrimPrefix(value, "%workspace%/")
+	if rest, ok := strings.CutPrefix(value, "//"); ok {
+		pkg, name, ok := strings.Cut(rest, ":")
+		if !ok {
+			return "", false
+		}
+		value = path.Join(pkg, name)
+	}
+	if value == "" || !filepath.IsLocal(value) {
+		return "", false
+	}
+	p := path.Clean(value)
+	info, err := os.Stat(filepath.Join(workspace, p))
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	return p, true
 }
