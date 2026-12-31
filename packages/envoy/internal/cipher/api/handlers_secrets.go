@@ -286,7 +286,7 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 			version, err := s.deps.Policy.ConfirmedVersion(r.Context(), name, lk, func(set *policy.Set, names []string) (bool, error) {
 				return s.deps.Machine.MayConfirmSecretVersion(r.Context(), who.enrollment, set, names)
 			})
-			if err != nil {
+			if err != nil && !errors.Is(r.Context().Err(), context.Canceled) {
 				var membership *projectaccess.MemberKindUncheckable
 				if errors.As(err, &membership) {
 					err = fmt.Errorf("check membership of %s: %w", membership.Person, membership.Err)

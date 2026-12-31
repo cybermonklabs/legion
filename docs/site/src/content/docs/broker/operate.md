@@ -3201,7 +3201,7 @@ gets one until the broker is rolled forward again.
     It returns the resource to a session allowed automatic access, or whose operator may approve its own request with sign-in enabled.
     Withheld names, and names for which the session meets neither condition, yield the ordinary reread response.
     For a source served only through profiles of other names, at least one profile at the validated version must meet those conditions.
-    The broker logs failed confirmation reads at `WARN` and leaves the version out of the response.
+    The broker logs failed confirmation reads at `WARN`, except a read that ends because the caller ended its request, and leaves the version out of the response.
     The field is omitted when the policy, the store or the read does not permit confirmation.
     The reread answer carries no secret value.
   A name no secret can carry is `400` `SECRET_NAME_INVALID` to every caller, a check of its shape
