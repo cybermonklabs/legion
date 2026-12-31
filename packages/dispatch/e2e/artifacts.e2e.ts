@@ -31,6 +31,7 @@ import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } fr
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
+import { openView, viewButton, viewPanel, viewRow } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -117,7 +118,7 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
 
   page.on("filechooser", () => {});
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(documentEditor(page)).toContainText("The original document.");
   await expect.poll(sockets).toBe(1);
   await openArtifacts(page, testInfo.project.name === "iphone");
@@ -209,7 +210,7 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   const notes = page.getByTestId("artifact-notes-md");
   await expect(notes).toContainText("notes.md");
   await expect(notes.getByRole("button", { name: /make primary/i })).toHaveCount(0);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(documentEditor(page)).toContainText("The original document.");
 
   await createComment(issue.key, {
@@ -779,8 +780,9 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(tablist.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
+    await expect(viewButton(page, "Plan")).toBeVisible();
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    await expect(viewRow(page).getByRole("button", { exact: true, name: "Steps" })).toHaveCount(0);
     const tabNames = await tabs.allTextContents();
     const wholeInTablist = (tab: Locator) =>
       expect
@@ -1319,7 +1321,7 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   });
   const traffic = watchApiRequests(page);
   await page.goto(`/issues/${issue.key}/spec`);
-  const picker = page.getByTestId("issue-tabs").getByLabel("Version", { exact: true });
+  const picker = viewRow(page).getByLabel("Version", { exact: true });
   await expectQueriesSettled(page, traffic, () => expect(picker).toBeVisible());
   expect(pages).toEqual([]);
   const firstRead = page.waitForResponse(
@@ -1349,9 +1351,9 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   expect(pages).toEqual(["0", "50"]);
   await older.click();
   await expect(page).toHaveURL(/\?v=3$/u);
-  await expect(page.getByRole("tabpanel")).toContainText("Revised draft text.");
+  await expect(viewPanel(page, "Spec")).toContainText("Revised draft text.");
   await expect(
-    page.getByTestId("issue-tabs").getByRole("button", {
+    viewRow(page).getByRole("button", {
       name: "Version Version 3 — Draft 3",
     })
   ).toBeVisible();
