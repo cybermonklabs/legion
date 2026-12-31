@@ -137,9 +137,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
   It reports identical failures on both schemas as uncovered cases.
-  A failure is identical when the testing package wrote the same output for the test on both schemas:
-  the result lines of the test and its subtests, the test's `<file>.go:<line>:` messages, and any panic or timeout with its goroutine trace.
-  Log lines that other code writes during the test are not compared.
+  A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order and without durations.
+  The comparison drops only lines it names exactly: test framing, the replay's own markers, testdb's migrated-template line, the sqlcheck summaries, and the `outbox notice queued` log records.
+  It replaces each database name that the run's test process drew with `<prefix>_<database-id>`, and any other difference, such as a port, a duration or another log line, refuses.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
   For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
