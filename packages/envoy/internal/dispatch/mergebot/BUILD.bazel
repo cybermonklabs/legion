@@ -231,7 +231,7 @@ go_test(
         "window_checks_parity_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
-    data = glob(["testdata/**"]) + [
+    data = glob(["testdata/**"]) + glob(["*.go"], exclude = ["*_test.go"]) + [
         "//:workflows",
         "//packages/envoy/cmd/merge-bot-check",
     ],  # keep

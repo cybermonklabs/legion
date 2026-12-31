@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 type buildStagings struct {
@@ -68,9 +71,72 @@ func (s *buildStagings) IntendPush(_ context.Context, repo string, staging uuid.
 	return true, nil
 }
 
+const buildRigWindowInput = "build-rig-window-input"
+
+func (s *buildStagings) StagingWindowInput(context.Context, string) (string, error) {
+	return buildRigWindowInput, nil
+}
+
+// bot steps the rig's staging in stage mode, after a judged window pass that reads each member
+// ready at its staged head.
 func (r *buildRig) bot() (*Bot, *buildStagings) {
 	stagings := &buildStagings{}
-	return &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}, stagings
+	b := &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}
+	at := r.now
+	snapshot := mergewindow.Snapshot{Repo: r.s.Repo, DefaultBranch: "main", BaseSHA: r.s.BaseSHA, GitHubReadinessCompleteAt: &at}
+	evaluation := mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: buildRigWindowInput}
+	for _, m := range r.s.Members {
+		pr := mergewindow.PullRequest{Number: m.Number, Head: m.Head, BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
+		mergewindowtest.SetGitHubInputs(&pr, r.s.BaseSHA)
+		snapshot.PullRequests = append(snapshot.PullRequests, pr)
+		evaluation.Admissions = append(evaluation.Admissions, mergewindow.Admission{Number: m.Number, Head: m.Head, Kind: mergewindow.Free})
+	}
+	StagingEvaluationForTest(b, r.s.Repo, snapshot, evaluation)
+	return b, stagings
+}
+
+// draftInWindow makes the window's read show member number of the rig's staging as a draft.
+func (r *buildRig) draftInWindow(b *Bot, number int) {
+	r.t.Helper()
+	seen := b.latest[r.s.Repo]
+	prs := slices.Clone(seen.snapshot.PullRequests)
+	i := slices.IndexFunc(prs, func(pr mergewindow.PullRequest) bool { return pr.Number == number })
+	if i < 0 {
+		r.t.Fatalf("the window does not read #%d", number)
+	}
+	prs[i].Draft = true
+	seen.snapshot.PullRequests = prs
+	b.latest[r.s.Repo] = seen
+}
+
+func TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		end  func(r *buildRig)
+		want StagingVerdict
+	}{
+		{"passed", func(r *buildRig) { r.partsRun(nil) }, StagingPassed},
+		{"failed", func(r *buildRig) {
+			r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}})
+		}, StagingNotReady},
+		{"no_result", func(r *buildRig) { r.lostRun(jobRun{end: "failed:DeadlineExceeded"}) }, StagingNotReady},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			tc.end(r)
+			b, stagings := r.bot()
+			r.draftInWindow(b, 1)
+			r.stepBot(b)
+			if !slices.Equal(stagings.ended, []StagingVerdict{tc.want}) || len(stagings.unknown) != 0 || len(stagings.pushes) != 0 || len(stagings.cancels) != 0 {
+				t.Fatalf("ends %v %v, pushes %v, cancels %v; want the staging to end %s with no new push", stagings.ended, stagings.unknown, stagings.pushes, stagings.cancels, tc.want)
+			}
+			if left := stagings.left[0]; len(left) != 1 || left[0].Number != 1 || left[0].Reason != LeftNotReady || left[0].Test != string(LeftOutDraft) {
+				t.Fatalf("departures %+v; want #1 alone, not ready as a draft at the run's end", left)
+			}
+		})
+	}
 }
 
 func (r *buildRig) stepBot(b *Bot) {

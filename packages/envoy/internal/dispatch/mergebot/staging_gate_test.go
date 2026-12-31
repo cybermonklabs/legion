@@ -145,12 +145,10 @@ func TestMergeBotReadyRequiresAnOpenPublishedGateAtTheStagingsEnd(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			r := gatedLandingRig(t, tc.gateCase, 1)
 			r.step(t)
-			want := mergebot.StagingNotReady
-			if tc.ready {
-				want = mergebot.StagingPassed
-			}
-			if got := r.first(t).Verdict; got != want {
-				t.Fatalf("staging verdict = %s, want %s", got, want)
+			st := r.first(t)
+			left := departures(t, r, st.ID)
+			if st.Verdict != mergebot.StagingPassed || tc.ready != (len(left) == 0) || !tc.ready && (len(left) != 1 || left[1].reason != mergebot.LeftNotReady) {
+				t.Fatalf("staging verdict = %s, departures %+v; want a pass with #1 gone not_ready unless its gate is open", st.Verdict, left)
 			}
 		})
 	}
@@ -301,8 +299,8 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
 	r.step(t)
-	if got := r.first(t); got.Verdict != mergebot.StagingNotReady || len(got.Members) != 4 {
-		t.Fatalf("first staging = %+v, want the recorded four-member group ended not_ready", got)
+	if got := r.first(t); got.Verdict != mergebot.StagingPassed || len(got.Members) != 4 || len(departures(t, r, got.ID)) != 1 || departures(t, r, got.ID)[2].reason != mergebot.LeftNotReady {
+		t.Fatalf("first staging = %+v, want the recorded four-member group passed with #2 alone gone not_ready", got)
 	}
 	recheckGroup(t, r)
 	r.step(t)
@@ -338,8 +336,9 @@ func TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCh
 					requireDesignGateCheck(r, check)
 				}
 				r.step(t)
-				if got, want := r.first(t).Verdict, mergebot.StagingNotReady; got != want {
-					t.Fatalf("staging verdict = %s, want %s", got, want)
+				st := r.first(t)
+				if left := departures(t, r, st.ID); st.Verdict != mergebot.StagingPassed || len(left) != 1 || left[1].reason != mergebot.LeftNotReady {
+					t.Fatalf("staging verdict = %s, departures %+v; want a pass with #1 alone gone not_ready", st.Verdict, left)
 				}
 			})
 		}

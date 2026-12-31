@@ -82,11 +82,10 @@ func TestStagingWaitsForItsChangedInputThenUsesTheNewFacts(t *testing.T) {
 			want := mergebot.StagingPassed
 			if !ready {
 				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
-				want = mergebot.StagingNotReady
 			}
 			r.step(t)
-			if st := r.first(t); st.Verdict != want || len(st.Pushes) != 1 {
-				t.Fatalf("new input did not decide from its own facts: %+v, want %s", st, want)
+			if st := r.first(t); st.Verdict != want || len(st.Pushes) != 1 || len(departures(t, r, st.ID)) != map[bool]int{true: 0, false: 1}[ready] {
+				t.Fatalf("new input did not decide from its own facts: %+v, want %s with #1 gone unless it is ready", st, want)
 			}
 		})
 	}
@@ -157,8 +156,8 @@ func TestACompletedStagingKeepsItsRunWhileConflictAnswersArePending(t *testing.T
 		want   mergebot.StagingVerdict
 	}{
 		{"pending_then_clean", "", mergebot.StagingPassed},
-		{"real_hold", conflicts.VerdictConflict, mergebot.StagingNotReady},
-		{"base_conflict", conflicts.VerdictChangeConflictsBase, mergebot.StagingNotReady},
+		{"real_hold", conflicts.VerdictConflict, mergebot.StagingPassed},
+		{"base_conflict", conflicts.VerdictChangeConflictsBase, mergebot.StagingPassed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStagingRig(t)
@@ -210,11 +209,8 @@ func TestACompletedStagingKeepsItsRunWhileConflictAnswersArePending(t *testing.T
 			if got.ID != started.ID || got.Verdict != tc.want || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
 				t.Fatalf("original staging = %+v, want verdict %s at original run 100", got, tc.want)
 			}
-			if tc.want == mergebot.StagingNotReady {
-				left := departures(t, r, got.ID)
-				if len(left) != 1 || left[1].reason != mergebot.LeftNotReady {
-					t.Fatalf("known conflict did not remove just #1: %+v", left)
-				}
+			if left := departures(t, r, got.ID); tc.answer == "" && len(left) != 0 || tc.answer != "" && (len(left) != 1 || left[1].reason != mergebot.LeftNotReady) {
+				t.Fatalf("departures %+v; want #1 alone gone not_ready on a known conflict, and none when clean", left)
 			}
 		})
 	}

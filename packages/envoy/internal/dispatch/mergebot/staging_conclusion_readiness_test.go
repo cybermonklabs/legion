@@ -67,7 +67,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			case "failed_check_not_listed":
 				failed = false
 				pr.GitHubReadiness.HeadChecks.Contexts[1].Conclusion = "FAILURE"
-				r.readiness.Evaluation.Admissions = nil
+				r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(r.readiness.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 1 })
 			case "missing_member":
 				failed = false
 				r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[1:]
@@ -75,12 +75,10 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
 			st := r.first(t)
-			want := mergebot.StagingNotReady
-			if kind == "ready_control" || kind == "recovers" {
-				want = mergebot.StagingPassed
-			}
-			if st.Verdict != want {
-				t.Fatalf("conclusion verdict=%s, want %s; %s", st.Verdict, want, r.logs.String())
+			ready := kind == "ready_control" || kind == "recovers"
+			left := departures(t, r, st.ID)
+			if st.Verdict != mergebot.StagingPassed || ready != (len(left) == 0) || !ready && (len(left) != 1 || left[1].reason != mergebot.LeftNotReady) {
+				t.Fatalf("conclusion verdict=%s, departures %+v; want a pass with #1 gone not_ready unless it is ready; %s", st.Verdict, left, r.logs.String())
 			}
 			if kind == "failed_check_not_listed" {
 				if got := departures(t, r, st.ID)[1].test; got != "check_not_passed: pr-title" {
@@ -133,8 +131,8 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 	r.g.jobs[100] = greenStagingJobs()
 	r.step(t)
 	st := r.first(t)
-	if st.Verdict != mergebot.StagingNotReady {
-		t.Fatalf("the claimed issue's failing result ended staging with %s, want not_ready", st.Verdict)
+	if st.Verdict != mergebot.StagingPassed || len(departures(t, r, st.ID)) != 1 {
+		t.Fatalf("the claimed issue's failing result ended staging with %s, want a pass with #1 alone gone", st.Verdict)
 	}
 	if got := departures(t, r, st.ID)[1]; got.issue != "CLAIM-1" || got.test != "issue_results_not_passed" {
 		t.Fatalf("departure = %+v, want CLAIM-1 and issue_results_not_passed", got)
