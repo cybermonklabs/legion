@@ -19,6 +19,7 @@ const (
 	ReviewBaseEnv         = "LEGION_REVIEW_BASE"
 	ReviewBaseRefEnv      = "LEGION_REVIEW_BASE_REF"
 	ReviewCheckoutOnlyEnv = "LEGION_REVIEW_CHECKOUT_ONLY"
+	TaskWorktreeEnv       = "LEGION_TASK_WORKTREE"
 	ReviewGitExecEnv      = "LEGION_REVIEW_GIT"
 	ReviewFetchRepoEnv    = "LEGION_REVIEW_FETCH_REPOSITORY"
 )
@@ -104,18 +105,39 @@ func PrepareReviewSnapshots(ctx context.Context, run Runner, dir, base, head str
 	return err
 }
 
-func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
+// PreparePodCheckout verifies the recorded commits and opens the assigned working copy.
+func PreparePodCheckout(ctx context.Context, run Runner, dir, base, head, gitBase, worktree string) (string, error) {
 	store, err := openReviewPreparation(ctx, run, dir, base, head)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer store.close()
 	origin, err := store.originFromWorker(gitBase, "", "", GitHubCredentialHelper)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = store.prepare(ctx, base, head, origin, false)
-	return err
+	if _, err := store.prepare(ctx, base, head, origin, false); err != nil {
+		return "", err
+	}
+	if worktree == "" {
+		return dir, nil
+	}
+	issue, err := layoutWorkspace(dir)
+	if err != nil {
+		return "", err
+	}
+	task, err := ProvisionTaskAt(ctx, run, issue, worktree, head, store.log, nil, origin)
+	if err != nil {
+		return "", fmt.Errorf("open the task working copy at %s: %w", head, err)
+	}
+	result, err := RunChecked(ctx, run, []string{"git", "rev-parse", "--verify", "HEAD"}, isolatedGitConfig, task.Dir)
+	if err != nil {
+		return "", fmt.Errorf("read the task working copy's HEAD: %w", err)
+	}
+	if actual := strings.TrimSpace(result.Stdout); actual != head {
+		return "", &TaskCheckoutUnavailable{Revision: head, Err: fmt.Errorf("task working copy %s is at %s, expected %s", task.Dir, actual, head)}
+	}
+	return task.Dir, nil
 }
 
 func (store *reviewObjectStore) originFromWorker(gitBase, caFile, servedRepo, helper string) (ReviewOrigin, error) {

@@ -390,6 +390,33 @@ func TestACheckOfAHiddenReportStartsAtItsCommitOnceTheReportCanBeRead(t *testing
 	p.started(pacedLaunchHead)
 }
 
+func TestAnUnjoinedAttestationHoldsTheLaunchAndTellsTheArchitect(t *testing.T) {
+	t.Parallel()
+	check := dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, Attests: []string{"a", "b"}}
+	p := newPacedLaunchRig(t, check, func(snapshot *dispatch.WorkflowSnapshot) {
+		a := dispatch.WorkflowTask{ID: "a", Role: "implementer", Repository: pacedLaunchRepo}
+		b := dispatch.WorkflowTask{ID: "b", Role: "implementer", Repository: pacedLaunchRepo}
+		snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{a, b, check}}
+		snapshot.Attempts[0].Inputs = []dispatch.WorkflowInput{{Attempt: "a", Attests: true}, {Attempt: "b", Attests: true}}
+		snapshot.Attempts = append(snapshot.Attempts,
+			dispatch.WorkflowAttempt{ID: "a", Task: "a", Definition: a, Report: &report.Receipt{Facts: report.Facts{Commit: pacedLaunchHead}}},
+			dispatch.WorkflowAttempt{ID: "b", Task: "b", Definition: b, Report: &report.Receipt{Facts: report.Facts{Commit: pacedLaunchNextHead}}},
+		)
+	})
+	const reason = "no attested task holds the others: add a task that joins them"
+	p.deliverSettled()
+	p.waiting(1, reason)
+	p.nextPacedRead(0)
+	p.waiting(2, reason)
+	if sent := len(p.dispatch.sent); sent != 0 {
+		t.Fatalf("a held launch sent %d confirmations", sent)
+	}
+	if heard := p.noticesForTheArchitect(); len(heard) != 1 || !strings.Contains(heard[0], reason) ||
+		!strings.Contains(heard[0], "a, b") || !strings.Contains(heard[0], "check") {
+		t.Fatalf("architect notices = %q, want one notice naming check and its inputs a, b", heard)
+	}
+}
+
 func TestALaunchWithoutAReadableHeadWaitsForAPacedRead(t *testing.T) {
 	t.Parallel()
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, nil)

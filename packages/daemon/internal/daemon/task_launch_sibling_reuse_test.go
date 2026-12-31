@@ -183,7 +183,7 @@ func TestANeverPlacedSessionMatchesOnlyItsIssueWorkspace(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&state, &snapshot, &attempt)
 			}
-			if got := taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, repository.String()); got != tc.match {
+			if got := taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, repository.String(), ""); got != tc.match {
 				t.Fatalf("placement match = %t, want %t", got, tc.match)
 			}
 		})

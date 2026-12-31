@@ -169,11 +169,11 @@ While no pull request is recorded, a role of type `review` that the issue's plan
 Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
 When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 
-Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
-It does so for every role told `LEGION_REVIEW_HEAD`, which the runtime tells review roles alone; it reads that variable, not its `--role` flag, which names the agent's pod slot and may differ when an agent is numbered or runs another role's step.
+Role initialization fills missing commits in the existing object store and refuses an unverifiable launch head or base.
+The runtime supplies `LEGION_REVIEW_HEAD` for review evidence or to open a task working copy at its assigned revision.
 It fetches each commit by its full ID with the role's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
-After verification, role-init writes the workspace path and both full commit IDs to the pod's `roles` log:
-`role-init: recorded review commits verified in <dir>: head <head>, base <base>` (`prepareReviewObjects`, `internal/launcher/roleinit_linux.go`).
+After verification, role-init writes the workspace path, the full head commit ID and any base commit ID to the pod's `roles` log.
+`role-init: recorded review commits verified in <dir>: head <head>, base <base>` (`prepareRoleCheckout`, `internal/launcher/roleinit.go`).
 A refused preparation writes no success line.
 The line proves verification, not the role's registration, which a check reads separately.
 A pod's log disappears with the pod, so a check must save the line while the pod runs.
