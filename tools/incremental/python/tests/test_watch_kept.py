@@ -2,27 +2,46 @@
 
 from __future__ import annotations
 
+import builtins
+import xml.etree.ElementTree
+import io
 import functools
 import gc
 import importlib
+import importlib.machinery
 import inspect
+import logging
+import logging.config
 import os
 import pathlib
+import posix
 import random
 import shutil
 import socket
 import subprocess
 import sys
 import textwrap
+import time
 import types
 import typing
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from typing import Any
 
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _c_code, _hooks, _kept, _library, _places, _stage
+from incremental_watch import (
+    _c_code,
+    _heard,
+    _hooks,
+    _kept,
+    _library,
+    _places,
+    _reach,
+    _stage,
+    _things,
+)
 
 type Work = Callable[[], object]
 type Finish = Callable[[Work], watch.Record]
@@ -118,6 +137,43 @@ WAYS = {
                 texts.append(open("table.txt").read())
             return texts[0]
         """,
+    "a default argument of a function by another name": """
+        def made(texts=[]):
+            if not texts:
+                texts.append(open("table.txt").read())
+            return texts[0]
+        use = made
+        del made
+        """,
+    "a named default argument": """
+        def use(*, texts=[]):
+            if not texts:
+                texts.append(open("table.txt").read())
+            return texts[0]
+        """,
+    "an attribute of a cached function": """
+        import functools
+        @functools.cache
+        def table(): return []
+        table.texts = []
+        def use():
+            if not table.texts:
+                table.texts.append(open("table.txt").read())
+            return table.texts[0]
+        """,
+    "a new name": """
+        def use():
+            if "text" not in globals():
+                globals().setdefault("text", open("table.txt").read())
+            return globals()["text"]
+        """,
+    "a list that is an attribute of a function": """
+        def use():
+            if not use.texts:
+                use.texts.append(open("table.txt").read())
+            return use.texts[0]
+        use.texts = []
+        """,
     "an attribute of a function": """
         def use():
             if not hasattr(use, "text"):
@@ -185,6 +241,11 @@ def read_own() -> str:
     return open("own.txt").read()
 
 
+def ask_for_all() -> object:
+    """With these it can get at all that each module has."""
+    return sys.modules, vars
+
+
 @pytest.fixture
 def load(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., types.ModuleType]:
     def load(source: str, name: str = "tables", file: str | None = None) -> types.ModuleType:
@@ -202,12 +263,31 @@ def test_what_a_module_keeps_counts_for_a_later_stage(
     way: str, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
     tables = load(WAYS[way])
-    texts = list[str]()
-    records = [stage(lambda: texts.append(tables.use())) for _ in range(2)]
-    assert texts == ["old", "old"]
+    records = [stage(tables.use) for _ in range(2)]  # and nothing of this test has the text
+    assert tables.use() == "old"
     assert [record["files"] for record in records] == [["table.txt"], ["table.txt"]]
     assert [record["earlier"] for record in records] == [[], ["table.txt"]]
     assert [record["as_of"] for record in records] == [{}, {"table.txt": records[0]["began"]}]
+
+
+def test_the_same_answer_of_a_function_from_another_file_is_left_too(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The function keeps what it kept before, but a later stage has it from the second file now."""
+    (root / "own.txt").write_text("old")
+    tables = load("""
+        import functools, os
+        @functools.cache
+        def use():
+            return len(open("own.txt" if os.path.exists("flag") else "table.txt").read())
+        def again():
+            open("flag", "w").close()
+            use.cache_clear()
+            use()
+        """)
+    assert stage(tables.use)["files"] == ["table.txt"]
+    stage(tables.again)
+    assert "own.txt" in stage(tables.use)["files"]
 
 
 @pytest.mark.parametrize("way", WAYS)
@@ -216,7 +296,7 @@ def test_what_no_module_keeps_does_not(
 ) -> None:
     load(WAYS[way])
     assert stage(read_own)["files"] == ["own.txt"]
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
 
 
 def test_a_class_keeps_it_for_whoever_imports_the_class(
@@ -260,13 +340,13 @@ def test_what_a_stage_asked_for_counts_for_a_later_one_as_its_files_do(
         return os.environ["LEVEL"]
 
     stage(asks)
-    record = stage(lambda: None)
+    record = stage(ask_for_all)
     assert (record["variables"], record["searched"], record["of_project"]) == (["TZ"], [], [])
     assert record["named"] == record["earlier_variables"] == record["earlier_searched"] == []
     assert record["missed"] == [_stage._LEFT_UNSEEN.format("NAMED, LEVEL")]
 
     stage(lambda: setattr(settings, "level", asks()))
-    record = stage(lambda: None)
+    record = stage(ask_for_all)
     assert record["earlier_variables"] == ["LEVEL", "NAMED"]
     assert (record["of_project"], record["named"]) == (["LEVEL"], ["NAMED"])
     assert set(record["earlier_searched"]) == {"greet", "sh"}
@@ -284,7 +364,7 @@ def test_a_variable_that_a_library_asked_for_counts_for_each_later_stage(
     source = "import os\ndef use():\n    return os.environ['BACKEND']\n"
     library = load(source, "asker", f"{sys.prefix}/lib/asker.py")
     stage(library.use)
-    assert stage(lambda: None)["earlier_variables"] == ["BACKEND"]
+    assert stage(ask_for_all)["earlier_variables"] == ["BACKEND"]
 
 
 def test_what_is_read_between_two_stages_counts_for_each_later_one(
@@ -292,13 +372,13 @@ def test_what_is_read_between_two_stages_counts_for_each_later_one(
 ) -> None:
     """It was imported or taken out of a pickle there, and is kept. What the host does for itself
     after it has said so is not."""
-    stage(lambda: None)
+    stage(ask_for_all)
     watch.before_stages(str(root), str(root / ".scratch"))
     read_own()
     watch.pause()
     open("table.txt").read()
     for _ in range(2):
-        record = stage(lambda: None)
+        record = stage(ask_for_all)
         assert (record["files"], record["earlier"]) == (["own.txt"], ["own.txt"])
 
 
@@ -315,7 +395,7 @@ def test_a_directory_that_an_earlier_stage_changed_itself_is_as_that_one_left_it
         (root / "puts/own").write_text("")
 
     first = stage(work)
-    second = stage(lambda: None)
+    second = stage(ask_for_all)
     assert first["found_in"] == {"puts": _places.answer_of_names({"a": "file"})}
     assert second["found_in"] == {"puts": _places.answer_of_names({"a": "file", "own": "file"})}
 
@@ -338,7 +418,7 @@ def test_the_variables_of_the_host_or_a_library_are_not_left_by_the_stage(
     watch.pause()
     monkeypatch.delenv("OF_THE_HOST")
     watch.finish_stage()
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
     monkeypatch.delenv("OF_A_LIBRARY")
 
 
@@ -348,7 +428,7 @@ def test_a_variable_that_the_stage_set_and_took_away_is_not_left(stage: Finish) 
         del os.environ["TABLE"]
 
     stage(work)
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
 
 
 def test_a_line_that_python_keeps_of_a_file_is_not_left(root: pathlib.Path, stage: Finish) -> None:
@@ -356,7 +436,7 @@ def test_a_line_that_python_keeps_of_a_file_is_not_left(root: pathlib.Path, stag
     (root / "helpers.py").write_text("def helps():\n    return 1\n")
     helpers = importlib.import_module("helpers")
     assert stage(lambda: inspect.getsource(helpers.helps))["files"] == ["helpers.py"]
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
     assert stage(lambda: inspect.getsource(helpers.helps))["files"] == ["helpers.py"]
     del sys.modules["helpers"]
 
@@ -368,11 +448,32 @@ def test_a_module_of_a_package_that_is_imported_between_is_not_left(
     stage(read_own)
     package.late = load("", "package.late")
     stage(read_own)
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
+
+
+def test_a_module_that_a_stage_imports_into_a_package_is_not_left(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Whoever needs it imports it."""
+    (root / "own_package").mkdir()
+    (root / "own_package/__init__.py").write_text("")
+    (root / "own_package/late.py").write_text("ONE = 1")
+    tables = load("""
+        import own_package
+        def brings():
+            open("own.txt").read()
+            __import__("own_package.late")
+            return own_package.late.ONE
+        def asks(): return own_package.late.ONE
+        """)
+    stage(tables.brings)
+    assert stage(tables.asks)["files"] == ["own_package/late.py"]
+    for name in ("own_package", "own_package.late"):
+        del sys.modules[name]
 
 
 def test_no_code_of_a_class_runs_for_the_look(
-    stage: Finish, load: Callable[..., types.ModuleType]
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = """
         class Odd(type):
@@ -384,24 +485,36 @@ def test_no_code_of_a_class_runs_for_the_look(
                 raise LookupError("no names")
         class Table(metaclass=Odd):
             text = None
+        kept = []
+        def keeps(): kept.append(open("table.txt").read())
+        def asks(): return Table
         """
     tables = load(source)
+    stage(tables.keeps)
+    assert stage(tables.asks)["files"] == [], "and the look at it did not fail"
+    _stage._kept.left.clear()
     stage(read_own)
-    assert stage(lambda: None)["earlier"] == []
+    assert stage(ask_for_all)["earlier"] == []
     stage(lambda: setattr(tables.Table, "text", read_own()))
-    assert stage(lambda: None)["earlier"] == ["own.txt"]
+    assert stage(ask_for_all)["earlier"] == ["own.txt"]
 
 
 def test_an_array_that_lies_in_pieces_is_compared_too(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
     numpy = pytest.importorskip("numpy")
-    tables = load("table = None")
+    tables = load("""
+        table = None
+        def reads(): return open("table.txt").read(), table
+        def asks(): return table
+        """)
     tables.table = numpy.zeros((3, 4))[:, ::2]
+    stage(tables.reads)
+    assert stage(tables.asks)["files"] == []
     stage(read_own)
-    assert stage(lambda: None)["earlier"] == []
+    assert stage(ask_for_all)["earlier"] == []
     stage(lambda: tables.table.fill(len(read_own())))
-    assert stage(lambda: None)["earlier"] == ["own.txt"]
+    assert stage(ask_for_all)["earlier"] == ["own.txt"]
 
 
 def test_a_class_that_is_gone_left_nothing(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -422,12 +535,12 @@ def test_a_class_that_is_gone_left_nothing(stage: Finish, monkeypatch: pytest.Mo
 
     stage(work)
     assert 3 not in sent
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
     kept.text = "as cloudpickle does when it takes out the class for the next stage"
     stage(read_own)
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
     stage(lambda: setattr(kept, "text", read_own()))
-    assert stage(lambda: None)["files"] == ["own.txt"]
+    assert stage(ask_for_all)["files"] == ["own.txt"]
 
 
 def test_a_stage_can_put_what_it_read_into_a_module(
@@ -472,7 +585,7 @@ def test_a_module_that_a_stage_only_imports_has_nothing_of_what_that_declared(
             level = 1
     """
     declares(root, imports(source, more), "own.txt")
-    later = stage(lambda: None)
+    later = stage(ask_for_all)
     assert (later["files"], later["missed"]) == ([], [])
 
 
@@ -504,14 +617,14 @@ def test_a_module_that_a_stage_imports_has_what_its_import_read_or_the_stage_put
     imports: Callable[..., Work],
 ) -> None:
     declares(root, imports(source, more), "own.txt", "table.txt")
-    assert stage(lambda: None)["files"] == files
+    assert stage(ask_for_all)["files"] == files
 
 
 def test_a_variable_that_a_module_takes_at_its_import_counts_for_a_later_stage(
     stage: Finish, imports: Callable[..., Work]
 ) -> None:
     stage(imports("import os; level = os.environ.get('TABLE')"))
-    assert "TABLE" in stage(lambda: None)["variables"]
+    assert "TABLE" in stage(ask_for_all)["variables"]
 
 
 LIBRARY = """
@@ -545,7 +658,7 @@ def test_what_one_library_keeps_counts_though_another_asked_last(
 ) -> None:
     one, other = library("one"), library("other")
     stage(lambda: (one.keeps("table.txt"), getattr(other, last)("table.txt")))
-    assert stage(lambda: None)["earlier"] == ["table.txt"]
+    assert stage(ask_for_all)["earlier"] == ["table.txt"]
 
 
 def test_what_a_library_keeps_counts_though_another_read_it_first(
@@ -553,7 +666,7 @@ def test_what_a_library_keeps_counts_though_another_read_it_first(
 ) -> None:
     one, other = library("one"), library("other")
     stage(lambda: (other.reads("table.txt"), one.keeps("table.txt")))
-    assert stage(lambda: None)["earlier"] == ["table.txt"]
+    assert stage(ask_for_all)["earlier"] == ["table.txt"]
 
 
 def test_what_a_library_kept_in_an_earlier_stage_is_no_news(
@@ -562,7 +675,7 @@ def test_what_a_library_kept_in_an_earlier_stage_is_no_news(
     one = library("one")
     stage(lambda: one.keeps("table.txt"))
     stage(lambda: one.reads("own.txt"))
-    assert stage(lambda: None)["earlier"] == ["table.txt"]
+    assert stage(ask_for_all)["earlier"] == ["table.txt"]
 
 
 def test_what_a_library_reads_to_write_there_counts(
@@ -570,7 +683,7 @@ def test_what_a_library_reads_to_write_there_counts(
 ) -> None:
     one = library("one")
     stage(lambda: one.keeps("table.txt", "r+"))
-    assert stage(lambda: None)["earlier"] == ["table.txt"]
+    assert stage(ask_for_all)["earlier"] == ["table.txt"]
 
 
 def test_what_code_that_a_library_made_itself_keeps_counts(
@@ -578,7 +691,7 @@ def test_what_code_that_a_library_made_itself_keeps_counts(
 ) -> None:
     one = library("one")
     stage(lambda: one.runs("kept.append(open('table.txt').read())"))
-    assert stage(lambda: None)["earlier"] == ["table.txt"]
+    assert stage(ask_for_all)["earlier"] == ["table.txt"]
 
 
 @pytest.mark.parametrize("by_library", [False, True])
@@ -592,7 +705,7 @@ def test_a_look_for_one_of_pythons_own_modules_can_be_kept(
     where = library("one") if by_library else load(LIBRARY)
     sys.modules.pop("colorsys", None)
     assert "." in stage(lambda: where.finds("colorsys"))["before_python"]
-    assert "." in stage(lambda: None)["before_python"]
+    assert "." in stage(ask_for_all)["before_python"]
 
 
 @pytest.mark.parametrize("asks", ["os.environ['LEVEL']", "shutil.which('greet')"])
@@ -605,7 +718,7 @@ def test_a_stage_that_asked_for_nothing_else_leaves_that(
     monkeypatch.setenv("LEVEL", "1")
     tables = load(f"import os, shutil\nkept = []\ndef use():\n    kept.append({asks})\n")
     stage(tables.use)
-    record = stage(lambda: None)
+    record = stage(ask_for_all)
     assert record["earlier_variables"] + record["earlier_searched"] in (["LEVEL"], ["greet"])
 
 
@@ -614,18 +727,19 @@ def test_what_it_logs_or_a_library_counts_is_nothing_that_it_leaves(
     load: Callable[..., types.ModuleType],
     library: Callable[[str], types.ModuleType],
 ) -> None:
-    one = library("one")
-    tables = load("import logging\nlog = logging.getLogger('tables')\nCounts = None\n")
-    tables.Counts = one.Counts
-
-    def work() -> None:
-        read_own()
-        tables.log.warning("read")
-        one.counts()
-
-    stage(lambda: None)
-    stage(work)
-    assert stage(lambda: None)["earlier"] == []
+    library("one")
+    tables = load("""
+        import logging, one
+        log, Counts = logging.getLogger("tables"), one.Counts
+        def works():
+            log.warning(open("own.txt").read())
+            one.counts()
+            return Counts
+        """)
+    stage(ask_for_all)
+    stage(tables.works)
+    assert stage(tables.works)["earlier"] == []
+    assert stage(ask_for_all)["earlier"] == []
 
 
 def test_a_function_that_a_module_has_leads_to_nothing_of_the_module_where_it_is_from(
@@ -633,33 +747,72 @@ def test_a_function_that_a_module_has_leads_to_nothing_of_the_module_where_it_is
     load: Callable[..., types.ModuleType],
     library: Callable[[str], types.ModuleType],
 ) -> None:
-    one = library("one")
-    tables = load("reads = None")
-    tables.reads = one.reads
+    library("one")
+    tables = load("""
+        import one
+        reads = one.reads
+        def works():
+            one.kept.append("not of a file")
+            return open("own.txt").read(), reads
+        """)
+    stage(ask_for_all)
+    stage(tables.works)
+    assert stage(tables.works)["earlier"] == []
+    assert stage(ask_for_all)["earlier"] == []
+
+
+@pytest.mark.parametrize("way", ["imported", "put there"])
+def test_a_module_in_the_place_of_another_one_keeps_what_a_stage_leaves(
+    way: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    source = "text = None\ndef asks(): return text\ndef nothing(): return 1\n"
+    load(source)
+    (root / "tables.py").write_text(source)
+
+    def another() -> types.ModuleType:
+        old = sys.modules.pop("tables")
+        if way == "imported":
+            return importlib.import_module("tables")
+        new = types.ModuleType("tables")
+        new.__file__ = old.__file__
+        exec(compile(source, str(old.__file__), "exec"), vars(new))
+        sys.modules["tables"] = new
+        return new
 
     def work() -> None:
-        read_own()
-        one.kept.append("not of a file")
+        new = another()
+        setattr(new, "text", read_own())
+        new.nothing()  # so that somebody looks for the modules again
 
-    stage(lambda: None)
+    stage(ask_for_all)  # it knows the module that was there
     stage(work)
-    assert stage(lambda: None)["earlier"] == []
+    assert "own.txt" in stage(sys.modules["tables"].asks)["files"]
+
+
+def test_a_module_in_the_place_of_another_one_before_a_stage_is_no_news(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    kept = load(textwrap.dedent(WAYS["a dictionary"]), "kept")
+    source = "def asks(): return 1"
+    load(source)
+    stage(kept.use)
+    assert stage(load(source).asks)["files"] == []
 
 
 def test_a_module_that_is_gone_holds_nothing(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
     load("text = 'some'")
-    stage(lambda: None)
+    stage(ask_for_all)
     stage(lambda: (read_own(), sys.modules.pop("tables")))
-    assert stage(lambda: None)["earlier"] == []
+    assert stage(ask_for_all)["earlier"] == []
 
 
 def test_what_a_stage_declared_and_did_not_leave_is_not_said(
     root: pathlib.Path, stage: Finish
 ) -> None:
     declares(root, read_own, "own.txt")
-    assert stage(lambda: None)["missed"] == []
+    assert stage(ask_for_all)["missed"] == []
 
 
 def test_what_two_stages_left_is_as_the_first_one_saw_it(
@@ -667,7 +820,7 @@ def test_what_two_stages_left_is_as_the_first_one_saw_it(
 ) -> None:
     tables = load(LIBRARY)
     first, _ = [stage(lambda: tables.keeps("table.txt")) for _ in range(2)]
-    assert stage(lambda: None)["as_of"] == {"table.txt": first["began"]}
+    assert stage(ask_for_all)["as_of"] == {"table.txt": first["began"]}
 
 
 def test_a_file_that_was_there_for_an_earlier_stage_is_not_said_to_be_absent(
@@ -676,7 +829,7 @@ def test_a_file_that_was_there_for_an_earlier_stage_is_not_said_to_be_absent(
     tables = load(LIBRARY)
     declares(root, lambda: tables.keeps("own.txt"), "own.txt")
     (root / "own.txt").unlink()
-    assert "own.txt" not in stage(lambda: tables.looks("own.txt"))["got"]
+    assert "own.txt" not in stage(lambda: tables.looks("own.txt") or tables.kept)["got"]
 
 
 def test_a_library_on_the_way_to_a_look_can_keep_it(
@@ -703,7 +856,7 @@ def use():
 """
     library = load(tries, "keeper", f"{sys.prefix}/lib/keeper.py")
     assert "plugin.py" in stage(library.use)["links"]
-    assert "plugin.py" in stage(lambda: None)["links"]
+    assert "plugin.py" in stage(ask_for_all)["links"]
 
 
 @pytest.fixture
@@ -729,9 +882,9 @@ def use(name):
 @pytest.mark.usefixtures("installed")
 def test_a_library_that_a_stage_imports_can_keep_what_it_looks_at(stage: Finish) -> None:
     stage(lambda: __import__("reader_lib"))
-    assert stage(lambda: None)["files"] == ["table.txt"]
+    assert stage(ask_for_all)["files"] == ["table.txt"]
     stage(lambda: __import__("reader_lib").use("own.txt"))
-    assert stage(lambda: None)["files"] == ["own.txt", "table.txt"]
+    assert stage(ask_for_all)["files"] == ["own.txt", "table.txt"]
 
 
 @pytest.mark.usefixtures("installed")
@@ -742,7 +895,1623 @@ def test_a_library_that_was_imported_before_a_stage_is_no_change(
     __import__("reader_lib")
     watch.pause()
     assert stage(read_own)["files"] == ["own.txt", "table.txt"]
-    assert stage(lambda: None)["files"] == ["table.txt"]
+    assert stage(ask_for_all)["files"] == ["table.txt"]
+
+
+@pytest.mark.usefixtures("installed")
+def test_what_a_library_read_as_it_was_imported_is_all_that_it_has(stage: Finish) -> None:
+    stage(lambda: (os.environ.get("TABLE"), __import__("reader_lib"), read_own()))
+    later = stage(ask_for_all)
+    assert (later["files"], later["variables"]) == (["table.txt"], ["TZ"])
+
+
+def test_what_python_keeps_of_a_pattern_is_nothing_of_a_file(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """`glob` keeps the patterns that it compiled."""
+    stage(lambda: [one.read_text() for one in pathlib.Path(root).glob("*wn.t?t")])
+    later = stage(ask_for_all)
+    assert (later["files"], later["dirs"]) == ([], [])
+
+
+def test_what_sets_the_loggers_counts_for_all(root: pathlib.Path, stage: Finish) -> None:
+    (root / "log.ini").write_text(
+        "[loggers]\nkeys=root\n[handlers]\nkeys=\n[formatters]\nkeys=\n"
+        "[logger_root]\nlevel=ERROR\nhandlers=\n"
+    )
+    root_logger = logging.getLogger()
+    before, handlers = root_logger.level, root_logger.handlers[:]
+    try:
+        stage(lambda: logging.config.fileConfig("log.ini", disable_existing_loggers=False))
+        assert stage(ask_for_all)["files"] == ["log.ini"]
+    finally:
+        root_logger.setLevel(before)
+        root_logger.handlers[:] = handlers
+
+
+# Beside this, `finds` keeps whether there is such a module.
+LOOKS = """
+has = None
+def looks():
+    try:
+        import a_plugin
+    except ImportError:
+        return False
+def finds():
+    global has
+    has = looks()
+def reads():
+    global has
+    has = open("own.txt").read()
+"""
+
+
+@pytest.mark.parametrize(
+    ("used", "is_left"),
+    [
+        ("one.looks", False),
+        ("one.finds", True),
+        ("one.looks, two.finds", True),
+        ("one.looks, two.reads", False),
+    ],
+)
+def test_a_library_that_looked_for_a_module_holds_that_if_it_is_another_one_since(
+    used: str, is_left: bool, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    libraries = {name: load(LOOKS, name, f"{sys.prefix}/lib/{name}.py") for name in ("one", "two")}
+    calls = [one.split(".") for one in used.split(", ")]
+    first = stage(lambda: [getattr(libraries[name], what)() for name, what in calls])
+    assert "a_plugin.py" in first["links"]
+    assert ("a_plugin.py" in stage(ask_for_all)["links"]) == is_left
+
+
+@pytest.mark.usefixtures("modules")
+def test_a_module_that_looked_for_another_one_as_it_was_imported_has_that(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    (root / "tries.py").write_text(
+        "try:\n    import a_plugin\nexcept ImportError:\n    a_plugin = 0"
+    )
+    tables = load("""
+        def imports(): import alone, tries
+        def asks_other(): import alone
+        def asks(): import tries
+        """)
+    try:
+        for work in (tables.imports, tables.asks_other, tables.asks):
+            assert "a_plugin.py" in stage(work)["links"]
+    finally:
+        del sys.modules["tries"]
+
+
+def test_a_library_that_imports_through_the_host_is_on_the_way_to_what_the_module_reads(
+    root: pathlib.Path,
+    installed: pathlib.Path,
+    stage: Finish,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (root / "reads.py").write_text("text = open('own.txt').read()")
+    (installed / "takes_lib.py").write_text("""
+text = None
+def takes():
+    global text
+    import reads
+    text = reads.text
+""")
+    library, real = importlib.import_module("takes_lib"), builtins.__import__
+    space = {"real": real}
+    exec(
+        compile(
+            "def __import__(*given, **named): return real(*given, **named)",
+            str(root / "host/hook.py"),
+            "exec",
+        ),
+        space,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", space["__import__"])
+        stage(library.takes)
+    assert "own.txt" in stage(lambda: 1)["files"], "that a library holds it"
+    for name in ("reads", "takes_lib"):
+        del sys.modules[name]
+
+
+def test_a_library_that_looked_for_a_module_as_it_was_imported_holds_that(
+    installed: pathlib.Path, stage: Finish
+) -> None:
+    (installed / "tries_lib.py").write_text(
+        "try:\n    import a_plugin\nexcept ImportError:\n    a_plugin = 0"
+    )
+    stage(lambda: __import__("tries_lib"))
+    assert "a_plugin.py" in stage(lambda: 1)["links"]
+    del sys.modules["tries_lib"]
+
+
+def test_a_fault_in_the_last_look_at_what_changed_ends_no_stage(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables = load("text = 1\ndef work(then):\n    global text\n    text = 2\n    then()")
+
+    def breaks(self: object, *given: object) -> None:
+        raise RuntimeError("a fault of the watch")
+
+    with monkeypatch.context() as patch:
+
+        def then() -> None:
+            open("own.txt").close()
+            patch.setattr(_things.Things, "look_at", breaks)
+
+        stage(lambda: tables.work(then))
+    assert stage(lambda: 1)["files"] == ["own.txt"], "nobody knows for whom it counts"
+
+
+ANSWERS = """
+    import abc, functools
+    @functools.cache
+    def reads(path):
+        return open(path).read()
+    @functools.cache
+    def counts(text):
+        return len(text)
+    @functools.cache
+    def length(path):
+        with open(path) as file:
+            return len(file.read())
+    class Sized(abc.ABC):
+        pass
+    @functools.cache
+    def kinds(text):
+        return type(text), (bytes, frozenset([text]))
+    def looks(path):
+        text = open(path).read()
+        return counts(text), kinds(text), isinstance(text, Sized)
+    def tells(path):
+        if open(path).read():
+            Sized.register(str)
+    class Lazy:
+        text = None
+        def __init__(self, path):
+            self.path = path
+        def load(self):
+            self.text = self.text or open(self.path).read()
+    @functools.cache
+    def lazy(path):
+        return Lazy(path)
+    @functools.lru_cache(maxsize=4)
+    def lazy_of_few(path):
+        return (Lazy(path),)
+    def loads(path):
+        lazy(path).load()
+    def loads_of_few(path):
+        lazy_of_few(path)[0].load()
+    @functools.cache
+    def fails(path):
+        raise ValueError(open(path).read())
+    def fails_and_counts(path):
+        try:
+            fails(path)
+        except ValueError:
+            return counts(path)
+    @functools.cache
+    def lists():
+        return []
+    def puts(path):
+        lists().append(open(path).read())
+    def reads_and_puts(path):
+        text = open(path).read()
+        lists().append(text)
+    held = [None]
+    def again(path):
+        held[0] = None
+        held[0] = open(path).read()
+"""
+
+
+@pytest.mark.parametrize(
+    ("use", "files"),
+    [
+        ("reads", ["own.txt"]),
+        ("length", ["own.txt"]),
+        ("looks", []),
+        ("tells", ["own.txt"]),
+        ("loads", ["own.txt"]),
+        ("loads_of_few", ["own.txt"]),
+        ("puts", ["own.txt"]),
+        ("reads_and_puts", ["own.txt"]),
+        ("fails_and_counts", []),
+    ],
+)
+def test_an_answer_that_a_library_keeps_is_one_of_the_file_if_it_was_read_for_that(
+    use: str, files: list[str], stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Whoever asks `counts` again has the text. And of which `isinstance` was asked is no news."""
+    library = load(ANSWERS, "answers", f"{sys.prefix}/lib/answers.py")
+    stage(lambda: getattr(library, use)("own.txt"))
+    assert stage(ask_for_all)["files"] == files
+
+
+@pytest.mark.parametrize("get", ["lazy", "lazy_of_few"])
+@pytest.mark.parametrize("place", ["{sys.prefix}/lib", "{root}"])
+def test_what_is_put_into_an_answer_later_is_held_too(
+    get: str,
+    place: str,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+) -> None:
+    where = place.format(sys=sys, root=root)
+    library = load(ANSWERS, "answers", f"{where}/answers.py")
+    loads = {"lazy": library.loads, "lazy_of_few": library.loads_of_few}[get]
+    tables = load("""
+        import answers
+        def loads(use): use("own.txt")
+        def asks(): return answers.lazy, answers.lazy_of_few
+        """)
+    stage(lambda: getattr(library, get)("own.txt") and None)
+    stage(lambda: tables.loads(loads))
+    assert "own.txt" in stage(tables.asks)["files"]
+
+
+def test_what_c_code_read_for_an_answer_that_a_library_keeps_is_held(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of C code nobody knows from where it was called."""
+    library = load(
+        """
+        import functools, os
+        def looks(): return os.path.exists("table.txt")
+        calls = [None]
+        @functools.cache
+        def reads(): return calls[0]()
+        """,
+        "answers",
+        f"{sys.prefix}/lib/answers.py",
+    )
+
+    def by_c_code() -> str:
+        assert _stage._running is not None
+        with monkeypatch.context() as at_the_end:  # as the notes of the C library are read then
+            at_the_end.setattr(_hooks, "listener", None)
+            _stage._hear_path(_stage._running, "r", str(root / "own.txt"))
+        return "own"
+
+    library.calls[0] = by_c_code
+    stage(lambda: (library.looks(), library.reads()) and None)
+    assert stage(lambda: 1)["files"] == ["own.txt"]
+
+
+@pytest.mark.parametrize("before", ["", "plugin = None"])
+def test_a_library_that_took_another_module_holds_what_it_read_for_that(
+    before: str, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Such a module is not one that the import system put into its package."""
+    library = load(
+        f"""
+        import types
+        {before}
+        def takes():
+            global plugin
+            made = types.ModuleType("made")
+            made.text = open("own.txt").read()
+            plugin = made
+        """,
+        "takes_lib",
+        f"{sys.prefix}/lib/takes_lib.py",
+    )
+    stage(lambda: library.takes())
+    assert stage(lambda: 1)["files"] == ["own.txt"]
+
+
+def test_what_a_library_prints_is_nothing_that_it_holds(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
+    library = load(
+        """
+        import sys
+        out = [sys.stdout]
+        def prints():
+            text = open("own.txt").read()
+            print(len(text), file=out[0])
+        """,
+        "prints_lib",
+        f"{sys.prefix}/lib/prints_lib.py",
+    )
+    stage(lambda: library.prints())
+    assert stage(ask_for_all)["files"] == []
+
+
+def test_what_a_module_of_pythons_own_has_is_nothing_of_the_file(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "own.xml").write_text("<a/>")
+    names = xml.etree.ElementTree._namespace_map
+
+    def work() -> None:
+        xml.etree.ElementTree.parse("own.xml")
+        xml.etree.ElementTree.register_namespace("own", "http://own")
+
+    stage(work)
+    assert names.pop("http://own") == "own"
+    assert stage(ask_for_all)["files"] == []
+
+
+def test_two_places_in_a_module_of_pythons_own_are_two(root: pathlib.Path, stage: Finish) -> None:
+    """`Path.mkdir` finds something there, and then asks whether that is a directory."""
+    (root / "made").mkdir()
+    stage(lambda: pathlib.Path("made").mkdir(exist_ok=True))
+    assert not _stage._kept.is_of_one_place(str(root / "made"))
+    stage(lambda: [pathlib.Path("made").is_dir() for _ in range(2)])
+    assert _stage._kept.is_of_one_place(str(root / "made"))
+
+
+def test_no_other_text_gets_the_place_of_one_that_a_library_had() -> None:
+    """Python gives the memory of one that is gone to the next one of its size."""
+    held = ["".join(["a"] * 90)]
+    before, at = _things.state({"held": held}), id(held[0])
+    held[0] = ""
+    others = ["".join([str(one)] * 90) for one in range(10)]
+    assert at not in map(id, others)
+    assert before.pins
+
+
+def test_a_part_of_a_library_that_is_imported_late_is_no_news(
+    stage: Finish, installed: pathlib.Path
+) -> None:
+    """`use` imports it after the first look at what the library holds."""
+    (installed / "parts_lib").mkdir()
+    (installed / "parts_lib/__init__.py").write_text("""
+def use(name):
+    text = open(name).read()
+    import parts_lib.late
+    return text
+""")
+    (installed / "parts_lib/late.py").write_text("")
+    __import__("parts_lib")
+    stage(lambda: __import__("parts_lib").use("own.txt"))
+    assert stage(ask_for_all)["files"] == []
+    for name in ("parts_lib", "parts_lib.late"):
+        del sys.modules[name]
+
+
+@pytest.fixture
+def modules(root: pathlib.Path) -> Iterator[None]:
+    """`reads` reads a file and a variable as it is imported, and the others take that from there,
+    or not."""
+    made = {
+        "reads": "import os\ntext = open('table.txt').read(), os.environ.get('TABLE')",
+        "takes": "from reads import text as mine",
+        "takes_that": "import takes\nmine = takes.mine",
+        "looks_it_up": "import importlib\nmine = importlib.import_module('reads').text",
+        "finds_it": "import sys\nmine = vars(sys.modules['re' + 'ads'])['text']",
+        "in_a_thread": "import concurrent.futures as cf, pathlib\nwith cf.ThreadPoolExecutor(1) as pool:\n"
+        "    mine = pool.submit(pathlib.Path('table.txt').read_text).result()",
+        "alone": "mine = 1",
+        "reads_own": "mine = open('own.txt').read()",
+        "needs_all": "import reads, alone, reads_own\nmine = 1",
+    }
+    for name, text in made.items():
+        (root / f"{name}.py").write_text(text + "\n")
+    yield
+    for name in made:
+        sys.modules.pop(name, None)
+
+
+# What the first stage imports, what a later one names, and what that one gets.
+IMPORTED = {
+    "the module": ("reads", "reads", ["table.txt"]),
+    "one that took it": ("takes", "takes", ["table.txt"]),
+    "one that took it from that": ("takes_that", "takes_that", ["table.txt"]),
+    "one that found it by a text": ("looks_it_up", "looks_it_up", ["table.txt"]),
+    "one that took it later": ("reads, takes", "takes", ["table.txt"]),
+    "one that found it by a text later": ("reads, finds_it", "finds_it", ["table.txt"]),
+    "one that has it from a thread": ("in_a_thread", "in_a_thread", ["table.txt"]),
+    "what one imports has it": ("takes_that", "reads", ["table.txt"]),
+    "another one": ("reads, alone", "alone", ["table.txt"]),
+    "another one that has its own": ("needs_all", "reads_own", ["own.txt", "table.txt"]),
+    "the one that needs all": ("needs_all", "needs_all", ["own.txt", "table.txt"]),
+    "nothing": ("needs_all", "", ["own.txt", "table.txt"]),
+}
+
+
+@pytest.mark.parametrize("is_between", [False, True])
+@pytest.mark.parametrize("case", IMPORTED)
+@pytest.mark.usefixtures("modules")
+def test_what_an_import_read_counts_whatever_a_later_stage_names(
+    case: str,
+    is_between: bool,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+) -> None:
+    """The worker imports what the first stage needs before that begins."""
+    imports, names, files = IMPORTED[case]
+    first = load(f"def use():\n    import {imports}\n", "first")
+    later = load(f"def ask():\n    {f'import {names}' if names else 'return 1'}\n", "later")
+    if is_between:
+        watch.before_stages(str(root), str(root / ".scratch"))
+        first.use()
+        record = stage(read_own)
+        assert "table.txt" in record["files"], "the host can hand it what it has from there"
+    else:
+        stage(first.use)
+    record = stage(later.ask)
+    assert [one for one in record["files"] if not one.endswith(".py")] == files
+    assert ("TABLE" in record["variables"]) == ("table.txt" in files and imports != "in_a_thread")
+
+
+def test_that_a_module_is_in_its_package_now_is_no_news(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The import system puts it there. Another one that takes that place is one."""
+    (root / "parts").mkdir()
+    (root / "parts/__init__.py").write_text("")
+    (root / "parts/reads.py").write_text("text = 1")
+    (root / "parts/plain.py").write_text("def same(text): return text")
+    tables = load("""
+        import types
+        import parts.plain
+        def imports():
+            import parts.reads
+            open("table.txt").read()
+        def puts():
+            made = types.ModuleType("made")
+            made.text = open("own.txt").read()
+            parts.plain = made
+        def puts_by_a_library():
+            import operator
+            made = types.ModuleType("made")
+            made.text = open("own.txt").read()
+            operator.methodcaller("__setattr__", "reads", made)(parts)
+        def asks_other(): return parts.plain
+        def asks(): return parts.reads.text
+        """)
+    assert "table.txt" in stage(tables.imports)["files"]
+    assert stage(tables.asks_other)["files"] == []
+    stage(tables.puts)
+    assert "own.txt" in stage(tables.asks_other)["files"]
+    stage(tables.puts_by_a_library)
+    assert "own.txt" in stage(tables.asks)["files"]
+    for name in ("parts", "parts.plain", "parts.reads"):
+        del sys.modules[name]
+
+
+@pytest.mark.usefixtures("modules")
+def test_what_the_host_did_before_an_import_between_two_stages_counts_for_all(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """Nobody heard which code that was."""
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    __import__("alone")
+    for _ in range(2):
+        assert stage(lambda: 1)["files"] == ["own.txt"]
+
+
+@pytest.mark.parametrize("names", ["base", "copies"])
+def test_a_module_can_copy_what_the_stage_put_somewhere_as_it_is_imported(
+    names: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Such a text is no thing that anybody could know again. What the import got of an earlier
+    stage counts for all."""
+    load("text = ''", "base")
+    (root / "copies.py").write_text("from base import text\n")
+    tables = load(f"""
+        import base
+        def puts():
+            base.text = open("table.txt").read()
+        def imports():
+            import copies
+        def puts_and_imports():
+            puts()
+            imports()
+        def asks():
+            import {names}
+            return {names}.text
+        def asks_nothing(): return 1
+        """)
+    for works in ((tables.puts_and_imports,), (tables.puts, tables.imports)):
+        for work in works:
+            stage(work)
+        assert "table.txt" in stage(tables.asks)["files"]
+        assert ("table.txt" in stage(tables.asks_nothing)["files"]) == (len(works) == 2)
+        del sys.modules["copies"]
+        _stage._kept.left.clear()
+
+
+@pytest.mark.usefixtures("modules")
+def test_what_nobody_knows_who_read_counts_for_all_where_a_module_was_imported(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """As what C code reads."""
+    tables = load("""
+        import alone as other
+        def use():
+            import alone
+            sys_told()
+        def asks_nothing(): return 1
+        """)
+    del sys.modules["alone"]
+    vars(tables)["sys_told"] = lambda: _stage._running.reads.setdefault(f"{os.getcwd()}/own.txt")
+    stage(tables.use)
+    assert "own.txt" in stage(tables.asks_nothing)["files"]
+
+
+# Each has something that `use` keeps for whoever asks again, and `ask` gets nothing of it.
+NOT_BY_NAME = {
+    "nothing": ["def ask(): return 1"],
+    "another name": ["level = [1]", "def ask(): return level[0]"],
+    "a function that calls a library": ["import os", "def ask(): return os.path.join('a', 'b')"],
+    "a class of its own": [
+        "class One:",
+        "    def get(self): return len([self])",
+        "def ask(): return One().get()",
+    ],
+    "a list that has both functions": ["def ask(): return 1", "both = [use, ask]"],
+    "a list that has all names of the module": [
+        "names = [globals()]",
+        "def ask(): return len(names)",
+    ],
+}
+BY_NAME = {
+    "the function": ["def ask(): return use()"],
+    "another name for it": ["again = use", "def ask(): return again()"],
+    "a list that has it": ["both = [use]", "def ask(): return both[0]()"],
+    "a function in between": ["def between(): return use()", "def ask(): return between()"],
+    "a default": ["def ask(it=use): return it()"],
+    "a function that has its code with another one": [
+        "def makes(it):",
+        "    def inner(): return it and it()",
+        "    return inner",
+        "ask, other = makes(use), makes(None)",
+    ],
+    "a closure": [
+        "def outer(it):",
+        "    def ask(): return it()",
+        "    return ask",
+        "ask = outer(use)",
+    ],
+    "a text": ["def ask(): return globals()['use']()"],
+    "an attribute of a class": [
+        "class One:",
+        "    it = staticmethod(use)",
+        "    def get(self): return self.it()",
+        "class Two(One): pass",
+        "one = Two()",
+        "def ask(): return one.get()",
+    ],
+    "an attribute of the class above another one": [
+        "class One: it = staticmethod(use)",
+        "class Two(One): pass",
+        "def ask(): return Two.it()",
+    ],
+    "code that `exec` made": ["exec('def ask(): return use()')"],
+    "a function that the stage makes": [
+        "def ask():",
+        "    def inner(): return [use for _ in 'a'][0]",
+        "    return inner()()",
+    ],
+    "a generator": ["def ask(): return next(use() for _ in 'a')"],
+    "a thread": [
+        "import threading",
+        "def ask():",
+        "    one = threading.Thread(target=use)",
+        "    one.start(), one.join()",
+    ],
+    "a name that was set as it ran": [
+        "import sys",
+        "setattr(sys.modules[__name__], 'late' + 'ly', use)",
+        "def ask(): return getattr(sys.modules[__name__], 'late' + 'ly')()",
+    ],
+    "a module that it asks for as it runs": [
+        "def ask():",
+        "    import importlib",
+        "    return importlib.import_module('tab' + 'les').use()",
+    ],
+    "what another module keeps": [
+        "import registry",
+        "registry.kept['it'] = use",
+        "def ask(): return registry.get('it')()",
+    ],
+    "a second name in a module that has another name here": [
+        "import registry as other, sys",
+        "other.tables = sys.modules[__name__]",
+        "def first(): return other.kept",
+        "def ask(): return first() or other.tables.use()",
+    ],
+    "a weak reference": [
+        "import weakref",
+        "it = weakref.ref(use)",
+        "def ask(): return it()()",
+    ],
+}
+
+
+@pytest.mark.parametrize("way", ["a dictionary", "a cached function", "a name of the module"])
+@pytest.mark.parametrize("asks", NOT_BY_NAME)
+def test_a_stage_gets_nothing_of_what_its_code_does_not_name(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType], way: str, asks: str
+) -> None:
+    lines = [*NOT_BY_NAME[asks], "def asks_again(): return use()"]
+    tables = load(textwrap.dedent(WAYS[way]) + "\n".join(lines))
+    assert stage(tables.use)["files"] == ["table.txt"]
+    for _ in range(2):
+        record = stage(tables.ask)
+        assert (record["files"], record["earlier"]) == ([], [])
+    assert stage(tables.asks_again)["files"] == ["table.txt"]
+    assert stage(tables.ask)["files"] == []
+
+
+@pytest.mark.parametrize("way", ["a dictionary", "a cached function", "a name of the module"])
+@pytest.mark.parametrize("asks", BY_NAME)
+def test_a_stage_gets_what_its_code_leads_to(
+    stage: Finish, load: Callable[..., types.ModuleType], way: str, asks: str
+) -> None:
+    load("kept = {}\ndef get(name): return kept[name]", "registry")
+    lines = [*BY_NAME[asks], "def asks_nothing(): return 1"]
+    tables = load(textwrap.dedent(WAYS[way]) + "\n".join(lines))
+    assert stage(tables.use)["files"] == ["table.txt"]
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(tables.ask)["files"] == ["table.txt"]
+
+
+# What a module has at first, what a stage does with it, and whether it can have it from the file
+# where nothing else came out than what was there.
+ASSIGNS = {
+    "an attribute of what a slot holds": (
+        "class Inner: pass\nclass Table: __slots__ = ('inner',)\n"
+        "table = Table()\nit = table.inner = Inner()\nit.a = 3",
+        "table.inner.a = int(said())",
+        "3",
+        True,
+    ),
+    "a number": ("it = 5", "global it; it = int(said())", "5", True),
+    "a truth": ("it = True", "global it; it = said() == 'yes'", "yes", True),
+    "nothing": ("it = None", "global it; it = said() or None", "", True),
+    "a character": ("it = 'a'", "global it; it = said()", "a", True),
+    "another value between": ("it = 1", "global it; it = 2; it = int(said())", "1", True),
+    "one of two constants": (
+        "it = True",
+        "global it\nif said(): it = True\nelse: it = False",
+        "yes",
+        True,
+    ),
+    "a constant or not": ("it = 3", "global it\nit = int(said()) if said() else 3", "", True),
+    "a constant or it is taken away": (
+        "it = True",
+        "global it\nif said(): it = True\nelse: del it",
+        "yes",
+        True,
+    ),
+    "an item gets a constant or is taken away": (
+        "it = {'a': True}",
+        "if said(): it['a'] = True\nelse: del it['a']",
+        "yes",
+        True,
+    ),
+    "an attribute gets a constant or is taken away": (
+        "class it: a = True",
+        "if said(): it.a = True\nelse: del it.a",
+        "yes",
+        True,
+    ),
+    "after 300 other names": (
+        "it = 5",
+        f"global it\nif said is None: ({', '.join(f'a{n}' for n in range(300))})\nit = int(said())",
+        "5",
+        True,
+    ),
+    "`globals`": ("it = 5", "globals()['it'] = int(said())", "5", True),
+    "`globals` by a name that it works out": (
+        "it = 5",
+        "globals()[''.join(['i', 't'])] = int(said())",
+        "5",
+        True,
+    ),
+    "an item of a dictionary": ("it = {'a': 5}", "it['a'] = int(said())", "5", True),
+    "an item with a long key": ("it = {6: 5}", "it[len(said()) + int(said())] = 5", "5", True),
+    "what is added to an item": ("it = {'a': 5}", "it['a'] += int(said())", "0", True),
+    "`update`": ("it = {'a': 5}", "it.update(a=int(said()))", "5", True),
+    "`add`": ("it = {'a'}", "it.add(said())", "a", True),
+    "items of a list": ("it = [5, 6]", "it[0:1] = [int(said())]", "5", True),
+    "an attribute": ("class it: a = 5", "it.a = int(said())", "5", True),
+    "`setattr`": ("class it: a = 5", "setattr(it, 'a', int(said()))", "5", True),
+    "an attribute of what a function gives": (
+        "class it: a = 5\ndef get(): return it",
+        "get().a = int(said())",
+        "5",
+        True,
+    ),
+    "an attribute far away": ("class it:\n    class b: a = 5", "it.b.a = int(said())", "5", True),
+    "an attribute of an attribute": (
+        "class it: a = 5\nclass above: pass\nabove.it = it",
+        "above.it.a = int(said())",
+        "5",
+        True,
+    ),
+    "an attribute of what is in a slot": (
+        "class One: __slots__ = ('a',)\nclass b: x = 5\nit = One(); it.a = b",
+        "it.a.x = int(said())",
+        "5",
+        True,
+    ),
+    "in a method": (
+        "class One:\n    def sets(self):\n        self.a = int(said())\nit = One(); it.a = 5",
+        "it.sets()",
+        "5",
+        True,
+    ),
+    "in a method, first of another one": (
+        "class One:\n    def sets(self):\n        self.a = int(said())\nit = One(); it.a = 5",
+        "One().sets(); it.sets()",
+        "5",
+        True,
+    ),
+    "by a name of the function": ("it = {'a': 5}", "here = it\nhere['a'] = int(said())", "5", True),
+    "a name in an imported module": (
+        "import sys\nit = 5",
+        "import tables\ntables.it = int(said())",
+        "5",
+        True,
+    ),
+    "not this time": ("it = 5", "global it\nif it is None:\n    it = said()\nsaid()", "5", False),
+    "in the body of a class": ("it = 5", "class here:\n    it = int(said())", "5", False),
+    "a constant": ("it = None", "global it; it = None; said()", "5", False),
+    "a constant in an item": ("it = {'a': None}", "it['a'] = None; said()", "5", False),
+    "it is only read": ("it = {'a': 5}", "here = {}\nhere['a'] = it['a']; said()", "5", False),
+    "a module": ("import json as it", "global it\nimport json as it\nsaid()", "5", False),
+}
+
+
+@pytest.mark.parametrize("what", ASSIGNS)
+def test_what_a_stage_assigns_counts_whatever_came_out(
+    what: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    before, does, says, is_from_file = ASSIGNS[what]
+    (root / "said.txt").write_text(says)
+    lines = [*before.splitlines(), "def said(): return open('said.txt').read()"]
+    lines += ["def asks(): return it", "def does():", textwrap.indent(does, "    ")]
+    tables = load("\n".join(lines))
+    stage(tables.does)
+    assert stage(tables.asks)["files"] == (["said.txt"] if is_from_file else [])
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+@pytest.mark.parametrize("value", ["said()", "int(said())", "[said()]", "{'it': said()}"])
+def test_a_value_that_lies_where_an_earlier_one_was_is_another_one(
+    value: str,
+    count: int,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_reach, "targets", lambda _: {})
+    (root / "said.txt").write_text("7" * 40)
+    tables = load(f"""
+        def said(): return open('said.txt').read()
+        def does(count):
+            global it
+            for _ in range(count):
+                it = {value}
+        def asks(): return it
+        does(1)
+    """)
+    stage(lambda: tables.does(count))
+    assert stage(tables.asks)["files"] == ["said.txt"]
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+def test_a_text_that_is_too_long_to_be_held_is_told_from_another_one_in_its_place(
+    count: int,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_reach, "targets", lambda _: {})
+    monkeypatch.setattr(_things, "_MOST_BYTES", 10)
+    (root / "said.txt").write_text("7" * 40)
+    tables = load("""
+        def said(): return open('said.txt').read()
+        def does(count):
+            global it
+            for _ in range(count):
+                it = said()
+        def asks(): return it
+        does(1)
+    """)
+    (root / "said.txt").write_text("8" * 40)
+    stage(lambda: tables.does(count))
+    assert stage(tables.asks)["files"] == ["said.txt"]
+
+
+def test_what_a_later_function_of_the_stage_finds_is_no_state_before_it(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_reach, "targets", lambda _: {})
+    lines = "def again(): return text\ndef both(): return use(), again()"
+    tables = load(textwrap.dedent(WAYS["a name of the module"]) + lines)
+    stage(tables.both)
+    assert stage(tables.again)["files"] == ["table.txt"]
+
+
+def test_what_a_stage_leaves_in_its_own_copy_of_a_module_no_other_one_gets(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    source = textwrap.dedent(WAYS["a name of the module"]) + "def asks(): return text\n"
+    file = str(root / "tables.py")
+    for _ in range(20):  # a later copy can lie where an earlier one was
+        for name, files in (("use", ["table.txt"]), ("asks", [])):
+            copy = types.ModuleType("tables")
+            copy.__file__ = file
+            exec(compile(source, file, "exec"), vars(copy))
+            assert stage(getattr(copy, name))["files"] == files
+
+
+def test_a_copy_leads_to_modules_and_classes_that_stay(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    kept = load("texts = {}\nclass Table:\n    text = None", "kept")
+    source = """
+        def puts(): kept.texts['a'] = open('table.txt').read()
+        def asks(): return kept.texts
+        def puts_there(): Table.text = open('own.txt').read()
+        def asks_there(): return Table.text
+        def asks_nothing(): return 1
+        def asks_by_another_name(): return other.texts
+        def asks_by_a_list(): return both[0].texts
+    """
+    names = {"kept": kept, "Table": kept.Table, "other": kept, "both": [kept], "__name__": "tables"}
+    copies = [{**names} for _ in range(5)]
+    for copy in copies:
+        exec(compile(textwrap.dedent(source), str(root / "tables.py"), "exec"), copy)
+    stage(copies[0]["puts"])
+    for asks in ("asks", "asks_by_another_name", "asks_by_a_list"):
+        assert stage(copies[1][asks])["files"] == ["table.txt"]
+    stage(copies[2]["puts_there"])
+    assert "own.txt" in stage(copies[3]["asks_there"])["files"]
+    assert stage(copies[4]["asks_nothing"])["files"] == []
+
+
+# What a copy of a module holds that is no copy: pickle has only a name for it. And how code uses it.
+SHARED = {
+    "a cached function": ("table", "table()"),
+    "a cached function in a list": ("[table]", "it[0]()"),
+    "an object": ("kept", "kept.reads()"),
+    "an object in an object": ("Holder(kept)", "it.a.reads()"),
+    "the one object of a class": ("Kept.one", "it.reads()"),
+}
+
+
+@pytest.mark.parametrize("case", SHARED)
+def test_a_copy_leads_to_a_thing_that_stays(
+    case: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        import functools
+        @functools.cache
+        def table(): return open("table.txt").read()
+        class Kept:
+            one = text = None
+            def reads(self):
+                if self.text is None: self.text = open("table.txt").read()
+                return self.text
+        class Holder:
+            def __init__(self, a): self.a = a
+        kept = Kept()
+        Kept.one = Kept()
+    """)
+    value, use = SHARED[case]
+    it = eval(value, vars(tables))
+    source = f"def uses(): return {use}\ndef other(): return 1\n"
+
+    def copy() -> dict[str, object]:
+        space = {"__name__": "main", "__file__": str(root / "main.py"), "it": it}
+        space |= {"table": tables.table, "kept": tables.kept}
+        exec(compile(source, str(root / "main.py"), "exec"), space)
+        return space
+
+    copies = [copy() for _ in range(3)]
+    assert stage(copies[0]["uses"])["files"] == ["table.txt"]
+    assert stage(copies[1]["other"])["files"] == []
+    assert stage(copies[2]["uses"])["files"] == ["table.txt"]
+
+
+# Of the second, no code runs again: only the code that asks for it can be heard.
+KEEPS = pytest.mark.parametrize("way", ["a dictionary", "a cached function"])
+
+
+@KEEPS
+@pytest.mark.parametrize("is_error", [False, True])
+def test_a_generator_of_an_earlier_stage_goes_on(
+    is_error: bool, way: str, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    lines = """
+def asks():
+    try: yield 1
+    except KeyError: pass
+    yield use()
+def starts(): return next(it)
+it = asks()
+"""
+    tables = load(textwrap.dedent(WAYS[way]) + lines)
+    stage(tables.starts)
+    stage(tables.use)
+    goes_on = [tables.it].pop
+    record = stage(lambda: goes_on().throw(KeyError()) if is_error else next(goes_on()))
+    assert record["files"] == ["table.txt"]
+
+
+@KEEPS
+def test_a_thread_of_an_earlier_stage_goes_on(
+    way: str, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    lines = """
+import threading
+goes, is_over = threading.Event(), threading.Event()
+def waits():
+    goes.wait()
+    use()
+    is_over.set()
+def starts(): threading.Thread(target=waits, daemon=True).start()
+"""
+    tables = load(textwrap.dedent(WAYS[way]) + lines)
+    stage(tables.starts)
+    stage(tables.use)
+    goes, is_over = tables.goes, tables.is_over
+    assert stage(lambda: (goes.set(), is_over.wait()))["files"] == ["table.txt"]
+
+
+def test_a_part_of_an_array_has_what_was_put_into_the_whole(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    pytest.importorskip("numpy")
+    tables = load("""
+        import array, numpy
+        whole = numpy.zeros((4, 4)); part = whole[1:, ::2]
+        single = array.array("d", [0.0])
+        def fills(): whole.fill(len(open("table.txt").read()))
+        def puts(): numpy.frombuffer(single)[:] = len(open("own.txt").read())
+        def asks(): return part
+        def asks_single(): return single
+    """)
+    stage(tables.fills)
+    assert stage(tables.asks)["files"] == ["table.txt"]
+    stage(tables.puts)
+    assert "own.txt" in stage(tables.asks_single)["files"]
+
+
+def test_what_c_code_of_the_project_has_counts_for_each_stage(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    fast = load(WAYS["a dictionary"], "fast", f"{sys.prefix}/lib/fast.py")
+    fast.__file__ = str(root / f"fast{importlib.machinery.EXTENSION_SUFFIXES[0]}")
+    tables = load("def asks(): return 1")
+    stage(lambda: (tables.asks(), fast.use()))
+    assert stage(tables.asks)["files"] == ["table.txt"]
+
+
+def test_a_stage_leaves_on_what_it_got_from_an_earlier_one(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    more = """
+        size = None
+        def takes():
+            global size
+            size = len(use())
+        def ask(): return size
+        def asks_nothing(): return 1
+        """
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + textwrap.dedent(more))
+    stage(tables.use)
+    assert stage(tables.takes)["files"] == ["table.txt"]
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(tables.ask)["files"] == ["table.txt"]
+
+
+def test_what_a_stage_got_by_a_name_is_left_where_it_sets_a_variable(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SIZE", raising=False)
+    more = """
+        import os
+        def sets(): os.environ["SIZE"] = str(len(use()))
+        """
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + textwrap.dedent(more))
+    stage(tables.use)
+    assert stage(tables.sets)["files"] == ["table.txt"]
+    assert stage(ask_for_all)["files"] == ["table.txt"]
+    monkeypatch.delenv("SIZE")
+
+
+def test_a_stage_that_is_a_cached_function_gets_all(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(WAYS["a cached function"])
+    assert stage(tables.use)["files"] == ["table.txt"]
+    assert stage(tables.use)["files"] == ["table.txt"], "Python runs none of its code again"
+
+
+def test_the_function_of_a_stage_can_have_been_made_by_another_one(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        def makes():
+            texts = []
+            def use():
+                if not texts: texts.append(open("table.txt").read())
+                return texts[0]
+            return use
+        def asks_nothing(): return 1
+        """)
+    use = tables.makes()  # and no name leads to it
+    assert stage(use)["files"] == ["table.txt"]
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(use)["files"] == ["table.txt"]
+
+
+def test_a_method_gets_what_the_class_of_its_object_has(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        class Base:
+            def use(self):
+                if not self.texts: self.texts.append(open("table.txt").read())
+                return self.texts[0]
+        """)
+    other = load("import tables\nclass Table(tables.Base): texts = []\n", "other")
+    assert stage(other.Table().use)["files"] == ["table.txt"]
+    assert stage(tables.Base.use.__get__(types.SimpleNamespace(texts=[1])))["files"] == []
+    assert stage(other.Table().use)["files"] == ["table.txt"]
+
+
+def test_what_two_stages_left_by_a_name_is_there_for_a_third_one(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    lines = "level = None\ndef sets():\n    global level\n    level = int(use() == 'old')\n"
+    kept = load(WAYS["a cached function"], "kept")
+    tables = load("from kept import use\n" + lines + "def asks_nothing(): return 1\n")
+    stage(kept.use)
+    stage(tables.sets)
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(kept.use)["files"] == ["table.txt"]
+
+
+KEPT_IN_TWO = """
+import functools
+@functools.cache
+def table(): return open("table.txt").read()
+@functools.cache
+def own(): return open("own.txt").read()
+sizes = []
+def asks_table(): return table()
+def asks_own(): return own()
+def asks_both(): return own(), table()
+def adds(): sizes.append(len(table()))
+def asks_sizes(): return sizes
+def asks_nothing(): return 1
+"""
+
+
+@pytest.fixture
+def both(stage: Finish, load: Callable[..., types.ModuleType]) -> types.ModuleType:
+    """One stage left `table` with what is in table.txt, and another one `own` with own.txt."""
+    tables = load(KEPT_IN_TWO)
+    stage(tables.asks_table)
+    assert stage(tables.asks_own)["files"] == ["own.txt"], "it does not name `table`"
+    return tables
+
+
+def test_a_stage_gets_only_what_was_left_where_it_can_get(
+    both: types.ModuleType, stage: Finish
+) -> None:
+    for _ in range(2):
+        assert stage(both.asks_table)["files"] == ["table.txt"]
+        assert stage(both.asks_own)["files"] == ["own.txt"]
+        assert stage(both.asks_nothing)["files"] == []
+        assert stage(both.asks_both)["files"] == ["own.txt", "table.txt"]
+
+
+def test_what_a_stage_took_from_one_place_is_left_at_another_one(
+    both: types.ModuleType, stage: Finish
+) -> None:
+    assert stage(both.adds)["files"] == ["table.txt"]
+    assert stage(both.asks_sizes)["files"] == ["table.txt"]
+    assert stage(both.asks_own)["files"] == ["own.txt"]
+
+
+def test_what_a_stage_took_goes_to_all_where_nobody_knows_what_it_left(
+    both: types.ModuleType, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And what it did not take, still only to those who can get at that."""
+    monkeypatch.setenv("SIZE", "0")
+    exec("import os\ndef sets(): os.environ['SIZE'] = str(len(table()))", vars(both))
+    assert stage(both.sets)["files"] == ["table.txt"]
+    assert stage(both.asks_nothing)["files"] == ["table.txt"]
+    assert stage(both.asks_own)["files"] == ["own.txt", "table.txt"]
+
+
+def test_what_no_module_shows_is_said_too_where_a_stage_took_something(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(KEPT_IN_TWO)
+    stage(tables.asks_table)
+    stage(read_own)
+    record = stage(tables.asks_table)
+    assert record["files"] == ["table.txt"]
+    assert record["missed"] == [_stage._LEFT_UNSEEN.format("own.txt")]
+
+
+@pytest.mark.parametrize("most", ["_MOST_LEFT", "_MOST_PATHS"])
+def test_of_many_stages_that_left_something_the_oldest_two_become_one(
+    most: str,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_stage, most, 2)
+    names = ["one", "two", "three"]
+    keeps = """
+        import functools
+        @functools.cache
+        def text(): return open("{}.txt").read()
+        def use(): return text()
+        """
+    modules = [load(keeps.format(name), name) for name in names]
+    for name, module in zip(names, modules, strict=True):
+        pathlib.Path(f"{name}.txt").write_text(name)
+        assert stage(module.use)["files"] == [f"{name}.txt"]
+    assert len(_stage._kept.left) == 2
+    found = [stage(module.use)["files"] for module in modules]
+    assert found[0] == ["one.txt", "two.txt"], "what two left is not told apart any more"
+    assert found[2] == ["three.txt"]
+
+
+def test_two_stages_that_saw_other_names_in_a_directory_are_not_as_one(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Whichever of the two was there first."""
+    (root / "notes").mkdir()
+    tables = load("""
+        import functools, os
+        @functools.cache
+        def first(): return os.listdir("notes")
+        @functools.cache
+        def then(): return os.listdir("notes")
+        def both(): return first(), then()
+        """)
+    stage(tables.first)
+    (root / "notes/a").touch()
+    stage(tables.then)
+    assert stage(tables.both)["found_in"] == {"notes": _places.answer_of_names({})}
+    os.remove(root / "notes/a")
+    now = {"a": "file"}
+    assert stage(tables.both)["found_in"] == {"notes": _places.answer_of_names(now)}
+
+
+@pytest.mark.parametrize("is_other_way", [False, True])
+def test_two_stages_that_saw_another_thing_at_a_place(is_other_way: bool) -> None:
+    missing, there = _stage.Seen(), _stage.Seen()
+    for seen, found, moment in ((missing, _hooks.NOTHING, 5), (there, _hooks.SOMETHING, 7)):
+        seen.reads["a"] = seen.links["b"] = None
+        seen.got.update({"a": found, "b": found})
+        seen.since["a"] = moment
+        seen.untold["c"] = 1
+    missing.hollow.update({"a", "d"})
+    missing.reads["d"] = missing.before_python["e"] = None
+    of_both = _stage.Seen()
+    for one in (there, missing) if is_other_way else (missing, there):
+        of_both.take_over(one)
+    assert of_both.hollow == {"d"}, "one of the two read something in `a`"
+    assert of_both.got == {"a": _hooks.SOMETHING, "b": _hooks.SOMETHING}
+    assert (of_both.since, of_both.untold["c"]) == ({"a": 5}, 2)
+    assert of_both.before_python == {"e": None}
+    assert missing.got["a"] == _hooks.NOTHING, "and each still says what it saw"
+
+
+def test_what_a_cached_function_has_already_is_no_change(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    lines = "def reads(): return table(), open('own.txt').read()\ndef asks(): return table()\n"
+    tables = load("import functools\n@functools.cache\ndef table(): return 1\ntable()\n" + lines)
+    stage(tables.reads)
+    assert stage(tables.asks)["files"] == []
+
+
+def test_what_a_stage_only_looked_at_is_not_left(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Also where it names it later than other things of the same module."""
+    tables = load("""
+        level, table = [1], [2]
+        def first(): return level
+        def then(): return table
+        def reads(): return open("table.txt").read(), first(), then()
+        """)
+    stage(tables.reads)
+    assert stage(tables.then)["files"] == []
+
+
+def test_a_thing_that_a_stage_only_put_somewhere_is_not_left(
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    one = library("one")
+    tables = load("""
+        import one
+        table, both = [2], []
+        def puts(): both.append(one.kept[0]); return open("table.txt").read()
+        def asks(): return table
+        def asks_both(): return both
+        """)
+    one.kept.append(tables.table)
+    stage(tables.puts)
+    assert stage(tables.asks)["files"] == []
+    assert stage(tables.asks_both)["files"] == ["table.txt"]
+
+
+def test_what_a_stage_puts_into_its_own_things_is_not_left(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        class One: pass
+        def sets():
+            one = One()
+            one.text = open("table.txt").read()
+        """)
+    stage(tables.sets)
+    assert not _stage._kept.left
+
+
+def test_a_stage_gets_what_it_took_out_of_a_library(
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    one = library("one")
+    kept = load("texts = []\ndef use(): texts.append(open('table.txt').read())\n", "kept")
+    tables = load("""
+        import one
+        it = None
+        def asks_nothing(): return 1
+        def asks():
+            global it
+            it = one.kept[0]
+            return it[0]
+        """)
+    one.kept.append(kept.texts)
+    stage(kept.use)
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(tables.asks)["files"] == ["table.txt"]
+
+
+def test_the_code_of_a_property_runs_only_for_the_stage(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        class Inner: a = 5
+        class Table:
+            count = 0
+            @property
+            def inner(self):
+                self.count += 1
+                return Inner
+        it = Table()
+        def sets(): it.inner.a = 6
+        """)
+    stage(tables.sets)
+    assert tables.it.count == 1
+
+
+def test_code_that_a_library_made_of_a_text_is_not_the_project_s(
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    one = library("one")
+    exec("def made(): return 1", vars(one))
+    tables = load(WAYS["a dictionary"])
+    stage(tables.use)
+    assert stage(one.made)["files"] == ["table.txt"], "nobody heard any code of the project"
+
+
+@pytest.mark.parametrize("where", ["as code begins", "at an assignment", "at the end"])
+def test_a_fault_of_the_watch_is_none_of_the_stage(
+    where: str,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    more = "def sets():\n    global it\n    it = int('5')\ndef asks_nothing(): return 1\n"
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + more)
+    stage(tables.use)
+    assert stage(tables.asks_nothing)["files"] == []
+    look_at = _things.Things.look_at
+
+    def fails(*given: Any) -> Any:
+        if where != "at the end" or _stage._kept._reach._tool is None:
+            raise ValueError("a fault")
+        return look_at(*given)
+
+    where_it_fails: tuple[type, str] = {
+        "as code begins": (_reach.Reach, "_note"),
+        "at an assignment": (_reach.Reach, "_assigns"),
+        "at the end": (_things.Things, "look_at"),
+    }[where]
+    monkeypatch.setattr(*where_it_fails, fails)
+    assert stage(tables.sets)["files"] == ["table.txt"]
+
+
+def test_a_state_of_too_much_is_like_no_other_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_things, "_MOST", 3)
+    space = {"it": [1, 2, 3, 4]}
+    assert _things.state(space) != _things.state(space)
+
+
+def test_a_stage_can_put_something_into_a_module_that_it_imports(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Also by a name that no code of that module has."""
+    load("texts = []", "base")
+    (root / "late.py").write_text("from base import *\n")
+    tables = load("""
+        def puts():
+            import late
+            late.texts.append(open("table.txt").read())
+        def asks():
+            import late
+            return late.texts
+        """)
+    stage(tables.puts)
+    assert "table.txt" in stage(tables.asks)["files"]
+
+
+def test_what_a_stage_did_before_an_import_is_left_whatever_that_brings(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    load("texts = []", "base")
+    (root / "brings.py").write_text("from base import texts\n")
+    tables = load("""
+        from base import texts
+        def puts():
+            texts.append(open("table.txt").read())
+            import brings
+            return brings.texts
+        def asks(): return texts
+        """)
+    stage(tables.puts)
+    assert "table.txt" in stage(tables.asks)["files"]
+
+
+@pytest.mark.parametrize("more", ["", "import comes_later"])
+@pytest.mark.parametrize("name", ["made", "was_there"])
+def test_where_a_stage_puts_a_module_somewhere_itself_it_leaves_to_all(
+    name: str,
+    more: str,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody hears of such a module. `was_there` takes the place of another one."""
+    load("", "was_there")
+    (root / "comes_later.py").write_text("")
+    monkeypatch.delitem(sys.modules, "made", raising=False)
+    tables = load(f"""
+        import sys, types
+        def puts():
+            new = types.ModuleType("{name}")
+            new.__file__ = "{root}/{name}.py"
+            new.text = open("table.txt").read()
+            sys.modules["{name}"] = new
+            {more}
+        def asks_nothing(): return 1
+        """)
+    stage(tables.puts)
+    assert "table.txt" in stage(tables.asks_nothing)["files"]
+    sys.modules.pop("comes_later", None)
+    monkeypatch.delitem(sys.modules, "made", raising=False)
+
+
+def test_a_name_that_a_stage_took_away_is_a_change(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        text = "some"
+        def use(): return open("table.txt").read() == "old" and globals().pop("text")
+        def asks(): return globals().get("text")
+        """)
+    stage(tables.use)
+    assert stage(tables.asks)["files"] == ["table.txt"]
+
+
+def test_what_is_read_between_two_stages_counts_where_something_was_left_too(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    stage(tables.use)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    assert stage(tables.asks_nothing)["files"] == ["own.txt"]
+
+
+def test_what_is_read_after_a_stage_that_failed_counts_for_all(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Nobody heard which code that was, whatever is known of the stage."""
+    tables = load("def asks_nothing(): return 1")
+    watch.begin(str(root), str(root / ".scratch"))
+    tables.asks_nothing()
+    watch.pause()
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    assert [stage(tables.asks_nothing)["files"] for _ in range(2)] == [["own.txt"], ["own.txt"]]
+
+
+def test_what_a_library_keeps_between_two_stages_counts_for_each_later_one(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Though the stage before asked it too, and it kept nothing then."""
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    library = load(
+        """
+        text = None
+        def looks(): return len(open("own.txt").read())
+        def keeps():
+            global text
+            text = open("own.txt").read()
+        """,
+        "keeps_lib",
+        f"{sys.prefix}/lib/keeps_lib.py",
+    )
+    stage(lambda: (tables.use(), library.looks()) and None)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    library.keeps()
+    assert [stage(tables.asks_nothing)["files"] for _ in range(2)] == [["own.txt"], ["own.txt"]]
+
+
+def test_a_class_that_the_host_fills_between_two_stages_has_nothing_of_a_file(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = type("Sent", (), {"level": 1})
+    pickles = types.ModuleType("cloudpickle.cloudpickle")
+    vars(pickles)["_DYNAMIC_CLASS_TRACKER_BY_ID"] = {"one": sent}
+    monkeypatch.setitem(sys.modules, pickles.__name__, pickles)
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    stage(tables.use)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    vars(type)["__setattr__"](sent, "level", 2)
+    assert [stage(tables.asks_nothing)["files"] for _ in range(2)] == [["own.txt"], []]
+
+
+def test_what_is_used_between_two_stages_again_is_as_the_stage_before_saw_it(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OWN", "")
+    tables = load("""
+        import os
+        def sets(): os.environ["OWN"] = open("own.txt").read()
+        def asks_nothing(): return 1
+        """)
+    first = stage(tables.sets)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    assert stage(tables.asks_nothing)["as_of"] == {"own.txt": first["began"]}
+
+
+def test_the_look_at_what_a_stage_assigns_runs_no_property(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        class Inner: level = 0
+        class Table:
+            runs, held = [], Inner()
+            @property
+            def inner(self):
+                self.runs.append(1)
+                return self.held
+        table = Table()
+        def use(): table.inner.level = len(open("table.txt").read())
+        """)
+    stage(tables.use)
+    assert tables.table.runs == [1]
+
+
+def test_what_an_import_put_into_its_own_things_is_not_left_by_the_stage(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    (root / "filled.py").write_text("kept = {}\nkept['a'] = int('5')\n")
+    tables = load("""
+        def imports():
+            import filled
+            return open("table.txt").read()
+        def asks():
+            import filled
+            return filled.kept
+        """)
+    stage(tables.imports)
+    assert "table.txt" not in stage(tables.asks)["files"]
+
+
+def test_where_nobody_can_say_what_code_runs_a_stage_gets_all(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def ask(): return 1")
+    stage(tables.use)
+    with monkeypatch.context() as others:  # they have all tools
+        others.setattr(_heard, "_FREE", ())
+        others.setattr(_reach, "heard", _heard.Heard())
+        assert stage(tables.ask)["files"] == ["table.txt"]
+    assert stage(tables.ask)["files"] == ["table.txt"]  # what that one left, nobody can say
+
+
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*:DeprecationWarning")
+def test_what_is_left_by_a_name_is_so_after_the_time_between_two_stages(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The host's own code runs there, or a module is imported for the next stage."""
+    tables = load("text = None\ndef use():\n    global text\n    text = open('table.txt').read()\n")
+    other = load("def nothing(): return 1\ndef asks(): return text", "other")
+    (root / "settings.py").write_text("from tables import text\n")
+    (root / "more.py").write_text("import tables\nlevel = 5\n")
+    stage(tables.use)
+    for name in ("json", "more", "more"):
+        watch.before_stages(str(root), str(root / ".scratch"))
+        importlib.import_module(name)
+        assert "table.txt" not in stage(other.nothing)["files"]
+    watch.before_stages(str(root), str(root / ".scratch"))
+    setattr(other, "text", importlib.import_module("settings").text)
+    assert stage(other.asks)["files"] == ["table.txt"]
+
+
+def test_a_time_between_two_stages_in_which_no_code_ran_takes_nothing(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    reach = _stage._kept._reach
+    is_of_project = reach._is_of_project
+    monkeypatch.setattr(reach, "_is_of_project", lambda f: f != __file__ and is_of_project(f))
+    stage(tables.use)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(tables.use)["files"] == ["table.txt"]
+
+
+def test_a_stage_that_forks_gets_all(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    more = """
+        import os
+        def ask():
+            if (child := os.fork()) == 0:
+                try:
+                    use()
+                finally:
+                    os._exit(0)
+            os.waitpid(child, 0)
+        def other(): return 1
+        """
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + textwrap.dedent(more))
+    age = time.time_ns() - (root / "table.txt").stat().st_ctime_ns
+    time.sleep(max(0, 5 * _stage._TICK_NS - age) / 1e9)  # else the fork can have made it
+    stage(tables.use)
+    assert stage(tables.other)["files"] == []
+    assert stage(tables.ask)["files"] == ["table.txt"]
 
 
 def declares(root: pathlib.Path, work: Work, *files: str) -> watch.Record:
@@ -752,12 +2521,29 @@ def declares(root: pathlib.Path, work: Work, *files: str) -> watch.Record:
     return watch.finish_stage()
 
 
+def test_a_later_stage_gets_the_moment_at_which_a_look_of_an_earlier_one_was_right(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The earlier one changed that directory itself."""
+    settings = load("is_there = None", "settings")
+    (root / "data").mkdir()
+    os.utime(root / "data", (1, 1))
+
+    def asks() -> None:
+        settings.is_there = os.path.exists("data/maybe")
+        pathlib.Path("data/own").touch()
+
+    first = stage(asks)
+    assert first["as_of"]["data/maybe"] > first["began"]
+    assert stage(lambda: settings.is_there)["as_of"] == first["as_of"]
+
+
 def test_what_a_stage_declared_counts_for_a_later_one_if_a_module_keeps_it(
     root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
     settings = load("words = None", "settings")
     assert declares(root, lambda: None, "own.txt")["files"] == []
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
     # The host read it, and gave the stage what is in there.
     first = declares(root, lambda: setattr(settings, "words", "own"), "own.txt")
     assert first["files"] == []
@@ -767,20 +2553,54 @@ def test_what_a_stage_declared_counts_for_a_later_one_if_a_module_keeps_it(
     assert declares(root, lambda: None, "own.txt")["files"] == []
 
 
+def test_the_names_that_an_earlier_stage_had_are_said_too(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    kept = load("names = None", "kept")
+    (root / "notes").mkdir()
+    (root / "data").mkdir()
+    stage(lambda: setattr(kept, "names", os.listdir("notes")))
+    for asks, lists in ((lambda: kept.names, ["notes"]), (lambda: None, [])):
+        watch.begin(str(root), str(root / ".scratch"), dirs=[str(root / "data")])
+        asks()
+        (root / "data/own").touch()
+        watch.pause()
+        assert watch.finish_stage()["own_lists"] == lists
+        (root / "data/own").unlink()
+
+
+def test_the_names_that_an_earlier_stage_had_too_are_said_whatever_this_one_does(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    kept = load("names = None", "kept")
+    (root / "data").mkdir()
+    stage(lambda: setattr(kept, "names", os.listdir("data")))
+    time.sleep(0.05)  # so that nobody changed the directory since the next one began
+    for asks, lists in ((lambda: kept.names, ["data"]), (lambda: None, [])):
+        watch.begin(str(root), str(root / ".scratch"), dirs=[str(root / "data")])
+        asks()
+        os.listdir("data")
+        (root / "data/own").touch()
+        watch.pause()
+        assert watch.finish_stage()["own_lists"] == lists
+        (root / "data/own").unlink()
+        time.sleep(0.05)
+
+
 @pytest.mark.usefixtures("installed")
 def test_a_library_keeps_of_what_was_declared_only_what_it_read(
     root: pathlib.Path, stage: Finish
 ) -> None:
     library = __import__("reader_lib")
     declares(root, lambda: library.use("table.txt"), "own.txt", "table.txt")
-    assert stage(lambda: None)["files"] == ["table.txt"]
+    assert stage(ask_for_all)["files"] == ["table.txt"]
 
 
 @pytest.mark.usefixtures("installed")
 def test_a_library_can_keep_what_it_looked_at_and_nothing_else(stage: Finish) -> None:
     library = __import__("reader_lib")
     stage(lambda: (read_own(), library.use("table.txt")))
-    later = stage(lambda: None)
+    later = stage(ask_for_all)
     assert later["files"] == ["table.txt"]
     assert any("own.txt" in said for said in later["missed"])
 
@@ -798,7 +2618,7 @@ def test_what_was_imported_before_a_stage_is_no_change(
     stage(read_own)
     load("text = 'new'", "between")
     stage(read_own)
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
 
 
 def test_what_a_stage_changed_without_a_look_is_no_change_for_the_next(
@@ -807,7 +2627,7 @@ def test_what_a_stage_changed_without_a_look_is_no_change_for_the_next(
     counter = load("done = []", "counter")
     stage(lambda: counter.done.append(read_own()))
     stage((lambda: open("table.txt").read()))
-    assert stage(lambda: None)["files"] == ["own.txt"]
+    assert stage(ask_for_all)["files"] == ["own.txt"]
 
 
 def test_a_stage_that_failed_can_leave_something_too(
@@ -828,9 +2648,9 @@ def test_a_stage_that_failed_can_leave_something_too(
 def test_where_there_is_too_much_to_compare_it_counts(
     stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_kept, "_MOST", 10)
+    monkeypatch.setattr(_things, "_MOST", 10)
     stage(read_own)
-    assert stage(lambda: None)["files"] == ["own.txt"]
+    assert stage(ask_for_all)["files"] == ["own.txt"]
 
 
 def test_a_module_can_be_of_a_class_of_its_own(
@@ -848,7 +2668,7 @@ def test_a_module_can_be_of_a_class_of_its_own(
     tables.cached = functools.lru_cache(lambda: None)
     tables.cached.cache_info = None
     stage(tables.use)
-    assert stage(lambda: None)["files"] == ["table.txt"]
+    assert stage(ask_for_all)["files"] == ["table.txt"]
 
 
 def test_the_code_of_what_a_module_holds_does_not_run(
@@ -867,7 +2687,7 @@ def test_the_code_of_what_a_module_holds_does_not_run(
         """
     load(source, "strict")
     stage(read_own)
-    assert stage(lambda: None)["files"] == []
+    assert stage(ask_for_all)["files"] == []
 
 
 def test_the_other_hooks_of_the_process_hear_nothing_of_it(
@@ -883,25 +2703,22 @@ def test_the_other_hooks_of_the_process_hear_nothing_of_it(
     assert "builtins.id" not in heard
 
 
-def test_each_module_is_gone_through_once_at_a_begin(
+def test_only_the_modules_that_a_stage_names_are_gone_through(
     stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    load(WAYS["a dictionary"])
-    stage(lambda: None)
-    done = list[object]()
-    state = _kept._state
+    tables = load(WAYS["a dictionary"])
+    load(WAYS["a class"], "other_tables")
+    done = set[object]()
+    look_at = _things.Things.look_at
 
-    def counted(space: _kept._Space, seen: set[int]) -> list[int]:
-        done.append(space.get("__name__"))
-        return state(space, seen)
+    def told(things: _things.Things, space: _things.Space, names: Iterable[str]) -> object:
+        done.add(space.get("__name__"))
+        return look_at(things, space, names)
 
-    monkeypatch.setattr(_kept, "_state", counted)
-    stage(lambda: None)
-    load(WAYS["a class"], "later_tables")
-    stage(lambda: None)
-    assert done == ["later_tables"]
-    assert stage(read_own)["files"] == ["own.txt"]
-    assert stage(lambda: None)["files"] == []
+    monkeypatch.setattr(_things.Things, "look_at", told)
+    assert stage(tables.use)["files"] == ["table.txt"]
+    assert "tables" in done
+    assert "other_tables" not in done
 
 
 def test_what_only_an_earlier_stage_used_is_said(
@@ -917,18 +2734,24 @@ def test_what_only_an_earlier_stage_used_is_said(
         os.environ.get("OTHER")
         shutil.which("cat")
 
-    first, second = stage(work), stage(lambda: os.environ.get("OTHER"))
+    first, second = stage(work), stage(lambda: os.environ.get("OTHER", settings.variables))
     keys = ("earlier_variables", "earlier_searched", "earlier_missed")
     assert [first[key] for key in keys] == [[], [], []]
-    assert [second[key] for key in keys] == [["LEVEL"], ["cat"], first["missed"]]
+    assert [second[key] for key in keys] == [
+        ["LEVEL"],
+        ["cat"],
+        [_stage._BEFORE_IT.format(said) for said in first["missed"]],
+    ]
+    assert len(first["missed"]) == 1
 
 
 def test_a_large_array_counts_as_changed(
-    stage: Finish, load: Callable[..., types.ModuleType]
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(_things, "_MOST_BYTES", 1 << 19)
     load("many = bytearray(1 << 20)", "large")
-    stage(read_own)
-    assert stage(lambda: None)["files"] == ["own.txt"]
+    stage(lambda: (read_own(), ask_for_all()))
+    assert stage(ask_for_all)["files"] == ["own.txt"]
 
 
 def test_a_copy_of_all_variables_is_said_later_if_a_module_has_it(
@@ -936,9 +2759,9 @@ def test_a_copy_of_all_variables_is_said_later_if_a_module_has_it(
 ) -> None:
     settings = load("import os\nvariables = {}\ndef use(): return dict(os.environ)", "settings")
     assert stage(settings.use)["missed"] != []
-    assert stage(lambda: None)["missed"] == []
+    assert stage(ask_for_all)["missed"] == []
     stage(lambda: settings.variables.update(settings.use()))
-    assert stage(lambda: None)["missed"] != []
+    assert stage(ask_for_all)["missed"] != []
 
 
 def at_the_end() -> object:
@@ -975,21 +2798,32 @@ def test_what_nobody_could_hear_is_said_later_if_a_module_has_it(
     kind, work, said = NOTICES[used]
     settings = load("answers = []", "settings")
     assert stage(work)[kind] == [said]
-    assert stage(lambda: None)[kind] == []
+    assert stage(ask_for_all)[kind] == []
     stage(lambda: settings.answers.append(work()))
-    after = stage(lambda: None)
-    assert after[kind] == [said]
+    after = stage(ask_for_all)
+    assert after[kind] == [said if kind == "unheard" else _stage._BEFORE_IT.format(said)]
     assert after["earlier_missed"] == after["missed"]
+
+
+def test_a_function_that_was_replaced_for_an_earlier_stage_alone_is_not_said_later(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables = load(WAYS["a dictionary"])
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", posix.stat)
+        assert len(stage(tables.use)["missed"]) == 1
+    later = stage(tables.use)
+    assert (later["files"], later["missed"], later["earlier_missed"]) == (["table.txt"], [], [])
 
 
 def test_what_nobody_could_hear_between_two_stages_is_said_later(
     root: pathlib.Path, tmp_path: pathlib.Path, stage: Finish
 ) -> None:
-    stage(lambda: None)
+    stage(ask_for_all)
     watch.before_stages(str(root), str(tmp_path))
     at_the_end()
-    said = _hooks.AT_ITS_END.format("own.txt")
-    assert [stage(lambda: None)["missed"] for _ in range(2)] == [[said], [said]]
+    said = _stage._BEFORE_IT.format(_hooks.AT_ITS_END.format("own.txt"))
+    assert [stage(ask_for_all)["missed"] for _ in range(2)] == [[said], [said]]
 
 
 def test_a_class_that_came_without_its_module_keeps_what_it_read(root: pathlib.Path) -> None:
@@ -1013,8 +2847,9 @@ def test_a_class_that_came_without_its_module_keeps_what_it_read(root: pathlib.P
             work()
             print(watch.finish_stage()["files"])
     """
+    (root / "main.py").write_text(textwrap.dedent(program))
     done = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(program)],
+        [sys.executable, "main.py"],
         env={"PYTHONPATH": ":".join(sys.path)},
         capture_output=True,
         text=True,
@@ -1039,7 +2874,7 @@ def test_each_library_that_looked_can_keep_what_it_found(
         for name, text in (("asks", asks), ("keeps", keeps))
     ]
     stage(lambda: [library.ask() for library in libraries])
-    assert stage(lambda: None)["links"] == ["maybe.txt"]
+    assert stage(ask_for_all)["links"] == ["maybe.txt"]
 
 
 def test_what_two_stages_left_is_as_the_first_of_them_saw_it(
@@ -1055,7 +2890,7 @@ def test_what_two_stages_left_is_as_the_first_of_them_saw_it(
     watch.begin(str(root), str(root / ".scratch"))
     work()
     watch.pause()
-    assert stage(lambda: None)["as_of"] == {"table.txt": first["began"]}
+    assert stage(ask_for_all)["as_of"] == {"table.txt": first["began"]}
 
 
 def test_what_a_stage_declared_and_left_is_not_what_a_later_look_finds(

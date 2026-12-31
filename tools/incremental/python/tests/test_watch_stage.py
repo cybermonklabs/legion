@@ -1,4 +1,4 @@
-"""What a stage used, heard by Python's hooks. The C code and the programs are in `test_watch_programs.py`."""
+"""What a stage used, heard by Python's hooks alone. The C code and the programs are in `test_watch_programs.py`."""
 
 from __future__ import annotations
 
@@ -43,8 +43,9 @@ from incremental_watch import _c_code, _explain, _hooks, _library, _places, _sta
 
 type Finish = Callable[..., watch.Record]
 OF_EACH = {
-    *("earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"),
-    "found_in",
+    *("earlier", "earlier_variables", "earlier_searched", "began", "ended", "as_of", "got"),
+    *("wrote_in", "found_in", "own_changed", "own_seen", "own_listed", "own_lists"),
+    *("may", "may_write"),
 }
 
 
@@ -143,7 +144,8 @@ def test_a_path_with_dots_is_the_same_file(root: pathlib.Path, stage: Finish) ->
 def test_a_file_outside_the_project_has_its_whole_path(root: pathlib.Path, stage: Finish) -> None:
     other = root.parent / "other.txt"
     other.write_text("old")
-    assert used(stage(other.read_text)) == {"files": [str(other)]}
+    dated = {str(other): other.stat().st_ctime_ns}
+    assert used(stage(other.read_text)) == {"files": [str(other)], "dated": dated}
 
 
 def test_what_it_only_writes_does_not_count(root: pathlib.Path, stage: Finish) -> None:
@@ -537,6 +539,26 @@ def test_the_names_of_a_directory_that_it_moved_away_are_not_its_own(
     assert used(stage(work)) == {"dirs": ["notes"], "left": ["notes"]}
 
 
+@pytest.mark.parametrize("is_other_there", [False, True])
+def test_a_name_that_was_there_only_as_the_stage_listed_it_is_no_name_of_its_begin(
+    is_other_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    os.utime(root / "notes", (1, 1))
+
+    def work() -> None:
+        (root / "notes/own.txt").write_text("own")
+        with _hooks.quiet():
+            if is_other_there:
+                (root / "notes/other.txt").write_text("")
+        os.listdir("notes")
+        os.path.exists("notes/no")
+        with _hooks.quiet():
+            (root / "notes/other.txt").unlink(missing_ok=True)
+
+    assert stage(work)["as_of"].keys() == (set() if is_other_there else {"notes/no"})
+
+
 @pytest.mark.parametrize(
     ("before", "expected"),
     [
@@ -739,14 +761,16 @@ FOUND = {
     "os.path.exists('no'); another_link('no')": {},
     "os.path.exists('words.txt/below')": {},
     "os.access('no', os.R_OK)": {"no": None},
-    "os.access('notes', os.R_OK)": {},
+    "os.access('notes', os.R_OK)": {"notes": "directory"},  # nobody changed it since
     "os.readlink('no')": {"no": None},
     "os.path.getsize('no')": {"no": None},
     "os.path.getsize('words.txt')": {},
     "open('no')": {"no": None},
     "open('words.txt')": {},
     "os.path.exists('words.txt'); open('words.txt')": {},
-    "os.path.isdir('notes'); os.open('notes', os.O_RDONLY)": {},
+    "os.open('notes', os.O_RDONLY)": {"notes": "directory"},
+    "os.path.isdir('notes'); os.open('notes', os.O_RDONLY)": {"notes": "directory"},
+    "os.open('led', os.O_RDONLY)": {},
     "os.mkdir('notes')": {"notes": "directory"},
     "os.remove('no')": {"no": None},
     # Somebody else makes it: after the look, and between two of them.
@@ -962,6 +986,18 @@ def test_what_a_change_fails_for_counts(
     )
 
 
+@pytest.mark.parametrize("folder", ["host", "src"])
+def test_a_file_whose_rights_or_times_the_host_sets_is_none_that_the_stage_asked_for(
+    folder: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.txt").write_text("")
+    (root / "times.txt").write_text("")
+    source = "import os\nos.chmod('words.txt', 0o600), os.utime('times.txt')"
+    code = compile(source, str(root / folder / "code.py"), "exec")
+    links = stage(lambda: exec(code, {}))["links"]
+    assert links == ([] if folder == "host" else ["times.txt", "words.txt"])
+
+
 def test_what_is_in_a_file_goes_on_under_its_other_name(root: pathlib.Path, stage: Finish) -> None:
     (root / "words.txt").write_text("old")
     (root / "draft.txt").write_text("old")
@@ -1083,9 +1119,11 @@ def test_where_the_watch_fails_the_stage_goes_on(
 ) -> None:
     (root / "words.txt").write_text("old")
     monkeypatch.syspath_prepend(root)
-    right = asks()
+    right, real = asks(), getattr(_stage.Seen, fails)
 
-    def fail(*given: object, **named: object) -> None:
+    def fail(*given: object, **named: object) -> object:
+        if _hooks.listener is None:  # the stage is over
+            return real(*given, **named)
         raise RuntimeError("a fault of the watch")
 
     monkeypatch.setattr(_stage.Seen, fails, fail)
@@ -1516,6 +1554,7 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
 
     def record(steps: list[tuple[str, str]]) -> dict[str, object]:
         monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+        _stage._kept.left.clear()
         monkeypatch.chdir(root)
         shutil.rmtree(place, ignore_errors=True)
         (place / "b").mkdir(parents=True)
@@ -1523,8 +1562,9 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
         for path in (place, place / "b", place / "b/x.txt"):
             os.utime(path, (1, 1))
         monkeypatch.chdir(place)
+        time.sleep(2 * _stage._TICK_NS / 1e9)  # so that these are older than the stage each time
         found = stage(lambda: _do(steps))
-        return {**found, "began": None, "as_of": [*found["as_of"]]}
+        return {**found, "began": None, "ended": None, "as_of": [*found["as_of"]]}
 
     for steps in (
         *_HARD_TO_MEET,
@@ -1697,19 +1737,20 @@ def test_the_script_of_a_program_counts_for_its_own_stage_alone(root: pathlib.Pa
     assert in_a_new_process(program, root).splitlines() == ['[["tool.sh"], []]', "[[], []]"]
 
 
-def test_a_module_kept_as_missing_counts_for_a_later_stage(root: pathlib.Path) -> None:
+def test_a_module_kept_as_missing_counts_for_each_later_stage(root: pathlib.Path) -> None:
     (root / "helpers.py").write_text(TRIES)
     program = """
         import json, os
         import incremental_watch as watch
         watch.install(own=[])
-        for work in ("import helpers", "", "import json"):
+        def uses(): import helpers
+        for work in (uses, uses, lambda: None):
             watch.begin(os.getcwd(), "/tmp")
-            exec(work)
-            print(json.dumps(watch.finish_stage()["links"]))
+            work()
+            print(json.dumps("plugin.py" in watch.finish_stage()["links"]))
     """
-    for links in map(json.loads, in_a_new_process(program, root).splitlines()):
-        assert "plugin.py" in links
+    has = [json.loads(line) for line in in_a_new_process(program, root).splitlines()]
+    assert has == [True, True, True]
 
 
 def test_what_a_stage_removes_is_as_it_left_it(root: pathlib.Path, stage: Finish) -> None:
@@ -2059,6 +2100,32 @@ def test_a_change_during_the_check_is_seen(
     assert stage(work)["found_in"] == {"data": answer()}
 
 
+def test_where_a_name_comes_during_the_check_nobody_knows_when_the_look_was_right(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "data").mkdir()
+    names, comes = _stage._names, list[str]()
+
+    def and_then_another(folder: str, *kind: Any) -> dict[str, str]:
+        found = names(folder, *kind)
+        for name in comes:
+            (root / "data" / name).touch()
+        return found
+
+    def work() -> None:
+        os.path.exists("data/maybe")
+        replace(root / "data/own")
+        comes.extend(others)
+
+    monkeypatch.setattr(_stage, "_names", and_then_another)
+    others = list[str]()
+    grow_older(root / "data")
+    assert stage(work)["as_of"].keys() == {"data/maybe"}
+    others.append("maybe")
+    grow_older(root / "data")
+    assert stage(work)["as_of"] == {}
+
+
 @pytest.mark.parametrize("command", ["mkdir data/given", "ln -s /etc data/given"])
 def test_a_name_that_is_another_kind_now_is_a_change(
     command: str, root: pathlib.Path, stage: Finish
@@ -2325,7 +2392,7 @@ def _in_folder(folder: str, opens: Callable[[int], object]) -> None:
 FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
     "an open": (
         lambda: _in_folder("sub", lambda at: os.close(os.open("data", os.O_RDONLY, dir_fd=at))),
-        {"files": ["sub", "sub/data"]},
+        {"links": ["sub"], "files": ["sub/data"]},
     ),
     "an open and another one after it": (
         lambda: _in_folder(
@@ -2335,19 +2402,19 @@ FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
                 open("other").read(),
             ),
         ),
-        {"files": ["other", "sub", "sub/data"]},
+        {"links": ["sub"], "files": ["other", "sub/data"]},
     ),
     "a listing": (
         lambda: _in_folder("sub", os.listdir),
-        {"files": ["sub"], "dirs": ["sub"]},
+        {"dirs": ["sub"]},
     ),
     "a listing with the kinds": (
         lambda: _in_folder("sub", lambda at: list(os.scandir(at))),
-        {"files": ["sub"], "dirs": ["sub"]},
+        {"dirs": ["sub"]},
     ),
     "an open of nothing": (
         lambda: _in_folder("sub", lambda at: _fails_to_open("none", at)),
-        {"files": ["sub", "sub/none"]},
+        {"links": ["sub"], "files": ["sub/none"]},
     ),
     "an opener": (
         lambda: _in_folder(
@@ -2356,7 +2423,7 @@ FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
                 "data", opener=lambda name, flags: os.open(name, flags, dir_fd=at)
             ).read(),
         ),
-        {"files": ["data", "sub", "sub/data"]},
+        {"links": ["sub"], "files": ["data", "sub/data"]},
     ),
     "a removal of a tree": (
         lambda: (os.makedirs("new/data"), shutil.rmtree("new")),
@@ -2367,6 +2434,51 @@ FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
         {},
     ),
 }
+
+
+def test_a_file_with_a_name_for_a_while_changes_no_other_one_there(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "sub").mkdir()
+    record = stage(lambda: tempfile.NamedTemporaryFile(dir="sub", prefix="own").close())
+    [changed] = record["own_changed"]
+    assert changed.startswith("sub/own")
+    assert (record["own_seen"], record["wrote_in"]) == ([], ["sub"])
+
+
+def _refuses_a_directory(path: str) -> None:
+    with pytest.raises(IsADirectoryError):
+        open(path, "w")
+
+
+NO_CHANGES: dict[str, tuple[Callable[[], object], dict[str, dict[str, bool]]]] = {
+    "a file without a name": (
+        lambda: tempfile.TemporaryFile(dir="sub").close(),
+        {"sub": {"write": True}},
+    ),
+    "one that the stage opens itself": (
+        lambda: os.close(os.open("sub", os.O_RDWR | os.O_TMPFILE)),
+        {"sub": {"write": True}},
+    ),
+    "one through a link": (
+        lambda: os.close(os.open("link", os.O_RDWR | os.O_TMPFILE)),
+        {"sub": {"write": True}},
+    ),
+    "an open that fails": (lambda: _refuses_a_directory("sub"), {}),
+}
+
+
+@pytest.mark.parametrize(("work", "may"), NO_CHANGES.values(), ids=NO_CHANGES)
+def test_an_open_of_a_directory_to_write_changes_nothing(
+    work: Callable[[], object], may: object, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "sub").mkdir()
+    (root / "link").symlink_to("sub")
+    record = stage(work)
+    assert (record["files"], record["left"], record["dirs"], record["missed"]) == ([], [], [], [])
+    assert "sub" in record["links"]
+    assert (record["may"], record["may_write"]) == (may, {})
+    assert (record["own_changed"], record["own_seen"], record["wrote_in"]) == ([], [], [])
 
 
 def _fails_to_open(name: str, at: int) -> None:
@@ -2431,6 +2543,61 @@ def test_a_connection_is_said(stage: Finish) -> None:
     assert stage(work)["missed"] == ["it used the network; what came back is not compared"]
 
 
+@pytest.mark.parametrize("folder", ["host", "src"])
+def test_a_connection_of_the_host_is_not_the_stage_s(
+    folder: str, stage: Finish, root: pathlib.Path
+) -> None:
+    """The host takes what a stage prints to another process, by a socket from before the stage."""
+    import multiprocessing.connection
+
+    said = dict[str, Any]()
+    source = "import multiprocessing.connection as c\ndef send(to): c.Client(to).close()"
+    exec(compile(source, str(root / folder / "send.py"), "exec"), said)
+    with multiprocessing.connection.Listener(str(root / "socket"), backlog=2) as listener:
+        time.sleep(0.1)
+        missed = stage(lambda: said["send"](listener.address))["missed"]
+    named = ["it used the network; what came back is not compared"]
+    assert missed == ([] if folder == "host" else named)
+
+
+@pytest.fixture
+def queue(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """That of another process, which the host had before the stage."""
+    monkeypatch.setitem(multiprocessing.current_process()._config, "tempdir", None)
+    with multiprocessing.get_context("spawn").Manager() as manager:
+        monkeypatch.setitem(multiprocessing.current_process()._config, "tempdir", str(tmp_path))
+        yield manager.Queue()
+
+
+def test_a_proxy_that_comes_or_goes_is_no_use_of_the_network(stage: Finish, queue: Any) -> None:
+    """Python throws one of the host's away while a stage runs, wherever that is then."""
+    sent = pickle.dumps(queue)
+    time.sleep(0.05)
+    assert stage(lambda: pickle.loads(sent) and None)["missed"] == []
+
+    def asks() -> None:
+        thread = threading.Thread(target=pickle.loads(sent).qsize)  # each has its own connection
+        thread.start()
+        thread.join()
+
+    assert stage(asks)["missed"] == ["it used the network; what came back is not compared"]
+
+
+@pytest.mark.parametrize("folder", ["host", "src"])
+def test_a_queue_of_the_host_is_not_the_stage_s(
+    folder: str, stage: Finish, root: pathlib.Path, queue: Any
+) -> None:
+    said = dict[str, Any]()
+    source = "def put(queue): queue.put_nowait(1)"
+    exec(compile(source, str(root / folder / "puts.py"), "exec"), said)
+    queue._tls.connection = None
+    del queue._tls.connection
+    time.sleep(0.05)
+    missed = stage(lambda: said["put"](queue))["missed"]
+    named = ["it used the network; what came back is not compared"]
+    assert missed == ([] if folder == "host" else named)
+
+
 @pytest.mark.parametrize("wrong", ["os.stat(None)", "os.environ.get(3)", "os.scandir(1.5)"])
 def test_what_python_refuses_is_no_failure_of_the_watch(wrong: str, stage: Finish) -> None:
     def work() -> None:
@@ -2481,6 +2648,259 @@ def test_what_a_look_found_is_said_where_it_is_a_file_or_directory(
     assert (record["links"], record["got"].get("it")) == (["it"], said)
 
 
+def test_a_right_that_it_does_not_have_is_not_that_nothing_is_there(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "it").touch(mode=0o600)
+    record = stage(lambda: os.access("it", os.X_OK))
+    assert (record["links"], record["got"]) == (["it"], {})
+
+
+LISTS_ITS_OWN: dict[str, Callable[[], object]] = {
+    "all are its own": lambda: os.listdir("made"),
+    "a walk": lambda: list(os.walk("made")),
+    "it stops at the first": lambda: next(os.scandir("made")),
+    "one of another": lambda: (_others("made/theirs"), os.listdir("made")),
+    "one of another comes after the list": lambda: (os.listdir("made"), _others("made/theirs")),
+    "nobody hears what it gave": lambda: _names_by_c_code("made"),
+}
+
+
+def _others(path: str) -> None:
+    """As another process does it, that nobody listens to here."""
+    with _hooks.quiet():
+        pathlib.Path(path).touch()
+
+
+def _names_by_c_code(folder: str) -> None:
+    seen = _stage._running
+    assert seen is not None
+    _stage._hear_path(seen, "d", os.path.abspath(folder))
+
+
+@pytest.mark.parametrize("lists", LISTS_ITS_OWN.values(), ids=LISTS_ITS_OWN)
+def test_a_directory_that_it_made_and_listed_is_said_whatever_was_there(
+    lists: Callable[[], object], root: pathlib.Path, stage: Finish
+) -> None:
+    """Another stage that runs at the same time and makes something there changes what the list
+    gives, also where that came after it."""
+
+    def work() -> None:
+        os.mkdir("made")
+        pathlib.Path("made/own").touch()
+        lists()
+
+    record = stage(work)
+    assert (record["own_listed"], record["own_changed"]) == (["made"], ["made/", "made/own"])
+
+
+def test_when_what_it_read_outside_of_the_project_had_changed_is_said(
+    root: pathlib.Path, tmp_path: pathlib.Path, stage: Finish
+) -> None:
+    there, inside = tmp_path / "there", root / "inside"
+    there.write_text("one"), inside.write_text("one")
+    then = there.stat().st_ctime_ns
+    time.sleep(0.03)  # some ticks of the file system's clock
+
+    def work() -> None:
+        inside.read_text(), there.stat().st_size
+        with _hooks.quiet():
+            there.write_text("two")
+        there.read_text()
+
+    record = stage(work)
+    assert record["dated"] == {str(there): then}
+    assert stage(lambda: there.unlink())["dated"] == {}
+
+
+@pytest.mark.parametrize("is_open", [True, False])
+def test_that_a_directory_is_there_which_it_made_is_no_find(
+    is_open: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.mkdir("out")
+        os.stat("out", dir_fd=above if is_open else None)
+
+    above = os.open(".", os.O_RDONLY)
+    record = stage(work)
+    os.close(above)
+    assert (record["own_changed"], record["own_seen"], record["links"]) == (["out/"], [], [])
+
+
+HAD: dict[str, tuple[str, list[str] | None]] = {
+    "none": ("", []),
+    "that directory": ("os.listdir('data/given')", ["data/given"]),
+    "one below it": ("next(os.scandir('data/given/more'))", ["data/given/more"]),
+    "by a link": ("os.listdir('led')", ["data/given"]),
+    "the root": ("os.listdir('.')", ["."]),
+    "one that it did not declare": ("os.listdir('notes')", ["notes"]),
+    "by the host": ("host.lists('data/given')", ["data/given"]),
+    "for a package": (
+        "list(importlib.metadata.distributions(path=['data/given']))",
+        ["data/given"],
+    ),
+    "and something that nobody heard": ("os.listdir('.'); open('log', 'a').write('x')", None),
+}
+
+
+@pytest.mark.parametrize("case", HAD)
+def test_which_names_it_had_is_said_where_it_adds_one_to_what_it_declared(
+    case: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """A name that somebody put there and took away left no trace: the stage changed the directory."""
+    (root / "data/given/more").mkdir(parents=True)
+    (root / "data/given/more/one.txt").touch()
+    (root / "led").symlink_to("data/given")
+    (root / "notes").mkdir()
+    (root / "log").touch()
+    code = compile(
+        "import os\ndef lists(path): return os.listdir(path)", str(root / "host/a.py"), "exec"
+    )
+    host = types.ModuleType("host")
+    exec(code, vars(host))
+    line, lists = HAD[case]
+
+    def work() -> None:
+        pathlib.Path("data/given/before.txt").touch()
+        exec(line, {"os": os, "host": host, "importlib": importlib})
+        pathlib.Path("data/given/after.txt").touch()
+
+    files, dirs = ["data/given/more/one.txt"], ["data/given", "data/given/more"]
+    record = stage(work, files=files, dirs=dirs)
+    assert record["own_lists"] == lists
+
+
+# What happens in `data`, where `old` was before the stage began, and whether it is said.
+BEFORE_ITS_OWN = {
+    "the host's list": ("host.lists('data'); add('data/own')", False),
+    "its own list": ("os.listdir('data'); add('data/own')", False),
+    "a list read to its end": ("[*os.scandir('data')]; add('data/own')", False),
+    "and it takes that away": (
+        "os.listdir('data'); add('data/own'); os.remove('data/own')",
+        False,
+    ),
+    "another one takes the old one away": (
+        "host.lists('data'); add('data/own'); others(os.remove, 'data/old')",
+        True,
+    ),
+    "another one puts a directory in its place": (
+        "os.listdir('data'); add('data/own')\n"
+        "others(os.remove, 'data/old'); others(os.mkdir, 'data/old')",
+        True,
+    ),
+    "another one was there at the list": (
+        "others(add, 'data/x'); os.listdir('data'); others(os.remove, 'data/x'); add('data/own')",
+        True,
+    ),
+    "and the time of the directory was put back, as an archive does": (
+        "others(add, 'data/x'); os.listdir('data'); others(os.remove, 'data/x')\n"
+        "others(lambda path: os.utime(path, (1, 1)), 'data'); add('data/own')",
+        True,
+    ),
+    "a list after it": (
+        "os.listdir('data'); add('data/own'); others(add, 'data/x')\n"
+        "os.listdir('data'); others(os.remove, 'data/x')",
+        True,
+    ),
+    "the host's list after it": (
+        "host.lists('data'); add('data/own'); others(add, 'data/x')\n"
+        "host.lists('data'); others(os.remove, 'data/x')",
+        True,
+    ),
+    "a list that is read after it": (
+        "names = os.scandir('data'); add('data/own'); others(add, 'data/x')\n"
+        "[*names]; others(os.remove, 'data/x')",
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", BEFORE_ITS_OWN)
+def test_names_that_it_had_before_its_own_change_are_said_where_others_changed_some(
+    case: str, root: pathlib.Path, stage: Finish
+) -> None:
+    def add(path: str) -> None:
+        pathlib.Path(path).touch()
+
+    def others(does: Callable[[str], object], path: str) -> None:
+        with _hooks.quiet():
+            does(path)
+
+    (root / "data").mkdir()
+    (root / "data/old").touch()
+    time.sleep(0.05)  # older than the stage by more than a tick of the clock
+    code = "import os\ndef lists(path): return os.listdir(path)"
+    host = types.ModuleType("host")
+    exec(compile(code, str(root / "host/a.py"), "exec"), vars(host))
+    lines, is_said = BEFORE_ITS_OWN[case]
+    names = {"os": os, "host": host, "add": add, "others": others}
+    record = stage(lambda: exec(lines, names), files=["data/old"], dirs=["data"])
+    assert record["own_lists"] == (["data"] if is_said else [])
+
+
+def test_the_end_of_a_stage_is_after_its_own_change_and_before_the_names_are_compared(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Who changes the directory later is somebody else, and its time says so."""
+    looks, sleep, names = list[int](), time.sleep, _stage._names
+    changed = list[int]()
+
+    def sleeps(seconds: float) -> None:
+        with _hooks.quiet():
+            changed.append(os.stat("data").st_ctime_ns)
+            pathlib.Path("data/old").unlink(missing_ok=True)
+        sleep(seconds)
+
+    def looks_at(*given: Any) -> dict[str, str]:
+        looks.append(time.time_ns())
+        return names(*given)
+
+    (root / "data").mkdir()
+    (root / "data/old").touch()
+    monkeypatch.setattr(_stage, "_TICK_NS", 200_000_000)
+    sleep(0.5)
+    monkeypatch.setattr(time, "sleep", sleeps)
+    monkeypatch.setattr(_stage, "_names", looks_at)
+    record = stage(lambda: (os.listdir("data"), pathlib.Path("data/own").touch()), dirs=["data"])
+    assert changed[0] + 200_000_000 <= record["ended"] <= looks[-1]
+    assert record["own_lists"] == ["data"], "another one took a name away before it was over"
+
+
+@pytest.mark.parametrize(
+    "line", ["pathlib.Path('own').touch()", "pathlib.Path('data/old').touch()"]
+)
+def test_a_stage_that_changed_no_name_in_what_it_declared_waits_for_nothing(
+    line: str, root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "data").mkdir()
+    (root / "data/old").touch()
+    time.sleep(0.05)
+    monkeypatch.setattr(time, "sleep", lambda _: pytest.fail("it waits"))
+    stage(lambda: eval(line, {"pathlib": pathlib}), dirs=["data"], files=["data/old"])
+
+
+def test_the_names_of_a_large_directory_that_it_had_are_compared_too(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_stage, "_LARGE_DIRECTORY", 0)
+    (root / "data").mkdir()
+    time.sleep(0.05)
+    record = stage(lambda: (os.listdir("data"), pathlib.Path("data/own").touch()), dirs=["data"])
+    assert record["own_lists"] == []
+
+
+def test_which_names_it_had_is_not_said_where_it_adds_none(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+
+    def work() -> None:
+        os.listdir("data")
+        pathlib.Path("made.txt").touch()
+
+    assert stage(work, dirs=["data"])["own_lists"] is None
+
+
 def test_a_root_that_is_a_link_leads_to_no_library(
     root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2508,6 +2928,7 @@ def test_a_look_at_a_file_system_asks_whether_the_path_is_there(
     look: str, root: pathlib.Path, stage: Finish
 ) -> None:
     (root / "there").write_text("")
+    time.sleep(0.05)  # so it was there before the stage, whatever such a look says of it
 
     def work() -> None:
         eval(look.format("there"))
@@ -2516,7 +2937,7 @@ def test_a_look_at_a_file_system_asks_whether_the_path_is_there(
 
     record = stage(work)
     assert record["links"] == ["absent", "there"]
-    assert record["got"] == {"absent": None}
+    assert record["got"] == {"absent": None, "there": "file"}
 
 
 @pytest.mark.parametrize(
@@ -2986,6 +3407,22 @@ def test_what_a_stage_reads_itself_beside_a_database_counts_where_it_is_empty(
     assert stage(work)["hollow"] == ["words.db-journal"]
 
 
+def test_what_a_stage_empties_itself_beside_a_database_was_not_empty_for_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.db-wal").write_text("")
+
+    def work() -> None:
+        sqlite3.connect("words.db").close()
+        open("words.db-wal", "w").close()
+
+    record = stage(work)
+    assert (record["hollow"], record["left"]) == (
+        ["words.db-journal"],
+        ["words.db", "words.db-wal"],
+    )
+
+
 def test_what_lies_beside_a_database_to_which_a_link_leads_counts(
     root: pathlib.Path, stage: Finish
 ) -> None:
@@ -3109,10 +3546,15 @@ def test_the_words_of_a_record() -> None:
         "of_project": ["LEVEL"],
         "named": ["LEVEL", "MODE"],
         "began": 1,
+        "ended": 2,
         "as_of": {},
         "got": {},
         "wrote_in": [],
         "found_in": {},
+        "own_changed": [],
+        "own_seen": [],
+        "own_listed": [],
+        "own_lists": None,
     }
     assert watch.explain(record) == [
         "words.txt: it read; pipeline.input('words.txt') declares it",
@@ -3360,3 +3802,147 @@ def test_a_place_for_modules_that_is_a_link_into_the_project_counts(
     monkeypatch.syspath_prepend(root.parent / "linked")
     record = stage(lambda: (root.parent / "linked/part.txt").read_text())
     assert record["files"] == [str(root.parent / "linked/part.txt")]
+
+
+@pytest.mark.parametrize(
+    ("work", "seen"),
+    [
+        ("open('x', 'w').close(); open('x').read()", ["x"]),
+        ("open('x', 'w').close(); os.path.exists('x'); os.remove('x')", ["x"]),
+        ("os.path.exists('x'); open('x', 'w').close()", []),
+        ("open('x', 'w').close(); open('x', 'w').close(); open('log', 'a'); open('log', 'a')", []),
+        ("open('x.1', 'w').close(); os.replace('x.1', 'x')", []),
+        ("open('x', 'w').close(); os.link('x', 'y'); open('y').read()", ["x", "y"]),
+        ("open('x', 'w').close(); open('x').read(); open('x', 'r+').close()", ["x"]),
+        ("os.mkdir('d'); open('d/x', 'w').close(); os.listdir('d')", ["d/x"]),
+        ("os.listdir(); open('x', 'w').close()", []),
+    ],
+)
+def test_where_it_looked_after_a_change_of_its_own(work: str, seen: list[str], stage: Finish):
+    """Another stage that runs at the same time can have changed it in between."""
+    record = stage(lambda: exec(work))
+    assert record["own_seen"] == seen
+    assert record["began"] < record["ended"] <= time.time_ns()
+
+
+def _refused(work: Callable[[], object]) -> None:
+    with contextlib.suppress(PermissionError):
+        work()
+
+
+@pytest.mark.parametrize(
+    ("work", "may_write"),
+    [
+        pytest.param(
+            lambda: _refused(lambda: open("closed.txt", "r+")),
+            {"closed.txt": False},
+            id="an open to write that is refused",
+        ),
+        pytest.param(
+            lambda: _refused(lambda: open("closed.txt", "a")),
+            {"closed.txt": False},
+            id="an open to append that is refused",
+        ),
+        pytest.param(
+            lambda: pathlib.Path("open.txt").write_text("new"),
+            {"open.txt": True},
+            id="a file written anew",
+        ),
+        pytest.param(lambda: os.truncate("open.txt", 0), {"open.txt": True}, id="one cut short"),
+        pytest.param(
+            lambda: (open("open.txt", "a").close(), os.remove("open.txt")),
+            {"open.txt": True},
+            id="a file written and then taken away",
+        ),
+        pytest.param(
+            lambda: (os.chmod("closed.txt", 0o644), open("closed.txt", "a").close()),
+            {"closed.txt": True},
+            id="rights that it gave itself",
+        ),
+        pytest.param(
+            lambda: (open("data/new", "w").close(), open("data/new", "a").close()),
+            {},
+            id="a file that it made",
+        ),
+        pytest.param(
+            lambda: pathlib.Path("out/result.txt").write_text("new"), {}, id="a declared output"
+        ),
+        pytest.param(lambda: open("closed.txt").read(), {}, id="a file read"),
+    ],
+)
+def test_whether_a_stage_might_write_a_file_that_was_there_counts(
+    work: Callable[[], object], may_write: dict[str, bool], rights: Finish
+) -> None:
+    assert rights(work, outs=("out/result.txt",))["may_write"] == may_write
+
+
+@pytest.mark.parametrize(
+    ("work", "may"),
+    [
+        pytest.param(
+            lambda: pathlib.Path("data/new.txt").write_text("new"),
+            {"data": {"write": True}},
+            id="a file that was not there",
+        ),
+        pytest.param(
+            lambda: _refused(lambda: open("shut/new.txt", "w")),
+            {"shut": {"write": False}},
+            id="a file in a directory that lets nobody in",
+        ),
+        pytest.param(
+            lambda: (
+                pathlib.Path("data/new").write_text("new"),
+                os.replace("data/new", "data/closed"),
+            ),
+            {"data": {"write": True}},
+            id="a file replaced by a rename, whatever its own rights",
+        ),
+        pytest.param(
+            lambda: os.remove("data/closed"), {"data": {"write": True}}, id="a file taken away"
+        ),
+        pytest.param(
+            lambda: _refused(lambda: os.remove("shut/there")),
+            {"shut": {"write": False}},
+            id="a file that can not be taken away",
+        ),
+        pytest.param(
+            lambda: (os.mkdir("data/own"), pathlib.Path("data/own/new.txt").write_text("new")),
+            {"data": {"write": True}},
+            id="a file in a directory of its own",
+        ),
+        pytest.param(
+            lambda: (os.access("closed.txt", os.W_OK), os.access("open.txt", os.R_OK | os.X_OK)),
+            {"closed.txt": {"write": False}, "open.txt": {"read": True, "run": False}},
+            id="a look at the rights",
+        ),
+        pytest.param(lambda: os.access("none", os.W_OK), {}, id="a look at nothing"),
+        pytest.param(lambda: pathlib.Path("open.txt").write_text("new"), {}, id="a file written"),
+        pytest.param(lambda: open("closed.txt").read(), {}, id="a file read"),
+        pytest.param(
+            lambda: pathlib.Path("out/result.txt").write_text("new"), {}, id="a declared output"
+        ),
+        pytest.param(
+            lambda: tempfile.NamedTemporaryFile(delete=False).close(), {}, id="a temporary file"
+        ),
+    ],
+)
+def test_what_a_stage_may_do_counts_where_it_finds_that_out(
+    work: Callable[[], object], may: dict[str, dict[str, bool]], rights: Finish
+) -> None:
+    assert rights(work, outs=("out/result.txt",))["may"] == may
+
+
+@pytest.fixture
+def rights(root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
+    """A stage beside files and a directory that nobody may write."""
+    for path in ("closed.txt", "open.txt", "data/closed", "shut/there"):
+        (root / path).parent.mkdir(exist_ok=True)
+        (root / path).write_text("old")
+    for path in ("closed.txt", "data/closed"):
+        (root / path).chmod(0o444)
+    (root / "out").mkdir()
+    (root.parent / "temporary").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root.parent / "temporary"))
+    (root / "shut").chmod(0o555)
+    yield stage
+    (root / "shut").chmod(0o755)

@@ -8,23 +8,40 @@ functions stand before those of the C library. What it hears goes to a file that
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import fcntl
+import functools
 import hashlib
 import itertools
 import os
 import pathlib
+import posix
 import signal
 import struct
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Iterator
+from typing import TYPE_CHECKING, Any
+
+from incremental_watch._places import Places, there, told
+
+if TYPE_CHECKING:
+    import ctypes
 
 
 NOTES = "INCREMENTAL_WATCH"
 UNWATCHED = "nobody watched what {} used: {}"
 NO_LIBRARY = "there is no library here that could hear it"
 """In each text about what only the library hears, where there is none."""
+DEAF = "nobody hears what C code and programs use here: {}"
+"""In the text of each stage of a process that has no library, though the host gave one."""
+NOT_CONNECTED = "the calls of this Python to the C library cannot be led to another library"
+BY_NAME = (
+    "nobody hears a function of the C library here that is asked for by its name, as `ctypes` does:"
+    " it can have read files"
+)
+NOT_STARTED = "it did not start, and nobody knows what that depends on"
+"""In the text about a program that did not start for another cause than what is at its path, who may
+run that and what it names to run it. What the stage makes of that counts for no other run."""
 LOST = "{} uses of C code or programs found no place in the notes"
 OWN_CALLS = "{} can use files that nobody hears: it calls the kernel itself"
 MODULES = "{} looked for modules, and nobody heard which: one that appears does not run this stage"
@@ -41,57 +58,113 @@ class Library:
     """The library as this process has it."""
 
     def __init__(self, held: ctypes.CDLL) -> None:
+        import ctypes
+
         self._begin, self._end = held.watch_begin, held.watch_end
         self._begin.argtypes, self._begin.restype = [ctypes.c_char_p], ctypes.c_int
-        self._programs = held.watch_programs
-        self._programs.argtypes = [ctypes.c_char_p, ctypes.c_int64]
-        self._programs.restype = ctypes.c_int
         self._end.argtypes, self._end.restype = [], None
         self._note = held.watch_note
         self._note.argtypes, self._note.restype = [ctypes.c_char, ctypes.c_char_p], None
-        self._tables = held.watch_tables
-        self._tables.argtypes, self._tables.restype = [], ctypes.c_int
+        self._own_listing = held.watch_own_listing
+        self._own_listing.argtypes, self._own_listing.restype = [ctypes.c_int], None
+        self._places = held.watch_places
+        self._places.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
+        self._places.restype = ctypes.c_int
+        self._told: Places | None = None
+        self._looks = held.watch_looks
+        self._looks.argtypes, self._looks.restype = [], ctypes.c_uint64
+        self._is_ours = held.watch_is_ours
+        self._is_ours.argtypes, self._is_ours.restype = [ctypes.c_void_p], ctypes.c_int
+        self._is_connected = False
+        self.hears_names = False
+        """Whether who asks for a function of the C library by its name gets one that is heard."""
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
+        self._look = told_look(held)
 
-    def begin(self, directory: str, programs_since: int | None = None) -> str:
+    def begin(self, directory: str, places: Places) -> str:
         """Notes from now on, in a new file in this directory. Not each file system can hold one
-        that many processes write to at once, so there are two more places. With `programs_since`,
-        of this process only the programs that it starts are noted, for a stage that began at that
-        moment."""
+        that many processes write to at once, so there are two more places. Of the libraries that
+        the process has, it notes those that are not installed as read."""
+        if places is not self._told:
+            text = os.fsencode("\0".join((*places.installed_from_root(), "")))
+            self._places(text, len(text))
+            self._told = places
         error = 0
         for place in (directory, "/dev/shm", tempfile.gettempdir()):
             notes = f"{place}/{os.getpid()}-{next(_numbers)}.notes"
             with contextlib.suppress(OSError):
                 os.makedirs(place, exist_ok=True)
-            if programs_since is None:
-                again = self._begin(os.fsencode(notes))
-            else:
-                again = self._programs(os.fsencode(notes), programs_since)
+            again = self._begin(os.fsencode(notes))
             if not again:
-                if programs_since is None:
-                    self.tables()
+                told.is_listening, told.look = True, self._look[0]
+                if place not in _knows_mapped:  # this process has them mapped now, and nobody else
+                    _knows_mapped[place] = _has_no_lease(notes) is True
+                if not self._is_connected and not self._hears_python():
+                    self.end()
+                    os.unlink(notes)
+                    raise OSError(NOT_CONNECTED)
+                if not self._is_connected:
+                    self._is_connected, self.hears_names = True, self._hears_a_name()
                 return notes
             error = error or again
         raise OSError(error, os.strerror(error), directory)
 
+    def _hears_python(self) -> bool:
+        """Whether a look of Python itself comes to the library. In some builds sqlite, `ctypes` and
+        others lie in the same file as Python, and are connected where that is."""
+        before = self._looks()
+        there(_LINKS)
+        return self._looks() != before
+
+    def _hears_a_name(self) -> bool:
+        import ctypes
+
+        found = ctypes.cast(ctypes.CDLL(None)["open"], ctypes.c_void_p)
+        return bool(self._is_ours(found))
+
     def end(self) -> None:
         self._end()
+        told.is_listening = False
 
     def note(self, kind: bytes, path: str) -> None:
         self._note(kind, os.fsencode(path))
 
-    def tables(self) -> None:
-        """Puts its functions into the tables of each library that was loaded since the last
-        call."""
-        changed = self._tables()
-        if changed < 0:
-            raise OSError(-changed, os.strerror(-changed))
+    @contextlib.contextmanager
+    def own_listing(self) -> Generator[None]:
+        """While this thread lists a directory for the watch, inside a hook of Python."""
+        self._own_listing(1)
+        try:
+            yield
+        finally:
+            self._own_listing(0)
 
     def keep(self, directory: str) -> None:
         """Where the answers about a program or a library are kept from one run to the next."""
         os.makedirs(directory, exist_ok=True)
         self._keep(os.fsencode(directory))
+
+
+def told_look(held: ctypes.CDLL) -> tuple[Callable[..., Any], object]:
+    """The library's `watch_told_look` as a function of Python, which takes a tenth of the time that
+    `ctypes` takes for a call, with what has to live as long as that."""
+    import ctypes
+
+    class Method(ctypes.Structure):  # `PyMethodDef`
+        _fields_ = [
+            ("name", ctypes.c_char_p),
+            ("code", ctypes.c_void_p),
+            ("flags", ctypes.c_int),
+            ("text", ctypes.c_char_p),
+        ]
+
+    code = ctypes.cast(held.watch_told_look, ctypes.c_void_p)
+    method = Method(b"look", code, 0x82)  # `METH_FASTCALL | METH_KEYWORDS`
+    make = ctypes.pythonapi.PyCFunction_NewEx
+    make = ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.c_void_p, ctypes.py_object, ctypes.c_void_p)(
+        ctypes.cast(make, ctypes.c_void_p).value
+    )
+    return make(ctypes.addressof(method), posix.DirEntry, None), method
 
 
 def write(library: bytes, directory: str) -> str:
@@ -108,8 +181,11 @@ def write(library: bytes, directory: str) -> str:
     return str(path)
 
 
+@functools.cache
 def loaded(path: str) -> Library:
-    """The library, which this process loads now."""
+    """The library, which this process loads now. Only who has one takes the time for `ctypes`."""
+    import ctypes
+
     return Library(ctypes.CDLL(path))
 
 
@@ -133,14 +209,29 @@ class Notes:
         self._torn = list[int]()
         self._has_others = False
 
+    def is_forked(self) -> None:
+        """This process is about to fork, and its child says so in the notes only once it runs."""
+        self._has_others = True
+
+    def is_in_doubt(self) -> bool:
+        """Whether they stay because the kernel does not say if somebody still has them."""
+        return self.goes_on and _knows_mapped.get(os.path.dirname(self.path)) is False
+
+    def has_nobody(self) -> None:
+        """Each process was asked, and none has them. The next call of `read` is the last."""
+        self._has_others = False
+
     def read(self) -> tuple[list[tuple[str, str]], int]:
         """As the function `read`, what came since the last call. From now on each process notes
         anew what it noted before. The file goes once nobody can write into it."""
         self.asked = time.time_ns()
         is_shared = _is_shared(self.path)
-        end = 0 if is_shared is False else _next_turn(self.path)
+        end, now_lost = (0, 0) if is_shared is False else _next_turn(self.path)
+        stays = self._has_others if is_shared is None else is_shared
+        if stays and self.goes_on and not self._torn and (end, now_lost) == (self._at, self._lost):
+            return [], 0
         found, torn, lost = _read(self.path, self._at)
-        self._has_others |= any(kind in "PXSC" for kind, _ in found)
+        self._has_others |= any(kind in "PXSCk" for kind, _ in found)
         self.goes_on = self._has_others if is_shared is None else is_shared
         said = lost - self._lost + len(torn)
         # One that is not whole yet comes with the next ones, unless its writer was killed.
@@ -152,9 +243,22 @@ class Notes:
         return found, said
 
 
+_knows_mapped = dict[str, bool]()
+"""By directory, whether the kernel says there that somebody has a file mapped who closed it. On an
+overlay it does not: what is mapped there is the file below."""
+
+
 def _is_shared(notes: str) -> bool | None:
     """Whether another process has them mapped, one that was only forked too. None: not known."""
-    file = os.open(notes, os.O_RDONLY | os.O_CLOEXEC)
+    return _has_no_lease(notes) if _knows_mapped.get(os.path.dirname(notes)) else None
+
+
+def _has_no_lease(notes: str) -> bool | None:
+    """Whether the kernel refuses a lease because somebody has the file. None: it gives none here."""
+    try:
+        file = os.open(notes, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
     try:
         # The kernel gives this lease only where nobody has the file open or mapped to write. Who
         # opens it before the lease is given back makes a signal, and the usual one ends a process.
@@ -169,15 +273,17 @@ def _is_shared(notes: str) -> bool | None:
     return False
 
 
-def _next_turn(notes: str) -> int:
-    """Gives where the notes ended just before it."""
+def _next_turn(notes: str) -> tuple[int, int]:
+    """Gives where the notes ended just before it, and how many were lost."""
     file = os.open(notes, os.O_RDWR | os.O_CLOEXEC)
     try:
-        (used,), (turn,) = (struct.unpack("<Q", os.pread(file, 8, at)) for at in (_USED, _TURN))
+        used, lost, turn = (
+            struct.unpack("<Q", os.pread(file, 8, at))[0] for at in (_USED, _LOST, _TURN)
+        )
         os.pwrite(file, struct.pack("<Q", turn + 1), _TURN)
     finally:
         os.close(file)
-    return used
+    return used, lost
 
 
 def _read(notes: str, since: int) -> tuple[list[tuple[str, str]], list[int], int]:
@@ -187,7 +293,9 @@ def _read(notes: str, since: int) -> tuple[list[tuple[str, str]], list[int], int
         head = file.read(_FIRST_NOTE + 8)
         if head[:8] != _MAGIC:
             raise ValueError(f"{notes} has no notes")
-        used, lost, first = (struct.unpack_from("<Q", head, at)[0] for at in (_USED, _LOST, _FIRST_NOTE))
+        used, lost, first = (
+            struct.unpack_from("<Q", head, at)[0] for at in (_USED, _LOST, _FIRST_NOTE)
+        )
         begin = since or first
         file.seek(begin)
         data = file.read(max(used - begin, 0) + 4)
