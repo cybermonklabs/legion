@@ -35,6 +35,7 @@ import {
   writeCodexObservedWait,
 } from "../src/legion/codex-phase-news"
 import { attachCodexEnvoyRole, codexRoleAttachment } from "../src/legion/codex-role-binding"
+import { ROLE_CLAIM_RETRY_MS } from "../src/legion-role-claim"
 import {
   bootToken,
   childId,
@@ -737,9 +738,9 @@ test("the Codex server's stop cancels an outstanding Envoy role request", async 
   })
   await settled("the role request to reach the listener", asked.promise)
   stopping.abort()
+  expect(aborted).toBe(true)
   await settled("the attachment to end", attaching)
   expect(requests).toEqual(["http://envoy.fixture/v1/roles/set"])
-  expect(aborted).toBe(true)
   expect(held).toEqual([])
 })
 
@@ -781,6 +782,39 @@ test("a Codex thread whose session cannot register until after the attachment de
   })
   expect(steps).toEqual(["register", "register", "claim", "remember"])
   expect(lines).toEqual([expect.stringContaining("this session has no relay subject")])
+})
+
+test("a Codex thread whose role an earlier process of it holds says that it waits, asks again and gives up at its deadline", async () => {
+  const marker = await publishedRole()
+  const began = performance.now()
+  const lines: string[] = []
+  let asked = 0
+  const attaching = attachCodexEnvoyRole({
+    marker,
+    sessionID: () => threadId,
+    ended: () => false,
+    client: {
+      async setRole() {
+        asked += 1
+        return { claimed: false, holder: threadId }
+      },
+    },
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      stopping: () => false,
+    },
+    signal: new AbortController().signal,
+    timeoutMs: 500,
+    log: (line) => lines.push(line),
+  })
+  await expect(settled("the attachment to give up", attaching)).rejects.toThrow(
+    registration.claimToken,
+  )
+  expect(performance.now() - began).toBeLessThan(ROLE_CLAIM_RETRY_MS)
+  expect(asked).toBeGreaterThan(1)
+  expect(lines).toHaveLength(1)
 })
 
 async function claimThatWaits(whileItWaits: (thread: { id: string; ended: boolean }) => void) {
