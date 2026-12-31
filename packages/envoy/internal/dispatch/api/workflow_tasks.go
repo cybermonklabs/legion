@@ -780,13 +780,15 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 	return nil
 }
 
-func initialOrFailedTaskCheckout(latest *workflowstore.AttemptLaunch, number int64) bool {
-	return latest == nil || latest.Retired && latest.EndResult == report.CheckoutMismatch && number == latest.Number+1
+func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, number int64) bool {
+	latest := a.LatestLaunch()
+	return latest == nil || latest.Retired && number == latest.Number+1 &&
+		(latest.EndResult == report.CheckoutMismatch || a.Definition.PullRequest > 0 && workflowstore.GeneratedMerger(a.TaskKey))
 }
 
 func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
 	latest := a.LatestLaunch()
-	if !initialOrFailedTaskCheckout(latest, number) {
+	if !mayTakeNewTaskPlace(a, number) {
 		return latest, nil
 	}
 	if latest == nil {
@@ -949,7 +951,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if workflowstore.GeneratedMerger(a.TaskKey) && initialOrFailedTaskCheckout(a.LatestLaunch(), number) {
+	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, number) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
 			return nil, core.ErrReportStale
@@ -1101,7 +1103,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
-		if initialOrFailedTaskCheckout(latest, number) && assigned == nil && p.PullRequest > 0 {
+		if mayTakeNewTaskPlace(a, number) && assigned == nil && p.PullRequest > 0 {
 			if reviewInputs && workflow.ReviewInputPull(a, p) == nil {
 				return nil, core.ErrReportStale
 			}
