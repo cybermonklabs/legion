@@ -1028,6 +1028,32 @@ service_test rule {target}
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set()))
 
+    def test_a_change_of_the_documents_that_the_stub_recordings_test_reads_selects_it(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        contracts, dispatch = 'packages/contracts', 'packages/dispatch'
+        check = f'//{dispatch}:stub_recordings_test'
+        for package in (contracts, contracts + '/schemas', 'packages/envoy/internal/dispatch/githubapi'):
+            with self.subTest(package=package):
+                self.assertEqual({check}, related({package}, {dispatch: '100644'}, set()))
+                self.assertEqual(set(), related({package}, {}, set()))
+        for package in ('packages/contracts-old', 'packages/dispatch-client', 'packages', '',
+                        'packages/envoy/internal/dispatch', 'packages/envoy/internal/dispatch/githubapi-old'):
+            with self.subTest(package=package):
+                self.assertEqual(set(), related({package}, {dispatch: '100644'}, set()))
+        document = contracts + '/schemas/dispatch-openapi/paths.json'
+        for package in (contracts, dispatch):
+            self.write(package + '/BUILD.bazel')
+        self.write(document)
+        self.base = self.commit()
+        self.write(document, 'changed')
+        head = self.commit()
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (contracts, dispatch))
+        rows += f'sh_test rule {check}\nsh_test rule //{dispatch}:other_test\n'
+        self.comparison(rows)
+        labels = self.select(head, rows).stdout.splitlines()
+        self.assertIn(check, labels)
+        self.assertNotIn(f'//{dispatch}:other_test', labels)
+
     def test_envoy_changes_select_the_broker_reference_checks(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         site = 'docs/site'

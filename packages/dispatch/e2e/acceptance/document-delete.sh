@@ -823,7 +823,7 @@ cut_leaves_out() {
 }
 
 coverage_filled() {
-  get "/api/v1/search/coverage"
+  get "/api/v2/search-coverage"
   [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
 }
 
@@ -831,7 +831,7 @@ embedder() {
   wait_until "the server's search coverage is filled" 120 coverage_filled
   want_status 200 "$row" "read the search coverage"
   [[ -n "$(jq -r '.identity // ""' "$work/body")" ]] ||
-    fail "$row" "the server has an embedder" "GET /api/v1/search/coverage answers identity null: run with DISPATCH_E2E_EMBEDDER=1"
+    fail "$row" "the server has an embedder" "GET /api/v2/search-coverage answers identity null: run with DISPATCH_E2E_EMBEDDER=1"
   pass "$row" "the server embeds with $(jq -r '.identity' "$work/body")"
 }
 
