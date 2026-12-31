@@ -1295,6 +1295,7 @@ go_test(
         "relay_too_large_test.go",
         "release_keeps_subscriptions_test.go",
         "released_handoff_test.go",
+        "released_roll_test.go",
         "relock_free_lock_test.go",
         "relock_handle_moved_test.go",
         "rename_fanout_test.go",
