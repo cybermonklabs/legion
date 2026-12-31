@@ -884,6 +884,38 @@ The four share one module, which pins their dependency versions, and one image; 
   A separate horizon or set of marks would repeat observations and break that reuse.
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
+- The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
+  Only while such a reader subscribes, the relay reads above the horizon at each wake, of which `events.LogWaker` gives four a second while a write holds the horizon back, and again when the limit of 10,000 below had cut a read short and the ordered feed has since made room.
+  These statements run beside the ordered feed's own, and one starts only while the shared pool has another free connection.
+  One that fails, or has no answer in 500 ms, is sent again after a wait of 10 to 250 ms.
+  A late one stays in PostgreSQL until its cancel arrives, so that wait begins only once the driver has ended it and cleaned its connection up (`readEventsAhead`), and one read ahead runs at a time.
+  The driver tries that for at most 15 s, and not at all where the connection itself broke.
+  A statement that no cancel reached then runs on, to its role's `statement_timeout` at most, and the next one can run beside it.
+  A request that takes the other free connection in the same moment can make the ordered feed wait for the read ahead's connection, for the 500 ms and that cleanup.
+  The ordered feed later hands on what the read ahead did not, so each event comes at most once.
+  The relay remembers at most 10,000 events that it handed on ahead, open gaps included, and at most 1,000 of these gaps.
+  While a write stays open past one of these limits, the events beyond it come with the ordered feed.
+  The start of the relay waits for the horizon, so the first subscriber of either feed waits for the writes that are open then.
+  A read ahead begins only after the ordered feed's read has succeeded, so an ordered read that keeps failing holds back both feeds.
+  Every event of this feed carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
+  That payload also holds fields for the server alone, such as `result_sources`, `event_projects` and each reference's `project`, so its reader passes no payload on, and sends a page only what `EncodeLiveEvent` makes of the event.
+  The feed checks no access: its reader checks that a person may see the event and each project its references name before that person sees anything of it.
+  A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
+
+- An event ID names two events once a reset of the log has restarted the IDs, so the relay and the safe horizon know the log by an identity: a hash of the file numbers of `public.events` and `public.events_id_seq` (`store.StorageIdentity`).
+  Each supported reset, a truncate that restarts the IDs or a delete with `alter sequence ... restart`, gives the sequence a new file; `RaiseIDs` keeps both files.
+  That delete and its restart belong in one transaction: between two commits the log is empty and still the same log, so `/auth/whoami` can hand out a position of the old one.
+  An observation of the horizon, a page of the ordered feed and a read ahead each read the identity in the statement that reads their events, so both are of one log.
+  An observation of a new log forgets what the horizon held.
+  The delivery live hub therefore observes the horizon as it starts, after it has read the log: an old log's horizon would move its position past an event of the new log that is still open.
+  A relay belongs to the log it began on: it checks the identity of each read before it hands an event on, and ends both feeds when it finds another.
+  The start of a relay and the start of the hub each take several statements, so each reads the identity before and after them; an identity never comes back.
+  Once the new log has grown past an old horizon, no comparison of IDs shows the reset, and an event below that horizon can still be open.
+  A page of the Legion facts and a batch of the keyword fill therefore carry the identity of the log that their horizon was proven in, compare it after they read the events above their cursor, and write nothing where it differs.
+  A batch of the fill that reads old events again makes no such comparison: it moves no cursor, and the next batch checks the cursor's event.
+  The cursors of the Legion facts do not name their log, so a reset must delete them too.
+  A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.
+
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.

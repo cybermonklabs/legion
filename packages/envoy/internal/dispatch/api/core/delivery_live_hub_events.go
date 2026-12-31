@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -45,9 +46,13 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 }
 
 func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[string]struct{}, error) {
-	pool := h.Server.Deps.Store.Pool
+	pool, horizon := h.Server.Deps.Store.Pool, h.Server.Horizon()
 	var log hubEventLog
-	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, h.Server.Horizon(), h.Server.BootMark)
+	began, err := events.EventLogIdentity(ctx, pool)
+	if err != nil {
+		return log, nil, fmt.Errorf("read which event log stands before its start is read: %w", err)
+	}
+	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, horizon, h.Server.BootMark)
 	if err != nil {
 		return log, nil, err
 	}
@@ -65,6 +70,16 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 			return log, nil, fmt.Errorf("read the newest event through %d: %w", floor, err)
 		}
 		log.taken.Reached(id, at)
+	}
+	if _, err := horizon.Safe(ctx); err != nil {
+		return log, nil, err
+	}
+	ended, err := events.EventLogIdentity(ctx, pool)
+	if err != nil {
+		return log, nil, fmt.Errorf("read which event log stands after its start was read: %w", err)
+	}
+	if ended != began {
+		return log, nil, errors.New("the event log was reset while its start was read")
 	}
 	log.passTo(floor)
 	p0, err := delivery.OpenP0Keys(ctx, pool)
@@ -116,7 +131,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	newest, _ := g.log.taken.Newest()
 	slog.Warn("dispatch: the event log was reset; the delivery live hub forgot its horizon and reads every view again", "newest_taken", newest)
-	h.Server.EventMarks.LogWasReset(h.Server.Horizon())
+	h.Server.Horizon().Reset()
 	if !h.untilRead(g, h.seedEvents) {
 		return
 	}
