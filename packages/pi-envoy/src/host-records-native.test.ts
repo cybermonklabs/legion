@@ -229,10 +229,11 @@ describe("mail on the native path", () => {
   test.each([
     { what: "a message", body: "Where is the dashboard?" },
     { what: "a command", body: "/cost" },
-  ])("$what that Oh My Pi prepares as it changes the conversation is not typed into the next one", async ({
+  ])("$what that Oh My Pi prepares as it changes the conversation is neither begun nor typed into the next one", async ({
     body,
   }) => {
     let isHere = true;
+    const begun: string[] = [];
     const typed: string[] = [];
     const host: Partial<MailHarnessHost> = {
       sessionId: RECORDED_SESSION,
@@ -266,10 +267,12 @@ describe("mail on the native path", () => {
         startsTurn: true,
         subject,
       },
-      async () => undefined
+      async (text) => {
+        begun.push(text);
+      }
     );
     await expect(placed.admitted).rejects.toThrow("the conversation has changed");
-    expect(typed).toEqual([]);
+    expect([begun, typed]).toEqual([[], []]);
   });
 });
 
