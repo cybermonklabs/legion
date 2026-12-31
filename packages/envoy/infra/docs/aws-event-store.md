@@ -67,7 +67,7 @@ Install the published baseline plugin first, then change the `envoy-infra` packa
 For an unpublished candidate, install its built plugin and schema at that version in the Pulumi home used by the trial.
 Keep the component name, configuration and explicit provider registrations.
 This version adds the two seed Lambda functions, their invocation registrations, and a role with two inline policies even when the stack keeps every existing data volume.
-The installer must be able to look up the regional EBS encryption key, create the role and inline policies and pass the role to Lambda, and create and invoke those functions.
+The installer must be able to look up the regional EBS encryption key with `ec2:GetEbsDefaultKmsKeyId` and `kms:DescribeKey`, create the role and inline policies and pass the role to Lambda, and create and invoke those functions.
 If you supply `permissionsBoundaryArn`, it must allow the seed role's snapshot allocation, upload, and readback operations and its use of the regional EBS key.
 The upgrade check needs an already populated baseline if the released provider rejects the computed primary interface deletion flag on a clean install.
 Record a baseline install failure separately from a compatibility fixture that omits that field.
