@@ -498,6 +498,7 @@ go_library(
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/live",
+        "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
