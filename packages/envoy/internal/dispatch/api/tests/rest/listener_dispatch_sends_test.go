@@ -120,9 +120,9 @@ type dispatchSendRig struct {
 	dispatch http.Handler
 }
 
-func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput)) *dispatchSendRig {
+func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput), options ...listenerservertest.Option) *dispatchSendRig {
 	t.Helper()
-	server := listenerservertest.Start(t)
+	server := listenerservertest.Start(t, options...)
 	sends := &sendWatch{}
 	front := httptest.NewServer(sends.Wrap(t, server.URL))
 	testcleanup.Add(t, front.Close)
