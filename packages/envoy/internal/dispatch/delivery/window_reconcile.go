@@ -63,6 +63,8 @@ type WindowReconcile struct {
 	verdictAppID       string
 	refreshBranches    bool
 	branchRefreshScope string
+	runAppMu           sync.Mutex
+	runAppMisses       map[windowRunAppKey]windowRunAppMiss
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -152,7 +154,7 @@ type windowPassCost struct {
 	readinessReviewFences                  map[string]map[int]windowReadinessReviewFences
 	readinessSubjects, readinessCandidates int
 	readinessRuleReads                     int
-	readinessRunAppReads                   int
+	readinessRunAppReads                   map[string]int // by repository (takeRunAppRead)
 	readinessRuleTime                      time.Duration
 }
 
@@ -178,9 +180,35 @@ func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts
 	c.keepUnread(repo, number, windowUnreadCause{message: cause}, facts...)
 }
 
+// leftUnreadError records that the pass left fact of a pull request unread for cause, with the log
+// fields of err. It records each part of a joined error (errors.Join) as its own cause, in order,
+// so the last part is the fact's cause and the parts before it are its earlier causes:
+// apirefusal.LogFields keeps only the first value of each key in a chain, so one record of the
+// whole error would hide, say, a 502 beside a 500.
 func (c *windowPassCost) leftUnreadError(repo string, number int, cause string, err error, fact string) {
-	fields := append(apirefusal.LogFields(err), "cause", cause)
-	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields}, fact)
+	for _, part := range unreadParts(err) {
+		fields := append(apirefusal.LogFields(part), "cause", cause)
+		c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields}, fact)
+	}
+}
+
+// unreadParts is the parts of a joined error, each split again where it is joined itself, or err
+// alone where it is not joined.
+func unreadParts(err error) []error {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	var parts []error
+	for _, part := range joined.Unwrap() {
+		if part != nil {
+			parts = append(parts, unreadParts(part)...)
+		}
+	}
+	if len(parts) == 0 {
+		return []error{err}
+	}
+	return parts
 }
 
 func init() {

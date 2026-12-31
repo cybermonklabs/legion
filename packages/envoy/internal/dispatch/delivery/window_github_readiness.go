@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -315,13 +316,16 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
 	if err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness head checks", err, "github_readiness_head_checks")
-	} else if unread, skipped, err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil || unread != 0 {
+	} else if unread, skipped, waiting, err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil || unread != 0 {
 		cause := "could not read the Apps of the readiness head check runs"
 		if unread != 0 {
 			cause = fmt.Sprintf("could not read the Apps of %d readiness head check runs", unread)
 		}
 		if skipped != 0 {
 			cause += fmt.Sprintf(", %d of them past the bound of %d lookups a pass", skipped, windowReadinessRunAppReads)
+		}
+		if waiting != 0 {
+			cause += fmt.Sprintf(", %d of them whose lookup failed less than %s ago", waiting, windowReadinessRunAppRetry)
 		}
 		cost.leftUnreadError(repo.full, p.Number, cause, err, "github_readiness_head_checks")
 	}
@@ -335,31 +339,95 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 }
 
 // windowReadinessRunAppReads bounds the REST reads of a check run's App that one pass of the
-// readiness reader makes (resolveReadinessRunApps), as windowHeadReads bounds its head reads.
+// readiness reader makes in one repository (resolveReadinessRunApps), as windowHeadReads bounds its
+// head reads.
 const windowReadinessRunAppReads = 20
+
+// windowReadinessRunAppRetry is how long the readiness reader waits before it asks GitHub again
+// for the App of a run whose lookup failed. Until then the run keeps its App unread with that
+// failure, and the lookups of the pass go to other runs, so runs whose lookups keep failing do not
+// take the bound of every pass from the runs behind them.
+const windowReadinessRunAppRetry = 30 * time.Minute
+
+// windowRunAppKey names a check run of a repository whose App the readiness reader asked for.
+type windowRunAppKey struct {
+	repo string
+	run  uint64
+}
+
+// windowRunAppMiss is a lookup of a run's App that failed: when, and its error.
+type windowRunAppMiss struct {
+	at  time.Time
+	err error
+}
+
+// takeRunAppRead is whether the pass may ask GitHub for the App of one more run of repo, and counts
+// that read: at most windowReadinessRunAppReads in each repository.
+func (c *windowPassCost) takeRunAppRead(repo string) bool {
+	if c.readinessRunAppReads[repo] >= windowReadinessRunAppReads {
+		return false
+	}
+	if c.readinessRunAppReads == nil {
+		c.readinessRunAppReads = map[string]int{}
+	}
+	c.readinessRunAppReads[repo]++
+	return true
+}
+
+// runAppMiss answers the failed lookup of run's App in repo that is younger than
+// windowReadinessRunAppRetry, where there is one.
+func (r *WindowReconcile) runAppMiss(repo string, run uint64) (windowRunAppMiss, bool) {
+	r.runAppMu.Lock()
+	defer r.runAppMu.Unlock()
+	miss, found := r.runAppMisses[windowRunAppKey{repo, run}]
+	return miss, found && r.clock.Now().Sub(miss.at) < windowReadinessRunAppRetry
+}
+
+// noteRunAppLookup remembers a failed lookup of run's App in repo (err), or forgets the run's
+// earlier failure where the lookup succeeded. It forgets each failure older than
+// windowReadinessRunAppRetry, so the record holds only the failures that still count.
+func (r *WindowReconcile) noteRunAppLookup(repo string, run uint64, err error) {
+	r.runAppMu.Lock()
+	defer r.runAppMu.Unlock()
+	key := windowRunAppKey{repo, run}
+	if err == nil {
+		delete(r.runAppMisses, key)
+		return
+	}
+	now := r.clock.Now()
+	maps.DeleteFunc(r.runAppMisses, func(_ windowRunAppKey, miss windowRunAppMiss) bool {
+		return now.Sub(miss.at) >= windowReadinessRunAppRetry
+	})
+	if r.runAppMisses == nil {
+		r.runAppMisses = map[windowRunAppKey]windowRunAppMiss{}
+	}
+	r.runAppMisses[key] = windowRunAppMiss{at: now, err: err}
+}
 
 // resolveReadinessRunApps asks GitHub for the App of each required run of o's head that the
 // window's checks hold with no App and the rollup does not show, at most
-// windowReadinessRunAppReads in one pass (cost), and records each App it learns
-// (recordWindowRunApps). It answers how many of those runs keep their App unread, how many of
-// them it did not ask for because the pass met its bound, and every error that kept one unread.
+// windowReadinessRunAppReads in one pass over repo (cost), and records each App it learns
+// (recordWindowRunApps). It does not ask again for a run whose lookup failed less than
+// windowReadinessRunAppRetry ago. It answers how many of those runs keep their App unread, how
+// many of them it did not ask for because the pass met its bound, how many because their lookup
+// failed that recently, and every error that kept one unread.
 func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness,
-	cost *windowPassCost) (unread, skipped int, err error) {
+	cost *windowPassCost) (unread, skipped, waiting int, err error) {
 	if len(o.Rules.Required) == 0 {
-		return 0, 0, nil // no stored run can be a required check without an App
+		return 0, 0, 0, nil // no stored run can be a required check without an App
 	}
 	var settlement []byte
 	err = r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, o.Head).Scan(&settlement)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	var held windowSettlement
 	if err := json.Unmarshal(settlement, &held); err != nil {
-		return 0, 0, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
+		return 0, 0, 0, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
 	}
 	var named []cistore.CheckRunRef
 	var errs []error
@@ -369,12 +437,19 @@ func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo wind
 		}) {
 			continue
 		}
-		if cost.readinessRunAppReads >= windowReadinessRunAppReads {
+		if miss, missed := r.runAppMiss(repo.full, run.ID); missed {
+			unread, waiting = unread+1, waiting+1
+			errs = append(errs, miss.err)
+			continue
+		}
+		if !cost.takeRunAppRead(repo.full) {
 			unread, skipped = unread+1, skipped+1
 			continue
 		}
-		cost.readinessRunAppReads++
-		app, err := r.checkRunApp(ctx, repo, run)
+		app, asked, err := r.checkRunApp(ctx, repo, run)
+		if asked && ctx.Err() == nil {
+			r.noteRunAppLookup(repo.full, run.ID, err)
+		}
 		if err != nil {
 			unread++
 			errs = append(errs, err)
@@ -389,22 +464,24 @@ func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo wind
 			errs = append(errs, err)
 		}
 	}
-	return unread, skipped, errors.Join(errs...)
+	return unread, skipped, waiting, errors.Join(errs...)
 }
 
-func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cistore.CheckRunRef) (uint64, error) {
+// checkRunApp reads the App of run from GitHub. asked is whether GitHub answered about the run
+// itself, so that a failure is the run's and not one of the repository's token.
+func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cistore.CheckRunRef) (app uint64, asked bool, err error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
-		return 0, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
+		return 0, false, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
 	}
 	answer, err := r.github.CheckRun(ctx, token, repo.owner, repo.name, int64(run.ID))
 	if err != nil {
-		return 0, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
+		return 0, true, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
 	}
 	if answer.Name != run.Name || answer.AppID <= 0 {
-		return 0, fmt.Errorf("GitHub answered check run %d as %q of App %d, want %q of a named App", run.ID, answer.Name, answer.AppID, run.Name)
+		return 0, true, fmt.Errorf("GitHub answered check run %d as %q of App %d, want %q of a named App", run.ID, answer.Name, answer.AppID, run.Name)
 	}
-	return uint64(answer.AppID), nil
+	return uint64(answer.AppID), true, nil
 }
 
 func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
@@ -479,43 +556,41 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 
 // windowRecordStatus is a commit status that a stored record of a head's checks holds: GitHub's id
 // of it (zero where the record keeps none), its context, its state, the time GitHub created it
-// (zero where the record holds none), and whether its record decides a status of that second where
-// the ids cannot (see windowCheckRecords.read).
+// (zero where the record holds none), whether its record decides a status of that second where
+// the ids cannot (see windowCheckRecords.read), and whether its id is only a floor of GitHub's.
+// The event store gives a status that a repair read without an id the id of the status it held
+// before (cievents' incomingStatus.onto), so an id of the event view can be lower than GitHub's.
 type windowRecordStatus struct {
 	id             uint64
 	context, state string
 	at             time.Time
-	decides        bool
+	decides, floor bool
 }
 
 // newestOfItsSecond is whether s counts among statuses, the statuses of both records, as the
-// newest status of its context and second. GitHub orders such statuses by id, so where each of them
-// keeps its id, only the one with the highest id counts, whichever record holds it. Where one of
-// them has no id, only a status of the record that decides the second counts.
+// newest status of its context and second. GitHub orders such statuses by id. Where each of them
+// keeps an id, a status whose id is only a floor of GitHub's counts, since no id can show it
+// older, and another counts unless one of them has a higher id. Where one of them has no id, only
+// a status of the record that decides the second counts.
 func (s windowRecordStatus) newestOfItsSecond(statuses []windowRecordStatus) bool {
-	for _, other := range statuses {
-		if other.context != s.context || !other.at.Equal(s.at) {
-			continue
-		}
-		if other.id == 0 || s.id == 0 {
-			return s.decides
-		}
-		if other.id > s.id {
-			return false
-		}
+	ofItsSecond := func(other windowRecordStatus) bool { return other.context == s.context && other.at.Equal(s.at) }
+	if slices.ContainsFunc(statuses, func(other windowRecordStatus) bool { return ofItsSecond(other) && (other.id == 0 || s.id == 0) }) {
+		return s.decides
 	}
-	return true
+	return s.floor || !slices.ContainsFunc(statuses, func(other windowRecordStatus) bool { return ofItsSecond(other) && other.id > s.id })
 }
 
 // read answers the runs and the statuses of both records. Each record keeps the time GitHub
 // created a status, so a status newer than the one a read of GitHub shows counts in either record:
 // a later read shows it or a newer one. Statuses of one second are ordered by GitHub's id where both
-// records keep it (newestOfItsSecond). Where an id is missing (a record written before the records
-// kept it), a status of the same second counts only in the record that decides it: the event view
-// where records hold a current one (the readiness check reads the view only while Dispatch's CI
-// lane serves), else the legacy record. The event store orders statuses of one second by GitHub's
-// id; the legacy record can keep an older state of the same second, and a view that is not current
-// can miss a status, as the window's snapshot, which then reads no checks from it, knows.
+// records keep it (newestOfItsSecond): a status of the legacy record counts unless a status of that
+// second has a higher id, and a status of the event view counts, as its id can be lower than
+// GitHub's. Where an id is missing (a record written before the records kept it), a status of the
+// same second counts only in the record that decides it: the event view where records hold a
+// current one (the readiness check reads the view only while Dispatch's CI lane serves), else the
+// legacy record. The legacy record can keep an older state of the same second, and a view that is
+// not current can miss a status, as the window's snapshot, which then reads no checks from it,
+// knows.
 func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordStatus, error) {
 	var runs []cistore.CheckRunRef
 	var statuses []windowRecordStatus
@@ -545,7 +620,8 @@ func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordS
 			runs = append(runs, ref)
 		}
 		for _, status := range held.Statuses {
-			statuses = append(statuses, windowRecordStatus{id: uint64(max(status.ID, 0)), context: status.Context, state: status.State, at: status.CreatedAt, decides: viewDecides})
+			statuses = append(statuses, windowRecordStatus{id: uint64(max(status.ID, 0)), context: status.Context, state: status.State, at: status.CreatedAt,
+				decides: viewDecides, floor: true})
 		}
 	}
 	return runs, statuses, nil
