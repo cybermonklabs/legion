@@ -1,6 +1,6 @@
 import { dlopen, FFIType, read as ffiRead } from "bun:ffi"
 import { createHash, type Hash, randomBytes, randomUUID } from "node:crypto"
-import { constants, type Stats } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, type Stats } from "node:fs"
 import { type FileHandle, mkdir, open, stat } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -140,6 +140,20 @@ export function withHostFileLock<T>(
   return steps === undefined
     ? lockedStep(path, operation, () => undefined, makeDirectory)
     : steps.run(() => lockedStep(path, operation, steps.check, makeDirectory))
+}
+
+export function withHostFileLockSync<T>(path: string, operation: () => T): T {
+  const fd = openSync(`${path}.lock`, constants.O_RDWR | constants.O_CREAT | OPEN, 0o600)
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("Host record lock is not a regular file")
+    const system = lockCalls()
+    if (system.flock(fd, 2 | 4) !== 0) {
+      throw new Error(`could not lock ${path} for publication (errno ${system.errno()})`)
+    }
+    return operation()
+  } finally {
+    closeSync(fd)
+  }
 }
 
 async function lockedStep<T>(

@@ -1,10 +1,11 @@
-import { expect, jest, spyOn, test } from "bun:test"
+import { expect, jest, onTestFinished, spyOn, test } from "bun:test"
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { digestOfWords } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
+import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
 import { type CodexCommand, CodexQueueRefusedError } from "../src/codex/codex-cli"
@@ -25,7 +26,7 @@ import { uuidV7Time } from "../src/codex/codex-run-claims"
 import { codexSessionsBefore } from "../src/codex/codex-sessions-before"
 import type { CodexTakeOptions } from "../src/codex/codex-takes"
 import { transcriptReader } from "../src/codex/codex-transcript"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { type ChannelSession, startChannelSession } from "../src/envoy-channel-server"
 import { HeldElsewhereError } from "../src/held-elsewhere"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import * as keptFile from "../src/kept-file"
@@ -33,6 +34,7 @@ import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src
 import { StartupDeferral } from "../src/startup-deferral"
 import {
   FakeNats,
+  handoffTrigger,
   noInterest,
   optionsWithRecords,
   recordingClient,
@@ -50,6 +52,7 @@ import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
+const memoryScratch = temporaryDirectories("codex-takes", { root: memoryRoot() })
 const openConversation = codexConversations()
 
 function userLine(id: string, text: string, clientId?: string): string {
@@ -656,8 +659,7 @@ test("a message that is recorded as handled while the plugin waits for Codex's q
 const LEFT = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 const MOVED = "evt-moved"
 
-async function movedSession(given: Partial<CodexTakeOptions> = {}) {
-  const directory = scratch()
+async function movedSession(given: Partial<CodexTakeOptions> = {}, directory = scratch()) {
   const calls = join(directory, "calls")
   await mkdir(calls)
   const reads = join(directory, "codex")
@@ -824,6 +826,69 @@ test.each(placesBefore)(
   },
 )
 
+test("a Codex departure note covers mail Codex queued while the note was staged", async () => {
+  const moved = await movedSession({}, memoryScratch())
+  const before = codexSessionsBefore(moved.directory)
+  try {
+    await before.note(LEFT, HOOK_THREAD, async (publish) => {
+      expect(await before.of(HOOK_THREAD)).toEqual([])
+      const stagedAt = Date.now()
+      await until(
+        "the old session's queue record to have a later timestamp",
+        () => Date.now() > stagedAt,
+      )
+      await moved.saves()
+      storeCall(moved.calls, { id: "1", thread: LEFT, text: moved.item.content })
+      publish()
+    })
+    await expect(moved.settle()).rejects.toBeInstanceOf(HeldElsewhereError)
+  } finally {
+    await moved.close()
+  }
+})
+
+test("two Codex handoffs to the same thread keep both departure records", async () => {
+  const moved = await movedSession({ beforeMaxMs: 20, lookAgainMs: 1 }, memoryScratch())
+  const before = codexSessionsBefore(moved.directory)
+  const other = codexSessionsBefore(moved.directory)
+  const anotherThread = "01a2b5d3-56bd-7681-b489-339810d0ce50"
+  try {
+    await moved.saves()
+    storeCall(moved.calls, { id: "1", thread: LEFT, text: moved.item.content })
+    await other.note(anotherThread, HOOK_THREAD, async (publish) => {
+      expect(await before.of(HOOK_THREAD)).toEqual([])
+      await moved.leaves()
+      expect((await before.of(HOOK_THREAD)).map(({ sessionId }) => sessionId)).toEqual([LEFT])
+      publish()
+    })
+
+    const answer = await moved.settle().catch((error: unknown) => error)
+    expect({
+      sessions: (await before.of(HOOK_THREAD)).map(({ sessionId }) => sessionId),
+      answer,
+    }).toEqual({
+      sessions: [anotherThread, LEFT],
+      answer: expect.any(HeldElsewhereError),
+    })
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a Codex departure cannot replace a note while its publisher holds the file lock", async () => {
+  const directory = memoryScratch()
+  const before = codexSessionsBefore(directory)
+  const file = join(codexInboxDirectory(directory, HOOK_THREAD), "before.json")
+  await withHostFileLock(file, async () => {
+    await expect(before.note(LEFT, HOOK_THREAD, (publish) => publish())).rejects.toThrow(
+      "could not lock",
+    )
+    expect(await before.of(HOOK_THREAD)).toEqual([])
+  })
+  await before.note(LEFT, HOOK_THREAD, (publish) => publish())
+  expect(await before.of(HOOK_THREAD)).toEqual([{ sessionId: LEFT, leftAt: expect.any(Number) }])
+})
+
 class CloseHeldNats extends FakeNats {
   private readonly closeAllowed = Promise.withResolvers<void>()
 
@@ -838,7 +903,7 @@ class CloseHeldNats extends FakeNats {
 }
 
 async function interruptedDeparture(interrupt: "shutdown" | "connection close"): Promise<void> {
-  const moved = await movedSession()
+  const moved = await movedSession({}, memoryScratch())
   const { directory } = moved
   const handoff = sessionHandoffFile(directory, process.pid)
   const before = codexSessionsBefore(directory)
@@ -849,6 +914,14 @@ async function interruptedDeparture(interrupt: "shutdown" | "connection close"):
   const reopening = Promise.withResolvers<void>()
   const replacementGiven = Promise.withResolvers<void>()
   const replacementRegistered = Promise.withResolvers<void>()
+  const sessions: ChannelSession[] = []
+  onTestFinished(async () => {
+    releaseRead.resolve()
+    replacementGiven.resolve()
+    first.allowClose()
+    for (const session of sessions) await session.shutdown()
+    await moved.close()
+  })
   const readKeptFile = keptFile.readKeptFile
   const read = spyOn(keptFile, "readKeptFile").mockImplementation(async (file, parse) => {
     const contents = await readKeptFile(file, parse)
@@ -858,18 +931,16 @@ async function interruptedDeparture(interrupt: "shutdown" | "connection close"):
     }
     return contents
   })
+  onTestFinished(() => read.mockRestore())
+  const watched = handoffTrigger()
   const start = async (connection: FakeNats) => {
     const identity = new SessionIdentity(LEFT, "/tmp")
-    const changed = Promise.withResolvers<() => Promise<void>>()
     const session = await startChannelSession(
       optionsWithRecords(identity, directory, {
         connection,
         handoffPid: process.pid,
         registrationSettleMs: 20,
-        watchHandoff: (_file, notify) => {
-          changed.resolve(notify)
-          return () => undefined
-        },
+        watchHandoff: watched.watchHandoff,
         reopen: async () => {
           reopening.resolve()
           await replacementGiven.promise
@@ -901,73 +972,57 @@ async function interruptedDeparture(interrupt: "shutdown" | "connection close"):
         },
       }),
     )
-    const heartbeat = await settledBeforeDeadline("the handoff watcher", changed.promise)
-    return { session, identity, heartbeat }
+    sessions.push(session)
+    return { session, identity }
   }
-  const expectMove = async (identity: SessionIdentity, heartbeat: () => Promise<void>) => {
-    await settledBeforeDeadline("the retrying heartbeat", heartbeat())
+  const expectMove = async (identity: SessionIdentity) => {
+    await settledBeforeDeadline("the retrying heartbeat", watched.changed())
     expect(identity.id).toBe(HOOK_THREAD)
     expect((await before.of(HOOK_THREAD)).map(({ sessionId }) => sessionId)).toEqual([LEFT])
     await expect(moved.settle()).rejects.toBeInstanceOf(HeldElsewhereError)
   }
-  try {
-    await writeSessionHandoff(handoff, LEFT)
-    await moved.saves()
-    storeCall(moved.calls, { id: "1", thread: LEFT, text: moved.item.content })
-    expect(await moved.settle()).toEqual({ kind: "give", wasGiven: false })
+  await writeSessionHandoff(handoff, LEFT)
+  await moved.saves()
+  storeCall(moved.calls, { id: "1", thread: LEFT, text: moved.item.content })
+  expect(await moved.settle()).toEqual({ kind: "give", wasGiven: false })
 
-    const { session, identity, heartbeat } = await start(first)
-    try {
-      await settledBeforeDeadline("the initial heartbeat", heartbeat())
-      await writeSessionHandoff(handoff, HOOK_THREAD)
-      const handoffBeat = heartbeat()
-      await settledBeforeDeadline("the Codex departure read", beganRead.promise)
-      let stopped: Promise<void> | undefined
-      if (interrupt === "shutdown") {
-        stopped = session.shutdown()
-      } else {
-        await first.closeForGood(new Error("connection closed during the departure read"))
-        await settledBeforeDeadline("the request to replace the connection", reopening.promise)
-        replacementGiven.resolve()
-        await until("the replacement connection taking the relay subscription", () =>
-          replacement.subscriptions.has(deliverSubject(LEFT)),
-        )
-      }
-      releaseRead.resolve()
-      await settledBeforeDeadline("the interrupted heartbeat finishing", handoffBeat)
-      first.allowClose()
-      if (stopped !== undefined) {
-        await settledBeforeDeadline("the shutdown, once its connection may close", stopped)
-      }
-      expect(identity.id).toBe(LEFT)
-      const answer = await moved.settle().catch((error: unknown) => error)
-      expect({ before: await before.of(HOOK_THREAD), answer }).toEqual({
-        before: [],
-        answer: { kind: "give", wasGiven: false },
-      })
-      if (interrupt === "shutdown") {
-        const restarted = await start(new FakeNats())
-        try {
-          await expectMove(restarted.identity, restarted.heartbeat)
-        } finally {
-          await restarted.session.shutdown()
-        }
-      } else {
-        await settledBeforeDeadline(
-          "the old id registered on the replacement",
-          replacementRegistered.promise,
-        )
-        await expectMove(identity, heartbeat)
-      }
-    } finally {
-      releaseRead.resolve()
-      replacementGiven.resolve()
-      first.allowClose()
-      await session.shutdown()
-    }
-  } finally {
-    read.mockRestore()
-    await moved.close()
+  const { session, identity } = await start(first)
+  await settledBeforeDeadline("the initial heartbeat", watched.changed())
+  await writeSessionHandoff(handoff, HOOK_THREAD)
+  const handoffBeat = watched.changed()
+  await settledBeforeDeadline("the Codex departure read", beganRead.promise)
+  let stopped: Promise<void> | undefined
+  if (interrupt === "shutdown") {
+    stopped = session.shutdown()
+  } else {
+    await first.closeForGood(new Error("connection closed during the departure read"))
+    await settledBeforeDeadline("the request to replace the connection", reopening.promise)
+    replacementGiven.resolve()
+    await until("the replacement connection taking the relay subscription", () =>
+      replacement.subscriptions.has(deliverSubject(LEFT)),
+    )
+  }
+  releaseRead.resolve()
+  await settledBeforeDeadline("the interrupted heartbeat finishing", handoffBeat)
+  first.allowClose()
+  if (stopped !== undefined) {
+    await settledBeforeDeadline("the shutdown, once its connection may close", stopped)
+  }
+  expect(identity.id).toBe(LEFT)
+  const answer = await moved.settle().catch((error: unknown) => error)
+  expect({ before: await before.of(HOOK_THREAD), answer }).toEqual({
+    before: [],
+    answer: { kind: "give", wasGiven: false },
+  })
+  if (interrupt === "shutdown") {
+    const restarted = await start(new FakeNats())
+    await expectMove(restarted.identity)
+  } else {
+    await settledBeforeDeadline(
+      "the old id registered on the replacement",
+      replacementRegistered.promise,
+    )
+    await expectMove(identity)
   }
 }
 

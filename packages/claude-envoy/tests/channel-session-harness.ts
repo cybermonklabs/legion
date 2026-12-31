@@ -26,6 +26,7 @@ import type {
   ChannelNotification,
   ChannelNotifier,
   ChannelSessionOptions,
+  HandoffWatch,
 } from "../src/envoy-channel-server"
 import type { SessionIdentity } from "../src/session-identity"
 
@@ -383,6 +384,23 @@ export function settledWithState<T>(
   return waitSettled(what, promise).catch((error: unknown) => {
     throw new Error(`${String(error)}; ${state()}`, { cause: error })
   })
+}
+
+export function handoffTrigger() {
+  let asked: (() => Promise<void>) | undefined
+  const watchHandoff: HandoffWatch = (_handoffFile, changed) => {
+    asked = changed
+    return () => {
+      asked = undefined
+    }
+  }
+  return {
+    watchHandoff,
+    changed: (): Promise<void> => {
+      if (asked === undefined) throw new Error("the session watches no handoff file")
+      return asked()
+    },
+  }
 }
 
 export function observedClient(client: FakeClient): {

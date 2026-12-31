@@ -22,6 +22,7 @@ import {
 } from "../src/session-identity"
 import {
   type FakeClient,
+  handoffTrigger,
   noInterest,
   recordingClient,
   sessionOptions,
@@ -256,7 +257,7 @@ test("a role move after a /clear that the listener keeps failing is asked for on
   const handoff = sessionHandoffFile(stateDirectory, 791)
   await writeSessionHandoff(handoff, "ses_old")
   const moves: string[] = []
-  let heartbeat: (() => Promise<void>) | undefined
+  const watched = handoffTrigger()
   const client = recordingClient([], {
     setRole: async (input) => {
       if (input.sessionID === "ses_new" && input.previousSessionID === "ses_old") {
@@ -271,10 +272,7 @@ test("a role move after a /clear that the listener keeps failing is asked for on
     sessionOptions(identity, stateDirectory, {
       client,
       handoffPid: 791,
-      watchHandoff: (_file, changed) => {
-        heartbeat = changed
-        return () => undefined
-      },
+      watchHandoff: watched.watchHandoff,
     }),
   )
 
@@ -283,14 +281,63 @@ test("a role move after a /clear that the listener keeps failing is asked for on
     await writeSessionHandoff(handoff, "ses_new")
     const askedAfter: number[] = []
     for (let beat = 0; beat < 3; beat += 1) {
-      if (heartbeat === undefined) throw new Error("the session watches no handoff file")
-      await settled("a heartbeat", heartbeat())
+      await settled("a heartbeat", watched.changed())
       askedAfter.push(moves.length)
     }
     expect({ id: identity.id, role: session.role(), askedAfter }).toEqual({
       id: "ses_new",
       role: "not known",
       askedAfter: [1, 2, 3],
+    })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a role move whose first claim fails keeps the old holder until its mail can move too", async () => {
+  const OLD = "ses_role_move_old"
+  const NEXT = "ses_role_move_next"
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity(OLD, "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 794)
+  const watched = handoffTrigger()
+  let holder = OLD
+  let predecessor: string | undefined
+  let refuseMove = true
+  const client = recordingClient([], {
+    setRole: async ({ sessionID, previousSessionID }) => {
+      if (previousSessionID === OLD && refuseMove) {
+        throw new Error("the listener could not write the role handover")
+      }
+      holder = sessionID
+      predecessor = previousSessionID
+      return { claimed: true, interest: noInterest(sessionID), warnings: [] }
+    },
+    getRole: async (role) => ({ role, holder, last_seen: 1, state: "live" }),
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      client,
+      handoffPid: 794,
+      watchHandoff: watched.watchHandoff,
+    }),
+  )
+  try {
+    await session.rememberRole("reviewer")
+    await writeSessionHandoff(handoff, NEXT)
+    await settled("the heartbeat whose role move was refused", watched.changed())
+    expect({ id: identity.id, holder, role: session.role() }).toEqual({
+      id: NEXT,
+      holder: OLD,
+      role: "not known",
+    })
+
+    refuseMove = false
+    await settled("the heartbeat that can move the role and its mail", watched.changed())
+    expect({ holder, predecessor, role: session.role() }).toEqual({
+      holder: NEXT,
+      predecessor: OLD,
+      role: "held",
     })
   } finally {
     await session.shutdown()

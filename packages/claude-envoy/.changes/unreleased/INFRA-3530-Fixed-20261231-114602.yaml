@@ -1,11 +1,14 @@
 kind: Fixed
 body: >-
-  If the NATS connection closes during handoff preparation, Claude Code and Codex wait for a
-  replacement before changing the registered session. A connection close or a shutdown during a
-  Codex handoff no longer leaves a departure record for a session that did not move, so a later
-  card handoff no longer fails with "held elsewhere". If the listener rejects the first
-  registration under the new session ID after a `/clear`, the channel writes its
-  `session id changed` line when a later registration succeeds.
+  If the NATS connection closes during a handoff, Claude Code and Codex change the registered
+  session only after the replacement connection has registered the old session. An interrupted
+  Codex move no longer leaves a departure record that wrongly suppresses a later card. If the
+  listener rejects the first registration under the new session ID after a `/clear`, the
+  channel writes its `session id changed` line when a later registration succeeds. If Codex
+  cannot write its departure record, the session stays registered under its old ID. If a role
+  cannot move to the new session after a `/clear`, the old session keeps the role until the
+  move succeeds. Codex no longer offers the same mail twice when the old session queued it
+  during a move. Two resumes of one Codex thread keep both departure records.
 time: 2026-12-31T11:46:02Z
 custom:
   Issue: INFRA-3530

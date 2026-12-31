@@ -1,4 +1,4 @@
-import { readFileSync, renameSync } from "node:fs"
+import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
@@ -17,17 +17,18 @@ export async function writeAtomicStateFile(file: string, contents: string): Prom
  * place is removed, and a removal that fails is ignored, because it would hide the error of `use`.
  * After a placed copy nothing more is awaited, so the caller can act before a turn of the event loop.
  */
-export async function withStagedStateFile(
+export async function withStagedStateFile<T>(
   file: string,
   contents: string,
-  use: (place: () => undefined) => void | Promise<void>,
-): Promise<void> {
+  use: (place: (replacement?: string) => undefined) => T | Promise<T>,
+): Promise<T> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
   let placed = false
   try {
     await writeFile(temporary, contents, { mode: 0o600 })
-    await use(() => {
+    return await use((replacement) => {
+      if (replacement !== undefined) writeFileSync(temporary, replacement, { mode: 0o600 })
       renameSync(temporary, file)
       placed = true
     })
