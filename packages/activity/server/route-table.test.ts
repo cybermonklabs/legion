@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import ts from "typescript";
 import type { Selection } from "../shared/contract";
 import { everyFile, kindOf, root } from "../shared/package-files.fixture";
 import { routePaths } from "../shared/route-paths.fixture";
@@ -182,21 +183,38 @@ function strings(value: unknown, found: string[]): string[] {
   return found;
 }
 
+// tsc and Bun read tsconfig and jsconfig files with comments and trailing commas.
+const configFile = /(?:^|\/)[jt]sconfig(?:\.[^/]*)?\.json$/;
+
+/** A JSON or TOML file as its reader decodes it. A file that cannot be decoded is named. */
+function decoded(file: string, text: string): unknown {
+  try {
+    if (configFile.test(file)) {
+      const { config, error } = ts.parseConfigFileTextToJson(file, text);
+      if (error !== undefined)
+        throw new Error(ts.flattenDiagnosticMessageText(error.messageText, "\n"));
+      return config;
+    }
+    if (file.endsWith(".json")) return JSON.parse(text);
+    if (file.endsWith(".toml")) return Bun.TOML.parse(text);
+    return undefined;
+  } catch (error) {
+    throw new Error(
+      `${file} cannot be decoded: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
 function namedPaths(file: string, text: string): string[] {
-  const value: unknown = file.endsWith(".json")
-    ? JSON.parse(text)
-    : file.endsWith(".toml")
-      ? Bun.TOML.parse(text)
-      : undefined;
   // The text and each decoded string, a line each: the finder looks back only within a line.
-  return [...new Set(routePaths(strings(value, [text]).join("\n")))];
+  return [...new Set(routePaths(strings(decoded(file, text), [text]).join("\n")))];
 }
 
 function requests(file: string, text: string): { by: string; path: string }[] {
   if (file.endsWith(".sh"))
     return [...new Set(routePaths(text))].map((path) => ({ by: file, path }));
   if (posix.basename(file) !== "package.json") return [];
-  const { scripts = {} } = JSON.parse(text) as { scripts?: Record<string, string> };
+  const { scripts = {} } = decoded(file, text) as { scripts?: Record<string, string> };
   return Object.entries(scripts).flatMap(([name, command]) =>
     [...new Set(routePaths(command))].map((path) => ({ by: `${file} script ${name}`, path }))
   );
@@ -309,6 +327,32 @@ test("a TOML, JSON or HTML file is read for route paths, with JSON and TOML stri
     ],
   ];
   expect(check(quiet)).toEqual(quiet.map(() => []));
+});
+
+test("a tsconfig file is decoded as tsc decodes it, with comments and a trailing comma, and a file that cannot be decoded is named", async () => {
+  const table = { routes: Object.values<string>(apiRoutes), gets: getPaths(await served()) };
+  const config = (path: string) =>
+    [
+      "{",
+      "  // Bun and tsc read comments here.",
+      '  "compilerOptions": { "strict": true, /* "noEmit": true */ },',
+      `  "include": ["${path.replaceAll("/", "\\/")}"],`,
+      "}",
+    ].join("\n");
+  const miss = `${apiRoutes.timeline}x`;
+  const read = (file: string, text: string) =>
+    findings({ file, text, paths: namedPaths(file, text) }, table);
+  expect(read("tsconfig.json", config(miss))).toEqual([
+    `tsconfig.json names ${miss}, which is not a path of the routes module`,
+  ]);
+  expect(read("web/tsconfig.build.json", config(apiRoutes.timelineSummary))).toEqual([]);
+  expect(() => read("tsconfig.json", '{ "include": [ }')).toThrow(
+    "tsconfig.json cannot be decoded: "
+  );
+  expect(() => read("server/testdata/probe.json", config(miss))).toThrow(
+    "server/testdata/probe.json cannot be decoded: "
+  );
+  expect(() => read("probe.toml", "[probe\n")).toThrow("probe.toml cannot be decoded: ");
 });
 
 test("a path is found before /{, /: or a final slash, and after host:port or %s, but not in a word or as the bare /api/ prefix, and a link target keeps its full stops", () => {
