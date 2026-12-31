@@ -20,6 +20,7 @@ const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
+const CHECKS_WHILE_ROLLING = 10;
 const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
 
 interface NavigateEvent extends Event {
@@ -32,7 +33,7 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-export async function deploymentChanged(): Promise<boolean> {
+export async function readDeployment(): Promise<"changed" | "rolling" | "same"> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
@@ -43,20 +44,25 @@ export async function deploymentChanged(): Promise<boolean> {
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     });
     if (response.status !== 200) {
-      return false;
+      return "same";
     }
     body = await response.text();
   } finally {
     endRead(read, utf8Bytes(body));
   }
   const { live } = JSON.parse(body) as { live?: unknown };
-  if (!Array.isArray(live) || live.length !== 1) {
-    return false;
+  if (!Array.isArray(live) || live.length === 0) {
+    return "same";
+  }
+  if (live.length > 1) {
+    return "rolling";
   }
   const [newest] = live;
-  return (
-    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
-  );
+  return typeof newest === "string" &&
+    DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) &&
+    newest !== running
+    ? "changed"
+    : "same";
 }
 
 let leavingPage = false;
@@ -285,6 +291,7 @@ export function DeploymentResilience(): ReactNode {
   useEffect(
     () =>
       subscribeReload((reason) => {
+        if (reason === "route-ended") return;
         const retired = reason === "build-retired";
         if (
           retired &&
@@ -302,23 +309,47 @@ export function DeploymentResilience(): ReactNode {
   );
 
   useEffect(() => {
+    let checksLeft = 0;
+    let nextCheck: ReturnType<typeof setTimeout> | undefined;
+    const untilNextCheck = () =>
+      lastVersionCheckAt.current + VERSION_CHECK_INTERVAL_MS - Date.now();
     const checkForUpdate = () => {
-      const now = Date.now();
-      if (now - lastVersionCheckAt.current < VERSION_CHECK_INTERVAL_MS) {
+      if (untilNextCheck() > 0) {
         return;
       }
-      lastVersionCheckAt.current = now;
-      void deploymentChanged()
-        .then((changed) => {
-          if (changed && !dismissed.current) {
+      lastVersionCheckAt.current = Date.now();
+      void readDeployment()
+        .catch(() => "same" as const)
+        .then((deployment) => {
+          if (deployment === "changed" && !dismissed.current) {
             setUpdateAvailable(true);
           }
-        })
-        .catch(() => undefined);
+          if (deployment !== "rolling") checksLeft = 0;
+          if (checksLeft > 0) {
+            checksLeft -= 1;
+            checkInTurn();
+          }
+        });
     };
+    const checkInTurn = () => {
+      clearTimeout(nextCheck);
+      const wait = untilNextCheck();
+      if (wait > 0) nextCheck = setTimeout(checkInTurn, wait);
+      else checkForUpdate();
+    };
+    const unsubscribe = subscribeReload((reason) => {
+      if (reason !== "route-ended" || checksLeft > 0) return;
+      checksLeft = CHECKS_WHILE_ROLLING;
+      checkInTurn();
+    });
 
     window.addEventListener("focus", checkForUpdate);
-    return () => window.removeEventListener("focus", checkForUpdate);
+    return () => {
+      window.removeEventListener("focus", checkForUpdate);
+      unsubscribe();
+      clearTimeout(nextCheck);
+      checksLeft = 0;
+    };
   }, []);
 
   return (

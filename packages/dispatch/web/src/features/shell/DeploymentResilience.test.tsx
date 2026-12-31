@@ -7,12 +7,12 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { frameAndTasks } from "../../__tests__/frames";
 import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
-import { api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
@@ -1517,6 +1517,146 @@ test("waits one minute before checking for another deployment on focus", async (
     dateNow.mockRestore();
     currentScript.remove();
     view.unmount();
+  }
+});
+
+const endedRoute = { code: "API_V1_ENDED", error: "Dispatch was updated." };
+
+function pageRefusedWith(refusal: { status: number; body: unknown }, live: string[][]) {
+  let checks = 0;
+  const builds = serverAnswering({ status: 200, body: {} });
+  const respond = (input: RequestInfo | URL): Promise<Response> => {
+    if (input !== "/api/v1/dashboard/builds") {
+      return Promise.resolve(Response.json(refusal.body, { status: refusal.status }));
+    }
+    const answered = live[Math.min(checks, live.length - 1)];
+    checks += 1;
+    return Promise.resolve(Response.json({ live: answered }));
+  };
+  respond.preconnect = builds.preconnect;
+  const page = runningPage("/assets/index-current.js");
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(respond);
+  const view = render(<DeploymentResilience />);
+  return {
+    checks: () => checks,
+    close: () => {
+      view.unmount();
+      fetch.mockRestore();
+      page.remove();
+    },
+  };
+}
+
+async function refusedWrite(): Promise<void> {
+  await act(async () => {
+    await expect(api.handAskTo("ask-1", "bob", { key: "write-1" })).rejects.toBeInstanceOf(
+      ApiError
+    );
+  });
+}
+
+test("a write refused because its route ended brings the update notice with no focus of the tab", async () => {
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-new.js"]]);
+  try {
+    await refusedWrite();
+    expect(await screen.findByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    page.close();
+  }
+});
+
+test("ten refusals of ended routes in a row check for a new version once", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-current.js"]]);
+  try {
+    for (let refused = 0; refused < 10; refused += 1) await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+for (const [what, refusal] of [
+  ["a 410 of another code", { status: 410, body: { code: "ARTIFACT_DELETED", error: "gone" } }],
+  ["a 404", { status: 404, body: { code: "ASK_NOT_FOUND", error: "no ask" } }],
+  ["a 409", { status: 409, body: { code: "ASK_ANSWERED", error: "answered" } }],
+] as const) {
+  test(`${what} does not check for a new version`, async () => {
+    jest.useFakeTimers();
+    const page = pageRefusedWith(refusal, [["/assets/index-new.js"]]);
+    try {
+      await refusedWrite();
+      await settleCheck();
+      expect(page.checks()).toBe(0);
+    } finally {
+      realClock();
+      page.close();
+    }
+  });
+}
+
+const rolling = ["/assets/index-current.js", "/assets/index-new.js"];
+
+test("a page refused during an update checks again each minute, and the notice comes when one build is left", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    rolling,
+    rolling,
+    ["/assets/index-new.js"],
+  ]);
+  const notice = () => screen.queryByRole("status", { name: "A new version is available" });
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    expect(notice()).not.toBeInTheDocument();
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+    expect(notice()).toBeVisible();
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a page refused during an update that does not end stops checking", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [rolling]);
+  try {
+    await refusedWrite();
+    for (let waited = 0; waited < 30; waited += 1) await jump(minute);
+    expect(page.checks()).toBe(11);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a refusal within a minute of a check waits for the minute", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    ["/assets/index-current.js"],
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await settleCheck();
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    expect(screen.getByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
   }
 });
 
