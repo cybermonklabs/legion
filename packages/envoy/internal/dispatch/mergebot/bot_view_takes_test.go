@@ -610,7 +610,7 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 		pending         bool
 	}{
 		{name: "nothing else against it", results: acceptedIssueResults(), ownCI: passed, pending: true},
-		{name: "a required check still running", results: acceptedIssueResults(), ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, running: true, pending: true},
+		{name: "a required check still running", results: acceptedIssueResults(), ownCI: passed, running: true, pending: true},
 		{name: "its issue's results unread", ownCI: passed, pending: true},
 		{name: "its own CI unread", results: acceptedIssueResults(), ownCI: mergebot.OwnCI{State: mergebot.OwnCIUnread}, pending: true},
 		{name: "a required check failed", results: acceptedIssueResults(), ownCI: passed, failed: true},
