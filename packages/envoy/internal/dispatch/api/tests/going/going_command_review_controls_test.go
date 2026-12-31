@@ -1237,21 +1237,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	testserver.AwaitSettledDocuments(t, f.Db)
 	before := apitest.DatabaseFingerprint(t, f.Db)
 
-	parts := strings.Split(f.AliceCookie.Value, ".")
-	if len(parts) != 5 {
-		t.Fatalf("the session cookie has %d parts, want 5", len(parts))
-	}
-	expiry := time.Now().Add(3 * time.Second).Truncate(time.Millisecond)
-	parts[3] = strconv.FormatInt(expiry.UnixMilli(), 10)
-	payload := strings.Join(parts[:4], ".")
-	signature := hmac.New(sha256.New, []byte("signing-key"))
-	signature.Write([]byte(payload))
-	ending := *f.AliceCookie
-	ending.Value = payload + "." + hex.EncodeToString(signature.Sum(nil))
-	verifies := func() bool {
-		_, valid := auth.VerifySession(ending.Value, apitest.TestSigningKey)
-		return valid
-	}
+	ending, expiry, verifies := expiringSessionCookie(t, f.AliceCookie, 3*time.Second)
 	reached := false
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, "select author, now() < r.ends_at and ")
@@ -1266,7 +1252,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 		}
 	})
 	reads.Take()
-	ended := send(&ending)
+	ended := send(ending)
 	if !reached {
 		t.Fatalf("the reversal answered HTTP %d %s before it read its run header", ended.Code, ended.Body)
 	}
