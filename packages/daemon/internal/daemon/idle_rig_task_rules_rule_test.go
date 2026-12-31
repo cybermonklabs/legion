@@ -551,6 +551,39 @@ func TestTheIdleRigsDispatchFakeShowsAReadAnOpenWhole(t *testing.T) {
 	}
 }
 
+func TestTheIdleRigsDispatchFakeShowsAnEarlierAttemptWithTheTeamRunThatTookIt(t *testing.T) {
+	t.Parallel()
+	const issue, task = "T-9", "implementer"
+	board := newLiveDispatch(t, "T")
+	board.show(issue, "in_progress")
+	w := newTaskFakeOf(t, board, issue, idleRigTaskGiven{key: task, attempt: "a-1", team: "team-1", revision: 4}, idleRigTaskSlot{})
+	releasePath := func(operation string) string {
+		return "/api/v2/issues/" + issue + "/tasks/" + task + "/release/" + operation
+	}
+	if got := callTaskFake(t, w, http.MethodPost, releasePath("close"), dispatch.TaskReleaseClose{TeamRun: "team-1", Attempt: "a-1", ReleaseID: "r-1"}); got.Code != http.StatusOK {
+		t.Fatalf("the close of the attempt a-1 of team-1 answered %d %s, want 200", got.Code, got.Body)
+	}
+	if got := callTaskFake(t, w, http.MethodPost, releasePath("open"), dispatch.TaskReleaseOpen{TeamRun: "team-1", ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{}}); got.Code != http.StatusOK {
+		t.Fatalf("the open after the close answered %d %s, want 200", got.Code, got.Body)
+	}
+	taking := callTaskFake(t, w, http.MethodPost, "/api/v2/issues/"+issue+"/tasks/"+task+"/take", dispatch.TaskTake{TeamRun: "team-2", RequestID: "q-1", ReadinessRevision: 6})
+	var grant dispatch.TaskGrant
+	if err := json.Unmarshal(taking.Body.Bytes(), &grant); err != nil || taking.Code != http.StatusOK || grant.Attempt == "" || grant.Attempt == "a-1" || grant.TeamRun != "team-2" {
+		t.Fatalf("the take of team-2 after the open answered %d %s (%v), want a new attempt of team-2", taking.Code, taking.Body, err)
+	}
+	snapshot := dispatch.WorkflowSnapshot{Open: true, Status: liveInFlight[0]}
+	w.foldTasks(issue, &snapshot)
+	shown := map[string]dispatch.WorkflowAttempt{}
+	for _, attempt := range snapshot.Attempts {
+		shown[attempt.ID] = attempt
+	}
+	earlier, current := shown["a-1"], shown[grant.Attempt]
+	if len(snapshot.Attempts) != 2 || earlier.TeamRun != "team-1" || earlier.Current || current.TeamRun != "team-2" || !current.Current {
+		t.Errorf("the read showed the attempts %+v, want the earlier attempt a-1 with team-1, which took it, and the current attempt %s with team-2: "+
+			"Dispatch shows each attempt with the team run that took it", snapshot.Attempts, grant.Attempt)
+	}
+}
+
 func TestTheIdleRigsDispatchFakeRefusesABindOrMismatchDispatchCallsStale(t *testing.T) {
 	t.Parallel()
 	const issue, task, attempt, team = "T-9", "implementer", "a-1", "team-1"
