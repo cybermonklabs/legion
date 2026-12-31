@@ -38,7 +38,7 @@ func keyedClient(t *testing.T, url string) *envoybustest.Client {
 			return path, true
 		}
 		return "", false
-	}))
+	}), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect a client that holds the message id key: %v", err)
 	}

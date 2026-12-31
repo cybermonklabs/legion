@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -181,7 +182,7 @@ func tapRooms(t *testing.T, pair *dispatchPair) *roomTap {
 	}
 	tap.flush(t)
 
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the room tap: %v", err)
 	}

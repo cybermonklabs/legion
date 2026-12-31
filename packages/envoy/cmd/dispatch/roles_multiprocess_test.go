@@ -3829,7 +3829,7 @@ func requireOwnerAsked(t *testing.T, tap *roomTap, want roombus.Query) {
 func requireRoomBusAnswers(t *testing.T, ctx context.Context, pair *dispatchPair, artifact string, want map[string]bool) {
 	t.Helper()
 	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{},
-		auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
+		auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect to the room bus: %v", err)
 	}

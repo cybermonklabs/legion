@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -254,7 +255,7 @@ func newCursorFence(t *testing.T, builds *twoBuilds, artifactID string) *cursorF
 	default:
 		t.Fatalf("ask the previous build for its room bus's test seam: %s", answer)
 	}
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/cursors", []string{builds.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/cursors", []string{builds.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the cursor fence to the room bus: %v", err)
 	}

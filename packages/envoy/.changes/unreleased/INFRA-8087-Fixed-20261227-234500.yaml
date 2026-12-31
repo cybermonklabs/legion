@@ -8,7 +8,8 @@ body: |-
   tests of `cmd/dispatch`, `internal/dispatch/api`, `internal/dispatch/architecture` and
   `internal/dispatch/outbox` open passes it.
   `ci-backfill`, the `ci-lane` control commands and `redeliver-webhooks` take their client's logger
-  from their caller; the deployed commands pass none and keep the default logger.
+  from their caller, and the server's start gives its clients the logger its state holds; the
+  deployed commands and the server pass none and keep the default logger.
 time: 2026-12-27T23:45:00Z
 custom:
   Issue: INFRA-8087

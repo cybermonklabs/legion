@@ -43,7 +43,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	listener := apitest.NewListenerCIRig(t)
 	hold := testnats.StartReplyHold(t, listener.Uri)
 	testcleanup.Add(t, hold.Restore)
-	client, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.Held(t, envoybustest.WithReconnectWait(10*time.Millisecond))...)
+	client, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.Held(t, envoybustest.WithReconnectWait(10*time.Millisecond), envoybustest.WithLogger(envoybustest.Logger(t)))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}

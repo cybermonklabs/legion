@@ -266,11 +266,10 @@ func TestRedeliverWebhooksNamesBothSettingsOfAMissingAppKey(t *testing.T) {
 			settings := map[string]string{"NATS_URLS": url, "DATABASE_URL": databaseURL, "XDG_CONFIG_HOME": t.TempDir()}
 			maps.Copy(settings, app)
 			var stdout logtest.Buffer
-			var stderr bytes.Buffer
-			code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(settings), &stdout, &stderr)
+			code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(settings), &stdout, envoybustest.Logger(t))
 			want := "redeliver-webhooks: no GitHub App private key to sign with: set DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64\n"
 			if code != 1 || stdout.String() != want {
-				t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", code, stdout.String(), stderr.String(), want)
+				t.Errorf("exit %d, output %q; want 1 and %q", code, stdout.String(), want)
 			}
 		})
 	}
