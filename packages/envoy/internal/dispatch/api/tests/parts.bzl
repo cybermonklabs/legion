@@ -204,6 +204,10 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "dependency_deadlocks_test": _part(
+        ["dependency_deadlocks"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_kinds_test": _part(
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
@@ -226,6 +230,10 @@ _PARTS = {
     ),
     "dependency_repeats_test": _part(
         ["dependency_repeats"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_status_races_test": _part(
+        ["dependency_status_races"],
         check = _SKIPS_CHECK,
     ),
     "dependency_tree_limit_test": _part(

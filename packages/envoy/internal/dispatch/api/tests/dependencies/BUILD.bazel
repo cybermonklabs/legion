@@ -20,6 +20,7 @@ go_test(
         "property_test.go",
         "race_test.go",
         "rank_set_test.go",
+        "status_race_test.go",
         "unrelated_trees_test.go",
         "verified_close_test.go",
         "witness_test.go",
