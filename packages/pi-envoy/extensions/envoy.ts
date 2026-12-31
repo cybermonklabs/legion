@@ -1710,7 +1710,7 @@ function installMarkLegionManaged(
   scope: EnvoyExtensionSetup & EnvoyClientPart,
   vars: EnvoyExtensionState
 ) {
-  const { pi } = scope;
+  const { pi, continuedBy } = scope;
   const markLegionManagedSession = (targetSessionID: string): void => {
     legionRoleClaimBridge().managedSessions.add(targetSessionID);
     if (vars.legionManagedTranscript || vars.shuttingDown) return;
@@ -1723,10 +1723,10 @@ function installMarkLegionManaged(
     legionRoles.set(targetSessionID, role);
   };
   const refuseLegionRoleMove = (targetSessionID: string, role: string): void => {
-    const given = [targetSessionID]
+    const given = continuedBy(targetSessionID)
       .map((id) => legionRoles.get(id))
       .find((known) => known !== undefined);
-    if (given === undefined || listenerRoleKey(given) === listenerRoleKey(role)) return;
+    if (given === undefined || listenerRoleKey(given) === role.toUpperCase()) return;
     throw new Error(legionRoleStaysText(given));
   };
 
@@ -9082,6 +9082,7 @@ function installReconcile(
         return undefined;
       }
       isHeld = claimed.claimed;
+      if (!claimed.claimed && claimed.holder === host) return undefined;
       if (!claimed.claimed && claimed.holder !== host) {
         sendNotice(
           `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claimed.holder} holds it.`
@@ -9139,7 +9140,7 @@ function installReconcile(
     handle.actFor(host);
     const note = openNote(host, branchOf(context), holdsOwnRole());
     const asked = note?.asked;
-    const asksFirst = asked !== undefined && isLaunchRole(host, asked.role);
+    const asksFirst = asked !== undefined && !isLaunchRole(host, asked.role);
     const claimAsked = async (): Promise<SettledRole | undefined> =>
       note === undefined || asked === undefined || !registered || !inbound || vars.shuttingDown
         ? undefined
