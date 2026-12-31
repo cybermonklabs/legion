@@ -17,6 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func shipAsk(blockID string) string {
@@ -348,6 +351,83 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 	}
 }
 
+var (
+	plainPlacementAdvice = placementAdviceFixture{key: "placement advice"}
+	tablePlacementAdvice = placementAdviceFixture{key: "placement advice with a table", table: true}
+)
+
+type placementAdviceFixture struct {
+	key   string
+	table bool
+
+	document       string
+	live, stored   *pmdoc.Node
+	token, history string
+}
+
+func (f *placementAdviceFixture) open(t *testing.T) *Service {
+	t.Helper()
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: f.key,
+		Fill: func(ctx context.Context, database *store.Store) (err error) {
+			createDocument(t, database, "# First")
+			deps := testServiceDeps(database)
+			deps.Settle = time.Hour
+			service := New(deps)
+			service.SetFormGate(formKept)
+			defer func() {
+				drainToGiveUp(t, service)
+				var shutdownErr error
+				testwait.Returns(t, "the placement advice seeding service to shut down", func() {
+					shutdownErr = service.Shutdown(ctx)
+				})
+				err = errors.Join(err, shutdownErr)
+			}()
+
+			document := createIssueDocument(t, database, 2, "# Initial")
+			if _, err := database.Pool.Exec(ctx, `
+				update artifacts set slug = 'spec', is_primary = true where id = $1
+			`, document); err != nil {
+				return err
+			}
+			markdown := ":::requirement{#r13}\nThe read succeeds.\n:::\n\n" +
+				"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\nRepeated.\n\nRepeated.\n"
+			if f.table {
+				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
+			}
+			seedServiceText(t, service, document, markdown)
+			settleCurrentGeneration(t, service, document)
+			f.document = document
+			f.live = liveTree(t, service, document)
+			f.stored, err = service.storedTree(ctx, document)
+			if err != nil {
+				return err
+			}
+			f.token = liveDocumentToken(t, service, document).Document
+			f.history = placementAdviceHistory(t, database, document)
+			return nil
+		},
+	})
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	return service
+}
+
+func placementAdviceHistory(t *testing.T, database *store.Store, document string) string {
+	t.Helper()
+	var history string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select jsonb_build_object(
+			'artifact', (select to_jsonb(a) from artifacts a where a.id = $1),
+			'versions', (select jsonb_agg(to_jsonb(v) order by v.number) from artifact_versions v where v.artifact_id = $1),
+			'updates', (select jsonb_agg(to_jsonb(u) order by u.version) from doc_updates u where u.artifact_id = $1)
+		)::text
+	`, document).Scan(&history); err != nil {
+		t.Fatalf("read the placement advice fixture history: %v", err)
+	}
+	return history
+}
+
 // If this test fails because it is brittle, delete it.
 func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 	t.Parallel()
@@ -361,6 +441,11 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 		{name: "guarded_table_prevalidation", guarded: true, table: true},
 	} {
 		t.Run(path.name, func(t *testing.T) {
+			fixture := &plainPlacementAdvice
+			if path.table {
+				fixture = &tablePlacementAdvice
+			}
+			var checkedFixture bool
 			for _, operation := range []string{"insert", "move", "later_pointer", "requirement", "inside_reading"} {
 				t.Run(operation, func(t *testing.T) {
 					for _, valid := range []bool{false, true} {
@@ -378,23 +463,9 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									continue
 								}
 								t.Run(anchor.field, func(t *testing.T) {
-									service, _ := newTestService(t)
-									service.settle = time.Hour
-									document := createIssueDocument(t, service.store, 2, "# Initial")
+									service := fixture.open(t)
+									document := fixture.document
 									ctx := context.Background()
-									if _, err := service.store.Pool.Exec(ctx, `
-										update artifacts set slug = 'spec', is_primary = true where id = $1;
-									`, document); err != nil {
-										t.Fatal(err)
-									}
-									const spec = ":::requirement{#r13}\nThe read succeeds.\n:::\n\n" +
-										"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\nRepeated.\n\nRepeated.\n"
-									markdown := spec
-									if path.table {
-										markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
-									}
-									seedServiceText(t, service, document, markdown)
-									settleCurrentGeneration(t, service, document)
 									prior := liveTree(t, service, document)
 									stored, err := service.storedTree(ctx, document)
 									if err != nil {
@@ -403,6 +474,14 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									var updates int
 									if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&updates); err != nil {
 										t.Fatal(err)
+									}
+									if !checkedFixture {
+										if !prior.EqualWithBlockIDs(fixture.live) || !stored.EqualWithBlockIDs(fixture.stored) ||
+											liveDocumentToken(t, service, document).Document != fixture.token ||
+											placementAdviceHistory(t, service.store, document) != fixture.history {
+											t.Fatal("cloning the placement advice fixture changed its live tree, stored tree, token or history")
+										}
+										checkedFixture = true
 									}
 									unchanged := func(t *testing.T) {
 										t.Helper()
