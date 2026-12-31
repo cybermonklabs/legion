@@ -7,8 +7,8 @@ body: |-
     A warm-up now waits up to 60 s for the lease of an earlier warm-up that is no longer touched, and then takes
     it over: a start after a build that died can wait that long before it builds, under the shim too.
     An exit of CodeGraph while another CodeGraph that still runs holds one of its locks counts as no failed build.
-    Before each build, a warm-up removes the CodeGraph locks that nobody holds: a lock whose process ended, or
-    started after the lock was written and only has its number again, as the first processes of each new role do.
+    A warm-up first removes the CodeGraph locks that nobody holds: a lock whose process ended, or started after
+    the lock was written and only has its number again, as the first processes of each new role do.
     CodeGraph took such a process for a live builder and refused the build; after two such refusals no warm-up
     of that workspace built the index again.
     The text of each pod role now tells the agent to make no `codegraph` call while Legion builds the index, and

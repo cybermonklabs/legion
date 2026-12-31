@@ -36,10 +36,9 @@ const codegraphEmptyLockGrace = 5 * time.Second
 
 const codegraphLockLimit = 4096
 
-const (
-	warmLeaseHeartbeat = 10 * time.Second
-	warmLeaseStale     = 60 * time.Second
-)
+const warmLeaseHeartbeat = 10 * time.Second
+
+var warmLeaseStale = 60 * time.Second
 
 const warmLeaseName = "legion-warm.lock"
 
@@ -95,21 +94,22 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		}
 	}
 	lease := filepath.Join(codegraphDir, warmLeaseName)
-	var touched time.Time
 	if podGuard {
-		touched = waitOutDeadLease(ctx, c, lease)
+		waitOutDeadLease(ctx, c, lease)
 	}
 	release, held := acquireWarmLease(dir, lease, run)
 	if !held {
 		return
 	}
 	defer release()
-	if !touched.IsZero() {
-		if _, err := removeCodegraphLocks(dir, func(written time.Time, _ int) bool { return !written.After(touched.Add(warmLeaseHeartbeat)) }); err != nil {
-			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the locks of the build that died: %s\n", dir, err)
+	if podGuard {
+		// CodeGraph takes a lock for its own while the process that the lock names runs. A process that started after
+		// the lock was written only has its number, as in each new role, so the warm-up removes such locks first.
+		if err := removeCodegraphLocks(dir, func(written time.Time, pid int) bool { return !codegraphLockHolds(written, pid) }); err != nil {
+			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the locks that nobody holds: %s\n", dir, err)
 		}
 	}
-	status, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, "status", "--json")
+	status, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, nil, "status", "--json")
 	if ctx.Err() != nil {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s ended with its process before `codegraph status` finished\n", dir)
 		return
@@ -168,13 +168,6 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		}
 		subcommand = "index"
 	}
-	if podGuard {
-		// CodeGraph takes a lock for its own while the process that the lock names runs. A process that started after
-		// the lock was written only has its number, as in each new role, so the warm-up removes such locks first.
-		if _, err := removeCodegraphLocks(dir, func(written time.Time, pid int) bool { return !codegraphLockHolds(written, pid) }); err != nil {
-			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the locks that nobody holds: %s\n", dir, err)
-		}
-	}
 	buildStarted := time.Now()
 	running := warmBuild{Subcommand: subcommand, Started: buildStarted, Outcome: warmOutcomeRunning, CodeGraph: version, Cap: codegraphMemoryCap, Exits: priorExits, Run: run}
 	if podGuard {
@@ -183,14 +176,22 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 			return
 		}
 	}
-	result, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, subcommand)
+	result, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, func(pid int) {
+		if !podGuard {
+			return
+		}
+		running.PID = pid
+		if err := writeWarmBuild(recordFile, running); err != nil {
+			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not record the process of its build: %s\n", dir, err)
+		}
+	}, subcommand)
 	built := time.Since(buildStarted)
 	refused := false
 	if podGuard {
 		// A lock that another CodeGraph holds refuses the build, which then counts as no failure. A lock that
 		// nobody holds any more refuses nothing: such a build counts, or a failure would run at every start.
-		_, lockErr := removeCodegraphLocks(dir, func(written time.Time, pid int) bool {
-			if pid == result.pid {
+		lockErr := removeCodegraphLocks(dir, func(written time.Time, pid int) bool {
+			if running.wrote(written, pid) {
 				return true
 			}
 			refused = refused || codegraphLockHolds(written, pid)
@@ -300,25 +301,21 @@ func leaseStep(step string) {
 	}
 }
 
-func waitOutDeadLease(ctx context.Context, c clock.Clock, path string) (touched time.Time) {
+func waitOutDeadLease(ctx context.Context, c clock.Clock, path string) {
 	first, err := os.Stat(path)
 	for err == nil && time.Since(first.ModTime()) < warmLeaseStale && c.Sleep(ctx, warmLeaseLook) == nil {
 		var now os.FileInfo
 		if now, err = os.Stat(path); err == nil && !now.ModTime().Equal(first.ModTime()) {
-			return time.Time{}
+			return
 		}
 	}
-	if err != nil {
-		return time.Time{}
-	}
-	return first.ModTime()
 }
 
 func codegraphLock(dir string) string { return filepath.Join(dir, ".codegraph", "codegraph.lock") }
 
 var codegraphLocks = [...]string{"codegraph.lock", "rebuild.pid", "writer.pid"}
 
-func removeCodegraphLocks(dir string, left func(written time.Time, pid int) bool) (others bool, err error) {
+func removeCodegraphLocks(dir string, left func(written time.Time, pid int) bool) (err error) {
 	for _, name := range codegraphLocks {
 		path := filepath.Join(dir, ".codegraph", name)
 		written, pid, readErr := readCodegraphLock(path)
@@ -326,15 +323,13 @@ func removeCodegraphLocks(dir string, left func(written time.Time, pid int) bool
 		case errors.Is(readErr, os.ErrNotExist):
 		case readErr != nil:
 			err = errors.Join(err, readErr)
-		case !left(written, pid):
-			others = true
-		default:
+		case left(written, pid):
 			if removeErr := rolefile.Remove(path); !errors.Is(removeErr, os.ErrNotExist) {
 				err = errors.Join(err, removeErr)
 			}
 		}
 	}
-	return others, err
+	return err
 }
 
 func readCodegraphLock(path string) (written time.Time, pid int, err error) {
@@ -560,7 +555,9 @@ func codegraphLockHeldByLiveProcess(dir string) bool {
 }
 
 // codegraphHolderSlack is how much later than the write of a lock the process that the lock names may seem to have
-// started and still count as its writer: /proc gives the start in clock ticks, and the wall clock can step.
+// started and still count as its writer: /proc gives the start in clock ticks, and the time of a file lags the clock.
+// The start is a time since the boot and the write is a time of day, so a larger step of the wall clock deceives the
+// comparison: after a step forward, the lock of a CodeGraph that runs can seem to be older than its holder.
 const codegraphHolderSlack = time.Second
 
 // procTicksPerSecond is USER_HZ, the unit of the start times in /proc, which Linux fixes at 100.
@@ -569,7 +566,8 @@ const procTicksPerSecond = 100
 // codegraphLockHolds says whether a lock that another process wrote can still be held. A lock that names a process
 // holds while that process runs and started before the lock was written. A process that started later only has the
 // number again, as the first processes of each new role do. A lock that names no process holds while it is younger
-// than codegraphEmptyLockGrace, as the lock of a CodeGraph that starts.
+// than codegraphEmptyLockGrace, as the lock of a CodeGraph that starts. The number is read in the PID namespace of
+// the caller, so nothing here tells whether a CodeGraph of another role of a gVisor pod still runs.
 func codegraphLockHolds(written time.Time, pid int) bool {
 	if pid <= 0 {
 		return time.Since(written).Abs() < codegraphEmptyLockGrace
@@ -595,7 +593,6 @@ func processAge(pid int) (time.Duration, bool) {
 }
 
 type codegraphResult struct {
-	pid      int
 	stdout   string
 	stderr   string
 	exitCode int
@@ -629,7 +626,7 @@ func codegraphEnvironment(podGuard bool) []string {
 	return env
 }
 
-func runCodegraph(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, codegraphPath, dir string, args ...string) (codegraphResult, error) {
+func runCodegraph(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, codegraphPath, dir string, started func(pid int), args ...string) (codegraphResult, error) {
 	bounded, cancel := c.WithTimeout(ctx, codegraphTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(bounded, codegraphPath, args...)
@@ -660,10 +657,13 @@ func runCodegraph(ctx context.Context, c clock.Clock, start procgroup.Starter, p
 	if podGuard {
 		capped = watchCodegraphMemory(poll, cmd.Process.Pid)
 	}
+	if started != nil {
+		started(cmd.Process.Pid)
+	}
 	err = cmd.Wait()
 	peak := capped()
 	done()
-	result := codegraphResult{pid: cmd.Process.Pid, stdout: stdout.String(), stderr: stderr.String()}
+	result := codegraphResult{stdout: stdout.String(), stderr: stderr.String()}
 	switch end := procgroup.Ended(err); {
 	case err == nil:
 	case end.Exited != nil:

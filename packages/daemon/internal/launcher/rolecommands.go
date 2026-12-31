@@ -174,7 +174,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		started()
 		flushRoleOutput(process.output)
 		if swept := m.endSpaces(space); swept != nil && !m.letGoOfEnded(space, process.cmd.ProcessState) {
-			return fmt.Errorf("end what %s left of the role: %w", command.Argv[0], swept)
+			return fmt.Errorf("%w: end what %s left of the role: %w", errCommandLeft, command.Argv[0], swept)
 		}
 		switch {
 		case reported != nil:
@@ -286,7 +286,10 @@ func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() erro
 	}
 	end()
 	select {
-	case <-done:
+	case err := <-done:
+		if errors.Is(err, errCommandLeft) {
+			return err
+		}
 		return ctx.Err()
 	case <-time.After(roleCommandDrain + time.Second):
 		return fmt.Errorf("%w: %s", errCommandLeft, command.Argv[0])

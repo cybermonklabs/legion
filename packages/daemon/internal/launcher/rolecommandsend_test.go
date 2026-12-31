@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,6 +207,25 @@ func TestTheLoginOfARunHoldsItsOwnGeneration(t *testing.T) {
 	}
 	if err := m.Run(t.Context(), roleCommand{Argv: []string{"/bin/true"}, Generation: 8}); !errors.Is(err, errCommandsEnded) {
 		t.Errorf("a command of generation 8 returned %v, want %v", err, errCommandsEnded)
+	}
+}
+
+func TestAStopTellsOfACommandWhoseProcessesItCouldNotEnd(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ ended, want error }{
+		"the stop ended it":        {errors.New("signal: killed"), context.Canceled},
+		"a process of it is there": {fmt.Errorf("%w: end what it left", errCommandLeft), errCommandLeft},
+	} {
+		ctx, stop := context.WithCancel(context.Background())
+		stop()
+		killed := make(chan struct{})
+		err := awaitRoleCommand(ctx, roleCommand{Argv: []string{"build"}}, func() error {
+			<-killed
+			return tc.ended
+		}, func() { close(killed) })
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: the command ended with %v, want %v", name, err, tc.want)
+		}
 	}
 }
 

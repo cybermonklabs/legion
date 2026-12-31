@@ -23,7 +23,7 @@ import (
 
 const aCodegraphBuild = `#!/bin/sh
 mkdir .codegraph
-echo '{"subcommand":"init","started":"2026-12-31T00:00:00Z","outcome":"running","codegraph":"1.6.4","cap_bytes":1,"run":"'"$LEGION_AGENT_RUN"'"}' > .codegraph/legion-warm.build
+echo '{"subcommand":"init","started":"2026-12-31T00:00:00Z","outcome":"running","codegraph":"1.6.4","cap_bytes":1,"pid":'$$',"run":"'"$LEGION_AGENT_RUN"'"}' > .codegraph/legion-warm.build
 for left in codegraph.lock rebuild.pid writer.pid; do echo $$ > .codegraph/$left; done
 printf '%s %s' "$LEGION_AGENT_RUN" $$ > .codegraph/legion-warm.lock
 echo "$@" "$LEGION_AGENT_RUN" > asked
@@ -108,6 +108,60 @@ func TestTheCodeGraphIndexIsBuiltBesideTheAgentAndEndsWithIt(t *testing.T) {
 				t.Errorf("a stop is told as a failed build of the index:\n%s", said)
 			}
 		})
+	}
+}
+
+// TestAStopTakesBackABuildThatEndedBeforeTheStopWasSeen has both there before the launcher looks at either: the build,
+// which a signal ended, and the stop. The end of the whole agent can end the build in that order.
+func TestAStopTakesBackABuildThatEndedBeforeTheStopWasSeen(t *testing.T) {
+	t.Parallel()
+	const run = "this/a/7"
+	m, work := agentManager(t), t.TempDir()
+	m.cfg.RolesDir, m.child = t.TempDir(), &child{generation: 7}
+	m.cfg.launcherExecutable = standInForTheLauncher(t, strings.Replace(aCodegraphBuild, "while :; do", "while [ ! -e end ]; do", 1)+"kill -KILL $$\n")
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		(&agentHost{m: m, generation: 7}).warmCodegraph(ctx, append(os.Environ(), shimwire.AgentRunEnv+"="+run), work)
+	}()
+	buildAsked(t, work)
+	// The launcher removes the home of the build's command after it saw the end of the build, and then waits for m.mu.
+	homes := filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, roleCommandsDir)
+	m.mu.Lock()
+	ended := os.WriteFile(filepath.Join(work, "end"), nil, 0o600)
+	testwait.Eventually(t, "the launcher to see the end of the build", func() bool {
+		left, err := os.ReadDir(homes)
+		return ended != nil || err == nil && len(left) == 0
+	})
+	stop()
+	m.mu.Unlock()
+	testwait.Receive(t, "the launcher to be done with the build", over)
+	if ended != nil {
+		t.Fatal(ended)
+	}
+	if left, err := os.ReadDir(filepath.Join(work, ".codegraph")); err != nil || len(left) != 0 {
+		t.Errorf("the stop left %v (%v) of a build that ended first, so the next start would wait for it and count it as a failed one", left, err)
+	}
+}
+
+func TestABuildThatTheStopCouldNotEndIsNotTakenBack(t *testing.T) {
+	t.Parallel()
+	m := agentManager(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	m.cfg.launcherExecutable = func() (string, error) {
+		stop()
+		return "", fmt.Errorf("%w: a build", errCommandLeft)
+	}
+	m.cfg.forgetCodegraphBuild = func(string, string) error {
+		t.Error("the launcher removed the lease and the locks of a build that still runs")
+		return nil
+	}
+	(&agentHost{m: m, generation: 7}).warmCodegraph(ctx, nil, t.TempDir())
+	if ctx.Err() == nil {
+		t.Fatal("the build was not asked for, so this test shows nothing")
 	}
 }
 

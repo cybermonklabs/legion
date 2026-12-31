@@ -44,6 +44,7 @@ type warmBuild struct {
 	Peak       uint64    `json:"peak_bytes,omitempty"`
 	Exits      int       `json:"exits,omitempty"`
 	Run        string    `json:"run,omitempty"`
+	PID        int       `json:"pid,omitempty"`
 }
 
 func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time, createdOK bool) bool {
@@ -56,6 +57,12 @@ func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time,
 func (rec warmBuild) exited() bool { return strings.HasPrefix(rec.Outcome, "exit ") }
 
 func (rec warmBuild) died() bool { return rec.Outcome == warmOutcomeRunning }
+
+// wrote says whether a lock is one of this build: it names the process of the build and was written after the build
+// began. A record that names no process knows no lock as its own.
+func (rec warmBuild) wrote(written time.Time, pid int) bool {
+	return rec.PID != 0 && pid == rec.PID && !rec.Started.After(written.Add(codegraphHolderSlack))
+}
 
 func (rec warmBuild) failures(run string) int {
 	launcher, _, named := strings.Cut(rec.Run, "/")
@@ -151,8 +158,9 @@ func removeWarmBuild(dir, path string) {
 
 // ForgetStoppedCodegraphBuild takes back the build of the index of dir that a stop of run ended, once no process of run
 // is left: its record, so that it is no failed build, and the locks and the lease that it left, so that the next warm-up
-// begins at once. A stop before the record was written leaves only the lease, which names run. Any other build and any
-// other lease stay as they are. It follows no symlink, since an agent can write in dir.
+// begins at once. A stop before the record was written leaves only the lease, which names run. Any other build, any
+// other lease and any lock that another process wrote stay as they are. It follows no symlink, since an agent can write
+// in dir.
 func ForgetStoppedCodegraphBuild(dir, run string) error {
 	kept, err := forgetStoppedRecord(dir, run)
 	if kept {
@@ -178,8 +186,7 @@ func forgetStoppedRecord(dir, run string) (kept bool, err error) {
 	if err := rolefile.Remove(record); err != nil {
 		return true, err
 	}
-	_, err = removeCodegraphLocks(dir, func(written time.Time, _ int) bool { return !written.Before(rec.Started) })
-	return false, err
+	return false, removeCodegraphLocks(dir, rec.wrote)
 }
 
 func forgetRunLease(dir, run string) error {

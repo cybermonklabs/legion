@@ -284,7 +284,8 @@ func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string)
 		})
 	}
 	switch {
-	case errors.Is(err, context.Canceled):
+	case ctx.Err() != nil && !errors.Is(err, errCommandLeft):
+		// The end of the build can be seen before the stop that caused it, and err then says only how the build ended.
 		forget := h.m.cfg.forgetCodegraphBuild
 		if forget == nil {
 			forget = workspace.ForgetStoppedCodegraphBuild
