@@ -1678,6 +1678,7 @@ go_test(
 )
 
 # gazelle:exclude copy_dump_test.go
+# gazelle:exclude copy_packed_versions_test.go
 # gazelle:exclude copy_private_ids_test.go
 # gazelle:exclude copy_private_oracle_test.go
 # gazelle:exclude copy_private_recursive_test.go
@@ -1690,6 +1691,7 @@ go_test(
     size = "small",
     srcs = [
         "copy_dump_test.go",
+        "copy_packed_versions_test.go",
         "copy_private_ids_test.go",
         "copy_private_regression_test.go",
         "copy_source_test.go",
@@ -1701,7 +1703,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
-    shard_count = 4,
+    shard_count = 6,
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
