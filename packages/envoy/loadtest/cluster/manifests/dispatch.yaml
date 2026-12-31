@@ -429,11 +429,12 @@ spec:
               value: "5341240"
             # @end
             # @stubembed
-            # From the start of each replay-mix (cluster.sh stub_embed_start), the run's embedder is
+            # From the start of each replay-mix (cluster.sh stub_embed_start), and from prepare's fill
+            # (scratch.sh prepare_embedder, prepare_seed_embedder), the run's embedder is
             # loadgen stub-embed in the runner pod, behind the Service stub-embed
             # (manifests/stub-embed.yaml), with the run's throwaway key from the run's Secret, at
             # production's quota, under the host and deployment that made the copy's vectors (the
-            # alias above); up, seed and copy render without it. Its certificate is its own
+            # alias above); up, seed and copy alone render without it. Its certificate is its own
             # root, mounted below from ConfigMap stub-embed-cert, so SSL_CERT_FILE names it.
             - name: DISPATCH_EMBEDDER
               value: azure

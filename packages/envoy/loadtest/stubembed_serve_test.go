@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/tls"
 	"crypto/x509"
 	"log"
@@ -16,7 +17,7 @@ import (
 
 func serveStubEmbed(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client, logged *logtest.Buffer) {
 	t.Helper()
-	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
+	certOut := cmp.Or(opts.certOut, filepath.Join(t.TempDir(), "stub-embed.pem"))
 	logged = &logtest.Buffer{}
 	opts.listen, opts.certOut, opts.lg = "127.0.0.1:0", certOut, log.New(logged, "", 0)
 	stub, err := newStubEmbed(opts)
