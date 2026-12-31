@@ -182,6 +182,7 @@ With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open tra
 It fails above the bound, which is the 20 s figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`), rounded down to a thousand.
 It fails too while that calibration measured another baseline than the newest of the set, because a block of a baseline takes less time than a block of the files that it replaces.
 `store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
+`calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
 `ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
 A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests; the job with the lowest 20 s figure counts.
 The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.

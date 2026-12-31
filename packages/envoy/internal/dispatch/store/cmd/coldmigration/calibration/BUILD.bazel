@@ -12,7 +12,13 @@ go_library(
 go_test(
     name = "calibration_test",
     size = "small",
-    srcs = ["calibration_test.go"],
+    srcs = [
+        "calibration_test.go",
+        "in_force_test.go",
+    ],
     embed = [":calibration"],
-    deps = ["//packages/envoy/internal/pgmigrate"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+    ],
 )
