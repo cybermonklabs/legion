@@ -241,6 +241,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		}},
 		{"KV_envoy_session_records", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_session_records.>"}, got.Subjects, "subjects")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
 			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")

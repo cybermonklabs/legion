@@ -130,7 +130,7 @@ func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
 	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
 	require.Equal(t, PrivateProjects{}, got)
 
-	project, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("125 preparing []"))
+	project, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("x"))
 	require.NoError(t, err)
 	require.NoError(t, kvpublish.Delete(testnats.Context(t), admin, prefix+"PRJ", project))
 	_, err = kvpublish.UpdateHeaders(testnats.Context(t), admin, prefix+bus.PrivateProjectsSyncedKey, nil, map[string][]string{"Other": {"1"}}, synced)

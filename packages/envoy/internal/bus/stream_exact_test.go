@@ -64,6 +64,7 @@ func TestTheRawExactReadSendsOnlyTheNumber(t *testing.T) {
 	}{
 		"stored":      {`{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`, nil, 0},
 		"missing":     {`{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, bus.ErrNoMessage, 0},
+		"unreadable":  {`{"error":{"code":500,"err_code":10051,"description":"could not open the block"}}`, bus.ErrNoMessage, 0},
 		"substituted": {`{"message":{"subject":"s.a","seq":8,"data":"eA=="}}`, bus.ErrWrongSequence, 8},
 	} {
 		t.Run(name, func(t *testing.T) {

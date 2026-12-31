@@ -76,7 +76,7 @@ func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq ui
 	value, err := storedValue(ctx, api, stream, struct {
 		Seq uint64 `json:"seq"`
 	}{seq})
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return ExactReading{}, ErrNoMessage
 	}
 	if err != nil {
