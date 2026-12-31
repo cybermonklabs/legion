@@ -61,6 +61,10 @@ class CleanupContradiction(Unknown):
     pass
 
 
+class IncompleteCreateObservation(Unknown):
+    pass
+
+
 class Failure(Exception):
     pass
 
@@ -820,6 +824,7 @@ import os
 import re
 import socket
 import sys
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 
@@ -852,7 +857,10 @@ if len(sys.argv) == 2:
 
 
 
-route, query = sys.argv[1:]
+route, query, *capture = sys.argv[1:]
+journal = Path(capture[0]) if capture else None
+pending = journal.with_suffix(".pending") if journal is not None else None
+title = capture[1] if capture else None
 filters = parse_qs(query, strict_parsing=True)
 limit = int(filters["limit"][0])
 path = route + "?" + query + "&continuation=true"
@@ -860,6 +868,8 @@ tokens = set()
 rows = []
 keys = set()
 total = None
+if pending is not None:
+    pending.touch(exist_ok=False)
 try:
     for _ in range(100):
         data, links = get(path)
@@ -879,6 +889,16 @@ try:
                 raise ValueError("invalid or repeated candidate continuation issue key")
             keys.add(key)
             rows.append(item)
+        if journal is not None:
+            matches = [item for item in items if item.get("title") == title]
+            if matches:
+                try:
+                    with journal.open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps(matches) + "\n")
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                except OSError:
+                    sys.exit(1)
         if len(rows) == total and not links:
             print(json.dumps({"items": rows}))
             break
@@ -898,7 +918,11 @@ try:
 except ValueError:
     print(json.dumps({"error": "invalid candidate continuation"}))
 except (OSError, http.client.HTTPException):
+    if pending is not None:
+        pending.unlink()
     sys.exit(1)
+if pending is not None:
+    pending.unlink()
 '''
 
 
@@ -916,15 +940,36 @@ def proxy_read(env, dispatch, operation, timeout, *arguments):
                     operation, timeout, env=environment, reap_children=True)
 
 
-def create_candidates(read, run_dir, target, dispatch, route, query, limit):
+def create_candidates(read, run_dir, target, dispatch, route, query, limit, title, retain):
     page = read(f"{route}?{query}")
     rows = page.get("items") if isinstance(page, dict) else None
     require(isinstance(rows, list) and type(page.get("total")) is int
             and len(rows) == min(limit, page["total"]),
             "create reconciliation could not read one complete candidate page")
     if page["total"] > len(rows):
-        output = proxy_read(staging_read_environment(run_dir, target), dispatch,
-                            "create candidate continuation", 70, route, query)
+        retain(rows)
+        journal = run_dir.parent / f"create-list-{uuid4().hex}.jsonl"
+        try:
+            output = proxy_read(staging_read_environment(run_dir, target), dispatch,
+                                "create candidate continuation", 70, route, query, str(journal), title)
+        finally:
+            if journal.with_suffix(".pending").exists():
+                raise IncompleteCreateObservation("create reconciliation has an incomplete continuation observation")
+            if journal.is_file():
+                raw = journal.read_text(encoding="utf-8")
+                try:
+                    if not raw.endswith("\n"):
+                        raise ValueError
+                    for line in raw.splitlines():
+                        observed = json.loads(line)
+                        if not isinstance(observed, list) or not observed or not all(
+                            isinstance(row, dict) and row.get("title") == title and named(row.get("key"))
+                            for row in observed
+                        ):
+                            raise ValueError
+                        retain(observed)
+                except (TypeError, ValueError):
+                    raise IncompleteCreateObservation("create reconciliation has an invalid continuation observation") from None
         scanned = adapter_json(output, "create candidate continuation")
         require("error" not in scanned, "create reconciliation received invalid candidate continuation")
         rows = scanned.get("items")
@@ -933,6 +978,7 @@ def create_candidates(read, run_dir, target, dispatch, route, query, limit):
             "create reconciliation received invalid candidate rows")
     require(len({row["key"] for row in rows}) == len(rows),
             "create reconciliation received repeated candidate keys")
+    retain(rows)
     return rows
 
 
@@ -946,12 +992,27 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
     limit = 100
     query = urlencode({"updated_from": request["updated_from"], "limit": limit})
     route = f"/api/v2/projects/{project}/issues"
+    issue_key = re.compile(re.escape(project) + r"-[1-9][0-9]*")
+    scope = dict(title=title, project=project, repo=repo)
+    observations = {}
+
+    def retain_issue(candidate, key):
+        if issue_key.fullmatch(key) and scoped_cleanup_issue(candidate, dict(scope, key=key)):
+            observations.setdefault(key, []).append(candidate)
+
+    def retain_rows(rows):
+        for row in rows:
+            if isinstance(row, dict) and named(row.get("key")):
+                retain_issue(row, row["key"])
+
     while True:
         # Start the final read after the full window, so it cannot return a
         # snapshot from before a late commit at the end of the window.
         final_read = time.monotonic() >= deadline
         try:
-            rows = create_candidates(read, run_dir, target, dispatch, route, query, limit)
+            rows = create_candidates(read, run_dir, target, dispatch, route, query, limit, title, retain_rows)
+        except IncompleteCreateObservation:
+            raise
         except Unknown as error:
             problem = str(error)
         else:
@@ -960,11 +1021,12 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
             problem = "create reconciliation found no current exact title"
             if matches:
                 key = matches[0]["key"]
-                require(re.fullmatch(re.escape(project) + r"-[1-9][0-9]*", key),
+                require(issue_key.fullmatch(key),
                         "create reconciliation found a foreign issue key")
                 path = f"/api/v1/issues/{key}"
                 try:
                     issue = read(path)
+                    retain_issue(issue, key)
                     events = read(f"{path}/events?after=0&limit=1")
                 except Unknown as error:
                     problem = str(error)
@@ -972,11 +1034,8 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
                     break
         require(not final_read, f"{problem} after the Dispatch write window: {title}")
         time.sleep(max(0, min(RECONCILE_POLL_SECONDS, deadline - time.monotonic())))
-    require(isinstance(issue, dict) and all(issue.get(field) == value for field, value in
-                (("key", key), ("title", title), ("project", project), ("repo", repo), ("status", "triage")))
-            and issue.get("labels") == [] and type(issue.get("last_seq")) is int and issue["last_seq"] == 1
-            and isinstance(events, list) and len(events) == 1 and isinstance(events[0], dict),
-            "create reconciliation could not verify an untouched staging issue")
+    require(isinstance(events, list) and len(events) == 1 and isinstance(events[0], dict),
+            "create reconciliation did not receive the exact creation event")
     event = events[0]
     actor, created = event.get("actor", {}), event.get("payload", {})
     require(event.get("issue_key") == key and type(event.get("seq")) is int and event["seq"] == 1
@@ -986,6 +1045,13 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
             and isinstance(created, dict)
             and created.get("title") == title and created.get("project") == project and created.get("repo") == repo,
             "create reconciliation could not prove the exact issue was created by this session")
+    owned = observations.get(key, [])
+    durable_json(work / "create-observations.json", {"issues": owned, "event": event})
+    require(scoped_cleanup_issue(issue, dict(scope, key=key))
+            and issue["last_seq"] == 1 and issue["status"] == "triage" and issue.get("labels") == []
+            and all(row["last_seq"] == 1 and row["status"] == "triage" and row.get("labels", []) == [] for row in owned)
+            and event_status_change(event, "create reconciliation") in (None, "triage"),
+            "create reconciliation could not verify an untouched staging issue")
     manifest = dict(target=target, issue=key, title=title, branches=[], pulls=[], captured=False)
     (work / "reconciled-create.json").write_text(json.dumps({"issue": issue, "event": event}), encoding="utf-8")
     remember_cleanup_history(work, issue=issue, page=[event], phase="create reconciliation")
@@ -994,10 +1060,13 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
     return key
 
 
+def scoped_cleanup_issue(issue, identity):
+    return (isinstance(issue, dict) and all(issue.get(field) == value for field, value in identity.items())
+            and positive(issue.get("last_seq")) and issue.get("status") in STOPPED + PENDING_STOP)
+
+
 def verify_cleanup_issue(issue, identity):
-    require(isinstance(issue, dict) and all(issue.get(field) == value for field, value in identity.items())
-            and positive(issue.get("last_seq")) and issue.get("status") in STOPPED + PENDING_STOP,
-            "cleanup retry could not verify the owned staging issue and sequence")
+    require(scoped_cleanup_issue(issue, identity), "cleanup retry could not verify the owned staging issue and sequence")
 
 
 def newest_cleanup_revision(history):
