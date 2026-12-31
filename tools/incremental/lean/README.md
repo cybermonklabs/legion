@@ -171,6 +171,7 @@ A file or directory that a compile makes for itself under a random name is no in
 - The plug-in sees that a file is below `/proc` by its path. It does not see it where a link elsewhere leads there.
 - A file can change after the compile read it and before the plug-in looks at it, and keep its time, where somebody wrote it through a memory map.
   Lean writes down a digest of the bytes that it read, and the plug-in compares it with the file as it is after the compile.
+  Where the file is longer now than what the compile read, the digest says nothing of the rest, which can have come after the read. There the time of the file decides, as below: a map does not make a file longer, and a write or a truncation moves its time.
   Nobody has such a digest of a file that the compile only mapped, looked for or gave to a program that it started, so there the time of the file decides alone.
 - An earlier version of this plug-in did not compare those bytes. A module whose own code opened a file that was there compiles once more for that.
   One whose code only loaded a library itself (`dlopen`) does not, since its record does not say that this library came from the module's own code.

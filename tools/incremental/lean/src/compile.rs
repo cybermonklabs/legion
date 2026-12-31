@@ -1324,24 +1324,39 @@ fn bytes_read(read: &str) -> Option<(usize, u64)> {
     Some((count.parse().ok()?, u64::from_str_radix(digest, 16).ok()?))
 }
 
-/// The content of the file at this path, as the engine names it, where the file still holds what the compile read of it, all of
-/// it: bytes after those that it read can have come since, and the compile did not get them. `None` where it holds something else
-/// now, or more.
+/// What the file at a path says now of a compile's read of its first bytes.
+enum AsRead {
+    /// It holds what the compile read, all of it, and this is its content as the engine names it.
+    All(String),
+    /// It begins with what the compile read, and more comes after that. Nobody knows when the rest came: before the compile
+    /// read, which was a read of a part, or after it. So its time says it, as for a file that the compile only opened.
+    Part,
+    /// It begins with something else now, or it can't be read.
+    Other,
+}
+
+/// What the file at this path says now of the bytes that the compile read of it.
 ///
 /// The content comes from the same read that is compared. A compile names such a file only when it ended, so nobody looked at it
-/// before, and somebody who has it mapped can change it in between and leave its time as it was.
-fn content_as_read(path: &str, (count, digest): (usize, u64)) -> Option<String> {
-    let mut is_as_read = false;
+/// before, and somebody who has it mapped can change it in between and leave its time as it was. A map makes a file no longer:
+/// that takes a write or a truncation, and either one moves its times.
+fn content_as_read(path: &str, (count, digest): (usize, u64)) -> AsRead {
+    let (mut is_as_read, mut is_longer) = (false, false);
     let mut of = |object: Object| match object {
         Object::File(path) => {
             let bytes = std::fs::read(path)?;
-            is_as_read = bytes.len() == count && fnv1a(&bytes) == digest;
+            is_as_read = bytes.get(..count).is_some_and(|bytes| fnv1a(bytes) == digest);
+            is_longer = bytes.len() > count;
             Ok(sha256(&bytes))
         }
         list => list.digest(),
     };
-    let content = content(Path::new(path), &mut of).ok()?;
-    is_as_read.then_some(content)
+    let Ok(content) = content(Path::new(path), &mut of) else { return AsRead::Other };
+    match (is_as_read, is_longer) {
+        (true, false) => AsRead::All(content),
+        (true, true) => AsRead::Part,
+        (false, _) => AsRead::Other,
+    }
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -1447,13 +1462,14 @@ fn reads_of(
                 continue;
             }
         };
-        // Where the record has the bytes that the compile read, they say whether the file is still that one.
+        // Where the record has the bytes that the compile read, they say whether the file is still that one. Where it holds more
+        // now, its time says whether it held that already when the compile read, as for a file that it only opened.
         let as_read = bytes_read(read).filter(|_| asked.0 == 1).map(|read| content_as_read(path, read));
-        if as_read == Some(None) {
+        if matches!(as_read, Some(AsRead::Other)) {
             missing.push(format!("{path} changed after the compile read it"));
         }
         let is_first = seen.insert(asked.clone());
-        if let Some(content) = as_read.flatten() {
+        if let Some(AsRead::All(content)) = as_read {
             let name = asked.1;
             if seen.insert((4, name.clone())) {
                 used.push(Asked::Got(Question::File(name), Answer::Found(content)));
