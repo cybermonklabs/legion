@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A `task` subagent that subscribes to a topic by its own name and removes the same topic with `.>` at
+  its end in one step keeps the topic. Before, the removal took both.
+  A subscription that the listener could not take is saved, as the answer says, so it is tried again
+  also after a switch to another session and back. Before, the switch lost it.
+  A topic that the listener refuses while a subagent's subscription is still being saved is named in the
+  answer with its reason.
+  Where two processes have one session open and a person removes `<subject>.>` in Dispatch, a
+  `<subject>` that the agent subscribed to by its own name in either process stays.
+time: 2026-12-31T20:00:00Z
+custom:
+  Issue: INFRA-8612

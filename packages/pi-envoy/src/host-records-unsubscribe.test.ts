@@ -336,6 +336,38 @@ describe("a person's unsubscribe", () => {
   );
 
   test(
+    "of the wide form leaves a topic whose own name waits behind another save",
+    inRow(async () => {
+      const { dispatch, reports } = requestingDispatch();
+      const host = await following("name-waits", { dispatch });
+      const journal = host.journal();
+      journal.hold((row) => followChangesIn([row]).length > 0);
+      const other = host.follow(TEAM);
+      await until(
+        "the save of the other follow",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      const before = host.registrations.length;
+      const named = host.follow(ISSUE);
+      await until(
+        "the registration that follows the name",
+        rowProbe(() => host.registrations.length > before)
+      );
+      await settle();
+      host.relay(1, NOTICE);
+      await settle();
+      journal.release();
+      await Promise.all([other, named]);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      expect(FORMS.map(host.listed)).toEqual([true, false]);
+      expect(followsIn(journal.rows)?.topics).toEqual([RECORDED_AGENT, ISSUE, TEAM]);
+    })
+  );
+
+  test(
     "that the listener refuses is told once, also where a kill came before that was saved",
     inRow(async () => {
       const { dispatch } = requestingDispatch();
