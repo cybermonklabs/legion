@@ -2664,6 +2664,40 @@ test("a server that says it answers nothing draws no answer box at all", async (
   expect(said.note).toBeNull();
 });
 
+test("a capability read that fails says in words that the bar only searches, and Retry reads it again", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const capability = spyOn(api, "getGoingCapability").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "try later" })
+  );
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await searchFor(user, "set LEGION-3 to P1");
+    await settle();
+    const note = screen.getByTestId("search-capability-failed");
+    expect(note.textContent).toContain(
+      "Could not check whether the bar can ask or change things, so it only searches."
+    );
+    capability.mockResolvedValue({
+      answer: { configured: false, model: "" },
+      can_answer: false,
+      can_change: true,
+      model_configured: false,
+    });
+    await user.click(within(note).getByRole("button", { name: "Retry" }));
+    await tick(150);
+    await settle();
+    expect(capability).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("search-capability-failed")).toBeNull();
+    expect(document.getElementById("search-option-do")).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    capability.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test("the bar with no run keeps a Close for a reader with no keyboard", async () => {
   const closed = jest.fn();
   const view = renderPalette({ onClose: closed });

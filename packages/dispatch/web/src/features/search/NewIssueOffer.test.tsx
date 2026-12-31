@@ -166,6 +166,36 @@ test("offers words that matched nothing as a new issue and writes nothing until 
   }
 });
 
+test("Ctrl+Enter, Cmd+Enter, a Ctrl+click and a Cmd+click on File as a new issue file nothing and open no tab, and Enter files it", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  const open = spyOn(window, "open").mockImplementation(() => null);
+  try {
+    const row = await offerFor(user);
+    const box = screen.getByRole("combobox", { name: "Search" });
+    await user.keyboard("{ArrowDown}");
+    expect(box.getAttribute("aria-activedescendant")).toBe(row.id);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    for (const key of ["Control", "Meta"]) {
+      await user.keyboard(`{${key}>}`);
+      await user.click(row);
+      await user.keyboard(`{/${key}}`);
+    }
+    const pause = Promise.withResolvers<void>();
+    setTimeout(pause.resolve, 50);
+    await act(() => pause.promise);
+    expect(bar.createIssue).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(box.getAttribute("aria-activedescendant")).toBe(row.id);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
+  } finally {
+    open.mockRestore();
+    bar.restore();
+  }
+});
+
 test(`File as a new issue in CORE: ${words} hands the focus on at its press`, async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });
