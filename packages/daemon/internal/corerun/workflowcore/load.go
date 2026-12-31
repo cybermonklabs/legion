@@ -252,7 +252,7 @@ func CompletedStepSince(ctx context.Context, tx pgx.Tx, issue string, token clai
 			and ended.effect #> '{Workflow,Step}' @> jsonb_build_object('Task', r.task, 'Place', r.place, 'Claim', r.claim, 'Entry', r.entry)
 		where e.core = $1 and e.subject = $2 and r.claim = $3 and r.started_at >= $4
 		and not exists (select 1 from retained_runs b where (b.issue, b.generation, b.task, b.kind, b.place, b.claim, b.entry)
-			= (r.issue, r.generation, r.task, r.kind, r.place, r.claim, r.entry) and coalesce(b.started_at, '-infinity') < $4)
+			= (r.issue, r.generation, r.task, r.kind, r.place, r.claim, r.entry) and b.started_at < $4)
 		and e.at >= floor(extract(epoch from r.started_at) * 1000)
 		and ended.effect #>> '{Workflow,Kind}' = any($6) and ended.effect #>> '{Workflow,Step,Record}' <> '')`,
 		Name, issue, string(token), since, record.PlaceStep,
