@@ -530,7 +530,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       return JSON.parse(text);
     };
     await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
-    await asPerson("PUT", `/api/v1/projects/${PROJECT}/default-repository`, { repo: REPOSITORY });
+    await asPerson("PATCH", `/api/v2/projects/${PROJECT}`, { default_repository: REPOSITORY });
 
     const accessWritten = async (): Promise<void> => {
       const agent = `${LOG_READ_AGENT}${crypto.randomUUID()}`;

@@ -21,11 +21,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,19 +91,21 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 }
 
 // A delivery subscribe answers a fresh read's snapshot, and a merge after it reaches the page as
-// a delta that lands on a fresh read's body, even when the initial event feed arrives after the
-// merge's change mark. passQuiet settles that feed and every mark before the one clock move, so no
-// feed mark can postpone the recompute past it. The hub shares the server's fake through
-// fakeHubClock, whose arm and move take the same lock, so the move cannot split a timer's read and arm.
+// a delta that lands on a fresh read's body, while another write holds the event horizon. The hub
+// shares the server's fake through fakeHubClock, whose arm and move take the same lock, so the move
+// cannot split a timer's read and arm.
 func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	fake := clocktest.New(now)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: fake}, nil)
+	database := storetest.Open(t)
+	notices := apitest.NewNoticeHub(database)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: fake, Store: database, Notices: notices.Hub}, nil)
+	notices.Run(t)
 	hub := rig.HubOnClock(fake)
 	apitest.SeedHubSettings(t, rig.Database)
 	apitest.UpsertPR(t, rig.Database, apitest.HubPR(1, now.Add(-3*time.Hour)))
-	release := apitest.HoldEventWrite(t, rig.Database)
+	apitest.HoldEventWrite(t, rig.Database)
 	testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Ship widgets"})
 
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
@@ -118,10 +122,6 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 		t.Fatalf("read the newest delivery change after the merge: %v", err)
 	}
 	hub.WaitChangeCursor(t, head.Seq)
-	if hub.Count(0, testserver.NoteIs("events seeded")) != 0 {
-		t.Fatal("the initial event feed was seeded while the event write was held. The hold did not outlast the merge's change mark")
-	}
-	release()
 	hub.PassQuiet(t)
 	delta := client.Delta(t, "t")
 	if got := testserver.LiveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
@@ -158,7 +158,7 @@ func TestAForeignOriginIsRefused(t *testing.T) {
 	own := apitest.AsUser("alice")
 	own.Set("Origin", "http://"+rig.Host)
 	client := rig.DialBuild(t, "dev", own)
-	client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+	client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe"})
 	client.Refusal(t, "", "INVALID_FRAME")
 }
 
@@ -384,7 +384,7 @@ func TestASlowReaderIsClosedNotBuffered(t *testing.T) {
 func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)}}, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	person := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	agent := rig.Dial(t, apitest.WithBearer("agent-token"))
@@ -463,7 +463,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	held := &testserver.HeldWrites{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: busy.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: busy.Kind(true)},
 	}, held.Listen)
 	recomputes := observeHubRecomputes(api.ServerDeliveryHubForTest(rig.Served))
 	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))

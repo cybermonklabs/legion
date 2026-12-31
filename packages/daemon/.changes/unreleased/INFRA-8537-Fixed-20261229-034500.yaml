@@ -4,8 +4,10 @@ body: |-
   send and from the stored notice, only the first report gives the person's decisions back, and only
   those that the daemon had forgotten for that message. Before, an architect could be told a decision
   again that a later message had told since, also when the answer to the first send was lost or when
-  the issue had moved to another tree meanwhile. An approval that nobody read is no longer lost when
-  the tree is admitted again before its design step is registered.
+  the issue had moved to another tree meanwhile. A catch-up that an older daemon told has no record of
+  what was forgotten for it, so the first report gives back all that it named, with a warning in the
+  log. An approval that nobody read is no longer lost when the tree is admitted again before its
+  design step is registered.
 time: 2026-12-29T03:45:00Z
 custom:
   Issue: INFRA-8537
