@@ -416,6 +416,12 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 				continue
 			}
 			request.Claim = named
+			if r.stoppedByCommand(start) {
+				if err := r.queueNewsMessage(ctx, tx, facts, start, request); err != nil {
+					return err
+				}
+				continue
+			}
 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
 			if err != nil {
 				return err
@@ -453,32 +459,39 @@ type startNews struct {
 }
 
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
-	carried := record.DeliveryNews{Task: payload.Task}
-	sent := renderedNews{task: payload.Task}
-	roundNamed := payload.RoundNamed
+	var words startNews
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.Tree)
 		if err != nil {
 			return err
 		}
-		if carried.Items, carried.Openings, err = r.owedToClaim(ctx, tx, facts, issue, payload.Role, token); err != nil {
-			return err
-		}
-		if carried.Empty() {
-			return nil
-		}
-		if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
-			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, &payload); err != nil {
-				return err
-			}
-			roundNamed = true
-		}
-		sent, err = renderNews(ctx, tx, r.records, r.gatedSteps, token, carried, nil, roundNamed, r.now)
+		words, err = r.newsOfStart(ctx, tx, facts, issue, payload, token)
 		return err
 	}); err != nil {
 		return startNews{}, fmt.Errorf("read the news the start of %s's %s carries: %w", issue.Key, payload.Role, err)
 	}
-	return startNews{task: sent.task, news: sent.news, says: sent.says, roundNamed: roundNamed}, nil
+	return words, nil
+}
+
+func (r *outbox) newsOfStart(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, issue record.Issue, payload record.SuperviseRequest,
+	token claim.Token) (startNews, error) {
+	carried, words := record.DeliveryNews{Task: payload.Task}, startNews{task: payload.Task, roundNamed: payload.RoundNamed}
+	var err error
+	if carried.Items, carried.Openings, err = r.owedToClaim(ctx, tx, facts, issue, payload.Role, token); err != nil || carried.Empty() {
+		return words, err
+	}
+	if payload.News && workflow.NamesTheRound(payload.Role) && !words.roundNamed {
+		if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, &payload); err != nil {
+			return startNews{}, err
+		}
+		words.roundNamed = true
+	}
+	sent, err := renderNews(ctx, tx, r.records, r.gatedSteps, token, carried, nil, words.roundNamed, r.now)
+	if err != nil {
+		return startNews{}, err
+	}
+	words.task, words.news, words.says = sent.task, sent.news, sent.says
+	return words, nil
 }
 
 func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, issue record.Issue, role claim.Role,

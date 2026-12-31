@@ -70,16 +70,38 @@ func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload re
 }
 
 func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) error {
-	message, err := record.NewOutboxRow(row.Issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: words.task,
-		Holds: &record.StartHolds{WaitID: payload.WaitID, Phase: payload.Phase, Generation: task.Generation, Entry: task.Entry,
-			PlanTask: payload.PlanTask, OwnerStep: payload.OwnerStep, CheckLook: payload.CheckLook, CheckOpenedAt: payload.CheckOpenedAt,
-			LookID: payload.LookID, RetroRun: payload.RetroRun, RetroWake: payload.RetroWake, News: words.news, NewsOnly: payload.News,
-			RoundNamed: words.roundNamed, PhaseAssignment: task.PhaseAssignment}}, r.now().UTC())
+	message, err := r.startMessage(row.Issue, payload, task, words)
 	if err != nil {
 		return fmt.Errorf("outbox row %d: queue what its start says: %w", row.ID, err)
 	}
 	message.CreatedAt = row.CreatedAt
 	return &finishedWith{successor: message}
+}
+
+func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) (record.OutboxRow, error) {
+	return record.NewOutboxRow(issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: words.task,
+		Holds: &record.StartHolds{WaitID: payload.WaitID, Phase: payload.Phase, Generation: task.Generation, Entry: task.Entry,
+			PlanTask: payload.PlanTask, OwnerStep: payload.OwnerStep, CheckLook: payload.CheckLook, CheckOpenedAt: payload.CheckOpenedAt,
+			LookID: payload.LookID, RetroRun: payload.RetroRun, RetroWake: payload.RetroWake, News: words.news, NewsOnly: payload.News,
+			RoundNamed: words.roundNamed, PhaseAssignment: task.PhaseAssignment}}, r.now().UTC())
+}
+
+func (r *outbox) stoppedByCommand(start record.OwedHolder) bool {
+	held := start.Run.Claim
+	return held.StopHolds() && r.supervisor != nil && r.supervisor.deps.TaskByCommand != nil &&
+		r.supervisor.deps.TaskByCommand(supervise.Claim{Token: start.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending})
+}
+
+func (r *outbox) queueNewsMessage(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, start record.OwedHolder, request record.SuperviseRequest) error {
+	words, err := r.newsOfStart(ctx, tx, facts, start.Issue, request, start.Token)
+	if err != nil || !words.says {
+		return err
+	}
+	message, err := r.startMessage(start.Issue.Key, request, &supervise.RequestDeliver{Generation: request.Generation}, words)
+	if err != nil {
+		return fmt.Errorf("queue the news of the design for %s, which a person or the controller stopped: %w", start.Token, err)
+	}
+	return r.records.Enqueue(ctx, tx, message)
 }
 
 func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message record.AgentMessage) error {
@@ -174,8 +196,8 @@ func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFact
 	if err != nil {
 		return false, fmt.Errorf("read the news that waits in messages for %s: %w", start.Token, err)
 	}
-	if len(waiting) == 0 || start.Run.Claim.StopHolds() {
-		return len(waiting) > 0, nil
+	if len(waiting) == 0 {
+		return false, nil
 	}
 	items, openings, err := r.owedToClaim(ctx, tx, facts, start.Issue, start.Role, start.Token)
 	if err != nil {
@@ -190,7 +212,7 @@ func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFact
 		})
 		openings = slices.DeleteFunc(openings, func(owed record.DeliveryOpening) bool {
 			return slices.ContainsFunc(news.Openings, func(opening record.DeliveryOpening) bool {
-				return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent
+				return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent && opening.Seq == owed.Seq
 			})
 		})
 	}
