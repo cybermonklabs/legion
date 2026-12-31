@@ -2387,8 +2387,20 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.log.Info("supervise: the update round is over for this claim", "round", m.claim.UpdateRound)
-	return m.leaveRound(ctx)
+	// A task start the runtime held for this pod's round has no timer of its own: the roster reads its
+	// issue again now, once, since only the round's end lets the start go.
+	heldStart := m.claim.State == StateQueued && m.awaitsPod != nil && !m.podRoundWaiting && m.deps.TaskStartDue != nil
+	if err := m.leaveRound(ctx); err != nil {
+		return err
+	}
+	if heldStart {
+		m.log.Info(roundEndHeldStartLine, "round", ended.Round)
+		m.deps.TaskStartDue(m.current())
+	}
+	return nil
 }
+
+const roundEndHeldStartLine = "supervise: the update round that held this claim's task start is over; the roster reads its issue again"
 
 func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.dropUpdateTask(ctx); err != nil {
