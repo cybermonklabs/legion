@@ -11,6 +11,7 @@ go_library(
         "credential.go",
         "groups_testhooks.go",
         "hidden.go",
+        "hidden_session.go",
         "items.go",
         "listed.go",
         "losses.go",
