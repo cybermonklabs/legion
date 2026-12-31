@@ -1217,61 +1217,63 @@ counter test_messages_delivered{delivery_status="failed"} 1
 input a copy of a dispatch with a live holder sender at the max minus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
 relay frame header bytes notifications.agent.ses_corpus_holder: 301
-the first bound the input meets: admission of a copy for a session, 8192 bytes
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
 the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7572 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7496 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a dispatch with a live holder sender at the max
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
 relay frame header bytes notifications.agent.ses_corpus_holder: 301
-the first bound the input meets: admission of a copy for a session, 8192 bytes
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
 the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7573 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7497 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a dispatch with a live holder sender at the max plus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
 relay frame header bytes notifications.agent.ses_corpus_holder: 301
-the first bound the input meets: admission of a copy for a session, 8192 bytes
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
+counter test_messages_delivered{delivery_status="failed"} 1
 input a copy of a dispatch kept for a time with a live holder sender at the max minus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
 relay frame header bytes notifications.agent.ses_corpus_holder: 301
-the first bound the input meets: admission of a copy for a session, 8192 bytes
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
 the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7572 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7410 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a dispatch kept for a time with a live holder sender at the max
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
 relay frame header bytes notifications.agent.ses_corpus_holder: 301
-the first bound the input meets: admission of a copy for a session, 8192 bytes
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
 the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7573 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7411 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a dispatch kept for a time with a live holder sender at the max plus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
 relay frame header bytes notifications.agent.ses_corpus_holder: 301
-the first bound the input meets: admission of a copy for a session, 8192 bytes
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
+counter test_messages_delivered{delivery_status="failed"} 1
 input a copy of a unanswered with a live holder sender at the max minus 1
 the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 the first bound the input meets: the request body limit, 4194304 bytes
