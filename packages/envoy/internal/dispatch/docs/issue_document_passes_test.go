@@ -454,7 +454,7 @@ func TestWritingIssueAskStatesOpensADocumentThatItsTransactionSettled(t *testing
 				t.Fatalf("the questions opened %q, want %q: the document of the new question, that of the settled one, and the new copy", opened, want)
 			}
 			for document, block := range map[string]string{asking: "fresh", copying: "region"} {
-				if markdown := ledger.live[document].markdown; !strings.Contains(markdown, `#`+block+` urgency="med" multiple="false" state="resolved"`) {
+				if markdown := ledger.live[document].rendered.Markdown; !strings.Contains(markdown, `#`+block+` urgency="med" multiple="false" state="resolved"`) {
 					t.Errorf("the transaction left the document of a held edit as %q, want its question resolved", markdown)
 				}
 			}
