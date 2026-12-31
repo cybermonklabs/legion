@@ -304,8 +304,7 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
 	}
 	subscribed := s.subjectInterests(envoy, selected)
-	viewer, unread := s.RequestViewer(ctx)
-	limited := unread != nil || !viewer.Open
+	viewer, limited := RestrictedPersonViewer(ctx)
 	answer.Known = err == nil && !limited
 	var gathered []gatheredRecipient
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
