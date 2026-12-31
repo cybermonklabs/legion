@@ -1069,11 +1069,11 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         for package in ('packages/envoy', 'packages/envoy/internal/cipher/config', 'packages/envoy/cmd/cipherd',
                         'packages/envoy/cmd/cipher-refgen', 'packages/envoy/internal/dispatch/api'):
             with self.subTest(package=package):
-                self.assertEqual(checks, related({package}, {site: '100644'}, set()))
-                self.assertEqual(set(), related({package}, {}, set()))
+                self.assertEqual(checks, related({package}, {site: '100644'}, set(), False))
+                self.assertEqual(set(), related({package}, {}, set(), False))
         for package in ('packages/envoy-client', 'packages/envoyx/cmd', 'packages', site, ''):
             with self.subTest(package=package):
-                self.assertEqual(set(), related({package}, {site: '100644'}, set()))
+                self.assertEqual(set(), related({package}, {site: '100644'}, set(), False))
 
         config = 'packages/envoy/internal/cipher/config'
         for package in (site, config):
