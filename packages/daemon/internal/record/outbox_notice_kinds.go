@@ -38,11 +38,7 @@ func (n ControllerNotice) validateObligation() error {
 }
 
 const (
-	TriageNotice              NoticeKind = "triage"
-	SlotFreeNotice            NoticeKind = "slot-free"
-	TodoNotice                NoticeKind = "todo"
 	TickNotice                NoticeKind = "tick"
-	ParkedDecisionNotice      NoticeKind = "parked-decision"
 	UpdateStalledNotice       NoticeKind = "update-stalled"
 	AgentQuestionNotice       NoticeKind = "agent-question"
 	ProviderErrorsNotice      NoticeKind = "provider-errors"
@@ -50,9 +46,7 @@ const (
 	TreeStalledNotice         NoticeKind = "tree-stalled"
 	PodWaitHeldNotice         NoticeKind = "pod-wait-held"
 	MemoryGuardKillNotice     NoticeKind = "memory-guard-kill"
-	ProjectPausedNotice       NoticeKind = "project-paused"
-	ProjectResumedNotice      NoticeKind = "project-resumed"
-	IntakeGaveUpNotice        NoticeKind = "intake-gave-up"
+	EventGivenUpNotice        NoticeKind = "event-given-up"
 	ClosedCheckFailedNotice   NoticeKind = "closed-check-failed"
 	MergeUnreadNotice         NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice   NoticeKind = "claim-write-refused"

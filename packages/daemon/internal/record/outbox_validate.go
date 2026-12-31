@@ -125,17 +125,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Claim != "" {
 			return fmt.Errorf("a %s controller notice names a claim; no controller notice speaks for one claim", value.Kind)
 		}
-		if value.Kind == ParkedDecisionNotice {
-			if !validDecisionKind(value.Decision) || value.Root == "" || value.Ref == "" || !PersonActor(value.Actor) {
-				return fmt.Errorf("a parked-decision notice needs a known decision, its tree's root, the decision's Dispatch reference and the person who made it")
-			}
-		} else if value.Decision != "" || value.Actor != "" || value.Ref != "" || value.Root != "" {
-			return fmt.Errorf("a %s controller notice carries a decision, an actor, a ref or a root; only a parked-decision does", value.Kind)
+		if value.Decision != "" || value.Actor != "" || value.Ref != "" || value.Root != "" {
+			return fmt.Errorf("a %s controller notice carries a decision, an actor, a ref or a root; no controller notice does", value.Kind)
 		}
-		if carriesReview(Notice(value)) && (value.Kind != ParkedDecisionNotice || !designReview(value.Decision)) {
-			return fmt.Errorf("a %s controller notice carries a review's mark or document; only a "+
-				"parked-decision notice relaying a design approval or changes request does",
-				value.Kind)
+		if carriesReview(Notice(value)) {
+			return fmt.Errorf("a %s controller notice carries a review's mark or document; no controller notice does", value.Kind)
 		}
 		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {
 			return fmt.Errorf("a %s notice carries an update round only when it is one", value.Kind)
@@ -148,18 +142,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Kind != TickNotice && value.Slots != nil {
 			return fmt.Errorf("a %s notice carries a slots reading only when it is a tick", value.Kind)
-		}
-		pauseKind := value.Kind == ProjectPausedNotice || value.Kind == ProjectResumedNotice
-		if pauseKind != (value.Pause != nil) {
-			return fmt.Errorf("a %s notice carries a project pause only when it is a project-paused or a project-resumed notice", value.Kind)
-		}
-		if pause := value.Pause; pause != nil {
-			if value.Reason != "" {
-				return fmt.Errorf("a %s notice carries its reason in its pause, not beside it", value.Kind)
-			}
-			if err := pause.validate(value.Kind); err != nil {
-				return err
-			}
 		}
 		if value.Volume != nil {
 			return fmt.Errorf("a %s controller notice carries a volume sweep; a filling issue pod's volume is its own architect's to read", value.Kind)
@@ -558,7 +540,7 @@ func validateNotice(issue string, value Notice) error {
 			"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
 	}
 	if value.Decision != "" || value.Root != "" {
-		return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
+		return fmt.Errorf("a %s notice carries a decision or a root; no notice does", value.Kind)
 	}
 	if catchUp := value.CatchUp; catchUp != nil && catchUp.Kept != nil {
 		if err := catchUp.Kept.validate(); err != nil {
@@ -567,9 +549,6 @@ func validateNotice(issue string, value Notice) error {
 	}
 	if value.Update != nil {
 		return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
-	}
-	if value.Pause != nil {
-		return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
 	}
 	if value.Slots != nil {
 		return fmt.Errorf("a %s notice carries a slots reading; only the controller's tick notice does", value.Kind)
@@ -636,25 +615,25 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 }
 
 func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
-	if kind != IntakeGaveUpNotice {
+	if kind != EventGivenUpNotice {
 		if count != 0 || len(giveUps) > 0 {
-			return fmt.Errorf("a %s notice carries a count or names give-ups; only an intake-gave-up notice does", kind)
+			return fmt.Errorf("a %s notice carries a count or names give-ups; only an event-given-up notice does", kind)
 		}
 		return nil
 	}
+	if role != claim.RoleArchitect {
+		return fmt.Errorf("an event-given-up notice is for the architect of the issue whose events were given up, not for %q", role)
+	}
 	if count < 1 {
-		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
+		return fmt.Errorf("an event-given-up notice counts one give-up or more, not %d", count)
 	}
 	if most := min(count, giveUpNoticeNames); len(giveUps) < 1 || len(giveUps) > most {
-		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
+		return fmt.Errorf("an event-given-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
 	}
 	for _, giveUp := range giveUps {
 		if giveUp.ID <= 0 {
-			return fmt.Errorf("an intake-gave-up notice names each give-up by its positive record id, not %d", giveUp.ID)
+			return fmt.Errorf("an event-given-up notice names each give-up by its positive record id, not %d", giveUp.ID)
 		}
-	}
-	if role != "" {
-		return fmt.Errorf("an intake-gave-up notice carries no role, not %q: it is the controller's alone", role)
 	}
 	return nil
 }

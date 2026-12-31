@@ -401,14 +401,14 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			var id int64
 			inTx(t, st, func(tx pgx.Tx) {
 				var err error
-				id, err = records.countIntakeGiveUp(ctx, tx, "LEGION", giveUp, at)
+				id, err = records.countIntakeGiveUp(ctx, tx, "LEGION-208", giveUp, at)
 				must(t, err)
 			})
 			notices := intakeNotices(t, st)
 			if len(notices) != 1 || notices[0].row.ID != id {
 				t.Fatalf("countIntakeGiveUp answered row %d and the outbox holds %#v, want that one row", id, notices)
 			}
-			if want := (ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}); !reflect.DeepEqual(notices[0].notice, want) {
+			if want := architectGiveUps("LEGION-208", 1, giveUp); !reflect.DeepEqual(notices[0].notice, want) {
 				t.Fatalf("the notice reads %#v, want %#v", notices[0].notice, want)
 			}
 		}},

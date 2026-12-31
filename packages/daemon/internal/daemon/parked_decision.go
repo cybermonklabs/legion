@@ -56,8 +56,8 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
 			case replaced:
 				r.log.Info("outbox parked decision not relayed: a newer changes request of its document replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
-			case outcome == record.RelaySent:
-				r.log.Info("outbox parked decision sent to the controller", args...)
+			case outcome == record.RelayKeptParked:
+				r.log.Info("outbox parked decision kept for its tree's next start", args...)
 			case outcome == record.RelayKept:
 				r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
 			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
@@ -97,10 +97,10 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true,
 			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
 				Artifact: notice.Artifact, Version: notice.Version},
-			notice, r.gatedSteps)
+			r.gatedSteps)
 		return err
 	}); err != nil {
-		return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
+		return fmt.Errorf("keep the decision %s carried on %s: %w", key, issue, err)
 	}
 	return nil
 }

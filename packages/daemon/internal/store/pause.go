@@ -102,7 +102,6 @@ type PauseRequest struct {
 	Reason  string
 	At      time.Time
 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
-	Notice  func(pause Pause) (PauseRow, error)
 }
 
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
@@ -155,9 +154,6 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 				return err
 			}
 			stops = append(stops, stop)
-		}
-		if req.Notice != nil {
-			return queuePauseNotice(ctx, tx, pause, req.Notice)
 		}
 		return nil
 	})
@@ -256,7 +252,6 @@ type ResumeRequest struct {
 	By       PauseActor
 	At       time.Time
 	MarkHeld func(ctx context.Context, tx pgx.Tx, held Pause) error
-	Notice   func(ended Pause) (PauseRow, error)
 	// OwedStart builds the start row of a launch the pause owes a worker whose issue the project
 	// records; the resume queues it in its own transaction.
 	OwedStart func(ended Pause, owed PauseLaunch) (PauseRow, error)
@@ -329,9 +324,6 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 				}
 			}
 		}
-		if req.Notice != nil {
-			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)
-		}
 		return nil
 	})
 	if err != nil {
@@ -376,18 +368,6 @@ func queueOwedStart(ctx context.Context, tx pgx.Tx, ended Pause, owed PauseLaunc
 	}
 	_, err = insertOutboxRow(ctx, tx, ended.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
 	return err == nil, err
-}
-
-func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error)) error {
-	row, err := notice(pause)
-	if err != nil {
-		return fmt.Errorf("build the controller's notice of pause %d: %w", pause.ID, err)
-	}
-	if row.Issue != pause.Project {
-		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
-	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
-	return err
 }
 
 const pauseColumns = `id, project, began_at, by_kind, by_session, reason, ended_at,

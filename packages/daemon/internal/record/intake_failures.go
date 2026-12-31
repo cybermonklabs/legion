@@ -8,10 +8,14 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -392,18 +396,38 @@ func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, f
 	return given[0], nil
 }
 
+// GiveUpIssue is the issue of project that the given-up message's subject is an event of. Only a
+// Dispatch issue event names one.
+func GiveUpIssue(project, subject string) (string, bool) {
+	if private, found := strings.CutPrefix(subject, "private."); found {
+		owner, plain, _ := strings.Cut(private, ".")
+		if owner != project {
+			return "", false
+		}
+		subject = plain
+	}
+	key, _, ok := subjectforms.IssueEventKey(subject)
+	return key, ok && claim.KeyOfProject(project, key)
+}
+
+// countGiveUps names each give-up of an event of a Legion issue in that issue's notice to its
+// architect. A give-up of any other event goes to nobody: its record and the give-up log line keep it.
 func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
-	if len(failures) == 0 {
-		return nil
-	}
-	session, err := s.ControllerSession(ctx, tx, project)
-	if err != nil || session == "" {
-		return err
-	}
 	for i := range failures {
 		failure := &failures[i]
+		key, ok := GiveUpIssue(project, failure.Subject)
+		if !ok {
+			continue
+		}
+		issue, err := s.Issue(ctx, tx, key)
+		if err != nil {
+			return fmt.Errorf("read the issue of intake record %d: %w", failure.ID, err)
+		}
+		if issue == nil || !TreeMember(*issue) {
+			continue
+		}
 		named := NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
-		notice, err := s.countIntakeGiveUp(ctx, tx, project, named, now)
+		notice, err := s.countIntakeGiveUp(ctx, tx, key, named, now)
 		if err != nil {
 			return err
 		}
@@ -415,41 +439,47 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 	return nil
 }
 
-func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
+func eventGivenUpReason(issue string) string {
+	return fmt.Sprintf("Legion could not process these events of %s and gave them up. giveUps names each by its give-up record's id, "+
+		"its consumer and its subject. An operator applies a give-up again with legion intake replay, or closes it with legion intake discard.", issue)
+}
+
+func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, issue string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return 0, err
 	}
-	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, project); err != nil {
-		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
+	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, issue); err != nil {
+		return 0, fmt.Errorf("lock %s's %s notice: %w", issue, EventGivenUpNotice, err)
 	}
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
-		order by id limit 1 for update`, project, string(IntakeGaveUpNotice)))
+		where kind = '`+string(OutboxKindNotice)+`' and issue = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
+		order by id limit 1 for update`, issue, string(EventGivenUpNotice)))
 	if errors.Is(err, pgx.ErrNoRows) {
-		opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
+		opened, err := NewOutboxRow(issue, Notice{Kind: EventGivenUpNotice, Role: claim.RoleArchitect, Reason: eventGivenUpReason(issue),
+			Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
 		if err != nil {
-			return 0, fmt.Errorf("open %s's intake-gave-up notice: %w", project, err)
+			return 0, fmt.Errorf("open %s's %s notice: %w", issue, EventGivenUpNotice, err)
 		}
 		return s.EnqueueID(ctx, tx, opened)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+		return 0, fmt.Errorf("read %s's %s notice: %w", issue, EventGivenUpNotice, err)
 	}
 	payload, err := DecodeOutboxPayload(row)
 	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+		return 0, fmt.Errorf("read %s's %s notice: %w", issue, EventGivenUpNotice, err)
 	}
-	notice, _ := payload.(ControllerNotice)
+	notice, _ := payload.(Notice)
 	notice.Count++
 	if len(notice.GiveUps) < giveUpNoticeNames {
 		notice.GiveUps = append(notice.GiveUps, giveUp)
 	}
 	counted, err := NewOutboxRow(row.Issue, notice, row.NextAt)
 	if err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
+		return 0, fmt.Errorf("count a give-up in %s's %s notice %d: %w", issue, EventGivenUpNotice, row.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(counted.Payload)); err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
+		return 0, fmt.Errorf("count a give-up in %s's %s notice %d: %w", issue, EventGivenUpNotice, row.ID, err)
 	}
 	return row.ID, nil
 }

@@ -17,7 +17,7 @@ type RelayOutcome int
 const (
 	RelayNone RelayOutcome = iota
 	RelayKept
-	RelaySent
+	RelayKeptParked
 	RelayNoPerson
 	RelayNoPersonWaiting
 	RelayNotParked
@@ -46,30 +46,16 @@ func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.S
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
+	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {
 	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
-	if err != nil || (outcome != RelayKept && outcome != RelaySent) {
+	if err != nil || (outcome != RelayKept && outcome != RelayKeptParked) {
 		return outcome, err
 	}
-	waiting := outcome == RelayKept
 	decision.Issue = issue
 	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
 		return RelayNone, err
 	}
-	if waiting {
-		return RelayKept, nil
-	}
-	row, err := NewOutboxRow(issue, ControllerNotice{Kind: ParkedDecisionNotice,
-		Decision: decision.Decision, Root: root.Key, Ref: decision.Ref, Actor: decision.Actor,
-		Version: spec.Version, Reason: spec.Reason, Review: spec.Review, Artifact: spec.Artifact},
-		decision.At)
-	if err != nil {
-		return RelayNone, err
-	}
-	if err := store.Enqueue(ctx, tx, row); err != nil {
-		return RelayNone, err
-	}
-	return RelaySent, nil
+	return outcome, nil
 }
 
 func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
@@ -95,7 +81,7 @@ func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issu
 	if waiting {
 		return RelayKept, nil
 	}
-	return RelaySent, nil
+	return RelayKeptParked, nil
 }
 
 type DecisionMark struct {
@@ -300,15 +286,6 @@ func SpecDecision(kind NoticeKind) (DecisionKind, bool) {
 	default:
 		return "", false
 	}
-}
-
-var validDecisionKinds = []DecisionKind{
-	DecisionDesignApproved, DecisionDesignChangesRequested, DecisionCarriedGateOpened,
-	DecisionAskAnswered, DecisionAskResolved, DecisionAskReply,
-}
-
-func validDecisionKind(kind DecisionKind) bool {
-	return slices.Contains(validDecisionKinds, kind)
 }
 
 func PersonActor(actor string) bool {

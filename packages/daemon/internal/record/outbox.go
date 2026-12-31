@@ -215,7 +215,7 @@ var validNoticeKinds = []NoticeKind{
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
-	HookPromptUndeliveredNotice,
+	HookPromptUndeliveredNotice, EventGivenUpNotice,
 	ClosedCheckFailedNotice,
 	OwnerStepNotice, VerificationBranchEntryNotice,
 }
@@ -226,17 +226,10 @@ const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
-	TriageNotice:                   ClassWake,
-	SlotFreeNotice:                 ClassWake,
-	TodoNotice:                     ClassWake,
 	TickNotice:                     ClassWake,
-	ParkedDecisionNotice:           ClassWake,
-	ProjectPausedNotice:            ClassWake,
-	ProjectResumedNotice:           ClassWake,
 	PodWaitHeldNotice:              ClassWake,
 	ArchitectStalledNotice:         ClassWake,
 	TreeStalledNotice:              ClassWake,
-	IntakeGaveUpNotice:             ClassWake,
 	CoreObligationControllerNotice: ClassWake,
 	"worker-died":                  ClassWake,
 	UpdateStalledNotice:            ClassWake,

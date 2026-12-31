@@ -342,8 +342,20 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 }
 
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
-	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
-		pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
+	if spec.WakeOutbox != nil {
+		var noticed []string
+		for _, failure := range given {
+			if issue, ok := record.GiveUpIssue(spec.Project, failure.Subject); ok && failure.NoticeID != 0 && !slices.Contains(noticed, issue) {
+				noticed = append(noticed, issue)
+			}
+		}
+		if len(noticed) != 0 {
+			pg.OnCommit(ctx, func() {
+				for _, issue := range noticed {
+					spec.WakeOutbox(issue, record.OutboxKindNotice)
+				}
+			})
+		}
 	}
 	if spec.DispatchGivenUp == nil {
 		return

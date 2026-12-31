@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -52,7 +51,6 @@ type Notice struct {
 	Decision         DecisionKind     `json:"decision,omitempty"`
 	Root             string           `json:"root,omitempty"`
 	Update           *UpdateStalled   `json:"update,omitempty"`
-	Pause            *ProjectPause    `json:"pause,omitempty"`
 	Volume           *VolumeNearFull  `json:"volume,omitempty"`
 	Count            int              `json:"count,omitempty"`
 	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
@@ -98,48 +96,6 @@ type NoticeGiveUp struct {
 	ID       int64  `json:"id"`
 	Consumer string `json:"consumer"`
 	Subject  string `json:"subject"`
-}
-
-type ProjectPause struct {
-	ID     int64      `json:"id"`
-	By     PauseActor `json:"by"`
-	At     time.Time  `json:"at"`
-	Reason string     `json:"reason,omitempty"`
-}
-
-type PauseActor struct {
-	Kind    string `json:"kind"`
-	Session string `json:"session,omitempty"`
-}
-
-const (
-	PauseByController = "controller"
-	PauseByOperator   = "operator"
-)
-
-func (p ProjectPause) validate(kind NoticeKind) error {
-	if p.ID <= 0 || p.At.IsZero() {
-		return fmt.Errorf("a %s notice names its pause and when it was acted on", kind)
-	}
-	switch p.By.Kind {
-	case PauseByController:
-		if p.By.Session == "" {
-			return fmt.Errorf("a %s notice by the controller names the controller's session", kind)
-		}
-	case PauseByOperator:
-		if p.By.Session != "" {
-			return fmt.Errorf("a %s notice by the operator names no session; it names %q", kind, p.By.Session)
-		}
-	default:
-		return fmt.Errorf("a %s notice is by the controller or the operator, not %q", kind, p.By.Kind)
-	}
-	if kind == ProjectPausedNotice && strings.TrimSpace(p.Reason) == "" {
-		return fmt.Errorf("a %s notice names the reason the project was paused", kind)
-	}
-	if kind != ProjectPausedNotice && p.Reason != "" {
-		return fmt.Errorf("a %s notice carries no reason; only a project-paused notice does", kind)
-	}
-	return nil
 }
 
 type VolumeNearFull struct {
