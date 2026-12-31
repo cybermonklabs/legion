@@ -1281,6 +1281,38 @@ const CASES: readonly {
     ],
     what: "an edit put back by emptying the field whose send was stopped is sent again under its own key, and no note says that somebody changed the row",
   },
+  {
+    kind: "requirement",
+    sent: [
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T2" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T0" }] },
+    ],
+    steps: [
+      "reopen",
+      "negative:N1 ",
+      "leave",
+      "reopen",
+      "negative:Other 2",
+      "leave",
+      "reopen",
+      "type:T1 ",
+      "leave",
+      "others",
+      "answer",
+      "reopen",
+      "type:T2",
+      "leave",
+      "forbid",
+      "reopen",
+      "negative:Other 2",
+      "leave",
+      "reopen",
+      "type:T0",
+      "leave",
+    ],
+    what: "words typed after an outright refusal that followed a clash go out, also when they are the page's old copy of the row",
+  },
 ];
 
 for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {

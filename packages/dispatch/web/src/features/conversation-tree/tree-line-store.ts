@@ -377,6 +377,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         : [...held.over, { negative: held.negative, text: held.text }];
     const edit = {
       ...words,
+      ...(line.clashed === undefined ? {} : { clashed: line.clashed }),
       key: crypto.randomUUID(),
       over,
       request: built,
@@ -605,9 +606,13 @@ function createStore(login: string, issueKey: string): HeldStore {
   ) => {
     const outright = refusedOutright(error);
     const changed = nodeChangedOf(error);
+    const before = creating ? undefined : (frozen as FrozenEdit).clashed;
     const heldBack = (line: Line): Partial<Line> =>
       changed === undefined
-        ? { refused: [wordsOf(frozen), ...(wordsPastBoth(line, frozen) ? [] : [wordsOf(line)])] }
+        ? {
+            refused: [wordsOf(frozen), ...(wordsPastBoth(line, frozen) ? [] : [wordsOf(line)])],
+            ...(before === undefined ? {} : { clashed: { ...before, ...line.clashed } }),
+          }
         : { clashed: wordsOf(line), ...clashedNow() };
     const why = creating
       ? refusalWords(error, TREE_WORDS.notes.unsaved)

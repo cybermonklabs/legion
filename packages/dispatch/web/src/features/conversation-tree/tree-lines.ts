@@ -23,6 +23,7 @@ export interface FrozenWrite {
 export type LineWords = Pick<FrozenWrite, "text" | "negative">;
 
 export interface FrozenEdit extends FrozenWrite {
+  readonly clashed?: Partial<LineWords>;
   readonly over: readonly LineWords[];
   readonly readAt?: number;
 }
