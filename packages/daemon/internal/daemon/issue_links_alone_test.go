@@ -63,6 +63,12 @@ func TestAnEventThatChangesTheLinksWithAnotherFieldGivesTheRecordTheLinks(t *tes
 			event := rig.client.moveWith(t, reconcileRunning, c.changed[len(c.changed)-1], c.by, map[string]any{"changed": c.changed}, c.change)
 			rig.receiveWithTaskWorker(t, event)
 			rig.settleTaskAdmission(t)
+			if c.by.Kind == "session" {
+				got := readIssue(t, rig.w.pool, reconcileRunning)
+				if got == nil || got.DispatchStatus != "in_progress" {
+					t.Fatalf("after declining the session's todo, the root is %+v, want its recorded status to remain in_progress", got)
+				}
+			}
 			requireAloneLinks(t, rig, reconcileRunning, 1, "after the delivered event, with no listing")
 		})
 	}
@@ -135,10 +141,15 @@ func TestAnOlderEventOfAnotherIssueLeavesTheLinkWithTheIssueDispatchShowsItOn(t 
 	hideAloneLinks(rig, a)
 	unlinked := rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
 	taken := rig.client.linkPullRequest(t, b, aloneLinkURL)
-	for _, e := range []intake.DispatchIssue{taken, linked, unlinked} {
-		rig.receiveWithTaskWorker(t, e)
-		payOwedIssueReads(t, rig)
-	}
+	rig.receiveWithTaskWorker(t, taken)
+	payOwedIssueReads(t, rig)
+	requireAloneLinks(t, rig, b, 1, "after B's link event")
+	rig.receiveWithTaskWorker(t, linked)
+	requireAloneLinks(t, rig, b, 1, "immediately after A's older link event")
+	requireAloneLinks(t, rig, a, 0, "immediately after A's older link event")
+	payOwedIssueReads(t, rig)
+	rig.receiveWithTaskWorker(t, unlinked)
+	payOwedIssueReads(t, rig)
 	requireAloneLinks(t, rig, b, 1, "after B's link event and then A's two older events")
 	requireAloneLinks(t, rig, a, 0, "after B's link event and then A's two older events")
 }

@@ -257,6 +257,9 @@ func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailur
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: r.client.IssueEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay of the issue reconcile's tests"),
 		PrepareRepository:        r.w.prepareRepository}
+	if r.w.taskIssues != nil {
+		r.w.taskIssues.configureIntake(&spec)
+	}
 	records := intake.Records{Pool: r.w.pool, Spec: spec}
 	if held {
 		records.Held = r.w.admission.HoldsIssue
@@ -690,6 +693,7 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 			rig.settleTaskAdmission(t)
 			passed(t, rig, read, "the give-up's read")
+			linked(t, rig, reconcileRunning, "the give-up's read before replay", want)
 			rig.replay(t, given)
 			linked(t, rig, reconcileRunning, "the give-up's read and the link's replay", want)
 		})
@@ -710,6 +714,9 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 			rig.settleTaskAdmission(t)
 			passed(t, rig, read, "the gap's read")
+			if read == "stale" {
+				linked(t, rig, reconcileRunning, "the stale gap's read before delivery", want)
+			}
 			rig.receiveWithTaskWorker(t, linkEvent)
 			rig.receiveWithTaskWorker(t, laterEvent)
 			rig.settleTaskAdmission(t)
