@@ -28,7 +28,7 @@ type contentWriteProbe struct {
 }
 
 func undeclaredDocumentRoute(route core.ApiRouteForTest) bool {
-	if route.Method == http.MethodGet || route.WritesContent || route.TestHook {
+	if route.Method == http.MethodGet || route.WritesContent || route.TestHook.Marked() {
 		return false
 	}
 	return slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
