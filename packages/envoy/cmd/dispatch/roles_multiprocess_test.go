@@ -4995,13 +4995,13 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		}
 		lease := workerTakeover{name: api.BM25CountsFillLease}
 		rig := workerTakeoverRig{t: t, database: database}
-		if !rig.fillHeld(lease, "fill-take-c") {
+		if !rig.leaseHeld(lease, "fill-take-c") {
 			t.Fatal("C holds no search-items-fill lease while its BM25 batch is outstanding")
 		}
 		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
 		d.waitHealthy(t)
 		d.waitForLoggedLine(t, 30*time.Second, logLine(leaseSkipped, "lease", api.BM25CountsFillLease))
-		if !rig.fillHeld(lease, "fill-take-c") {
+		if !rig.leaseHeld(lease, "fill-take-c") {
 			t.Fatal("C lost the search-items-fill lease before its SIGKILL, so D's takeover would not follow from the kill")
 		}
 		takeover, cancel := context.WithDeadline(testwait.Context(t), c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin))
@@ -5013,7 +5013,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 			t.Fatalf("no time remains for D to resume the BM25 counts fill: %v", within)
 		}
 		if !testwait.Holds(within, 10*time.Millisecond, func() bool {
-			return rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
+			return rig.leaseHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
 				where datname = current_database() and application_name = 'fill-take-d'
 				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
 		}) || !time.Now().Before(deadline) {
