@@ -69,13 +69,9 @@ func judgeLive(live, stored string, renderer *int, declared int, settling bool) 
 	return liveIsStray
 }
 
-func (source windowSource) lacksLiveID() bool {
-	return source.readable && source.unnamed && source.judged == liveIsLatest
-}
-
 // kept for one release: window-membership-repair
 func (source *windowSource) requireLiveIDs(ctx context.Context, artifactID string) (err error) {
-	if source.lacksLiveID() {
+	if source.readable && source.unnamed && source.judged == liveIsLatest {
 		source.judged = liveIsUnnamed
 		source.rows, err = indexedBlocks(ctx, source.tx, artifactID)
 	}
