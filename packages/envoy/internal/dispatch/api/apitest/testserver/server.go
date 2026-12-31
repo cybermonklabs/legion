@@ -663,6 +663,7 @@ type QuietServer struct {
 	documentClock *clocktest.Fake
 	handler       http.Handler
 	Relaying      atomic.Bool
+	relayAtEnd    func(func())
 }
 
 var quietServers = struct {
@@ -711,6 +712,44 @@ func RelayBesideOnce(t *testing.T, database *store.Store) {
 	EnsureRelayBeside(t, database)
 }
 
+// RetainRelayBeside keeps a relay started by a fixture alive until the caller ends the group.
+func RetainRelayBeside(t *testing.T, database *store.Store) func() {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
+	quietServers.Lock()
+	servers := quietServers.byDatabase[name]
+	if len(servers) != 1 || servers[0].relayAtEnd != nil || servers[0].Relaying.Load() {
+		quietServers.Unlock()
+		t.Fatalf("retain relay on %s: expected one server and no existing relay", name)
+	}
+	beside := servers[0]
+	var stop func()
+	beside.relayAtEnd = func(finish func()) {
+		quietServers.Lock()
+		stop = finish
+		quietServers.Unlock()
+		t.Log("REPEAT_MENTION_RELAY retained one fixture worker")
+	}
+	quietServers.Unlock()
+	var ended sync.Once
+	end := func() {
+		ended.Do(func() {
+			quietServers.Lock()
+			beside.relayAtEnd = nil
+			finish := stop
+			quietServers.Unlock()
+			if finish == nil {
+				t.Error("the two mention fixtures started no retained relay")
+				return
+			}
+			finish()
+			t.Log("REPEAT_MENTION_RELAY stopped the fixture worker")
+		})
+	}
+	testcleanup.Add(t, end)
+	return end
+}
+
 func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
@@ -728,12 +767,18 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	}
 	beside := servers[len(servers)-1]
 	beside.Relaying.Store(true)
+	atEnd := beside.relayAtEnd
 	quietServers.Unlock()
 	runRelayBesideUntil(beside.served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
-		testcleanup.Add(t, func() {
+		finish := func() {
 			stop()
 			beside.Relaying.Store(false)
-		})
+		}
+		if atEnd != nil {
+			atEnd(finish)
+		} else {
+			testcleanup.Add(t, finish)
+		}
 	})
 }
 

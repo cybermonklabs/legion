@@ -124,12 +124,19 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	totals := map[string]time.Duration{}
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
+	var stopMentionRelay func()
 	for _, step := range testserver.TourSteps() {
 		route := tour.StepRoute(t, step)
 		if !core.KeyedMethodForTest(route) {
 			continue
 		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
+		name := step.NameMethod()
+		if name == "POST /api/v2/comments/{id}/deliveries" {
+			stopMentionRelay = testserver.RetainRelayBeside(t, tour.Database)
+		} else if stopMentionRelay != nil && name != "POST /api/v2/comments/{id}/replies" {
+			t.Fatalf("mention relay scope reached another leaf: %s", name)
+		}
+		t.Run(name, func(t *testing.T) {
 			at := time.Now()
 			mark := func(phase string) {
 				now := time.Now()
@@ -224,6 +231,10 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 			mark("check-hidden-names")
 		})
+		if name == "POST /api/v2/comments/{id}/replies" && stopMentionRelay != nil {
+			stopMentionRelay()
+			stopMentionRelay = nil
+		}
 	}
 	for _, phase := range slices.Sorted(maps.Keys(totals)) {
 		t.Logf("repeat-phase-total %s=%s", phase, totals[phase])
