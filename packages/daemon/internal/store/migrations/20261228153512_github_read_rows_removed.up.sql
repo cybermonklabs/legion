@@ -22,8 +22,7 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped and before the earlier image is pinned, in a rollback to a release that does not
 -- hold this migration, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1,
--- in its place among the ways back of the rollback ("The ways back a rollback runs" in
--- docs/kubernetes/the-ways-back-a-rollback-runs.md).
+-- in its place among the ways back of the rollback.
 -- It restores the index predicate of the release before, the two blocker tables empty and
 -- forward_read null on every row. The earlier release reads deleted evidence as work it has
 -- not done yet.
