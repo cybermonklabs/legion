@@ -124,22 +124,22 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	})
 	t.Run("other_owed_states_publish", func(t *testing.T) {
 		t.Parallel()
-		var unpublished, left int64
-		owed := func(t *testing.T, run *heldRun) int64 {
-			return apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states where issue_key = $1 and event_seq = 0`, run.r.f.Issue.Key)
+		var unpublished, left, published int64
+		count := func(t *testing.T, run *heldRun, isPublished bool) int64 {
+			return apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states where issue_key = $1 and (event_seq <> 0) = $2`, run.r.f.Issue.Key, isPublished)
 		}
 		run := newHeldRun(t, heldPath{name: "other_owed_states_publish", events: []heldEvent{
 			{5 * time.Minute, func(t *testing.T, run *heldRun) {
 				unpublished = run.r.h.Exec(`update check_states set event_seq = 0 where issue_key = $1`, run.r.f.Issue.Key).RowsAffected()
 			}},
-			{8 * time.Minute, func(t *testing.T, run *heldRun) { left = owed(t, run) }},
+			{8 * time.Minute, func(t *testing.T, run *heldRun) { left, published = count(t, run, false), count(t, run, true) }},
 		}})
 		run.until(t, 9*time.Minute)
 		if unpublished == 0 {
 			t.Fatal("the issue had no check state to make unpublished at 5m0s")
 		}
-		if left != 0 {
-			t.Fatalf("%d of the %d check states made unpublished at 5m0s are still unpublished at 8m0s; main publishes them at 7m30s", left, unpublished)
+		if left != 0 || published < unpublished {
+			t.Fatalf("of the %d check states made unpublished at 5m0s, %d are unpublished and %d published at 8m0s; main publishes them at 7m30s", unpublished, left, published)
 		}
 		reads := run.github.branchReads()
 		if len(reads) == 0 || reads[0] > time.Minute {
