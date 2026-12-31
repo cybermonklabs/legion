@@ -25,7 +25,7 @@ BUS = ENVOY + '/internal/bus'
 TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
 CONTROLS = f'//{PROGRAMS}/listener:control_'
 CONTROL_PATCHES = PROGRAMS + '/listener/faults/'
-PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'controls', 'other'}
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'dispatch', 'controls', 'other'}
 
 
 def inside(package, root):
@@ -93,7 +93,8 @@ def plan(packages):
             ('tools' in parts and touches(PROGRAMS))):
         parts.append('programs')
     three_commands = dispatch and {PROGRAMS + '/cipherd', PROGRAMS + '/listener'} <= packages
-    if API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY})):
+    listener_with_scripts = dispatch and PROGRAMS + '/listener' in packages and parts == ['scripts', 'programs']
+    if listener_with_scripts or (API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY}))):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
@@ -104,6 +105,8 @@ def plan(packages):
 
 def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     package = label[2:].partition(':')[0]
+    if 'dispatch' in parts and package == PROGRAMS + '/dispatch':
+        return 'dispatch'
     if listener_on_tools and package == PROGRAMS + '/listener':
         return 'tools'
     if separate_listener and package == PROGRAMS + '/listener':
@@ -182,6 +185,8 @@ def planned_parts(base, head):
     parts = plan(packages | modules)
     if PROGRAMS + '/listener' in packages and any(
             path.startswith(CONTROL_PATCHES) and path.endswith('.patch') for path in paths):
+        if not parts and PROGRAMS + '/dispatch' in packages:
+            return ['dispatch', 'controls', 'other']
         return [*parts[:-1], 'controls', 'other']
     return parts
 
