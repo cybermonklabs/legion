@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A review or test that the release before left running goes on after the upgrade with the work it
+  checks. The release before kept no commit on a step's run, so the import found no commit for the
+  passed step before the check, gave the check no input it attests, and Dispatch never let the check
+  go on. The import now takes the head that the step's phase row handed off as the commit the passed
+  step ended at.
+time: 2026-12-31T11:13:29Z
+custom:
+  Issue: INFRA-10393
