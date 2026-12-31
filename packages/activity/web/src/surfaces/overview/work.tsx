@@ -148,12 +148,13 @@ function ForecastDetail({ forecast }: { forecast: Forecast }) {
             range decides this, not the outcome.
           </p>
           <p>
-            {validation.covered} of {countOf(validation.sample, "counted issue", "counted issues")}{" "}
-            finished inside {validation.covered === 1 ? "its range" : "their ranges"}. Both range
-            ends count as inside. {validation.finished - validation.covered} finished outside{" "}
+            {formatCount(validation.covered)} of{" "}
+            {countOf(validation.sample, "counted issue", "counted issues")} finished inside{" "}
+            {validation.covered === 1 ? "its range" : "their ranges"}. Both range ends count as
+            inside. {formatCount(validation.finished - validation.covered)} finished outside{" "}
             {validation.finished - validation.covered === 1 ? "its range" : "their ranges"} and{" "}
-            {validation.overdue} {validation.overdue === 1 ? "is" : "are"} still open. These count
-            as outside.
+            {formatCount(validation.overdue)} {validation.overdue === 1 ? "is" : "are"} still open.
+            These count as outside.
           </p>
           <p>
             {validation.abstained === 1
@@ -170,9 +171,9 @@ function ForecastDetail({ forecast }: { forecast: Forecast }) {
             times to the counted ranges.
           </p>
           <p>
-            A date shows only when at least {validation.minimumSample} counted issues finished, and
-            at least {percent.format(validation.minimumCoverage)} of all counted issues finished
-            inside their ranges.
+            A date shows only when at least {formatCount(validation.minimumSample)} counted issues
+            finished, and at least {percent.format(validation.minimumCoverage)} of all counted
+            issues finished inside their ranges.
           </p>
         </details>
       )}
