@@ -233,12 +233,6 @@ test("a connection closed for good between a /clear's deregistration and its reg
   }
   const reopened = Promise.withResolvers<void>()
   const registered: string[] = []
-  const stores = new Map<string, SavingStore>()
-  const storeOf = (sessionId: string): SavingStore => {
-    const store = stores.get(sessionId) ?? new SavingStore(sessionId, true)
-    stores.set(sessionId, store)
-    return store
-  }
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: first,
@@ -246,10 +240,7 @@ test("a connection closed for good between a /clear's deregistration and its reg
       notifier,
       heartbeatMs: 25,
       handoffPid: 779,
-      hostRecords: {
-        file: (sessionId) => join(directory, `${sessionId}.records`),
-        open: (request) => storeOf(request.binding.sessionId).open(request),
-      },
+      hostRecords: recordsInMemory(directory),
       reopen: async () => {
         await reopened.promise
         return { connection: second, followSession: follow(second, "second") }
@@ -635,6 +626,7 @@ test.each([
         notifier,
         heartbeatMs: 25,
         handoffPid: 783,
+        hostRecords: recordsInMemory(directory),
         client: recordingClient([], {
           subscribe: async ({ sessionID }) => {
             registered.push(sessionID)
@@ -744,7 +736,10 @@ test(
       sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: first,
         notifier: new FakeNotifier(),
-        heartbeatMs: 25,
+        // No heartbeat of the interval comes within the row. One could be between its handoff read
+        // and its registration when the write is held, and the retry's heartbeat would then not
+        // start: the row would open no window. The handoff file's watch starts the others.
+        heartbeatMs: 2 * WINDOW_ROW_MS,
         handoffPid: 781,
         scheduleRetry: (run) => {
           retries.push(run)
@@ -792,6 +787,8 @@ test(
       expect(registered).not.toContain(NEXT)
       held.resolve()
       expect((await unfollowed).removed).toEqual([TOPIC])
+      // A new write of the handoff starts the heartbeat that completes the /clear.
+      await writeSessionHandoff(handoff, NEXT)
       await row.completed()
       if (windowReads === 0) {
         throw new Error("no heartbeat read the /clear in the window: the row opened no window")
@@ -988,6 +985,22 @@ class SavingStore {
       },
     }
     return { kind: "found", value: { records, view: view.value } }
+  }
+}
+
+// Records in memory, one store for each session. A row whose fake clock moves on each turn would
+// count the turns of a real file read as seconds, and the records' silence timers would then tell an
+// outage of their own.
+function recordsInMemory(directory: string) {
+  const stores = new Map<string, SavingStore>()
+  return {
+    file: (sessionId: string) => join(directory, `${sessionId}.records`),
+    open: (request: Parameters<OpenHostRecords>[0]) => {
+      const { sessionId } = request.binding
+      const store = stores.get(sessionId) ?? new SavingStore(sessionId, true)
+      stores.set(sessionId, store)
+      return store.open(request)
+    },
   }
 }
 
