@@ -4,7 +4,7 @@
 # must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/a_name_that_does_not_fit_and_an_entry_that_cannot_be_read
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -15,7 +15,7 @@
+@@ -18,7 +18,7 @@
  	name, _ := copied.PrivateName()
  	if name != nil && name.Err != nil {
  		reason := frameUnread(name.Err).reason

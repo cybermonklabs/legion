@@ -87,7 +87,10 @@ The four share one module, which pins their dependency versions, and one image; 
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - `internal/fanout` holds the parts of fan-out, which copies each message of the notification log into the mailboxes of the sessions that it is for.
-  `route` decides the recipients, `logread` reads the log in order, `copywrite` writes the conditional copies, and `state` keeps the rows, marks, places, claims, notes and loss values.
+  `route` decides the recipients, `internal/visible` what each of them may see, and `internal/copyform` the copy's id and body.
+  A message that a listener handed over is judged by the name that it was first published on too, and one that does not tell that name goes only to a session that may see every project.
+  `quietlimit` keeps a process to one open quiet copy on a nats-server build that does not hold each subject's newest number in memory.
+  `logread` reads the log in order, `copywrite` writes the conditional copies, and `state` keeps the rows, marks, places, claims, notes and loss values.
   `owner` claims the slices of one process and ends those of a dead one, and `slice` runs one claimed slice: its takeover, its copies, its two places, its lists and its recovery.
   `oldlog` gives a session that is behind the mail that its mark owes, in passes whose pace all programs share.
   `look` judges what a store still holds and which gap a session is owed, and `signkey` compares a noted sign of loss with the store.
@@ -2211,7 +2214,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy with no sender produces no sender notice.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
-  Outside tests, only the listener and `bus` import `internal/copyrules`.
+  Outside tests, the listener, `bus`, `internal/visible`, `internal/copyform` and fan-out's `route` and `logread` import `internal/copyrules`.
   Every listener path that delivers a stored frame, wakes a session for it, records its loss or takes a role from it reads it through `copyrules.ReadStoredFrame` first.
   The session reaper (`internal/session/reaper.go`) counts a gone session's stored messages without that door, because its count says what the stream held.
   That door produces a checked `StoredFrame`; an empty value is refused.

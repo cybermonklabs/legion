@@ -64,10 +64,10 @@ func (r *Reader) accept(m delivered) (route.Message, bool, error) {
 		return route.Message{}, false, errDeliveryOrder
 	}
 	r.deliverySeq = meta.Sequence.Consumer
-	return route.Message{
+	return withHeaderFacts(route.Message{
 		LogID: r.logID, Seq: meta.Sequence.Stream, StoredAt: meta.Timestamp.UnixNano(),
 		Subject: m.Subject(), Header: m.Headers(), Data: m.Data(),
-	}, true, nil
+	}), true, nil
 }
 
 func (r *Reader) jumps(seq uint64) bool {

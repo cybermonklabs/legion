@@ -74,6 +74,9 @@ Its own number and its write id say which entry it is, and never from where it c
 An entry whose predecessor is not the one that the slice holds gives `list_chain_broken` before any copy by it, whoever owns the slice.
 The same entry written back gives no gap, and the row takes its new number as both of its numbers.
 The place passes an entry only after the row names it and each gap that it gives is stored.
+A copy keeps the mailbox name and the list number of the list that judged it, also where it waits while a newer list comes.
+A list without a project of the one before it gives one `project_removed` word for that project, before any copy by the new list.
+The row tells of the word only once the mailbox holds it, so a stop in between leaves the word owed.
 
 ## Where a session's mail starts
 

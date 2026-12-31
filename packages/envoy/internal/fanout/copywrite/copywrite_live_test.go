@@ -121,10 +121,13 @@ func TestConditionalCopyAcrossContexts(t *testing.T) {
 		t.Fatalf("condition subject: %v", stored.Header)
 	}
 	c.Context = strings.Repeat("b", 64)
-	c.MessageID, m.Seq = fmt.Sprintf("%064x", 2), 2
+	c.MessageID, m.Seq, c.FirstSubject = fmt.Sprintf("%064x", 2), 2, "notifications.agent.first"
 	second := send(t, w, c, m)
 	if second.Answer.Outcome != Stored || second.Before != 1 || second.Answer.Seq != 2 {
 		t.Fatalf("second context copy: %+v", second)
+	}
+	if headers := held(t, reads, c.Session); len(headers) != 2 || headers[0].FirstSubject != "" || headers[1].FirstSubject != c.FirstSubject {
+		t.Fatalf("the copies' first names: %+v, want none and %s", headers, c.FirstSubject)
 	}
 	stale := &nats.Msg{Subject: native.SessionMailboxPrefix + "session." + strings.Repeat("a", 64), Header: nats.Header{jetstream.ExpectedLastSubjSeqHeader: {"1"}, jetstream.ExpectedLastSubjSeqSubjHeader: {native.SessionMailboxPrefix + "session.*"}}, Data: []byte("stale")}
 	_, err = js.PublishMsg(context.Background(), stale, jetstream.WithRetryAttempts(0))

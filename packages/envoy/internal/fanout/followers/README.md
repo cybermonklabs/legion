@@ -18,6 +18,7 @@ A slice asks once more whether it is owned after its answer is made, and sends n
 A follower is a session whose list in force at that place matches the topic.
 A session whose list has ended or was handed over is no follower, and the answer stays whole.
 A session whose list cannot be read, or is still to be found in the log, is not guessed at: the answer says that it is incomplete, and names no such session.
+Nobody follows a topic in a closed lane (`mailrules.ClosedLane`), and the answer about one is whole, also while a list or the private list cannot be read.
 A session that the requester may not see is no follower either, and the answer does not say that there is one.
 A private list that is unreadable, unsynced or read more than 60 seconds ago hides what only it could show, and the answer says so.
 A question that does not read whole is refused, by a process without a slice too.
