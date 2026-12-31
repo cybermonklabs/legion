@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { statusText } from "../web/src/features/project/board-model";
 import { listedSession, seedUnreadReply, setLiveSessions, setSessionLive } from "./agents";
 import {
   baseUrl,
@@ -315,7 +314,7 @@ test("a child whose work finished and whose production check has no pass reads u
     .getByRole("tabpanel", { name: "Children" })
     .getByRole("listitem")
     .filter({ hasText: child.key });
-  await expect(childItem).toContainText(statusText("in_progress"));
+  await expect(childItem).toContainText("In progress");
   await expect(childItem).toContainText("0/1 done");
   await childItem.getByRole("link", { name: `${child.key} · ${child.title}` }).click();
   await expect(page).toHaveURL(new RegExp(`/issues/${child.key}(?:/[a-z]+)?$`));
