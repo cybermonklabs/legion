@@ -9,11 +9,17 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Not parallel: SetTransport changes the process-wide HTTP transport.
 func TestSessionCredentialRenewsWithRotatedSignInClientSecret(t *testing.T) {
-	t.Parallel()
 	requireSessionCacheOS(t)
+	base := ownTransport(t)
+	previous := clientTransport.Load()
+	SetTransport(base)
+	t.Cleanup(func() { clientTransport.Store(previous) })
+
 	const (
 		firstSecret = "fixture-first-secret"
 		newSecret   = "fixture-new-secret"
@@ -90,11 +96,12 @@ func TestSessionCredentialRenewsWithRotatedSignInClientSecret(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return credential.Transport(ownTransport(t))
+		return credential.Transport(base)
 	}
+	ctx := testwait.Context(t)
 	call := func(stage string, transport http.RoundTripper) {
 		t.Helper()
-		if status, err := credentialCall(t.Context(), transport, origin); err != nil || status != http.StatusNoContent {
+		if status, err := credentialCall(ctx, transport, origin); err != nil || status != http.StatusNoContent {
 			t.Errorf("%s status = %d, error = %v; want %d", stage, status, err, http.StatusNoContent)
 		}
 	}

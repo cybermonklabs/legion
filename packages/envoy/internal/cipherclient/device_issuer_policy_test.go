@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
@@ -85,7 +87,7 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 				Flow:         &DeviceFlow{Issuer: issuer.URL, ClientID: clientID, ClientSecret: clientSecret, HTTP: issuer.Client()},
 				RefreshToken: refreshToken,
 			}
-			token, kind, err := identity.Token(t.Context())
+			token, kind, err := identity.Token(testwait.Context(t))
 			if tc.wantIdentity {
 				if err != nil || token != idToken {
 					t.Error("the client did not return the identity from the matching HTTPS issuer")
