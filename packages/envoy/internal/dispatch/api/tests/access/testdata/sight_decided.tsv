@@ -323,21 +323,15 @@ agent	GET /api/v2/reference-targets	items[].author.id
 agent	GET /api/v2/reference-targets	items[].deleted_by.id
 agent	GET /api/v2/references	items[].node.changed_by[].id
 agent	GET /api/v2/references	node.changed_by[].id
-agent	PATCH /api/v1/comments/{id}	write_recipients.items[].id
 agent	PATCH /api/v1/messages/{id}	target
-agent	PATCH /api/v2/comments/{id}	write_recipients.items[].id
 agent	PATCH /api/v2/messages/{id}	target
 agent	POST /api/v1/asks/{id}/decline	author.id
-agent	POST /api/v1/asks/{id}/decline	write_recipients.items[].id
 agent	POST /api/v1/asks/{id}/resolve	author.id
-agent	POST /api/v1/asks/{id}/resolve	write_recipients.items[].id
 agent	POST /api/v1/comments/{id}/accept	author.id
 agent	POST /api/v1/comments/{id}/deliveries	target
 agent	POST /api/v1/comments/{id}/reject	author.id
 agent	POST /api/v1/comments/{id}/reopen	author.id
-agent	POST /api/v1/comments/{id}/reopen	write_recipients.items[].id
 agent	POST /api/v1/comments/{id}/resolve	author.id
-agent	POST /api/v1/comments/{id}/resolve	write_recipients.items[].id
 agent	POST /api/v1/issues	created_by.act.session
 agent	POST /api/v1/issues	created_by.id
 agent	POST /api/v1/issues/{key}/asks	author.act.session
@@ -345,10 +339,8 @@ agent	POST /api/v1/issues/{key}/asks	author.id
 agent	POST /api/v1/issues/{key}/claim	(kept from before) claim.actor.id
 agent	POST /api/v1/issues/{key}/claim	claim.actor.id
 agent	POST /api/v1/issues/{key}/claim	error
-agent	POST /api/v1/issues/{key}/claim	write_recipients.items[].id
 agent	POST /api/v1/issues/{key}/comments	author.act.session
 agent	POST /api/v1/issues/{key}/comments	author.id
-agent	POST /api/v1/issues/{key}/comments	write_recipients.items[].id
 agent	POST /api/v2/comments/{id}/deliveries	target
 agent	POST /api/v2/definitions	agent.session
 agent	POST /api/v2/issues	created_by.act.session
@@ -362,7 +354,6 @@ agent	PUT /api/v2/issues/{key}/claim	(kept from before) claim.actor.id
 agent	PUT /api/v2/issues/{key}/claim	claim.actor.id
 agent	PUT /api/v2/issues/{key}/claim	detail
 agent	PUT /api/v2/issues/{key}/claim	error
-agent	PUT /api/v2/issues/{key}/claim	write_recipients.items[].id
 collaborator	GET /api/v1/issues/{key}/collaborators	agents[].session_id
 collaborator	GET /api/v2/issues/{key}/collaborators	items[].session_id
 counted	POST /api/v1/issues/{key}/status-change	(status 409 PARENT_STATUS_CONFLICT)
