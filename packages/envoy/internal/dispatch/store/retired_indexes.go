@@ -241,7 +241,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 			return dropped, fmt.Errorf("%w; %v", waits, err)
 		}
 		if err != nil {
-			return dropped, err
+			return dropped, backgroundGiveWay(err)
 		}
 	}
 	if len(waits) != 0 {

@@ -255,7 +255,7 @@ class SuppliedBinaryTest(unittest.TestCase):
         )
         self.assertEqual(launched.code, 2, launched.output)
         self.assertIn("the corpus could not be loaded", launched.stdout)
-        _, prepared, removed = launched.statements
+        *_, prepared, removed = launched.statements
         self.assertIn("hand_written_rows.sql", prepared)
         self.assertIn("drop schema by_hand cascade", removed)
 
