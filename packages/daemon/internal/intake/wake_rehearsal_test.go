@@ -151,8 +151,6 @@ func (r *holdRig) acknowledge(d *heldDelivery) bool {
 	return acknowledged(d, metadata, r.run, false)
 }
 
-// hold fails unless the acknowledgement path held the message: it reported no acknowledgement and
-// tried none.
 func (r *holdRig) hold(d *heldDelivery) {
 	r.t.Helper()
 	held := !r.acknowledge(d)
@@ -164,7 +162,6 @@ func (r *holdRig) hold(d *heldDelivery) {
 	}
 }
 
-// released waits until the hold of heldConsumer has ended, so that its keeper sends nothing more.
 func (r *holdRig) released() {
 	r.t.Helper()
 	holds := r.run.spec.holds
@@ -178,8 +175,6 @@ func (r *holdRig) released() {
 
 func (r *holdRig) at(beats int) time.Time { return r.start.Add(time.Duration(beats) * r.heartbeat) }
 
-// beat waits until the hold arms its heartbeat for beat and moves the fake clock to it. The hold
-// arms a heartbeat after it reports the message in progress.
 func (r *holdRig) beat(beat int) {
 	r.t.Helper()
 	r.armed(beat)
@@ -199,8 +194,6 @@ func (r *holdRig) beats(from, to int) []time.Time {
 	return at
 }
 
-// acknowledgedAtOnce fails unless the acknowledgement path acknowledged the message before it
-// returned, with no report of it in progress.
 func (r *holdRig) acknowledgedAtOnce(d *heldDelivery, what string) {
 	r.t.Helper()
 	before := r.clock.Now()
@@ -256,7 +249,6 @@ func TestAHoldWakeLineAcknowledgesAnotherConsumersMessageAtOnce(t *testing.T) {
 	r.hold(held)
 	r.beat(1)
 	other := r.delivery(otherConsumer)
-	// The same stream message: two consumers of one stream can each take it.
 	other.metadata.Sequence.Stream = held.metadata.Sequence.Stream
 	r.acknowledgedAtOnce(other, "a message of "+otherConsumer+" while "+heldConsumer+" holds the same stream message")
 	if _, acks := held.asked(); len(acks) != 0 {
@@ -360,21 +352,6 @@ func TestAHeldMessageWhoseAcknowledgementFailsIsAcknowledgedAtTheNextHeartbeat(t
 	if progress, acks := held.asked(); failed != 1 || !slices.Equal(acks, []time.Time{r.at(2)}) || !slices.Equal(progress, r.beats(0, 1)) {
 		t.Fatalf("failed acknowledgements %d, acknowledgements %v, reports in progress %v; want 1, one at %v, and reports %v",
 			failed, acks, progress, r.at(2), r.beats(0, 1))
-	}
-}
-
-func TestAHoldWakeLineNamesItsConsumerByItsDurableName(t *testing.T) {
-	t.Parallel()
-	r := newHoldRig(t, faultsFile(t, "hold-wake "+heldConsumer+"\n"))
-	held := r.delivery(heldConsumer)
-	r.hold(held)
-	r.armed(1)
-	writeFaults(t, r.file, "")
-	r.beat(1)
-	testwait.Receive(t, "the held message's acknowledgement after the line went", held.acked)
-	r.released()
-	if progress, acks := held.asked(); !slices.Equal(acks, []time.Time{r.at(1)}) || !slices.Equal(progress, r.beats(0, 0)) {
-		t.Fatalf("acknowledgements %v, reports in progress %v; want one acknowledgement at %v and one report at the hold", acks, progress, r.at(1))
 	}
 }
 

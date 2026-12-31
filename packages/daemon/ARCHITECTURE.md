@@ -872,6 +872,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
 
+A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads the two fault files; a release build ignores both variables.
+`LEGION_STAGE_FAULTS_FILE` names a JSON file (`internal/stagefault`) whose faults withhold the text of a task's first prompt, lose a send of a task on its way to the session, or pin the plugin pair that a launch installs.
+`OWNER_FAULTS_FILE` names a file of lines (`internal/intake`): while a line `hold-wake <reader>` names one of the daemon's own wake readers by its durable name, the daemon keeps one wake of that reader unacknowledged and reports it in progress, so that the reader's oldest unacknowledged message ages, which a staging check of the wake-lag alert needs.
+The daemon acknowledges the held wake once the line is gone.
+A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
+An older wake, or the same one, can be a delivery again of a message whose acknowledgement is sent or on its way.
+JetStream counts an acknowledgement by the message's stream sequence, whichever delivery sends it, so that acknowledgement would settle the held wake after the hold starts, and JetStream ignores a report in progress for a message it has settled.
+
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
 Then it ends each queued notice to the controller that this build no longer sends, as the daemon's first pass over its queue does.
