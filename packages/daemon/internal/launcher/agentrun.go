@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -253,6 +254,19 @@ func (h *agentHost) modelRoute(ctx context.Context, claude *claudecode.Settings,
 		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
 	}
 	claude.ModelRoute, claude.Environment = route, env
+	return nil
+}
+
+// makeScratch has the role itself make the directories that its environment names for temporary files and
+// caches, so a link that a role left on the volume leads only where a role can write.
+func (h *agentHost) makeScratch(ctx context.Context, env []string) error {
+	argv := podsafety.ScratchCommand(env)
+	if argv == nil {
+		return nil
+	}
+	if err := h.Run(ctx, agentrun.Command{Argv: argv, Environment: env}); err != nil {
+		return fmt.Errorf("make the directories that the role's environment names for temporary files and caches: %w", err)
+	}
 	return nil
 }
 
@@ -745,13 +759,16 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			close(active.runEnded)
 		}
 	}()
+	host := &agentHost{m: m, generation: command.Generation, active: active}
+	if err := host.makeScratch(life, env); err != nil {
+		return err
+	}
 	var err error
 	own := env
 	if env, err = active.login.Open(life, env); err != nil {
 		return fmt.Errorf("open the agent's login: %w", err)
 	}
 	active.agentSecrets = active.login.Identity()
-	host := &agentHost{m: m, generation: command.Generation, active: active}
 	settings, program, err := m.agentSettings(life, command, env, dir, active.sessions, host)
 	if err != nil {
 		return err

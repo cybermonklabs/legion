@@ -116,6 +116,27 @@ func EnsureScratch(environ []string) error {
 	return nil
 }
 
+const makeScratch = `umask 077
+mkdir -p -- "$@" || exit
+case $TMPDIR in /*) [ ! -g "$TMPDIR" ] || chmod g-s -- "$TMPDIR" ;; esac`
+
+// ScratchCommand is EnsureScratch as a command, for a process that makes the directories with the rights
+// of another one. Its environment is environ. It is nil where environ names no directory to make.
+func ScratchCommand(environ []string) []string {
+	env := lookup(environ)
+	argv := []string{"/bin/sh", "-c", makeScratch, "sh"}
+	named := len(argv)
+	for _, name := range ScratchVariables {
+		if filepath.IsAbs(env[name]) {
+			argv = append(argv, env[name])
+		}
+	}
+	if len(argv) == named {
+		return nil
+	}
+	return argv
+}
+
 func clearSetgid(dir string) error {
 	info, err := os.Stat(dir)
 	if err != nil {

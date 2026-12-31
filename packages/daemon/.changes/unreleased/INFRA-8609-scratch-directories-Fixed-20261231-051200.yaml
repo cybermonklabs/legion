@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    An agent that the launcher starts itself finds its temporary directory and its cache directories also in
+    a pod whose volume is new. Before, `mktemp` and each program that writes to `TMPDIR` failed there with
+    "No such file or directory".
+time: 2026-12-31T05:12:00Z
+custom:
+    Issue: INFRA-8609

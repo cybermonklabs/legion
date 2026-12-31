@@ -3,7 +3,9 @@ package podsafety
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -336,6 +338,90 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 			}
 			if mode := childMode(t, tmp); mode == 0o700 {
 				t.Errorf("control: a directory made 0700 in a TMPDIR with the set-group-ID bit is %v; the check above could not have failed", mode)
+			}
+		})
+	}
+}
+
+func TestTheCommandOfTheRoleMakesTheSameDirectoriesAsEnsureScratch(t *testing.T) {
+	t.Parallel()
+	byCommand := func(environ []string) error {
+		argv := ScratchCommand(environ)
+		if argv == nil {
+			return nil
+		}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, environ...)
+		if said, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%w: %s", err, said)
+		}
+		return nil
+	}
+	for name, tc := range map[string]struct {
+		told     []string
+		retained fs.FileMode
+		makes    int
+		refuses  bool
+	}{
+		"every directory, with its parents":  {told: ScratchVariables, makes: 2 * len(ScratchVariables)},
+		"a temporary directory that is kept": {told: ScratchVariables, retained: 0o750, makes: 2 * len(ScratchVariables)},
+		"no temporary directory":             {told: ScratchVariables[1:], makes: 2 * (len(ScratchVariables) - 1)},
+		"nothing":                            {},
+		"a file where a directory should go": {told: ScratchVariables[:1], retained: 0o600, makes: 1, refuses: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			trees := map[string]map[string]fs.FileMode{}
+			for way, makes := range map[string]func([]string) error{"EnsureScratch": EnsureScratch, "the command": byCommand} {
+				scratch := filepath.Join(t.TempDir(), "a scratch")
+				if err := os.Mkdir(scratch, 0o775); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(scratch, 0o775|fs.ModeSetgid); err != nil {
+					t.Fatal(err)
+				}
+				environ := []string{"OMP_PROFILE=legion", "XDG_STATE_HOME=" + filepath.Join(scratch, "state"), "TMPDIR=tmp", "GOCACHE="}
+				for _, variable := range tc.told {
+					environ = append(environ, variable+"="+filepath.Join(scratch, variable, "deep"))
+				}
+				kept := filepath.Join(scratch, "TMPDIR", "deep")
+				switch {
+				case tc.refuses:
+					if err := os.WriteFile(filepath.Dir(kept), nil, tc.retained); err != nil {
+						t.Fatal(err)
+					}
+				case tc.retained != 0:
+					if err := os.MkdirAll(kept, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(kept, tc.retained|fs.ModeSetgid); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := makes(environ); (err != nil) != tc.refuses {
+					t.Errorf("%s answered %v, want a refusal: %v", way, err, tc.refuses)
+				}
+				tree := map[string]fs.FileMode{}
+				if err := filepath.WalkDir(scratch, func(path string, _ fs.DirEntry, err error) error {
+					if err != nil || path == scratch {
+						return err
+					}
+					info, err := os.Lstat(path)
+					if err != nil {
+						return err
+					}
+					tree[strings.TrimPrefix(path, scratch)] = info.Mode()
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				trees[way] = tree
+			}
+			if made := trees["EnsureScratch"]; len(made) != tc.makes {
+				t.Fatalf("EnsureScratch left %v, want %d entries", made, tc.makes)
+			}
+			if !maps.Equal(trees["EnsureScratch"], trees["the command"]) {
+				t.Errorf("EnsureScratch left %v, and the command of the role left %v", trees["EnsureScratch"], trees["the command"])
 			}
 		})
 	}
