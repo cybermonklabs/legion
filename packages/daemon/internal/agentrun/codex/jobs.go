@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,10 @@ const keptOutput = 8000
 // result (Codex.knows). An idle agent gets the result after the first tool call of its next turn, and some
 // models make one up before that. So the text says that it is still to come.
 //
+// While a subagent works, it stands for its own jobs too: its commands, and the subagents that it started. Codex
+// wakes no subagent, so what still runs when it ends its turn is a job of the agent, which then gets the result. The
+// agent also gets one that came before that end, if the subagent did not hear of it.
+//
 // A person's stop also ends each subagent (codex-acp 2.18.0 on ACP version 1), which Codex does not tell the
 // model, and the command that the model waits for, maybe only after the turn. That one starts no turn.
 //
@@ -49,9 +54,8 @@ type jobs struct {
 	commands map[acp.ToolCallId]*command
 	children map[acp.SessionId]*child
 	knows    func(agent, thread string, since time.Time, ends int) bool
-	// inside are the ends of commands in the turn that runs, which started them. The agent is the session of it.
-	inside []agentrun.Job
-	agent  acp.SessionId
+	// inside are the ends of jobs in the turn that runs, which started them, for the agent and for each subagent.
+	inside map[acp.SessionId][]agentrun.Job
 	heard  func(agent string, ended []agentrun.Job) map[string]bool
 	// ended are the ends that the next Update says. Died is set when Codex died, until Update has said so, and
 	// lost are the jobs that ran then.
@@ -60,25 +64,60 @@ type jobs struct {
 	lost  []agentrun.Job
 }
 
+// command is a command that runs. Owner is the session of the subagent that started it, if the agent did not.
 type command struct {
 	title  string
 	turn   int
+	owner  acp.SessionId
 	output output
 }
 
+func (c *command) name() string { return "command `" + c.title + "`" + of(c.owner) }
+
 func (c *command) job(call acp.ToolCallId) agentrun.Job {
-	return agentrun.Job{ID: jobID(string(call)), Name: "command `" + c.title + "`"}
+	return agentrun.Job{ID: jobID(string(call)), Name: c.name()}
+}
+
+func of(owner acp.SessionId) string {
+	if owner == "" {
+		return ""
+	}
+	return " of the subagent " + thread(owner)
 }
 
 func jobID(call string) string { return "job:" + call }
 
-// outlasts says whether the turn that started the command is over.
-func (j *jobs) outlasts(c *command) bool { return !j.active || j.turns > c.turn }
+// outlasts says whether the turn that started the command is over, or the subagent that did works no more.
+func (j *jobs) outlasts(c *command) bool {
+	if c.owner != "" {
+		return !j.works(c.owner)
+	}
+	return !j.active || j.turns > c.turn
+}
 
-// child is a subagent. Since is the start of its first task in this run of the program, and began that of
-// its last one. Ends counts the tasks that ended by themselves.
+// works says whether this session is a subagent that works.
+func (j *jobs) works(session acp.SessionId) bool {
+	c := j.children[session]
+	return c != nil && c.running
+}
+
+// busy says whether the agent or a subagent works. In the replay of an old conversation, none does. Each can give each
+// other one a further task.
+func (j *jobs) busy() bool {
+	for _, c := range j.children {
+		if c.running {
+			return true
+		}
+	}
+	return j.active
+}
+
+// child is a subagent. Owner is the session of the subagent that started it, if the agent did not. Since is the start
+// of its first task in this run of the program, and began that of its last one. Ends counts the tasks that ended by
+// themselves.
 type child struct {
 	title   string
+	owner   acp.SessionId
 	running bool
 	since   time.Time
 	began   time.Time
@@ -90,6 +129,7 @@ func (c *child) job(session acp.SessionId) agentrun.Job {
 	if c.title != "" {
 		job.Name = fmt.Sprintf("subagent %q (%s)", c.title, thread(session))
 	}
+	job.Name += of(c.owner)
 	return job
 }
 
@@ -114,7 +154,7 @@ func (j *jobs) run(counts func(*command) bool) []agentrun.Job {
 		}
 	}
 	for session, c := range j.children {
-		if c.running {
+		if c.running && !j.works(c.owner) {
 			all = append(all, c.job(session))
 		}
 	}
@@ -122,15 +162,22 @@ func (j *jobs) run(counts func(*command) bool) []agentrun.Job {
 	return all
 }
 
-// over moves the ends of which the model did not hear to ended, now that their turn is over. When Codex died, an
-// end that is not in the conversation is only what codex-acp said of a command that still ran.
-func (j *jobs) over(died bool) {
-	if len(j.inside) == 0 {
+// over moves the ends of which the model did not hear to ended, now that the turn of this session is over. When Codex
+// died, an end that is not in the conversation is only what codex-acp said of a command that still ran.
+func (j *jobs) over(session acp.SessionId, died bool) {
+	inside := j.inside[session]
+	delete(j.inside, session)
+	if len(inside) == 0 {
 		return
 	}
-	heard := j.heard(string(j.agent), j.inside)
-	for _, job := range j.inside {
-		switch known, kept := heard[job.ID]; {
+	heard := j.heard(thread(session), inside)
+	for _, job := range inside {
+		known, kept := heard[job.ID]
+		if job.Untold != nil {
+			job.Blocks, job.Untold = job.Untold(), nil
+			known, kept = job.Blocks == nil, true
+		}
+		switch {
 		case died && !kept:
 			job.Blocks = nil
 			j.lost = append(j.lost, job)
@@ -138,17 +185,18 @@ func (j *jobs) over(died bool) {
 			j.ended = append(j.ended, job)
 		}
 	}
-	j.inside = nil
 }
 
 // die forgets what the dead Codex had: its jobs, and the results that it had still to bring. A command of the
 // turn that ran is one of these jobs, because nothing says whether the model waited for it.
 func (j *jobs) die() {
-	j.over(true)
+	for _, session := range slices.Sorted(maps.Keys(j.inside)) {
+		j.over(session, true)
+	}
 	j.lost = append(j.lost, j.run(func(*command) bool { return true })...)
 	j.died, j.commands = true, nil
 	for session, c := range j.children {
-		j.children[session] = &child{title: c.title}
+		j.children[session] = &child{title: c.title, owner: c.owner}
 	}
 }
 
@@ -218,25 +266,29 @@ type exit struct {
 
 func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 	var l line
-	if nested(update) || json.Unmarshal(update.Raw, &l) != nil {
+	if json.Unmarshal(update.Raw, &l) != nil {
 		return nil
 	}
 	u := l.Update
+	var owner acp.SessionId
+	if nested(update) {
+		owner = update.SessionID
+	}
 	switch u.Kind {
 	case "session_info_update":
-		if kind := u.Meta.Codex.Thread.Type; kind != "" {
+		if kind := u.Meta.Codex.Thread.Type; kind != "" && owner == "" {
 			if kind == "active" && !j.active {
 				j.turns++
 			}
 			if j.active = kind == "active"; !j.active {
-				j.over(false)
+				j.over(update.SessionID, false)
 			}
 		}
 	case "tool_call":
 		// codex-acp shows a command that searches, reads or lists files without a terminal.
-		if j.active && (u.Name == "exec_command" || u.Meta.Terminal != nil) {
+		if j.busy() && (u.Name == "exec_command" || u.Meta.Terminal != nil) {
 			j.commands = made(j.commands)
-			j.commands[u.Call] = &command{title: u.Title, turn: j.turns}
+			j.commands[u.Call] = &command{title: u.Title, turn: j.turns, owner: owner}
 		}
 	case "tool_call_update":
 		c := j.commands[u.Call]
@@ -274,9 +326,10 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 		if j.outlasts(c) {
 			return []agentrun.Job{job}
 		}
-		j.agent, j.inside = update.SessionID, append(j.inside, job)
+		j.inside = made(j.inside)
+		j.inside[update.SessionID] = append(j.inside[update.SessionID], job)
 	case "subagent_update":
-		return j.subagent(update.SessionID, u.Session, u.Title, u.State)
+		return j.subagent(update.SessionID, owner, u.Session, u.Title, u.State)
 	}
 	return nil
 }
@@ -295,18 +348,18 @@ func made[K comparable, V any](m map[K]V) map[K]V {
 	return m
 }
 
-func (j *jobs) subagent(agent, session acp.SessionId, title string, state *childState) []agentrun.Job {
+func (j *jobs) subagent(agent, owner, session acp.SessionId, title string, state *childState) []agentrun.Job {
 	j.children = made(j.children)
 	c := j.children[session]
 	if c == nil {
-		c = &child{}
+		c = &child{owner: owner}
 		j.children[session] = c
 	}
 	c.title = cmp.Or(title, c.title)
 	switch {
 	case state == nil:
 	case state.State == "running":
-		if !c.running && j.active {
+		if !c.running && j.busy() {
 			c.running, c.began = true, time.Now()
 			c.since = cmp.Or(c.since, c.began)
 		}
@@ -315,8 +368,12 @@ func (j *jobs) subagent(agent, session acp.SessionId, title string, state *child
 		j.die()
 	case c.running:
 		c.running = false
+		j.over(session, false)
 		job := c.job(session)
 		if state.StopReason == "cancelled" {
+			if j.works(owner) {
+				return nil
+			}
 			job.Quiet = true
 			return []agentrun.Job{job}
 		}
@@ -324,6 +381,23 @@ func (j *jobs) subagent(agent, session acp.SessionId, title string, state *child
 		how, since, ends := state.StopReason, c.since, c.ends
 		if state.Error != nil {
 			how += ": " + state.Error.Message
+		}
+		if owner != "" {
+			job.Blocks = said(fmt.Sprintf("Your background %s ended (%s). Codex gives its result to that subagent, and "+
+				"does not wake it: if you need the result, send that subagent a message that asks for it.", job.Name, how))
+			if !j.works(owner) {
+				return []agentrun.Job{job}
+			}
+			tells := job.Blocks
+			job.Untold = func() []acp.ContentBlock {
+				if j.knows(thread(owner), thread(session), since, ends) {
+					return nil
+				}
+				return tells
+			}
+			j.inside = made(j.inside)
+			j.inside[owner] = append(j.inside[owner], job)
+			return nil
 		}
 		job.Untold = func() []acp.ContentBlock {
 			if j.knows(string(agent), thread(session), since, ends) {
@@ -367,7 +441,7 @@ func (c *command) result(end exit) string {
 	case end.status != "":
 		how = ""
 	}
-	how = fmt.Sprintf("Your background command `%s` ended%s.", c.title, how)
+	how = fmt.Sprintf("Your background %s ended%s.", c.name(), how)
 	switch kept := c.output.keep(); {
 	case kept == "":
 		return how + " It wrote no output."

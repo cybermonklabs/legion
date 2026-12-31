@@ -3,6 +3,7 @@ package codex_test
 import (
 	"bufio"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -175,17 +176,14 @@ func exit(id, code, signal string) string {
 	return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"` + id + `","status":"completed","_meta":{"terminal_exit":{"exit_code":` + code + `,"signal":` + signal + `,"terminal_id":"` + id + `"}}}}`
 }
 
-// keepEnds writes the ends of the commands into the conversation, as Codex does before it says that one ended. The
-// model waited for each command that ended in the turn that started it, so its call has the end for an answer.
+// keepEnds writes the ends of the commands into the conversation of the agent or subagent that started them, as Codex
+// does before it says that one ended. The model waited for each command that ended in the turn that started it, so its
+// call has the end for an answer.
 func keepEnds(t *testing.T, settings codex.Settings, sent []acpclient.Update) {
 	t.Helper()
-	var session acp.SessionId
-	var rows []string
-	started := make(map[string]bool)
+	rows := make(map[acp.SessionId][]string)
+	started := make(map[string]acp.SessionId)
 	for _, u := range sent {
-		if strings.Contains(string(u.SessionID), ":subagent:") {
-			continue
-		}
 		var line struct {
 			Update struct {
 				Call   string `json:"toolCallId"`
@@ -198,20 +196,22 @@ func keepEnds(t *testing.T, settings codex.Settings, sent []acpclient.Update) {
 		call := line.Update.Call
 		switch {
 		case u.Kind == "tool_call":
-			started[call] = true
+			started[call] = u.SessionID
 		case strings.Contains(string(u.Raw), `"threadStatus":{"type":"idle"`):
-			clear(started)
+			maps.DeleteFunc(started, func(_ string, by acp.SessionId) bool { return by == u.SessionID })
 		case line.Update.Status == "completed" || line.Update.Status == "failed":
-			session = u.SessionID
-			rows = append(rows, `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"`+call+`","process_id":"45447"}}}`)
-			if started[call] {
-				rows = append(rows,
+			rows[u.SessionID] = append(rows[u.SessionID], `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"`+call+`","process_id":"45447"}}}`)
+			if started[call] != "" {
+				rows[u.SessionID] = append(rows[u.SessionID],
 					`{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}","call_id":"`+call+`"}}`,
 					`{"type":"response_item","payload":{"type":"function_call_output","call_id":"`+call+`","output":"Process exited with code 0"}}`)
 			}
 		}
 	}
-	keep(t, settings, "rollout-2026-12-30T05-36-53-"+string(session)+".jsonl", rows...)
+	for session, kept := range rows {
+		thread := session[strings.LastIndexByte(string(session), ':')+1:]
+		keep(t, settings, "rollout-2026-12-30T05-36-53-"+string(thread)+".jsonl", kept...)
+	}
 }
 
 func updates(t *testing.T, params ...string) []acpclient.Update {
@@ -652,6 +652,68 @@ func TestASubagentThatAStopEndsIsAQuietJob(t *testing.T) {
 	}
 }
 
+// Codex does not wake a subagent for its own job, so nobody would hear of one that outlives its turn.
+func TestWhatASubagentLeavesRunningIsAJobOfTheAgent(t *testing.T) {
+	t.Parallel()
+	inner := root + ":subagent:01a2c651-0368-7912-9598-000000000003"
+	on := func(line string) string {
+		return strings.Replace(line, `{"sessionId":"`+root, `{"sessionId":"`+helper, 1)
+	}
+	const of = " of the subagent 01a2c651-0368-7912-9598-5511a953b97f"
+	for name, tc := range map[string]struct {
+		starts, ends, id, name string
+		row                    string
+		heard                  []string
+	}{
+		"a command": {
+			on(command("call_9", "make build")), on(exit("call_9", "0", "null")), "job:call_9", "command `make build`" + of,
+			`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call_9","process_id":"45447"}}}`,
+			[]string{`{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}","call_id":"call_9"}}`,
+				`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_9","output":"Process exited with code 0"}}`},
+		},
+		"a subagent": {
+			on(subagent(inner, runs)), on(subagent(inner, done)), "job:" + inner + "#", "subagent 01a2c651-0368-7912-9598-000000000003" + of,
+			`{"timestamp":"2099-12-30T22:30:41.000Z","type":"response_item","payload":{"type":"agent_message","id":"m1","author":"/root/look/inner","content":[{"type":"input_text","text":"Message Type: FINAL_ANSWER"}]}}`,
+			[]string{`{"timestamp":"2099-12-30T22:30:42.000Z","type":"token_usage_record","payload":{}}`},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"), tc.starts))
+			if got := program.Background(); len(got) != 1 || !strings.HasPrefix(got[0].ID, "job:"+helper) {
+				t.Fatalf("the subagent works, and the jobs are %+v, want it alone", got)
+			}
+			ended(program, updates(t, subagent(helper, done)))
+			if got := program.Background(); len(got) != 1 || got[0].Name != tc.name {
+				t.Fatalf("the subagent ended before its job, and the jobs are %+v, want the %s", got, tc.name)
+			}
+			check(t, ended(program, updates(t, tc.ends)), []want{{tc.id, nil}})
+			if got := program.Background(); len(got) != 0 {
+				t.Errorf("all ended, and the jobs are %+v", got)
+			}
+
+			for _, heard := range []bool{true, false} {
+				busy, settings := prepare(t)
+				ended(busy, updates(t, status("active"), subagent(helper, runs), status("idle"), tc.starts))
+				if got := ended(busy, updates(t, tc.ends)); len(got) != 0 {
+					t.Errorf("the subagent works, and the agent gets the result of its job: %+v", got)
+				}
+				rows := []string{tc.row}
+				if heard {
+					rows = append(rows, tc.heard...)
+				}
+				keep(t, settings, "rollout-2026-12-30T05-36-53-01a2c651-0368-7912-9598-5511a953b97f.jsonl", rows...)
+				keep(t, settings, "rollout-2026-12-30T05-36-54-01a2c651-0368-7912-9598-000000000003.jsonl", `{"type":"session_meta","payload":{"agent_path":"/root/look/inner"}}`)
+				got := ended(busy, updates(t, subagent(helper, done)))
+				if told := slices.ContainsFunc(got, func(job agentrun.Job) bool { return job.Name == tc.name }); told == heard {
+					t.Errorf("the subagent heard of the end of its job: %t, and the agent hears of %+v", heard, got)
+				}
+			}
+		})
+	}
+}
+
 // codex-acp sends the state of a subagent's own subagent on the session of the first one.
 func TestTheSubagentOfASubagentIsNestedAndGivesTheAgentNoResult(t *testing.T) {
 	t.Parallel()
@@ -664,6 +726,14 @@ func TestTheSubagentOfASubagentIsNestedAndGivesTheAgentNoResult(t *testing.T) {
 		status("idle"), state(done)))
 	if len(got) != 0 {
 		t.Errorf("got %+v from the subagent of a subagent", got)
+	}
+	ended(program, updates(t, subagent(helper, done), status("active"), state(runs), status("idle")))
+	if got := program.Background(); len(got) != 1 || !strings.HasPrefix(got[0].ID, "job:"+inner) {
+		t.Errorf("the agent gave it a task while the first subagent rested, and the jobs are %+v", got)
+	}
+	ended(program, updates(t, subagent(helper, runs)))
+	if got := program.Background(); len(got) != 1 || !strings.HasPrefix(got[0].ID, "job:"+helper+"#") {
+		t.Errorf("it gave the first one a task while the agent rested, and the jobs are %+v", got)
 	}
 	if !program.Nested(update(t, `{"sessionId":"`+inner+`","update":{"sessionUpdate":"usage_update"}}`)) {
 		t.Error("an update of the subagent of a subagent counts as one of the agent")
