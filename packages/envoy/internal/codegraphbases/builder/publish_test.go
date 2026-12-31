@@ -3,13 +3,17 @@ package builder
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +124,163 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// replacementEngine stands in for the companion engine in
+// TestExecuteReplacementPodPublishesItsOwnGeneration. It reports hash as its engine identity and
+// seals manifest, with @GENERATION@ replaced by the generation ID that the builder passes to
+// `codegraph base build`, so the manifest always names the build that the builder asked for.
+func replacementEngine(hash, manifest string) string {
+	return `#!/bin/sh
+set -eu
+shift
+if [ "$2" = engine-id ]; then
+  printf '%s\n' '{"hash":"` + hash + `"}'
+  exit
+fi
+[ "$2" = build ] && [ "$#" = 8 ] && [ "$7" = --generation ]
+printf '%s\n' '{"event":"start","phase":"parse","wallMs":0}' '{"phase":"parse","wallMs":5}' >> "$CODEGRAPH_TRACE_SHARED_PHASES"
+store=$(sed -n 's/.*"store":"\([^"]*\)".*/\1/p' "$CODEGRAPH_SHARED_CONFIG")
+dir="$store/$4/bases/$8"
+mkdir -p "$dir"
+printf 'sealed data\n' > "$dir/codegraph.db"
+chmod 400 "$dir/codegraph.db"
+: > "$dir/lease"
+printf '%s\n' '` + manifest + `' | sed "s/@GENERATION@/$8/" > "$dir/manifest.json"
+cat "$dir/manifest.json"
+`
+}
+
+// Verification case c-r4-publish through the builder's real path: Kubernetes replaces a stopped
+// pod of a build Job with a new pod of the same Job, which runs the same request. The stopped pod
+// uploaded its generation objects in both buckets and stopped before either index append (here
+// the fake store refuses both appends). Generation objects are immutable, so the replacement must
+// publish under a generation ID of its own: reusing the stopped pod's ID would collide with the
+// stopped pod's objects. The index then lists only the replacement's generation, and the stopped
+// pod's objects stay in place, unlisted, for bucket gc.
+//
+// Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
+func TestExecuteReplacementPodPublishesItsOwnGeneration(t *testing.T) {
+	const job = "example-replaced-build"
+	const stoppedPod, replacementPod = "3f1d2c4b-8a6e-4f0d-9b7c-2e5a1d3c4b6f", "c7e2a9d1-5b3f-4e8a-a6d4-9f1b2c3e4d5a"
+	ctx := t.Context()
+	origin, _, commit, _ := sourceFixture(t)
+	bundlePath := filepath.Join(t.TempDir(), "source.bundle")
+	sourceFixtureGit(t, origin, "bundle", "create", bundlePath, "refs/heads/requested")
+	bundle, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := publicationEngine()
+	manifest := fmt.Sprintf(`{"repo":%q,"repositoryId":%d,"generation":"@GENERATION@","parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}`,
+		publicationRepo, publicationRepositoryID, commit, strings.Repeat("b", 40), publicationEngineJSON)
+	archive := writeReleaseFixtureWithRuntime(t, "", replacementEngine(engine.Hash, manifest))
+	release := engineFixtureInputs(t, archive, fmt.Sprintf("%x", sha256.Sum256(archive)))
+	engine.Release = release.Release
+	buckets := codegraphbases.BucketPair{"us-west1": publicationWest, "us-central1": publicationCentral}
+	fake, store := newPublicationStore(t)
+	for _, bucket := range buckets {
+		fake.put(bucket, "v1/bucket-role.json", []byte(`{"role":"test"}`), fake.now())
+		if err := store.InitializeIndex(ctx, bucket, publicationRepo, publicationRepositoryID, engine); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := Request{
+		Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
+		Commit: commit, DefaultBranch: "main", Run: fixtureListRun, RunSequence: 1, Attempt: 1,
+		ReleaseBaseURL: release.ReleaseBaseURL, ArchiveSHA256: release.ArchiveSHA256,
+		Test: true, Buckets: buckets, TestBuckets: buckets,
+		ProductionBuckets: codegraphbases.BucketPair{"us-west1": "example-prod-west", "us-central1": "example-prod-central"},
+		Sources: codegraphbases.Sources{Revision: 1, Sources: []codegraphbases.Source{
+			{Repo: publicationRepo, RepositoryID: publicationRepositoryID, DefaultBranch: "main"},
+		}},
+		Bundle: &SourceBundle{
+			Bucket: "example-source", RepositoryID: publicationRepositoryID,
+			Object: "acceptance/" + fixtureListRun + "/v1/" + publicationRepo + "/repositories/123456789/source.bundle",
+		},
+	}
+	fake.put(req.Bundle.Bucket, req.Bundle.Object, bundle, fake.now())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/computeMetadata/v1/") {
+			serveBuilderFixtureMetadata(w, r, "us-west1")
+			return
+		}
+		fake.serve(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	t.Setenv("POD_JOB_NAME", job)
+	t.Setenv("POD_NAMESPACE", "builds")
+	t.Setenv("POD_SERVICE_ACCOUNT", "example-builder")
+	t.Setenv("CODEGRAPH_BASES_FAULT", "")
+
+	indexName := publicationIndex(engine)
+	initialIndex := make(map[string]publicationStoredObject, len(buckets))
+	for _, bucket := range buckets {
+		initialIndex[bucket], _ = fake.object(bucket, indexName)
+		fake.refuseWrite(bucket, indexName)
+	}
+	t.Setenv("POD_UID", stoppedPod)
+	if err := Execute(ctx, jobspec.Full, req, io.Discard); err == nil {
+		t.Fatal("the stopped pod's Execute succeeded although the fake store refused both index appends")
+	}
+	var stoppedGeneration string
+	stoppedObjects := make(map[string]publicationStoredObject)
+	for _, bucket := range buckets {
+		ids := fake.generationIDs(bucket, engine)
+		if len(ids) != 1 || (stoppedGeneration != "" && ids[0] != stoppedGeneration) {
+			t.Fatalf("%s holds objects of generations %v after the stopped pod, want the one generation it uploaded in both buckets", bucket, ids)
+		}
+		stoppedGeneration = ids[0]
+		for _, leaf := range []string{"manifest.json", "codegraph.db.zst"} {
+			name := publicationObject(engine, stoppedGeneration, leaf)
+			object, exists := fake.object(bucket, name)
+			if !exists {
+				t.Fatalf("the stopped pod stopped before it uploaded %s in %s", name, bucket)
+			}
+			stoppedObjects[bucket+"/"+name] = object
+		}
+		if index, _ := fake.object(bucket, indexName); index.generation != initialIndex[bucket].generation || !bytes.Equal(index.body, initialIndex[bucket].body) {
+			t.Fatalf("the stopped pod changed the index in %s although its append was refused", bucket)
+		}
+		fake.allowWrite(bucket, indexName)
+	}
+	stopped, err := store.ReadRunResult(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine.Hash, job, stoppedPod)
+	if err != nil || stopped.Generation != stoppedGeneration {
+		t.Fatalf("stopped pod receipt = %+v, %v; want generation %s, the one whose objects it left", stopped, err, stoppedGeneration)
+	}
+
+	t.Setenv("POD_UID", replacementPod)
+	if err := Execute(ctx, jobspec.Full, req, io.Discard); err != nil {
+		t.Fatalf("the replacement pod of Job %s did not publish: %v", job, err)
+	}
+	replacement, err := store.ReadRunResult(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine.Hash, job, replacementPod)
+	if err != nil {
+		t.Fatalf("read the replacement pod's receipt: %v", err)
+	}
+	if replacement.Generation == stoppedGeneration || !codegraphbases.ValidGeneration(replacement.Generation) {
+		t.Fatalf("the replacement pod published generation %q; want a new generation ID, not the stopped pod's %s", replacement.Generation, stoppedGeneration)
+	}
+	for region, bucket := range buckets {
+		if got := replacement.Buckets[region]; got.Result != "ok" || got.Entry != replacement.Generation {
+			t.Errorf("replacement pod result in %s = %+v, want ok for generation %s", region, got, replacement.Generation)
+		}
+		if ids := publicationIDs(readPublicationIndex(t, store, bucket, engine).Entries); !reflect.DeepEqual(ids, []string{replacement.Generation}) {
+			t.Errorf("index in %s lists %v, want only the replacement's generation %s", bucket, ids, replacement.Generation)
+		}
+		for _, leaf := range []string{"manifest.json", "codegraph.db.zst"} {
+			name := publicationObject(engine, stoppedGeneration, leaf)
+			before := stoppedObjects[bucket+"/"+name]
+			if after, exists := fake.object(bucket, name); !exists || after.generation != before.generation || !bytes.Equal(after.body, before.body) {
+				t.Errorf("the replacement removed or replaced the stopped pod's %s in %s", name, bucket)
+			}
+		}
+		want := slices.Sorted(slices.Values([]string{stoppedGeneration, replacement.Generation}))
+		if ids := fake.generationIDs(bucket, engine); !reflect.DeepEqual(ids, want) {
+			t.Errorf("%s holds objects of generations %v, want the stopped pod's and the replacement's %v", bucket, ids, want)
+		}
 	}
 }
 
