@@ -3845,7 +3845,7 @@
       "construction": "manually_constructed_from_struct",
       "source_path": "packages/envoy/internal/dispatch/model/model.go",
       "source_symbol": "AskAnsweredEventPayload",
-      "notes": "The declared type holds members that a read of the post fills in and no production writer stores in the event. This example shows that each of them survives a decode."
+      "notes": "The declared type holds members that no production writer stores in this event: a read of the post fills them in, or an event of another type carries them. This example shows that each of them survives a decode."
     },
     {
       "file": "ask.edited-struct-read-members.json",
