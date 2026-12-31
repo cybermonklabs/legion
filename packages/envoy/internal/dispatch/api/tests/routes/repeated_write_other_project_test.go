@@ -137,9 +137,11 @@ func requestText(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteFo
 
 const otherProjectWalkParts = 4
 
+var otherProjectWalkChecks = []string{"POST /api/v2/issues", "POST /api/v2/issues/{key}/comments"}
+
 func walkWithOtherProjectsHidden(t *testing.T, part int) {
 	tour := witnessedTour(t)
-	walking, walked := map[string]bool{}, map[string]bool{}
+	sentByALogin, walking, walked := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	at := 0
 	for _, step := range testserver.TourSteps() {
 		route := tour.StepRoute(t, step)
@@ -147,16 +149,20 @@ func walkWithOtherProjectsHidden(t *testing.T, part int) {
 			continue
 		}
 		at++
+		write := route.Method + " " + route.Pattern
 		if at%otherProjectWalkParts != part%otherProjectWalkParts {
+			if slices.Contains(otherProjectWalkChecks, write) && !sentByALogin[write] {
+				_, request := step.SetupMethod(t, tour)
+				sentByALogin[write] = request.As.Login != ""
+			}
 			continue
 		}
-		write := route.Method + " " + route.Pattern
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if request.As.Login == "" {
 				return
 			}
-			walking[write] = true
+			sentByALogin[write], walking[write] = true, true
 			key := uuid.NewString()
 			requireWritten(t, "the first send", tour.Send(t, route, request, key), step.Status)
 			settleWrites(t, tour.Served)
@@ -169,11 +175,43 @@ func walkWithOtherProjectsHidden(t *testing.T, part int) {
 			repeatSeeingOnly(t, tour.Database, own, sent, func() *httptest.ResponseRecorder { return tour.Send(t, route, request, key) }, nil)
 		})
 	}
-	for _, write := range []string{"POST /api/v2/issues", "POST /api/v2/issues/{key}/comments"} {
+	for _, write := range otherProjectWalkChecks {
+		if !sentByALogin[write] {
+			t.Errorf("the tour sends no keyed %s with a login: the walk doesn't hold it", write)
+		}
 		if walking[write] && !walked[write] {
 			t.Errorf("the walk kept no project of %s in sight", write)
 		}
 	}
+}
+
+func memberOrder(t *testing.T, body []byte) (names []string) {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if _, err := decoder.Token(); err != nil {
+		t.Fatalf("read an answer's members: %v\n%s", err, body)
+	}
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			t.Fatalf("read an answer's members: %v\n%s", err, body)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatalf("read an answer's members: %v\n%s", err, body)
+		}
+		names = append(names, name.(string))
+	}
+	return names
+}
+
+func firstRowOrder(t *testing.T, body []byte) []string {
+	t.Helper()
+	var plan struct{ Rows []json.RawMessage }
+	if err := json.Unmarshal(body, &plan); err != nil || len(plan.Rows) == 0 {
+		t.Fatalf("the answer holds no row (%v): %s", err, body)
+	}
+	return memberOrder(t, plan.Rows[0])
 }
 
 // TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees1 and the three tests after it each walk a quarter of the
@@ -228,8 +266,8 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 		return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Body.Bytes()
 	})
 	want := strings.Replace(whole, needs, needs+`,"reason":"Dispatch refused this change."`, 1)
-	if !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), want) {
-		t.Errorf("the repeat answers %d %s, want the kept review without the other project's issue %s", again.Code, again.Body.String(), want)
+	if !isKeptAnswer(again, http.StatusOK) || again.Body.String() != want {
+		t.Errorf("the repeat answers %d %s\nwant the kept review without the other project's issue, in the kept answer's order: %s", again.Code, again.Body.String(), want)
 	}
 }
 
@@ -272,6 +310,12 @@ func TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden(t *testing.T
 	differing := slices.DeleteFunc(membersThatDiffer(t, shown, again.Body.Bytes()), func(member string) bool { return member == "write_recipients" })
 	if !isKeptAnswer(again, http.StatusOK) || len(differing) != 0 {
 		t.Errorf("the repeat answers %d %s, want what a fresh read of the plan answers then: %s", again.Code, again.Body.String(), shown)
+	}
+	if got, want := memberOrder(t, again.Body.Bytes()), memberOrder(t, first.Body.Bytes()); !slices.Equal(got, want) {
+		t.Errorf("the repeat's members stand in the order %q, want the kept answer's %q", got, want)
+	}
+	if got, want := firstRowOrder(t, again.Body.Bytes()), firstRowOrder(t, first.Body.Bytes()); !slices.Equal(got, want) {
+		t.Errorf("the repeat's row members stand in the order %q, want the kept answer's %q", got, want)
 	}
 }
 
