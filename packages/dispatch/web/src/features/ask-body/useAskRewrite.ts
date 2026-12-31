@@ -9,6 +9,7 @@ import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { compareTimestamps } from "../../lib/timestamps";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
+import { blockQuestionKey } from "../inbox/block-question";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -78,9 +79,11 @@ export function useAskRewrite({
   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
   const readAgain = (rewritten: Ask): Promise<void> =>
     Promise.all(
-      [...ownerReadKeys(rewritten), ["ask-thread", rewritten.id]].map((queryKey) =>
-        queryClient.invalidateQueries({ queryKey })
-      )
+      [
+        ...ownerReadKeys(rewritten),
+        ["ask-thread", rewritten.id],
+        blockQuestionKey(rewritten.block_artifact?.id),
+      ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
     ).then(() => {
       const { promise, resolve } = Promise.withResolvers<void>();
       notifyManager.schedule(resolve);

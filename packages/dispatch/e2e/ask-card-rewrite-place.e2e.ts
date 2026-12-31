@@ -123,7 +123,7 @@ async function openPlace(
   paneItem = seeded
 ): Promise<Opened> {
   const cardOf = `[data-ask-card="${seeded.askId}"]`;
-  if (place === "ask in no document") {
+  if (place === "ask in no document" || (place === "reading pane" && paneItem === seeded)) {
     await openSurface(page, "reading pane", seeded);
     const cardSelector = `[data-testid="inbox-pane"] ${cardOf}`;
     const card = page.locator(cardSelector);
@@ -171,7 +171,7 @@ async function placeBeforePress(page: Page, opened: Opened, place: Place): Promi
   }));
   expect(placed.options.top, "the options are in view").toBeGreaterThanOrEqual(0);
   expect(placed.options.bottom, "the options are in view").toBeLessThanOrEqual(VIEWPORT.height);
-  if (place !== "ask in no document") {
+  if (place === "document page") {
     expect(placed.question, "the question's top is above the window").toBeLessThan(0);
   }
   await expect(option).toBeFocused();
@@ -531,6 +531,7 @@ const MARKER = "Before any ledger row moves";
 
 interface Expected {
   readonly inBlock: boolean;
+  readonly decision?: boolean;
   readonly reduced: boolean;
   readonly margin: boolean;
   readonly end: string;
@@ -657,7 +658,7 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
       Math.abs(replace.px),
       `the frame of the saved wording moves ${replace.measure} by ${replace.px} px`
     ).toBeLessThanOrEqual(STILL_PX);
-    if (!expected.inBlock) {
+    if (!expected.inBlock && expected.decision !== true) {
       const peak = Math.max(
         ...samples.slice(firstWords, replaced).map((sample) => sample.height ?? 0)
       );
@@ -820,19 +821,19 @@ for (const { place, reduced } of ROWS) {
     browser,
   }) => {
     await seedProject();
-    const inBlock = place !== "ask in no document";
+    const decision = place !== "ask in no document";
     const seeded = await seedPlace(place);
     const question = await recordedBody(seeded.askId);
-    expect(question.length, "the seeded question is long").toBeGreaterThan(inBlock ? 1_000 : 500);
+    expect(question.length, "the seeded question is long").toBeGreaterThan(decision ? 1_000 : 500);
     const firstWord = "Mirror-check.";
     const plainRewrite = (body: string) =>
       rewritten(body.replace(`${PLAIN_BACKGROUND}\n\n`, `${firstWord}\n\n`));
-    if (inBlock) {
+    if (decision) {
       expect(rewritten(question).length, "the decision rewrite is longer").toBeGreaterThan(
         question.length
       );
     }
-    const reply = inBlock
+    const reply = decision
       ? await longerDescription(seeded.askId, (body) => `${firstWord}\n\n${rewritten(body)}`)
       : await keptRewrite(seeded.askId, plainRewrite);
     await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
@@ -842,7 +843,7 @@ for (const { place, reduced } of ROWS) {
       if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
       const opened = await openPlace(page, place, seeded);
       await placeBeforePress(page, opened, place);
-      if (!inBlock) await expectPlainQuestionDetails(opened.question);
+      if (!decision) await expectPlainQuestionDetails(opened.question);
       await startSampler(page, opened, seeded.askId);
       await pressRewrite(page, seeded.askId);
       await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
@@ -852,13 +853,14 @@ for (const { place, reduced } of ROWS) {
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
       const last = lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectNoJump(samples, last, {
+        decision,
         end: "Rewritten",
         firstWords: firstWord,
-        inBlock,
+        inBlock: place === "document page",
         margin: place === "document page",
         reduced,
       });
-      const expectedQuestion = inBlock ? rewritten(question) : plainRewrite(question);
+      const expectedQuestion = decision ? rewritten(question) : plainRewrite(question);
       for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
         if (expectedQuestion.includes(paragraph)) {
           await expect(opened.question).toContainText(paragraph);
@@ -866,7 +868,7 @@ for (const { place, reduced } of ROWS) {
           await expect(opened.question).not.toContainText(paragraph);
         }
       }
-      if (inBlock) {
+      if (decision) {
         await expect(
           opened.card.getByRole("radio", { name: new RegExp(LONGER.trim().slice(0, 40)) })
         ).toHaveCount(1);

@@ -180,6 +180,94 @@ test("the end frame keeps the draft until the read of the rewritten ask lands", 
   }
 });
 
+test("a decision's card keeps the draft until its block's rewritten words land, and never draws the old ones again", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk({
+    block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+    block_id: "q1",
+  });
+  const textOf = (question: string) => {
+    const markdown = `:::ask{#q1}\n${question}\n\n- Ship\n- Hold\n:::`;
+    const to = new TextEncoder().encode(markdown).length;
+    return {
+      blocks: [
+        {
+          from: 0,
+          id: "q1",
+          references: { asks: 0, comments: 0 },
+          to,
+          token: "block-1",
+          type: "ask",
+        },
+      ],
+      markdown,
+      token: "text-1",
+      unsettled: false,
+      version: 1,
+    };
+  };
+  const getText = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(textOf(ask.question));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ask_id: ask.id,
+    rewrite: {
+      at: "2026-10-08T00:04:00Z",
+      by: "person",
+      original: agentWording,
+      state: "rewriting",
+    },
+    started: true,
+  });
+  const streams = holdStreams();
+  const { rerender, view } = renderCard(keyedCard(ask));
+  const oldWordsDrawn: number[] = [];
+  const watch = new MutationObserver(() => {
+    if (card().queryByText(ask.question) !== null) oldWordsDrawn.push(performance.now());
+  });
+  try {
+    await card().findByRole("radio", { name: /^Ship/ });
+    await waitFor(() => expect(getText).toHaveBeenCalled());
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship it today?" })));
+    expect(await card().findByText("Ship it today?")).toBeTruthy();
+    await afterFrameAndTasks();
+    watch.observe(screen.getByTestId(`ask-${ask.id}`), {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+
+    const rewritten = openAsk({
+      ...ask,
+      question: "Ship it today, or hold it a week?",
+      rewrite: { at: rewrittenAt, by: "person", original: agentWording, state: "rewritten" },
+    });
+    getText.mockResolvedValue(textOf(rewritten.question));
+    getAsk.mockResolvedValue(thread(rewritten));
+    act(() => streams.reads[0]?.give(END_FRAME));
+    await afterFrameAndTasks();
+    rerender(keyedCard(rewritten));
+    expect(await card().findByText(rewritten.question)).toBeTruthy();
+    await waitFor(() => expect(card().queryByText("Ship it today?")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByTestId(`ask-${ask.id}`).querySelector("[data-ask-question]")
+      ).toHaveAttribute("data-ask-wording", "saved")
+    );
+    expect(card().getByText(rewritten.question)).toBeTruthy();
+    expect(oldWordsDrawn).toStrictEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    streams.readStream.mockRestore();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+    getText.mockRestore();
+  }
+});
+
 test("a draft whose stream drops leaves the card on the ask's read until the read carries the rewrite", async () => {
   const user = userEvent.setup();
   const ask = openAsk();

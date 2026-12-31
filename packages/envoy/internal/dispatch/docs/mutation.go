@@ -295,7 +295,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	if len(op.updates) == 0 {
 		if opts.readSaved != nil {
-			if err := opts.readSaved(fork, start.before, false); err != nil {
+			if err := opts.readSaved(fork, before, false); err != nil {
 				return writtenOperation{}, err
 			}
 		}
