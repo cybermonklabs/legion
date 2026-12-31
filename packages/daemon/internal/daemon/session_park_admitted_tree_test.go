@@ -64,6 +64,7 @@ type admittedParkTree struct {
 
 type admittedParkHold struct {
 	source, task, attempt string
+	role                  claim.Role
 	worker                admittedParkWorker
 }
 
@@ -684,7 +685,7 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 		plan = p.uploadPlan(t, tree.root, markdown+admittedParkHeldTask(claim.RoleTester))
 		p.unseen(t, func() {
 			p.registerPlanAt(t, p.idleWakeRig, tree.root, architect, grant, plan)
-			p.takeHeld(t, tree, tree.root)
+			p.takeHeld(t, tree, tree.root, claim.RoleTester)
 		})
 	}
 	var snapshot dispatch.WorkflowSnapshot
@@ -774,7 +775,7 @@ func (p *admittedParkRig) currentGrant(t *testing.T, key, tree string) func() st
 	}
 }
 
-func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source string) {
+func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source string, role claim.Role) {
 	t.Helper()
 	architect, grant := p.currentArchitect(t, tree.outside), p.currentGrant(t, tree.outside, tree.outside)
 	var status int
@@ -790,7 +791,7 @@ func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source s
 		t.Fatalf("the outside team %s's architect session %s took %s's original task held = %d %s, want 200 and an attempt; Dispatch's slots of %s: %+v",
 			tree.outside, architect.Session, source, status, answerNote(body), source, snapshot.Tasks)
 	}
-	p.holds[tree.name] = append(p.holds[tree.name], admittedParkHold{source: source, task: taken.Task, attempt: taken.Attempt})
+	p.holds[tree.name] = append(p.holds[tree.name], admittedParkHold{source: source, task: taken.Task, attempt: taken.Attempt, role: role})
 }
 
 func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
@@ -800,11 +801,12 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 	p.quiet(t)
 	p.unseen(t, func() {
 		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child, tree.root), plan)
-		p.takeHeld(t, tree, tree.child)
+		p.takeHeld(t, tree, tree.child, claim.RoleReviewer)
 	})
 	holds := p.holds[tree.name]
 	var launched []admittedParkLaunch
 	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
+		p.outsideRuns(t)
 		launched = p.outsideLaunches(tree)
 		return len(launched) >= len(holds)
 	}) {
@@ -824,9 +826,12 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 			t.Fatalf("Dispatch's attempt %s on %s's task %s has team issue %q, current %t and %d launches, want the outside team %s's current, launched attempt",
 				hold.attempt, hold.source, hold.task, attempt.TeamIssue, attempt.Current, len(attempt.Launches), tree.outside)
 		}
-		match := slices.IndexFunc(launched, func(l admittedParkLaunch) bool {
-			return slices.Contains(slices.Collect(maps.Values(l.env)), hold.attempt)
-		})
+		match := slices.IndexFunc(launched, func(l admittedParkLaunch) bool { return hold.worker.pid != 0 && l.pid == hold.worker.pid })
+		if match < 0 {
+			match = slices.IndexFunc(launched, func(l admittedParkLaunch) bool {
+				return slices.Contains(slices.Collect(maps.Values(l.env)), hold.attempt)
+			})
+		}
 		if match < 0 {
 			match = slices.IndexFunc(launched, func(l admittedParkLaunch) bool { return l.role == attempt.Definition.Role })
 		}
@@ -893,6 +898,30 @@ func (p *admittedParkRig) outsideLaunches(tree admittedParkTree) []admittedParkL
 		fresh = append(fresh, admittedParkLaunch{admittedParkWorker{issue: env["LEGION_ISSUE"], role: role, pid: pid, started: started}, env})
 	}
 	return fresh
+}
+
+func (p *admittedParkRig) outsideRuns(t *testing.T) {
+	t.Helper()
+	for _, tree := range p.trees {
+		holds := p.holds[tree.name]
+		for i := range holds {
+			hold := &holds[i]
+			raw, _ := os.ReadFile(filepath.Join(p.pids, tree.outside+"."+string(hold.role)))
+			starts := strings.Fields(string(raw))
+			if hold.worker.pid == 0 && len(starts) == 1 {
+				if worker, err := admittedParkProcess(p.pids, tree.outside, string(hold.role)); err == nil {
+					hold.worker = worker
+				}
+			}
+			if hold.worker.pid == 0 && len(starts) < 2 {
+				continue
+			}
+			if runs, how := hold.worker.runs(); !runs || len(starts) > 1 {
+				t.Fatalf("the outside team %s's %s process for %s's task %s (attempt %s) ended while the rig waited: of the %d processes %v started for that role, the first (pid %d) is %s; the team's processes for other trees' tasks must run through the whole test\nthe daemon's log lines naming %s:\n%s",
+					tree.outside, hold.role, hold.source, hold.task, hold.attempt, len(starts), starts, hold.worker.pid, how, tree.outside, p.logLines(tree.outside, 60))
+			}
+		}
+	}
 }
 
 func (p *admittedParkRig) outsideKept(t *testing.T, tree admittedParkTree) {
@@ -1233,7 +1262,7 @@ func (p *admittedParkRig) acknowledged(t *testing.T, last uint64, marks map[*idl
 		}
 		return all, strings.Join(read, "; ")
 	}
-	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool { all, _ := floors(); return all }) {
+	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool { p.outsideRuns(t); all, _ := floors(); return all }) {
 		_, read := floors()
 		var stuck, keys []string
 		for _, r := range p.rigs() {
@@ -1803,20 +1832,28 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 	for _, tree := range p.trees {
 		var root, team api.OperatorClaim
 		if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
+			p.outsideRuns(t)
 			root, team = p.taskClaimOf(tree.root, claim.RoleImplementer), p.taskClaimOf(tree.outside, admittedParkTeamTaskRole)
 			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
 		}) {
 			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
 				tree.root, root.Token, root.State, root.Generation, root.LastStartFailure, root.UpdateRound, tree.outside, team.Token)
 		}
-		round, past := team.UpdateRound, admittedParkRoundGrace+2*admittedParkSweep
+		round := team.UpdateRound
+		var opened *time.Time
+		if err := p.rigOf(tree.outside).pool.QueryRow(t.Context(), "select min(update_opened_at) from claims where issue = $1 and update_round = $2",
+			tree.outside, round).Scan(&opened); err != nil || opened == nil {
+			t.Fatalf("read when round %s of the outside team %s's pod opened: %v (opened %v)", round, tree.outside, err, opened)
+		}
+		bound := opened.Add(admittedParkRoundGrace)
+		past := max(time.Until(bound), 0) + 2*admittedParkSweep
 		if testwait.Holds(past, admittedParkPoll, func() bool {
 			team = p.taskClaimOf(tree.outside, admittedParkTeamTaskRole)
 			return team.UpdateRound != round || !claimHeldIn(team, supervise.StateQueued, nil) || team.Locator != nil ||
 				slices.ContainsFunc(p.holds[tree.name], func(hold admittedParkHold) bool { runs, _ := hold.worker.runs(); return !runs })
 		}) {
-			t.Fatalf("within %s of round %s of the outside team %s's pod, which runs past the round's %s bound and two sweeps, the team's own task claim %s became %s with round %q and process %+v, or one of the team's %d original task processes ended: the round did not wait for them",
-				past, round, tree.outside, admittedParkRoundGrace, team.Token, team.State, team.UpdateRound, team.Locator, len(p.holds[tree.name]))
+			t.Fatalf("within %s of round %s of the outside team %s's pod, which opened at %s and passed its %s bound at %s, so until two sweeps past that bound, the team's own task claim %s became %s with round %q and process %+v, or one of the team's %d original task processes ended: the round did not wait for them",
+				past, round, tree.outside, opened.Format(time.RFC3339Nano), admittedParkRoundGrace, bound.Format(time.RFC3339Nano), team.Token, team.State, team.UpdateRound, team.Locator, len(p.holds[tree.name]))
 		}
 		if !claimHeldIn(team, supervise.StateQueued, nil) || team.Locator != nil || team.Budgets.LaunchFailures != 0 || team.LastStartFailure != "" {
 			t.Fatalf("the outside team %s's own task claim %s is %s at generation %d with %d launch failures, last start failure %q and process %+v; want it queued, uncharged, while round %s of its pod waits for the outside task processes",
