@@ -464,6 +464,18 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	defer worker.Wait()
 	defer stop()
 	worker.Go(func() { runEventStore(running, cfg, database, wake) })
+	waitingStatements := func() string {
+		answer, err := eventStore.Client(telemetrytest.Admin).Query(ctx, "SELECT count() FROM system.processes WHERE query LIKE 'CREATE TABLE IF NOT EXISTS events.legion_schema_versions%' AND elapsed > 1 FORMAT TabSeparatedRaw")
+		if err != nil {
+			t.Fatalf("read the running statements: %v", err)
+		}
+		return strings.TrimSpace(answer)
+	}
+	testwait.Until(t, "the migrations' first statement to wait for the silent replica", func() (string, bool) {
+		n := waitingStatements()
+		return n, n == "1"
+	})
+	defer func() { t.Logf("PROBE: at the end %s migration statement still waits", waitingStatements()) }()
 	change("name the repository", `update projects set default_repo = $2 where key = $1`, private, added)
 	wake <- struct{}{}
 	namedAt, got := time.Now(), ""
