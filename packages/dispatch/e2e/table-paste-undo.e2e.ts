@@ -243,7 +243,7 @@ test("one shared Undo of a word typed inside a paragraph takes it out on both pa
 
 const NEXT_UNDO_STEP_MS = 600;
 
-// SLOW(>=2s): eight acts, each later than the half second in which the editor joins two into one Undo step, then every page is loaded again twice.
+// SLOW(>=2s): two readers are two browser contexts, which load the document three times, and two edits wait until the editor joins them to no earlier Undo step.
 test("a line that is written, cut, dropped and brought back by Undo reads the same on both pages, on the server and in the stored version, also loaded again", async ({
   browser,
 }) => {
@@ -269,36 +269,39 @@ test("a line that is written, cut, dropped and brought back by Undo reads the sa
         await placeCaret(alice, edge, quote);
         await alice.keyboard.type("abc");
       };
-      for (const [act, ...lines] of [
-        [() => typeAt("after", "Secon"), "First.", "Seconabcd line."],
-        [undo, "First.", "Second line."],
-        [() => deleteEditorText(alice, "nd line."), "First.", "Seco"],
-        [undo, "First.", "Second line."],
-        [() => deleteEditorText(alice, "Se"), "First.", "cond line."],
-        [() => typeAt("before", "line."), "First.", "cond abcline."],
-        [
-          async () => {
-            for (const key of ["End", "Shift+Home", "Shift+ArrowLeft", "Backspace"]) {
-              await alice.keyboard.press(key);
-            }
-          },
-          "First.",
-        ],
-        [undo, "First.", "cond abcline."],
-      ] as const) {
-        await act();
-        await expect.poll(() => shownParagraphs(alice)).toEqual(lines);
+      const dropLine = async () => {
+        for (const key of ["End", "Shift+Home", "Shift+ArrowLeft", "Backspace"]) {
+          await alice.keyboard.press(key);
+        }
+      };
+      const asOwnUndoStep = async (act: () => Promise<void>) => {
         await alice.waitForTimeout(NEXT_UNDO_STEP_MS);
-      }
-
+        await act();
+      };
+      const reads = async (act: () => Promise<void>, ...lines: string[]) => {
+        await act();
+        await expect.poll(() => shownParagraphs(alice), "alice's page").toEqual(lines);
+        await expect.poll(() => shownParagraphs(bob), "bob's page").toEqual(lines);
+      };
       const paragraphsOf = (markdown: string) => markdown.trimEnd().split("\n\n");
+      const storedVersion = async () =>
+        paragraphsOf((await getArtifactVersion(id, await latestVersion(id))).markdown);
+
+      await reads(() => typeAt("after", "Secon"), "First.", "Seconabcd line.");
+      await reads(undo, "First.", "Second line.");
+      await reads(() => deleteEditorText(alice, "nd line."), "First.", "Seco");
+      await reads(undo, "First.", "Second line.");
+      await reads(() => deleteEditorText(alice, "Se"), "First.", "cond line.");
+      await reads(() => asOwnUndoStep(() => typeAt("before", "line.")), "First.", "cond abcline.");
+      await reads(() => asOwnUndoStep(dropLine), "First.");
+      await expect.poll(storedVersion, "the stored version without the line").toEqual(["First."]);
+      await reads(undo, "First.", "cond abcline.");
+
       const everywhere = async () => ({
         "alice's page": await shownParagraphs(alice),
         "bob's page": await shownParagraphs(bob),
         "the server's document": paragraphsOf((await getArtifactText(id)).markdown),
-        "the stored version": paragraphsOf(
-          (await getArtifactVersion(id, await latestVersion(id))).markdown
-        ),
+        "the stored version": await storedVersion(),
       });
       const right = ["First.", "cond abcline."];
       const same = {

@@ -138,3 +138,20 @@ test("an Undo in a line that it had brought back and that somebody else then del
   expect(manager.undo()).toBeNull();
   expect(nodes.toJSON()).toEqual({ n2: { name: "a" } });
 });
+
+test("an Undo beside a letter with the largest clock there can be brings the whole line back", () => {
+  const seed = new Y.Doc();
+  seed.getArray<Y.Text>("lines").push([new Y.Text("x")]);
+  const other = loadedAgain(seed);
+  other.clientID = 9;
+  other.store.clients.set(9, [new Y.GC(Y.createID(9, 0), Number.MAX_SAFE_INTEGER - 1)]);
+  other.getArray<Y.Text>("lines").get(0).insert(1, "a");
+  const doc = loadedAgain(other);
+  const lines = doc.getArray<Y.Text>("lines");
+  const manager = new Y.UndoManager(lines, { captureTimeout: 0 });
+  lines.get(0).insert(2, "b");
+  lines.delete(0, 1);
+  manager.undo();
+  expect(lines.toJSON()).toEqual(["xab"]);
+  expect(loadedAgain(doc).getArray("lines").toJSON()).toEqual(["xab"]);
+});

@@ -21,19 +21,33 @@ function textOf(line: unknown): Y.XmlText {
   return text;
 }
 
-const lettersOf = (text: Y.XmlText) =>
-  (text.toDelta() as { insert: string }[]).map(({ insert }) => insert).join("");
+const deltaOf = (text: Y.XmlText) =>
+  text.toDelta() as { attributes?: Record<string, unknown>; insert: string }[];
 
-const read = (doc: Y.Doc) =>
+const lettersOf = (text: Y.XmlText) =>
+  deltaOf(text)
+    .map(({ insert }) => insert)
+    .join("");
+
+const boldShown = (text: Y.XmlText) =>
+  deltaOf(text)
+    .map(({ attributes, insert }) =>
+      attributes?.strong ? insert.replaceAll(/./gu, "$&\u0332") : insert
+    )
+    .join("");
+
+const read = (doc: Y.Doc, textShown = lettersOf) =>
   linesOf(doc)
     .toArray()
     .map((line) =>
       (line as Y.XmlElement)
         .toArray()
-        .map((part) => (part instanceof Y.XmlText ? lettersOf(part) : "|"))
+        .map((part) => (part instanceof Y.XmlText ? textShown(part) : "|"))
         .join("")
     )
     .join("\n");
+
+const readWithBold = (doc: Y.Doc) => read(doc, boldShown);
 
 interface Writer {
   readonly doc: Y.Doc;
@@ -47,7 +61,7 @@ function managerOf(view: EditorView): EditorUndoManager {
 }
 
 function write({ doc, manager }: Writer, change: (lines: Y.XmlFragment) => void): void {
-  manager.lastChange = 0;
+  manager.closeStep();
   doc.transact((transaction) => {
     transaction.meta.set("addToHistory", true);
     change(linesOf(doc));
@@ -199,58 +213,107 @@ test("a line that is written, cut, dropped and brought back at a person's pace r
         () => cut(alice, 7, 22),
         () => undo(alice),
       ].map((act) => () => {
-        manager.lastChange = 0;
+        manager.closeStep();
         act();
       }),
     "First.\ncond abcline."
   ));
 
 const FIRST_LETTER = 0x4e00;
-const WRITING = ["type", "type", "cut", "cut", "drop", "undo", "undo", "undo", "redo"];
-const MOVING = [...WRITING, "split", "join"];
+const WRITING = [
+  "type",
+  "type",
+  "cut",
+  "cut",
+  "bold",
+  "plain",
+  "drop",
+  "undo",
+  "undo",
+  "undo",
+  "undo",
+  "redo",
+];
+const MOVING = [...WRITING, "split", "join", "move"];
 const RESTORED_TWICE = ["cut to the end", "undo", "type", "drop", "undo"];
 const STEPS = 22;
 
-function acted(writer: Writer, act: string, next: Next, letter: () => string): void {
-  if (act === "undo" || act === "redo") {
-    writer.manager[act]();
-    return;
-  }
-  write(writer, (lines) => {
-    const at = act === "drop" || act === "join" ? lines.length - 1 : next(lines.length);
-    const text = textOf(lines.get(at));
-    const { length } = text;
-    const place = next(length + 1);
-    switch (act) {
-      case "type":
-        text.insert(place, Array.from({ length: 1 + next(3) }, letter).join(""));
-        break;
-      case "cut":
-        if (place < length) text.delete(place, Math.min(1 + next(5), length - place));
-        break;
-      case "cut to the end":
-        if (place < length) text.delete(place, length - place);
-        break;
-      case "split": {
-        const tail = lettersOf(text).slice(place);
-        const line = new Y.XmlElement("paragraph");
-        if (tail) text.delete(place, tail.length);
-        line.insert(0, [new Y.XmlText(tail)]);
-        lines.insert(at + 1, [line]);
-        break;
-      }
-      case "join":
-        if (at > 0) {
-          const before = textOf(lines.get(at - 1));
-          before.insert(before.length, lettersOf(text));
-          lines.delete(at, 1);
-        }
-        break;
-      case "drop":
-        if (at > 0) lines.delete(at, 1);
-        break;
+interface Change {
+  readonly taken: Letters;
+  readonly written: Letters;
+}
+
+const lettersIn = (text: string) => [...text.replaceAll("\n", "")];
+
+const minus = (one: Letters, other: Letters): Letters =>
+  new Set([...one].filter((letter) => !other.has(letter)));
+
+const newLine = (words: string) => {
+  const line = new Y.XmlElement("paragraph");
+  line.insert(0, [new Y.XmlText(words)]);
+  return line;
+};
+
+function textToWriteIn(lines: Y.XmlFragment, at: number): Y.XmlText {
+  if (lines.length === 0) lines.insert(0, [newLine("")]);
+  const line = lines.get(at);
+  if (line instanceof Y.XmlElement && line.length === 0) line.insert(0, [new Y.XmlText()]);
+  return textOf(line);
+}
+
+function wrote(lines: Y.XmlFragment, act: string, next: Next, letter: () => string): void {
+  const at = next(lines.length);
+  const text = textToWriteIn(lines, at);
+  const place = next(text.length + 1);
+  const rest = text.length - place;
+  const few = Math.min(1 + next(5), rest);
+  switch (act) {
+    case "type":
+      text.insert(place, Array.from({ length: 1 + next(3) }, letter).join(""));
+      break;
+    case "cut":
+      if (few > 0) text.delete(place, few);
+      break;
+    case "cut to the end":
+      if (rest > 0) text.delete(place, rest);
+      break;
+    case "bold":
+      if (few > 0) text.format(place, few, { strong: {} });
+      break;
+    case "plain":
+      if (few > 0) text.format(place, few, { strong: null });
+      break;
+    case "drop":
+      if (lines.length > 1) lines.delete(at, 1);
+      break;
+    case "move": {
+      const line = newLine(lettersOf(text));
+      lines.delete(at, 1);
+      lines.insert(next(lines.length + 1), [line]);
+      break;
     }
-  });
+    case "split": {
+      const line = newLine(lettersOf(text).slice(place));
+      if (rest > 0) text.delete(place, rest);
+      lines.insert(at + 1, [line]);
+      break;
+    }
+    case "join":
+      if (at > 0) {
+        const before = textToWriteIn(lines, at - 1);
+        before.insert(before.length, lettersOf(text));
+        lines.delete(at, 1);
+      }
+      break;
+  }
+}
+
+function acted(writer: Writer, act: string, next: Next, letter: () => string): Change {
+  const held: Letters = new Set(lettersIn(read(writer.doc)));
+  if (act === "undo" || act === "redo") writer.manager[act]();
+  else write(writer, (lines) => wrote(lines, act, next, letter));
+  const holds: Letters = new Set(lettersIn(read(writer.doc)));
+  return { taken: minus(held, holds), written: minus(holds, held) };
 }
 
 const script = (acts: readonly string[], seed: number, next: Next) => [
@@ -265,63 +328,53 @@ interface PlainRoom extends Played {
   sync(): void;
 }
 
-function plainRoom(views: Pick<Room, "alice" | "bob">): PlainRoom {
+function plainRoom(views: Pick<Room, "alice" | "bob">, aliceForgets: boolean): PlainRoom {
   const server = new Y.Doc();
-  linesOf(server).insert(
-    0,
-    ["abcdefgh", "ijklmnop"].map((words) => {
-      const line = new Y.XmlElement("paragraph");
-      line.insert(0, [new Y.XmlText(words)]);
-      return line;
-    })
-  );
+  linesOf(server).insert(0, ["abcdefgh", "ijklmnop"].map(newLine));
   const seed = Y.encodeStateAsUpdate(server);
   const sent: Uint8Array[] = [];
   const pending: { from: Y.Doc; update: Uint8Array }[] = [];
-  const writer = (clientID: number, view: EditorView): Writer => {
-    const doc = new Y.Doc();
-    doc.clientID = clientID;
-    Y.applyUpdate(doc, seed, RELAY);
+  const aliceDoc = new Y.Doc({ gc: aliceForgets });
+  const bobDoc = new Y.Doc();
+  aliceDoc.clientID = 1;
+  bobDoc.clientID = 2;
+  const pages = [aliceDoc, bobDoc];
+  for (const page of pages) Y.applyUpdate(page, seed, RELAY);
+  for (const doc of [server, ...pages]) {
     doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === RELAY) return;
       sent.push(update);
       pending.push({ from: doc, update });
     });
-    return { doc, manager: new EditorUndoManager(view, linesOf(doc)) };
-  };
-  const alice = writer(1, views.alice);
-  const bob = writer(2, views.bob);
-  const pages = [alice.doc, bob.doc];
+  }
   const parted: string[] = [];
   return {
-    alice,
-    bob,
+    alice: { doc: aliceDoc, manager: new EditorUndoManager(views.alice, linesOf(aliceDoc)) },
+    bob: { doc: bobDoc, manager: new EditorUndoManager(views.bob, linesOf(bobDoc)) },
     pages,
     parted,
     seed,
     sent,
     server,
     sync() {
-      for (const { from, update } of pending.splice(0)) {
+      for (let one = pending.shift(); one !== undefined; one = pending.shift()) {
+        const { from, update } = one;
         for (const doc of [server, ...pages]) if (doc !== from) Y.applyUpdate(doc, update, RELAY);
       }
-      const texts = new Set([...pages, server].map(read));
+      const texts = new Set([...pages, server].map(readWithBold));
       if (texts.size > 1) parted.push(`the sides hold ${JSON.stringify([...texts])}`);
     },
   };
 }
 
-function lettersFrom(first: number): () => string {
-  let count = first;
-  return () => String.fromCodePoint(count++);
-}
+type Turn = (writer: Writer, act: string) => Change;
 
 const ROUNDS = 500;
 
 function generated(
   name: string,
   acts: readonly string[],
-  play: (room: PlainRoom, script: readonly string[], next: Next, letter: () => string) => string[],
+  play: (room: PlainRoom, script: readonly string[], turn: Turn, next: Next) => string[],
   rule?: string
 ): void {
   test(`in ${ROUNDS} generated rounds of ${name}, on every side`, () =>
@@ -329,17 +382,33 @@ function generated(
       "",
       (views) => {
         const failed: string[] = [];
+        let broughtBackTwice = 0;
         for (let seed = 1; seed <= ROUNDS; seed += 1) {
           const next = seeded(seed);
-          const room = plainRoom(views);
-          const wrong = play(room, script(acts, seed, next), next, lettersFrom(FIRST_LETTER));
+          const room = plainRoom(views, seed % 4 !== 1);
+          let letters = FIRST_LETTER;
+          const letter = () => String.fromCodePoint(letters++);
+          const broughtBack = new Map<string, number>();
+          const turn: Turn = (writer, act) => {
+            const change = acted(writer, act, next, letter);
+            if (act === "undo" || act === "redo") {
+              for (const one of change.written)
+                broughtBack.set(one, (broughtBack.get(one) ?? 0) + 1);
+            }
+            return change;
+          };
+          const wrong = play(room, script(acts, seed, next), turn, next);
           room.sync();
           const sides = sidesOf(room, next);
           wrong.push(...room.parted);
           if (new Set(Object.values(sides)).size > 1) wrong.push(JSON.stringify(sides));
           if (wrong.length > 0) failed.push(`seed ${seed}: ${wrong.slice(0, 3).join("; ")}`);
+          if ([...broughtBack.values()].some((times) => times > 1)) broughtBackTwice += 1;
         }
         expect(failed, rule).toEqual([]);
+        expect(broughtBackTwice, "rounds that bring a text back twice").toBeGreaterThan(
+          ROUNDS / 10
+        );
       },
       SHARED_UNDO
     ));
@@ -348,22 +417,23 @@ function generated(
 generated(
   "one writer each Undo and Redo gives the text that stood there",
   MOVING,
-  ({ alice, sync }, acts, next, letter) => {
+  ({ alice, sync }, acts, turn) => {
     const { doc, manager } = alice;
-    const past = [read(doc)];
+    const past = [readWithBold(doc)];
     const future: string[] = [];
     for (const [step, act] of acts.entries()) {
       const undos = manager.undoStack.length;
       const redos = manager.redoStack.length;
-      acted(alice, act, next, letter);
+      turn(alice, act);
       sync();
+      const now = readWithBold(doc);
       if (act === "undo" && undos > 0) future.push(...past.splice(-1));
       else if (act === "redo" && redos > 0) past.push(...future.splice(-1));
       else if (manager.undoStack.length > undos) {
-        past.push(read(doc));
+        past.push(now);
         future.length = 0;
       }
-      if (read(doc) !== past.at(-1)) return [`${act} at ${step}: ${read(doc)}, not ${past.at(-1)}`];
+      if (now !== past.at(-1)) return [`${act} at ${step}: ${now}, not ${past.at(-1)}`];
     }
     return [];
   }
@@ -371,38 +441,29 @@ generated(
 
 const othersTurn = (step: number, next: Next) => step >= RESTORED_TWICE.length && next(2) === 0;
 
-generated(
-  "two writers the text is the same",
-  MOVING,
-  ({ alice, bob, sync }, acts, next, letter) => {
-    for (const [step, act] of acts.entries()) {
-      acted(othersTurn(step, next) ? bob : alice, act, next, letter);
-      if (next(3) > 0) sync();
-    }
-    return [];
+generated("two writers the text is the same", MOVING, ({ alice, bob, sync }, acts, turn, next) => {
+  for (const [step, act] of acts.entries()) {
+    turn(othersTurn(step, next) ? bob : alice, act);
+    if (next(3) > 0) sync();
   }
-);
+  return [];
+});
 
-interface Step {
+interface Step extends Change {
   readonly heard: number;
-  readonly taken: Letters;
-  readonly written: Letters;
 }
 
 interface Own {
+  readonly broughtBack: Set<string>;
   heard: number;
   readonly redo: Step[];
   readonly undo: Step[];
+  readonly unsent: Set<string>;
   readonly writer: Writer;
 }
 
-const minus = (one: Letters, other: Letters): Letters =>
-  new Set([...one].filter((letter) => !other.has(letter)));
-
 const RIGHT =
-  "an Undo brings back only letters that this writer's step took and takes only letters that it wrote, all of them where nothing arrived from the other since, and no letters change their order but those that come back while the other writes between them";
-
-const lettersIn = (text: string) => [...text.replaceAll("\n", "")];
+  "an Undo brings back only letters that this writer's step took and takes only letters that it wrote, all of them where nothing arrived from the other since, and no two letters change their order but where one comes back while the other writes between them";
 
 class LetterOrder {
   private readonly behind = new Map<string, Set<string>>();
@@ -414,34 +475,46 @@ class LetterOrder {
       const behind = this.behind.get(one) ?? new Set();
       this.behind.set(one, behind);
       for (const other of letters.slice(at + 1)) {
-        if (this.behind.get(other)?.has(one))
+        if (this.behind.get(other)?.has(one)) {
           changes.push(`${one}${other} stood the other way round`);
+        }
         behind.add(other);
       }
     }
     return changes;
   }
 
-  forget(letters: Letters): void {
-    for (const letter of letters) this.behind.delete(letter);
-    for (const behind of this.behind.values()) for (const letter of letters) behind.delete(letter);
+  forgetBetween(some: Letters, others: Letters): void {
+    for (const one of some) {
+      for (const other of others) {
+        this.behind.get(one)?.delete(other);
+        this.behind.get(other)?.delete(one);
+      }
+    }
   }
 }
 
-function holdsLetterTwice(text: string): boolean {
-  const letters = lettersIn(text);
+function holdsLetterTwice(doc: Y.Doc): boolean {
+  const letters = lettersIn(read(doc));
   return new Set(letters).size < letters.length;
 }
 
 generated(
   "two writers each Undo and Redo is right for its writer",
   WRITING,
-  ({ alice, bob, pages, server, sync }, acts, next, letter) => {
+  ({ alice, bob, pages, server, sync }, acts, turn, next) => {
     const wrong: string[] = [];
     const order = new LetterOrder();
-    const broughtBack = new Set<string>();
+    order.changesIn(read(server));
     const ofWriter = (writer: Writer): Own => {
-      const own: Own = { heard: 0, redo: [], undo: [], writer };
+      const own: Own = {
+        broughtBack: new Set(),
+        heard: 0,
+        redo: [],
+        undo: [],
+        unsent: new Set(),
+        writer,
+      };
       writer.doc.on("update", (_update: Uint8Array, origin: unknown) => {
         if (origin === RELAY) own.heard += 1;
       });
@@ -453,43 +526,38 @@ generated(
       const { doc, manager } = own.writer;
       const redos = manager.redoStack.length;
       const undos = manager.undoStack.length;
-      const held: Letters = new Set(read(doc));
-      acted(own.writer, act, next, letter);
-      const holds: Letters = new Set(read(doc));
+      const made: Step = { ...turn(own.writer, act), heard: own.heard };
       const redone = manager.redoStack.length - redos;
       const undone = manager.undoStack.length - undos;
-      const made: Step = {
-        heard: own.heard,
-        taken: minus(held, holds),
-        written: minus(holds, held),
-      };
       if (act === "undo" || act === "redo") {
         const popped = own[act].splice(own[act].length + (act === "undo" ? undone : redone));
         const back: Letters = new Set(popped.flatMap(({ taken }) => [...taken]));
         const away: Letters = new Set(popped.flatMap(({ written }) => [...written]));
-        const moved = [...minus(made.written, back), ...minus(made.taken, away)].filter(
-          (letter) => letter !== "\n"
-        );
+        const holds: Letters = new Set(lettersIn(read(doc)));
+        const moved = [...minus(made.written, back), ...minus(made.taken, away)];
         const left = [...minus(back, holds), ...[...away].filter((letter) => holds.has(letter))];
         if (moved.length > 0) wrong.push(`the ${act} at ${step} moved ${moved.join("")}`);
         if (left.length > 0 && popped.every(({ heard }) => heard === own.heard)) {
           wrong.push(`the ${act} at ${step} left out ${left.join("")}`);
         }
+        for (const letter of made.written) own.broughtBack.add(letter);
       } else if (undone > 0) own.redo.length = 0;
       if (undone > 0) own.undo.push(made);
       else if (redone > 0) own.redo.push(made);
-      if ([...pages, server].some((side) => holdsLetterTwice(read(side)))) return [];
+      for (const letter of made.written) own.unsent.add(letter);
+      if (holdsLetterTwice(doc)) return wrong;
       wrong.push(...order.changesIn(read(doc)));
-      if (act === "undo" || act === "redo") {
-        for (const letter of made.written) broughtBack.add(letter);
-      }
       if (next(3) > 0) {
         sync();
-        order.forget(broughtBack);
-        broughtBack.clear();
+        if (holdsLetterTwice(server)) return wrong;
+        order.forgetBetween(one.broughtBack, other.unsent);
+        order.forgetBetween(other.broughtBack, one.unsent);
+        for (const { broughtBack, unsent } of [one, other]) {
+          broughtBack.clear();
+          unsent.clear();
+        }
+        for (const side of [...pages, server]) wrong.push(...order.changesIn(read(side)));
       }
-      if (holdsLetterTwice(read(server))) return [];
-      for (const side of [...pages, server]) wrong.push(...order.changesIn(read(side)));
       if (wrong.length > 0) return wrong;
     }
     return wrong;

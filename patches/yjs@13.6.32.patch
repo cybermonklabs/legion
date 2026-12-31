@@ -1,5 +1,5 @@
 diff --git a/dist/yjs.cjs b/dist/yjs.cjs
-index 81a465d69969ade5d3210c15e0c796992d7969a7..f9e7b4d67adf85cb4c8008b77796791bf061328c 100644
+index 81a465d69969ade5d3210c15e0c796992d7969a7..e74927921118458f3e58d731ad10ccf155ce91c6 100644
 --- a/dist/yjs.cjs
 +++ b/dist/yjs.cjs
 @@ -3525,15 +3525,32 @@ const popStackItem = (undoManager, stack, eventType) => {
@@ -125,7 +125,7 @@ index 81a465d69969ade5d3210c15e0c796992d7969a7..f9e7b4d67adf85cb4c8008b77796791b
 +        if (leftTrace.redone === null) {
 +          leftTrace = null;
 +        } else {
-+          id = createID(leftTrace.redone.client, leftTrace.redone.clock + id.clock - leftTrace.id.clock);
++          id = createID(leftTrace.redone.client, leftTrace.redone.clock + (id.clock - leftTrace.id.clock));
 +          leftTrace = splitEnd(transaction, redoitems, id);
 +          // a copy in the list that is being walked is reached by the walk itself
 +          if (leftTrace.parent === item.parent) leftTrace = null;
@@ -180,7 +180,7 @@ index 81a465d69969ade5d3210c15e0c796992d7969a7..f9e7b4d67adf85cb4c8008b77796791b
        if (left && left.right !== null) {
          // It is not possible to redo this item because it conflicts with a
 diff --git a/dist/yjs.mjs b/dist/yjs.mjs
-index 513519b4efa0fee11983baae9c48d6a6be707927..a4201d207874f140c8cf9745c21d25cb2cae9d4d 100644
+index 513519b4efa0fee11983baae9c48d6a6be707927..d1b57bdea32d70fe86fd70e91a496752121c25f4 100644
 --- a/dist/yjs.mjs
 +++ b/dist/yjs.mjs
 @@ -3488,15 +3488,32 @@ const popStackItem = (undoManager, stack, eventType) => {
@@ -306,7 +306,7 @@ index 513519b4efa0fee11983baae9c48d6a6be707927..a4201d207874f140c8cf9745c21d25cb
 +        if (leftTrace.redone === null) {
 +          leftTrace = null;
 +        } else {
-+          id = createID(leftTrace.redone.client, leftTrace.redone.clock + id.clock - leftTrace.id.clock);
++          id = createID(leftTrace.redone.client, leftTrace.redone.clock + (id.clock - leftTrace.id.clock));
 +          leftTrace = splitEnd(transaction, redoitems, id);
 +          // a copy in the list that is being walked is reached by the walk itself
 +          if (leftTrace.parent === item.parent) leftTrace = null;
@@ -361,7 +361,7 @@ index 513519b4efa0fee11983baae9c48d6a6be707927..a4201d207874f140c8cf9745c21d25cb
        if (left && left.right !== null) {
          // It is not possible to redo this item because it conflicts with a
 diff --git a/src/structs/Item.js b/src/structs/Item.js
-index fca5827090ca1b0fd6fdff1b74d260308e6c9196..8708c12796461288140068d33670d9b406028c3d 100644
+index fca5827090ca1b0fd6fdff1b74d260308e6c9196..c6a7966f59a81f3eeea74c9c500d3e2667684cba 100644
 --- a/src/structs/Item.js
 +++ b/src/structs/Item.js
 @@ -126,6 +126,44 @@ export const splitItem = (transaction, leftItem, diff) => {
@@ -446,7 +446,7 @@ index fca5827090ca1b0fd6fdff1b74d260308e6c9196..8708c12796461288140068d33670d9b4
 +        if (leftTrace.redone === null) {
 +          leftTrace = null
 +        } else {
-+          id = createID(leftTrace.redone.client, leftTrace.redone.clock + id.clock - leftTrace.id.clock)
++          id = createID(leftTrace.redone.client, leftTrace.redone.clock + (id.clock - leftTrace.id.clock))
 +          leftTrace = splitEnd(transaction, redoitems, id)
 +          // a copy in the list that is being walked is reached by the walk itself
 +          if (leftTrace.parent === item.parent) leftTrace = null
