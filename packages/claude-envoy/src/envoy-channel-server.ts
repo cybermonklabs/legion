@@ -112,6 +112,7 @@ import {
   heldRoleText,
   keyTakenDetails,
   keyTakenText,
+  lostRoleText,
   publishConfirmationText,
   publishResultDetails,
   sendConfirmationText,
@@ -4130,7 +4131,7 @@ function installRoleRecord(
   scope: ChannelSetupPart & RelayPart,
   vars: ChannelSessionState,
 ) {
-  const { identity, serialized, sessionStderr, showNotice, followedTopics } = scope
+  const { identity, serialized, sessionStderr, showNotice, followedTopics, deregister } = scope
   const writeRoleRecord = async (file: string, record: AskedRole): Promise<void> => {
     if (vars.shuttingDown) return
     await (options.writePersistedRole ?? writePersistedRole)(file, record)
@@ -4209,7 +4210,9 @@ function installRoleRecord(
     const left = await readLeft()
     if (vars.shuttingDown) return undefined
     const leaves = roleToLeave(role, askedBy, older?.record)
-    const others = left.filter((each) => !sameRole(each.role, role))
+    const others = left.filter(
+      (each) => !sameRole(each.role, role) || each.session_id !== identity.id,
+    )
     if (leaves !== undefined) {
       await writeLeft([...others.filter((each) => !sameRole(each.role, leaves.role)), leaves])
     } else if (others.length < left.length) await writeLeft(others)
@@ -4261,6 +4264,9 @@ function installRoleRecord(
         clientInstanceID: leftBy ?? options.clientInstanceID,
       })
     }
+    if (leftUnder === identity.id || leftBy !== options.clientInstanceID) return true
+    if (vars.shuttingDown) return false
+    await deregister(leftUnder)
     return true
   }
 
@@ -4332,6 +4338,12 @@ function installRoleRecord(
 
   let roleMoves: Promise<unknown> = Promise.resolve()
   let running: RoleMove | undefined
+
+  const isOwnOlderClaim = async (role: string, holder: string): Promise<boolean> => {
+    if (running?.sessionID === holder && sameRole(running.role, role)) return true
+    const left = await readLeft()
+    return left.some((each) => each.session_id === holder && sameRole(each.role, role))
+  }
 
   const rememberRole = async (role: string, isWanted?: () => boolean): Promise<void> => {
     if (running === undefined) return await takeRole(role)
@@ -4407,10 +4419,22 @@ function installRoleRecord(
     })
   }
 
+  const dropLostRole = async (role: string, file: string): Promise<void> => {
+    if (sameRole(role, vars.heldRole)) vars.heldRole = undefined
+    endRole({ identity, vars, followedTopics, role })
+    await dropRoleRecord(file)
+  }
+
+  const loseRole = async (role: string, holder: string, file: string): Promise<void> => {
+    const sessionID = identity.id
+    await dropLostRole(role, file)
+    tellOfRole(role, lostRoleText(role, holder), sessionID)
+  }
+
   const returnToLeftRole = async ({ role, leaves }: AskedRole): Promise<void> => {
-    if (leaves === undefined) return
     const older = await olderRecord()
     if (older === undefined || !sameRole(older.record.role, role)) return
+    if (leaves === undefined) return await dropLostRole(role, older.file)
     await writeRoleRecord(older.file, {
       session_id: leaves.session_id,
       role: leaves.role,
@@ -4507,11 +4531,12 @@ function installRoleRecord(
     })
     if (vars.shuttingDown) return "pending"
     if (!claim.claimed) {
-      if (claim.holder === identity.id) return "pending"
-      if (claim.holder !== persisted.session_id) {
-        endRole({ identity, vars, followedTopics, role: persisted.role })
-        await removeRoleRecord(previousFile)
-      }
+      const { holder } = claim
+      if (holder === sessionID) return "pending"
+      if (holder === persisted.session_id) return "settled"
+      const isOwn = await isOwnOlderClaim(persisted.role, holder)
+      if (isOwn || vars.shuttingDown) return "pending"
+      await loseRole(persisted.role, holder, previousFile)
       return "settled"
     }
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
@@ -4570,13 +4595,11 @@ function installRoleRecord(
     })
     if (vars.shuttingDown) return
     if (!result.claimed) {
-      if (result.holder !== identity.id) {
-        vars.heldRole = undefined
-        endRole({ identity, vars, followedTopics, role })
-        await removeRoleRecord(roleStateFile(options.stateDirectory, identity.id))
-        return
-      }
-      await refreshRoleRecord()
+      const { holder } = result
+      const isOwn = holder === sessionID || (await isOwnOlderClaim(role, holder))
+      if (vars.shuttingDown) return
+      if (isOwn) await refreshRoleRecord()
+      else await loseRole(role, holder, roleStateFile(options.stateDirectory, sessionID))
       return
     }
     logRoleClaimWarnings(warnOnStderr, role, sessionID, result.warnings)

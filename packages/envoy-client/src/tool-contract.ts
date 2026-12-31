@@ -30,6 +30,9 @@ export const heldRoleText = (role: string, released: string | undefined): string
     ? `Now holding role: ${role}`
     : `Now holding role: ${role} (released role ${released})`;
 
+export const lostRoleText = (role: string, holder: string): string =>
+  `This session no longer has the role ${role}: ${holder} holds it.`;
+
 export const legionRoleStaysText = (role: string): string =>
   `Legion gave this agent the role ${role}, and it stays`;
 

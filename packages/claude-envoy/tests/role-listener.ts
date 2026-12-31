@@ -19,6 +19,7 @@ interface RoleClaim {
 
 export function roleListener(sessionID: string) {
   const claims = new Map<string, RoleClaim>()
+  const registered = new Set<string>()
   const lapsed = new Set<string>()
   const silent = new Map<string, "unasked" | "answer lost">()
   const calls: string[] = []
@@ -44,7 +45,11 @@ export function roleListener(sessionID: string) {
     ...recordingClient([], {
       subscribe: async (input) => {
         registrations += 1
+        registered.add(input.sessionID)
         return noInterest(input.sessionID)
+      },
+      unregisterSession: async (input) => {
+        registered.delete(input.sessionID)
       },
       setRole: async (input) => {
         const { sessionID: session, role, soft, previousSessionID } = input
@@ -54,6 +59,7 @@ export function roleListener(sessionID: string) {
         if (silent.get(role) === "unasked") {
           throw new EnvoyUnansweredError("the listener did not answer")
         }
+        registered.add(session)
         const key = listenerRoleKey(role)
         const held = claims.get(key)
         if (held !== undefined && !lapsed.has(held.instance)) {
@@ -104,7 +110,9 @@ export function roleListener(sessionID: string) {
     passes,
     holders: (): Record<string, string> =>
       Object.fromEntries(Array.from(claims, ([role, { instance }]) => [role, instance])),
+    registered: (): readonly string[] => [...registered],
     give: (role: string, claim: RoleClaim): void => {
+      registered.add(claim.session)
       claims.set(listenerRoleKey(role), claim)
     },
     free: (role: string): void => {

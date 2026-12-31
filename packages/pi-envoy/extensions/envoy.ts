@@ -228,6 +228,7 @@ import {
   keyTakenDetails,
   keyTakenText,
   legionRoleStaysText,
+  lostRoleText,
   type MessageMetadataArguments,
   parseEnvoyToolArguments,
   publishConfirmationText,
@@ -9318,8 +9319,9 @@ function installReconcile(
       handle.markRoleSettled(host);
       if (cause.heartbeat !== true) return { decided: true, role: desired };
       const checked = await handle.reassertRole(desired, cause.heldInOutage === desired);
-      const { regain } = checked;
+      const { regain, lostTo } = checked;
       if (vars.shuttingDown) return { decided: false, role: desired };
+      if (lostTo !== undefined) sendNotice(lostRoleText(desired, lostTo));
       const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
       if (regain !== undefined && regained !== undefined) {
         void Promise.resolve()

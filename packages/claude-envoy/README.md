@@ -268,7 +268,10 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   decided on the standing claim: the listener grants it to the process that claim names, grants
   it once nobody renewed that claim inside its live window, and otherwise refuses it naming this
   very session, which keeps the role and the record here and asks again on the next heartbeat.
-  Only a refusal naming a different session ends the role and removes the record. Every claim
+  Only a refusal naming another session ends the role and removes the record, and the agent is
+  told once which session holds the role. A session id from before a `/clear` is no other session
+  while this process still has a request or a role to give back under it: the role stays, and this
+  process ends the older claim and the registration that the claim made. Every claim
   that lands, the tool's, a restore's, a heartbeat's or a Legion pane's, writes each warning the
   listener answers it with to stderr, naming the role and the session, such as that it handed over
   no message of the replaced session and why; `envoy_role_set` also returns them beside the

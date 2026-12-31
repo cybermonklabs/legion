@@ -43,6 +43,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A process that starts after a kill claims the noted role first, and softly.
   Once the session has it, the process gives the recorded role back and tells the agent of both; a refusal that names the session itself means that the killed process got the role, so it counts as having it.
   If another session holds the noted role, the process tells the agent so and restores the recorded role, or the one that the note says was left where the record names the refused role already.
+  Where the record names the refused role and the note names no other, the session has no role.
   While the listener does not answer, the process restores the recorded role, gives nothing back and asks again at each heartbeat.
   A process leaves another process's note alone while it holds a role that it did not restore just before, since the writer may still run.
 
@@ -60,8 +61,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where another process may hold it, as with two terminals on one session, this process first claims it softly and gives it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.
 
 - A role whose request got no answer goes on the same list with a time, `until`, since the listener may have granted it, or may still get the request (`roleClaimMayLand`).
-  Each heartbeat and the next process give it back until that time, whatever the listener answered before, and it leaves the list earlier only where the session gets the role by another request.
+  Each heartbeat and the next process give it back until that time, whatever the listener answered before, and it leaves the list earlier only where the session gets the role by another request under the same session id.
   It is no role that the session had, so no answer and no notice names it as the older one, and no process returns to it.
+
+- A role is lost only where another session holds it: a heartbeat or a start then drops the role with its record and tells the agent once which session that is (`loseRole`).
+  A refusal is no loss where it names the session itself, or a session id from before a `/clear` under which this process still has a request out or a role to give back (`isOwnOlderClaim`).
+  The role then stays, this process gives the claim under the older id back, and the next heartbeat takes the role for the present id.
+  A claim that the listener took up before the `/clear` can register the older id again after it, so giving a role back under an older id ends that id's registration too.
+  The listener keeps a registration that carries another process's client instance id, so a terminal that has resumed the older session loses nothing.
 
 - A role that Legion gave stays: `claimLegionRole` notes the role for its `ChannelSession`, and `envoy_role_set` refuses another role there and sends nothing.
   A process whose Legion claim has not begun refuses nothing, since no file says who gave a role.

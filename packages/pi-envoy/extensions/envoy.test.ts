@@ -15872,6 +15872,8 @@ describe("envoy OMP extension", () => {
     const base = sessionContext("ses_refused");
     const context: SessionContext = {
       ...base,
+      isIdle: () => true,
+      hasPendingMessages: () => false,
       sessionManager: { ...base.sessionManager, getBranch: () => fixture.entries },
       setInterval: (callback) => intervals.push(callback),
       ui: {
@@ -15905,6 +15907,9 @@ describe("envoy OMP extension", () => {
       roleClaimBody("ses_refused", role, { soft: true }),
     ]);
     expect(notifications.filter((message) => message.includes("is now held by"))).toHaveLength(1);
+    expect(fixture.messages.filter((message) => message.includes(role))).toEqual([
+      `This session no longer has the role ${role}: ses_newer holds it.`,
+    ]);
     expect(regained).toEqual([]);
     expect(fixture.entries.filter((entry) => entry.customType === "envoy-role-claim")).toEqual([
       roleClaimRecord(role, "ses_refused"),

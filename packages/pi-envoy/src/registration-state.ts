@@ -99,6 +99,7 @@ export interface LeftHold {
 interface RoleReassertion {
   readonly decided: boolean;
   readonly regain?: RoleRegainReason;
+  readonly lostTo?: string;
 }
 
 export interface TaskHandle {
@@ -554,7 +555,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           `envoy: role ${role} is now held by ${holderText(result.holder)}; this session no longer holds it`,
           "warning"
         );
-        return { decided: true };
+        return { decided: true, lostTo: result.holder };
       }
       logClaimWarnings(deps.log, role, id, result.warnings);
       deps.log.warn("envoy: role re-asserted after the listener lost the claim", {

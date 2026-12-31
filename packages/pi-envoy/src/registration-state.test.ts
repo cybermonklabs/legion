@@ -2015,7 +2015,7 @@ describe("reassertRole", () => {
     });
     harness.control.setRole = async () => ({ claimed: false, holder: "ses_newer" });
     harness.notices.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true });
+    expect(await reassert(harness, false)).toEqual({ decided: true, lostTo: "ses_newer" });
     expect(harness.state.heldRole()).toBeUndefined();
     expect(harness.state.refusalFor("ses_a")).toBe("alpha");
     expect(harness.notices).toEqual([
