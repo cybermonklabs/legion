@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Dispatch reads an issue's Referenced by list one page at a time. `GET /api/v2/reference-rows`
-  (and `GET /api/v1/reference-rows`) answers one page of the list as one surface of the dashboard
+  answers one page of the list as one surface of the dashboard
   draws it: `to` names the issue (any other target is `400 INVALID_REFERENCE`), `surface` is
   `header` (today's issue page) or `details` (the new page, which leaves out the issue's own
   conversation), and `kind` and `node_kind`, each a required comma list, name the edge kinds and
@@ -12,8 +12,8 @@ body: |-
   and the same footnotes for a caller that sends `Dispatch-Trees: 1`; the page is
   `{items, total, limit, offset}` with `total` null, `limit` 1 to 200 (default 20), and beside it
   `node`, `sources`, each `{key, nodes, rows}` with the source's distinct citing nodes and the rows
-  of the whole source the caller may read, and `more`. `GET /api/v2/reference-row-count` (and
-  `GET /api/v1/reference-row-count`) answers `{count}`, the rows the pages hold joined: it tests
+  of the whole source the caller may read, and `more`. `GET /api/v2/reference-row-count`
+  answers `{count}`, the rows the pages hold joined: it tests
   the issue's own row, then counts the rows in one statement that reads no node. Both apply the
   whole read's (`GET /api/v1/references`) source access and visibility rules: each row is held to
   the access rule its source's kind declares, and a restricted member, whom the whole read refuses

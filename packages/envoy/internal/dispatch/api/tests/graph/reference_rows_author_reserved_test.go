@@ -56,7 +56,7 @@ func TestReferencedByPagesAndCountLeaveOutALensAndAConstraintTheirAuthorReserved
 		reader := referenceRowsPerson(handler, login, login == "alice")
 		query := apitest.ReferenceRowsQuery(reference, surface)
 		var rows []string
-		for _, page := range readReferenceRowsPages(t, reader, "/api/v2", query, 0) {
+		for _, page := range readReferenceRowsPages(t, reader, query, 0) {
 			for _, edge := range decodeReferenceRowsEdges(t, page.Items) {
 				rows = append(rows, edge.name())
 			}

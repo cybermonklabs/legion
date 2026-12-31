@@ -530,8 +530,6 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
 		"GET /api/v1/reference-reads":              referenceReads,
 		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
-		"GET /api/v1/reference-rows":               referencedBy,
-		"GET /api/v1/reference-row-count":          referencedBy,
 		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
 		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
