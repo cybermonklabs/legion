@@ -262,11 +262,13 @@ export type ControllerFeedEventPayload = z.output<typeof ControllerFeedEventPayl
 export interface CheckInChangedEventPayload {
   readonly check_in_id: string;
   readonly thread_id: string;
+  readonly previous_thread_id?: string;
   readonly session_id: string;
   readonly previous_session_id?: string;
   readonly state: "active" | "paused" | "removed";
   readonly change:
     | "created"
+    | "moved"
     | "agent"
     | "paused"
     | "resumed"

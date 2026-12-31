@@ -176,7 +176,7 @@ func (walk *ownerlessWalk) readEach(t *testing.T) {
 		}
 		for _, control := range walk.thread.controls {
 			word := control.marker
-			if strings.HasSuffix(step.route.Pattern, "/followers") || strings.HasSuffix(step.route.Pattern, "/check-in") {
+			if strings.HasSuffix(step.route.Pattern, "/followers") {
 				word = ""
 			}
 			for _, reader := range []struct {

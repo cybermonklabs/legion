@@ -209,8 +209,7 @@ api.checkInInput interval_hours none
 api.checkInInput prompt none
 api.checkInInput session_id none
 api.checkInInput state none
-api.checkInSettingsInput interval_hours none
-api.checkInSettingsInput prompt none
+api.checkInInput thread_id none
 api.checkResultRetractionInput actor.act.agent none
 api.checkResultRetractionInput actor.act.run none
 api.checkResultRetractionInput actor.act.scopes[] none

@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOwnForAPI, Read: core.ReadNoHistory,
 		Description: "The check-ins that name the session the path names and are not removed, the oldest first: each one's " +
 			"issue_key, thread_id and thread_url (dispatch://<issue_key>/comment/<thread_id>), state (active or paused), " +
-			"issue_open, interval_hours, the issue's prompt and next_due_at, which is null while the check-in is paused or " +
+			"issue_open, interval_hours, the check-in's prompt and next_due_at, which is null while the check-in is paused or " +
 			"its issue is closed. now is Dispatch's check-in clock at the read: the session's plugin waits next_due_at - now " +
 			"and then records the reminder with POST /api/v2/check-ins/{id}/reminders. A session reads its own check-ins of " +
 			"every project. Under a bearer credential, for the session itself alone: a credential that proves another " +

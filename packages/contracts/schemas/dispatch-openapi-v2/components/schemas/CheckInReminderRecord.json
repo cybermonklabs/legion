@@ -18,7 +18,7 @@
       "type": "string"
     },
     "text": {
-      "description": "The issue's prompt at the record.",
+      "description": "The check-in's prompt at the record.",
       "type": "string"
     },
     "thread_id": {

@@ -4,9 +4,11 @@ package issues_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -37,23 +40,16 @@ type checkInView struct {
 	Mark          model.CheckInMark `json:"mark"`
 }
 
-type checkInSettings struct {
-	Prompt        string `json:"prompt"`
-	IntervalHours int    `json:"interval_hours"`
+type checkInReminderLine struct {
+	ID        string `json:"id"`
+	ThreadID  string `json:"thread_id"`
+	SessionID string `json:"session_id"`
+	Text      string `json:"text"`
 }
 
-type checkInsOfIssue struct {
-	Settings *checkInSettings `json:"settings"`
-	CheckIns []checkInView    `json:"check_ins"`
-}
-
-type checkInOfThread struct {
-	CheckIn   *checkInView     `json:"check_in"`
-	Settings  *checkInSettings `json:"settings"`
-	Reminders []struct {
-		ID   string `json:"id"`
-		Text string `json:"text"`
-	} `json:"reminders"`
+type issueCheckIn struct {
+	CheckIn   *checkInView          `json:"check_in"`
+	Reminders []checkInReminderLine `json:"reminders"`
 }
 
 type checkInFixture struct {
@@ -86,11 +82,22 @@ func newCheckInFixtureServing(t *testing.T, start time.Time, serving testserver.
 	return f
 }
 
-func (f checkInFixture) readThread(t *testing.T, thread, as string) checkInOfThread {
+func checkInTarget(issue string) string { return "/api/v2/issues/" + issue + "/check-in" }
+
+func (f checkInFixture) readIssue(t *testing.T, issue, as string) issueCheckIn {
 	t.Helper()
-	response := f.send(t, http.MethodGet, "/api/v2/comments/"+thread+"/check-in", nil, as)
-	requireStatus(t, "read the thread's check-in", response, http.StatusOK, "")
-	return apitest.DecodeBody[checkInOfThread](t, response)
+	response := f.send(t, http.MethodGet, checkInTarget(issue), nil, as)
+	requireStatus(t, "read the issue's check-in", response, http.StatusOK, "")
+	return apitest.DecodeBody[issueCheckIn](t, response)
+}
+
+func (f checkInFixture) issueOf(t *testing.T, comment string) string {
+	t.Helper()
+	var issue string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select issue_key from comments where id = $1::uuid`, comment).Scan(&issue); err != nil {
+		t.Fatalf("read the issue of comment %s: %v", comment, err)
+	}
+	return issue
 }
 
 func (f checkInFixture) send(t *testing.T, method, target string, body map[string]any, as string) *httptest.ResponseRecorder {
@@ -115,7 +122,7 @@ func (f checkInFixture) thread(t *testing.T, body string) string {
 
 func (f checkInFixture) turnOn(t *testing.T, thread, session, as string) checkInView {
 	t.Helper()
-	response := f.send(t, http.MethodPut, "/api/v2/comments/"+thread+"/check-in", map[string]any{"session_id": session}, as)
+	response := f.send(t, http.MethodPut, checkInTarget(f.issueOf(t, thread)), map[string]any{"thread_id": thread, "session_id": session}, as)
 	requireStatus(t, "turn on a check-in", response, http.StatusCreated, "")
 	return apitest.DecodeBody[checkInView](t, response)
 }
@@ -164,11 +171,14 @@ func TestAPersonTurnsOnACheckInAndJoinsTheThreadRead(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	thread := f.thread(t, "Report here on the hour.")
+	reply := f.reply(t, thread, "A reply in the thread.", "alice")
 
-	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	turned := f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"thread_id": reply, "session_id": apitest.AnswersSession}, "bob")
+	requireStatus(t, "turn on a check-in by a reply of the thread", turned, http.StatusCreated, "")
+	view := apitest.DecodeBody[checkInView](t, turned)
 	if view.ThreadID != thread || view.IssueKey != f.Issue || view.Owner != "bob" || view.SessionID != apitest.AnswersSession ||
 		view.State != model.CheckInStateActive {
-		t.Fatalf("the new check-in reads %+v", view)
+		t.Fatalf("the new check-in reads %+v, want the thread's first comment %s", view, thread)
 	}
 	if view.Prompt != approvedDefaultPrompt || view.IntervalHours != 2 {
 		t.Fatalf("the new check-in has the prompt %q every %d hours, want the approved default prompt every 2 hours", view.Prompt, view.IntervalHours)
@@ -190,51 +200,54 @@ func TestAPersonTurnsOnACheckInAndJoinsTheThreadRead(t *testing.T) {
 	}
 	var prompt string
 	var hours int
-	if err := f.Database.Pool.QueryRow(t.Context(), `select prompt, interval_hours from issue_check_in_settings where issue_key = $1`, f.Issue).Scan(&prompt, &hours); err != nil {
-		t.Fatalf("read the issue's check-in settings: %v", err)
+	if err := f.Database.Pool.QueryRow(t.Context(), `select prompt, interval_hours from check_ins where id = $1::uuid`, view.ID).Scan(&prompt, &hours); err != nil {
+		t.Fatalf("read the check-in's row: %v", err)
 	}
 	if prompt != approvedDefaultPrompt || hours != 2 {
-		t.Fatalf("the issue's settings are %q every %d hours, want the approved default prompt every 2 hours", prompt, hours)
+		t.Fatalf("the check-in's row holds %q every %d hours, want the approved default prompt every 2 hours", prompt, hours)
 	}
+}
+
+func TestAPromptOfUpToTheLimitFitsTheCheckIn(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
+	for _, length := range []int{2500, checkins.MaxPromptLength} {
+		prompt := strings.Repeat("é", length)
+		changed := f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"prompt": prompt}, "bob")
+		requireStatus(t, fmt.Sprintf("a prompt of %d characters", length), changed, http.StatusOK, "")
+		if got := apitest.DecodeBody[checkInView](t, changed); got.ID != view.ID || got.Prompt != prompt {
+			t.Fatalf("after a prompt of %d characters the check-in reads %d characters", length, len([]rune(got.Prompt)))
+		}
+	}
+	requireStatus(t, "a prompt one character over the limit", f.send(t, http.MethodPut, checkInTarget(f.Issue),
+		map[string]any{"prompt": strings.Repeat("é", checkins.MaxPromptLength+1)}, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
 }
 
 func TestOnlyTheOwnerChangesACheckIn(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	thread := f.thread(t, "Report here on the hour.")
+	other := f.thread(t, "Another thread.")
 	f.turnOn(t, thread, apitest.AnswersSession, "bob")
-	target := "/api/v2/comments/" + thread + "/check-in"
+	target := checkInTarget(f.Issue)
 
 	for name, body := range map[string]map[string]any{
-		"pause":  {"state": "paused"},
-		"resume": {"state": "active"},
+		"pause":                   {"state": "paused"},
+		"resume":                  {"state": "active"},
+		"agent change":            {"session_id": apitest.AnswersOther},
+		"agent change and pause":  {"session_id": apitest.AnswersOther, "state": "paused"},
+		"prompt and interval":     {"prompt": "Say what you did.", "interval_hours": 4},
+		"move":                    {"thread_id": other},
+		"turn-on in another one":  {"thread_id": other, "session_id": apitest.AnswersOther},
+		"turn-on in the same one": {"thread_id": thread, "session_id": apitest.AnswersOther},
 	} {
 		requireStatus(t, "carol's "+name, f.send(t, http.MethodPut, target, body, "carol"), http.StatusForbidden, "CHECK_IN_NOT_OWNER")
 	}
-	for name, body := range map[string]map[string]any{
-		"agent change":            {"session_id": apitest.AnswersOther},
-		"agent change and resume": {"session_id": apitest.AnswersOther, "state": "active"},
-		"agent change and pause":  {"session_id": apitest.AnswersOther, "state": "paused"},
-	} {
-		requireStatus(t, "carol's "+name, f.send(t, http.MethodPut, target, body, "carol"), http.StatusConflict, "CHECK_IN_EXISTS")
-	}
 	requireStatus(t, "carol's delete", f.send(t, http.MethodDelete, target, nil, "carol"), http.StatusForbidden, "CHECK_IN_NOT_OWNER")
-	requireStatus(t, "carol's settings", f.send(t, http.MethodPut, "/api/v2/issues/"+f.Issue+"/check-in-settings",
-		map[string]any{"prompt": "Say what you did.", "interval_hours": 4}, "carol"), http.StatusForbidden, "CHECK_IN_NOT_OWNER")
-
-	other := f.thread(t, "Another thread.")
-	for _, write := range []struct{ method, target string }{
-		{http.MethodPut, "/api/v2/comments/" + other + "/check-in"},
-		{http.MethodPut, target},
-		{http.MethodDelete, target},
-		{http.MethodPut, "/api/v2/issues/" + f.Issue + "/check-in-settings"},
-	} {
-		body := map[string]any{"session_id": apitest.AnswersSession}
-		if strings.HasSuffix(write.target, "check-in-settings") {
-			body = map[string]any{"prompt": "Say what you did.", "interval_hours": 4}
-		}
-		response := f.send(t, write.method, write.target, body, apitest.AnswersSession)
-		requireStatus(t, "the agent's "+write.method+" "+write.target, response, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		response := f.send(t, method, target, map[string]any{"thread_id": other, "session_id": apitest.AnswersSession}, apitest.AnswersSession)
+		requireStatus(t, "the agent's "+method, response, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
 	}
 	if changes := f.changes(t); len(changes) != 1 {
 		t.Fatalf("the refused writes wrote check_in.changed events %+v, want the create's alone", changes)
@@ -256,30 +269,96 @@ func TestOnlyTheOwnerChangesACheckIn(t *testing.T) {
 	if last := changes[len(changes)-1]; last.Change != model.CheckInChangeRemoved || last.State != model.CheckInStateRemoved {
 		t.Fatalf("the delete wrote %+v", last)
 	}
-	requireStatus(t, "bob's settings once his check-in is removed", f.send(t, http.MethodPut, "/api/v2/issues/"+f.Issue+"/check-in-settings",
-		map[string]any{"prompt": "Say what you did.", "interval_hours": 4}, "bob"), http.StatusForbidden, "CHECK_IN_NOT_OWNER")
+	if view := f.turnOn(t, other, apitest.AnswersOther, "carol"); view.Owner != "carol" {
+		t.Fatalf("carol's check-in after bob's removal reads %+v", view)
+	}
+}
+
+func TestTwoPersonsWhoTurnACheckInOnAtOnceGetOneCheckIn(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	const rounds = 20
+	for round := range rounds {
+		created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "ANS", "title": fmt.Sprintf("Race %d", round), "spec": "Two turn-ons at once.", "force": true,
+		}, "alice")
+		requireStatus(t, fmt.Sprintf("create race %d", round), created, http.StatusCreated, "")
+		issue := apitest.DecodeBody[model.Issue](t, created).Key
+		threads := []string{f.threadOn(t, issue, "Bob's thread."), f.threadOn(t, issue, "Carol's thread.")}
+		start := make(chan struct{})
+		answers := make([]*httptest.ResponseRecorder, 2)
+		var wait sync.WaitGroup
+		for index, person := range []string{"bob", "carol"} {
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				<-start
+				answers[index] = apitest.DispatchRequest(t, f.Handler, http.MethodPut, checkInTarget(issue),
+					map[string]any{"thread_id": threads[index], "session_id": apitest.AnswersSession}, person)
+			}()
+		}
+		close(start)
+		wait.Wait()
+		statuses := map[int]int{}
+		for _, answer := range answers {
+			statuses[answer.Code]++
+			if answer.Code == http.StatusForbidden && apitest.RefusalCode(answer.Body.Bytes()) != "CHECK_IN_NOT_OWNER" {
+				t.Fatalf("round %d: the loser answers %s, want CHECK_IN_NOT_OWNER", round, answer.Body.String())
+			}
+		}
+		if statuses[http.StatusCreated] != 1 || statuses[http.StatusForbidden] != 1 {
+			t.Fatalf("round %d: two turn-ons at once answered %d %s and %d %s, want one 201 and one 403",
+				round, answers[0].Code, answers[0].Body.String(), answers[1].Code, answers[1].Body.String())
+		}
+		if live := apitest.CountRows(t, f.Database, `select count(*) from check_ins where issue_key = $1 and state <> 'removed'`, issue); live != 1 {
+			t.Fatalf("round %d: %s holds %d live check-ins, want 1", round, issue, live)
+		}
+	}
 }
 
 func TestACheckInResumeStartsANewIntervalAndAnAgentChangeKeepsIt(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
-	thread := f.thread(t, "Report here on the hour.")
-	f.turnOn(t, thread, apitest.AnswersSession, "bob")
-	target := "/api/v2/comments/" + thread + "/check-in"
+	f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
+	target := checkInTarget(f.Issue)
 
 	requireStatus(t, "bob's pause", f.send(t, http.MethodPut, target, map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
 	f.clock.Advance(30 * time.Minute)
 	resumedAt := checkInStart.Add(30 * time.Minute)
 	requireStatus(t, "bob's resume", f.send(t, http.MethodPut, target, map[string]any{"state": "active"}, "bob"), http.StatusOK, "")
-	if got := f.readThread(t, thread, "alice").CheckIn; got == nil || got.NextDueAt == nil || !got.NextDueAt.Equal(resumedAt.Add(2*time.Hour)) {
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.NextDueAt == nil || !got.NextDueAt.Equal(resumedAt.Add(2*time.Hour)) {
 		t.Fatalf("after the resume at %s the check-in reads %+v, want next_due_at two hours after the resume", resumedAt, got)
 	}
 
 	f.clock.Advance(15 * time.Minute)
 	requireStatus(t, "bob's agent change", f.send(t, http.MethodPut, target, map[string]any{"session_id": apitest.AnswersOther}, "bob"), http.StatusOK, "")
-	got := f.readThread(t, thread, "alice").CheckIn
+	got := f.readIssue(t, f.Issue, "alice").CheckIn
 	if got == nil || got.SessionID != apitest.AnswersOther || got.NextDueAt == nil || !got.NextDueAt.Equal(resumedAt.Add(2*time.Hour)) {
 		t.Fatalf("after the agent change the check-in reads %+v, want %s due two hours after the resume at %s", got, apitest.AnswersOther, resumedAt)
+	}
+}
+
+func TestAPromptAndIntervalChangeKeepsTheStartOfTheInterval(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
+	f.clock.Advance(30 * time.Minute)
+
+	const prompt = "Say what merged, with links."
+	changed := f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"prompt": prompt, "interval_hours": 4}, "bob")
+	requireStatus(t, "bob's change of the prompt and the interval", changed, http.StatusOK, "")
+	got := apitest.DecodeBody[checkInView](t, changed)
+	if got.ID != view.ID || got.Prompt != prompt || got.IntervalHours != 4 || got.NextDueAt == nil || !got.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) {
+		t.Fatalf("after the change the check-in reads %+v, want the new prompt, every 4 hours from its start", got)
+	}
+	changes := f.changes(t)
+	if last := changes[len(changes)-1]; len(changes) != 2 || last.Change != model.CheckInChangeSettings || last.CheckInID != view.ID {
+		t.Fatalf("the change wrote %+v, want one settings change after the create", changes)
+	}
+	requireStatus(t, "the same prompt and interval again", f.send(t, http.MethodPut, checkInTarget(f.Issue),
+		map[string]any{"prompt": prompt, "interval_hours": 4, "thread_id": view.ThreadID}, "bob"), http.StatusOK, "")
+	if again := f.changes(t); len(again) != 2 {
+		t.Fatalf("a body that changes nothing wrote %+v", again[2:])
 	}
 }
 
@@ -287,18 +366,18 @@ func TestACheckInRefusesASessionDispatchDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	thread := f.thread(t, "Report here on the hour.")
-	target := "/api/v2/comments/" + thread + "/check-in"
+	target := checkInTarget(f.Issue)
 	const stranger = "session-no-one-has-seen"
 
-	requireStatus(t, "a check-in for a session Dispatch does not know", f.send(t, http.MethodPut, target, map[string]any{"session_id": stranger}, "bob"),
+	requireStatus(t, "a check-in for a session Dispatch does not know", f.send(t, http.MethodPut, target, map[string]any{"thread_id": thread, "session_id": stranger}, "bob"),
 		http.StatusBadRequest, "CHECK_IN_INPUT")
-	if got := f.readThread(t, thread, "alice"); got.CheckIn != nil {
+	if got := f.readIssue(t, f.Issue, "alice"); got.CheckIn != nil {
 		t.Fatalf("the refused create left the check-in %+v", got.CheckIn)
 	}
 	f.turnOn(t, thread, apitest.AnswersSession, "bob")
 	requireStatus(t, "an agent change to a session Dispatch does not know", f.send(t, http.MethodPut, target, map[string]any{"session_id": stranger}, "bob"),
 		http.StatusBadRequest, "CHECK_IN_INPUT")
-	if got := f.readThread(t, thread, "alice").CheckIn; got == nil || got.SessionID != apitest.AnswersSession {
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.SessionID != apitest.AnswersSession {
 		t.Fatalf("after the refused agent change the check-in reads %+v, want %s", got, apitest.AnswersSession)
 	}
 	if changes := f.changes(t); len(changes) != 1 {
@@ -326,28 +405,29 @@ func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 	name := func(session string) string { return session[:min(len(session), 24)] }
 
 	for _, session := range []string{slashed, listedOnly, longest} {
-		if view := f.turnOn(t, f.thread(t, "Report here, "+name(session)+"."), session, "bob"); view.SessionID != session {
+		issue := f.secondIssue(t, "Report here, "+name(session)+".")
+		if view := f.turnOn(t, f.threadOn(t, issue, "Report here."), session, "bob"); view.SessionID != session {
 			t.Fatalf("the check-in of %s names %s", name(session), name(view.SessionID))
 		}
 	}
 	thread := f.thread(t, "Report here.")
-	target := "/api/v2/comments/" + thread + "/check-in"
+	target := checkInTarget(f.Issue)
 	for _, session := range []string{dotted, starred, tooLong} {
-		requireStatus(t, "a check-in for "+name(session), f.send(t, http.MethodPut, target, map[string]any{"session_id": session}, "bob"),
+		requireStatus(t, "a check-in for "+name(session), f.send(t, http.MethodPut, target, map[string]any{"thread_id": thread, "session_id": session}, "bob"),
 			http.StatusBadRequest, "CHECK_IN_INPUT")
 	}
 	f.turnOn(t, thread, apitest.AnswersSession, "bob")
 	requireStatus(t, "an agent change to "+dotted, f.send(t, http.MethodPut, target, map[string]any{"session_id": dotted}, "bob"),
 		http.StatusBadRequest, "CHECK_IN_INPUT")
 	requireStatus(t, "an agent change to "+slashed, f.send(t, http.MethodPut, target, map[string]any{"session_id": slashed}, "bob"), http.StatusOK, "")
-	if got := f.readThread(t, thread, "alice").CheckIn; got == nil || got.SessionID != slashed {
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.SessionID != slashed {
 		t.Fatalf("after the agent change the check-in reads %+v, want %s", got, slashed)
 	}
 	requireStatus(t, "GET /agents/known of "+slashed, f.send(t, http.MethodGet, "/api/v1/agents/known?id="+slashed, nil, "alice"),
 		http.StatusBadRequest, "INVALID_QUERY")
 }
 
-func TestTheThreadsCheckInReadGivesTheNewestRemindersOldestFirst(t *testing.T) {
+func TestTheIssuesCheckInReadGivesTheNewestRemindersOldestFirst(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	thread := f.thread(t, "Report here on the hour.")
@@ -359,134 +439,184 @@ func TestTheThreadsCheckInReadGivesTheNewestRemindersOldestFirst(t *testing.T) {
 			clock_timestamp() + make_interval(secs => n), 'reminder ' || n, 0
 		from generate_series(0, $4::int - 1) n`, view.ID, apitest.AnswersSession, checkInStart, recorded)
 
-	reminders := f.readThread(t, thread, "alice").Reminders
+	reminders := f.readIssue(t, f.Issue, "alice").Reminders
 	if len(reminders) != 200 {
-		t.Fatalf("the thread read answers %d reminders of %d, want 200", len(reminders), recorded)
+		t.Fatalf("the issue read answers %d reminders of %d, want 200", len(reminders), recorded)
 	}
 	if first, last := reminders[0].Text, reminders[len(reminders)-1].Text; first != "reminder 5" || last != "reminder 204" {
-		t.Fatalf("the thread read answers reminders %q to %q, want the newest 200, reminder 5 to reminder 204", first, last)
+		t.Fatalf("the issue read answers reminders %q to %q, want the newest 200, reminder 5 to reminder 204", first, last)
+	}
+	for _, reminder := range reminders {
+		if reminder.ThreadID != thread {
+			t.Fatalf("the reminder %s names the thread %s, want %s", reminder.Text, reminder.ThreadID, thread)
+		}
 	}
 }
 
-func TestTheThreadsCheckInReadFailsOnTwoLiveCheckIns(t *testing.T) {
+func TestTheIssuesCheckInReadFailsOnTwoLiveCheckIns(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
-	thread := f.thread(t, "Report here on the hour.")
-	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
-	// Only a broken index lets a thread hold two live check-ins, and a read that answers none would hide it.
-	apitest.SeedExec(t, f.Database, "drop the one-per-thread index", `drop index check_ins_one_per_thread`)
-	apitest.SeedExec(t, f.Database, "a second live check-in on the thread", `
-		insert into check_ins (issue_key, thread_id, owner_login, session_id, state, anchor_at, created_at, updated_at)
-		select issue_key, thread_id, 'carol', $2, state, anchor_at, created_at, updated_at from check_ins where id = $1::uuid`,
-		view.ID, apitest.AnswersOther)
+	view := f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
+	other := f.thread(t, "Another thread.")
+	apitest.SeedExec(t, f.Database, "drop the one-per-issue index", `drop index check_ins_one_per_issue`)
+	apitest.SeedExec(t, f.Database, "a second live check-in on the issue", `
+		insert into check_ins (issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
+		select issue_key, $2::uuid, 'carol', $3, prompt, interval_hours, state, anchor_at, created_at, updated_at from check_ins where id = $1::uuid`,
+		view.ID, other, apitest.AnswersOther)
 
-	response := f.send(t, http.MethodGet, "/api/v2/comments/"+thread+"/check-in", nil, "alice")
+	response := f.send(t, http.MethodGet, checkInTarget(f.Issue), nil, "alice")
 	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), `"check_in"`) {
-		t.Fatalf("the read of a thread with two live check-ins: status=%d body=%s, want 500 and no check-in", response.Code, response.Body.String())
+		t.Fatalf("the read of an issue with two live check-ins: status=%d body=%s, want 500 and no check-in", response.Code, response.Body.String())
 	}
 }
 
-func TestAThreadHasOneCheckInAtATime(t *testing.T) {
+func TestAnIssueHasOneCheckInAtATime(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
-	thread := f.thread(t, "Report here on the hour.")
-	target := "/api/v2/comments/" + thread + "/check-in"
-	f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	first, second := f.thread(t, "Report here on the hour."), f.thread(t, "Or here.")
+	target := checkInTarget(f.Issue)
+	view := f.turnOn(t, first, apitest.AnswersSession, "bob")
 
-	requireStatus(t, "carol's second create", f.send(t, http.MethodPut, target, map[string]any{"session_id": apitest.AnswersOther}, "carol"),
-		http.StatusConflict, "CHECK_IN_EXISTS")
+	again := f.send(t, http.MethodPut, target, map[string]any{"thread_id": second, "session_id": apitest.AnswersSession}, "bob")
+	requireStatus(t, "bob's second turn-on, in another thread", again, http.StatusCreated, "")
+	if moved := apitest.DecodeBody[checkInView](t, again); moved.ID == view.ID || moved.ThreadID != second || moved.State != model.CheckInStateActive {
+		t.Fatalf("the second turn-on reads %+v, want a new check-in in %s", moved, second)
+	}
+	if live := apitest.CountRows(t, f.Database, `select count(*) from check_ins where issue_key = $1 and state <> 'removed'`, f.Issue); live != 1 {
+		t.Fatalf("the issue holds %d live check-ins after a second turn-on, want 1", live)
+	}
 	requireStatus(t, "bob's delete", f.send(t, http.MethodDelete, target, nil, "bob"), http.StatusOK, "")
 	requireStatus(t, "a second delete", f.send(t, http.MethodDelete, target, nil, "bob"), http.StatusNotFound, "CHECK_IN_NOT_FOUND")
-	view := f.turnOn(t, thread, apitest.AnswersOther, "carol")
-	if view.Owner != "carol" || view.SessionID != apitest.AnswersOther {
-		t.Fatalf("the create after the delete reads %+v", view)
+	if after := f.turnOn(t, first, apitest.AnswersOther, "carol"); after.Owner != "carol" || after.SessionID != apitest.AnswersOther {
+		t.Fatalf("the create after the delete reads %+v", after)
 	}
 }
 
-func TestACheckInRefusesAnAskThreadAndABadInterval(t *testing.T) {
+func TestAMoveEndsTheOldThreadsCheckInAndStartsTheNewOne(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
+	old, next := f.thread(t, "Report here on the hour."), f.thread(t, "Report here from now on.")
+	view := f.turnOn(t, old, apitest.AnswersSession, "bob")
+	f.clock.Advance(2*time.Hour + time.Minute)
+	f.recorded(t, "the reminder in the old thread", view.ID, apitest.AnswersSession)
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.Mark.Kind != model.CheckInMarkSilent {
+		t.Fatalf("before the move the check-in reads %+v, want silent", got)
+	}
+
+	f.clock.Advance(30 * time.Minute)
+	movedAt := checkInStart.Add(2*time.Hour + 31*time.Minute)
+	const prompt = "Say what moved, with links."
+	response := f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"thread_id": next, "prompt": prompt}, "bob")
+	requireStatus(t, "bob's move", response, http.StatusCreated, "")
+	moved := apitest.DecodeBody[checkInView](t, response)
+	if moved.ID == view.ID || moved.ThreadID != next || moved.SessionID != apitest.AnswersSession || moved.Prompt != prompt ||
+		moved.IntervalHours != 2 || moved.State != model.CheckInStateActive || moved.Owner != "bob" {
+		t.Fatalf("the moved check-in reads %+v", moved)
+	}
+	if moved.NextDueAt == nil || !moved.NextDueAt.Equal(movedAt.Add(2*time.Hour)) || moved.Mark.Kind != "" {
+		t.Fatalf("the moved check-in reads next due %v and mark %+v, want one interval after the move at %s and no silence", moved.NextDueAt, moved.Mark, movedAt)
+	}
+	var oldState string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select state from check_ins where id = $1::uuid`, view.ID).Scan(&oldState); err != nil || oldState != model.CheckInStateRemoved {
+		t.Fatalf("the old thread's check-in is %q (%v), want removed", oldState, err)
+	}
+	read := f.readIssue(t, f.Issue, "alice")
+	if read.CheckIn == nil || read.CheckIn.ID != moved.ID || len(read.Reminders) != 1 || read.Reminders[0].ThreadID != old {
+		t.Fatalf("after the move the issue reads %+v, want the new check-in and the old thread's reminder", read)
+	}
+	changes := f.changes(t)
+	if last := changes[len(changes)-1]; len(changes) != 2 || last.Change != model.CheckInChangeMoved || last.CheckInID != moved.ID ||
+		last.ThreadID != next || last.PreviousThreadID != old || last.SessionID != apitest.AnswersSession || last.PreviousSessionID != "" {
+		t.Fatalf("the move wrote %+v, want one moved change from %s to %s", changes, old, next)
+	}
+	if got := f.listOf(t, apitest.AnswersSession).CheckIns; len(got) != 1 || got[0].ID != moved.ID {
+		t.Fatalf("the session lists %+v after the move, want the new check-in alone", got)
+	}
+
+	again := f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"thread_id": old, "session_id": apitest.AnswersOther}, "bob")
+	requireStatus(t, "bob's move back, to another agent", again, http.StatusCreated, "")
+	changes = f.changes(t)
+	if last := changes[len(changes)-1]; len(changes) != 3 || last.Change != model.CheckInChangeMoved || last.SessionID != apitest.AnswersOther ||
+		last.PreviousSessionID != apitest.AnswersSession || last.ThreadID != old || last.PreviousThreadID != next {
+		t.Fatalf("the move to another agent wrote %+v, want one moved change that names both sessions", changes)
+	}
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.Mark.Kind != "" {
+		t.Fatalf("after the move back the check-in reads %+v, want no silence from the old thread's reminder", got)
+	}
+	requireStatus(t, "bob's removal", f.send(t, http.MethodDelete, checkInTarget(f.Issue), nil, "bob"), http.StatusOK, "")
+	if read := f.readIssue(t, f.Issue, "alice"); read.CheckIn != nil || len(read.Reminders) != 1 || read.Reminders[0].ThreadID != old {
+		t.Fatalf("after the removal the issue reads %+v, want no check-in and the removed check-in's reminder", read)
+	}
+}
+
+func TestACheckInRefusesAThreadOffTheIssueAndABadBody(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	target := checkInTarget(f.Issue)
 	ask := f.Ask(t, apitest.AnswersSession, "Which store?")
 	reply := f.Comment(t, map[string]any{"body": "Postgres, I think.", "ask_id": ask}, "alice")
-	requireStatus(t, "a check-in on an ask's thread", f.send(t, http.MethodPut, "/api/v2/comments/"+reply+"/check-in",
-		map[string]any{"session_id": apitest.AnswersSession}, "bob"), http.StatusBadRequest, "CHECK_IN_THREAD_KIND")
+	elsewhere := f.threadOn(t, f.secondIssue(t, "Another issue"), "A thread of another issue.")
+	for name, threadID := range map[string]string{
+		"an ask's thread":         reply,
+		"another issue's comment": elsewhere,
+		"an unknown comment":      "00000000-0000-4000-8000-000000000000",
+		"no comment id":           "thread",
+	} {
+		requireStatus(t, "a check-in on "+name, f.send(t, http.MethodPut, target,
+			map[string]any{"thread_id": threadID, "session_id": apitest.AnswersSession}, "bob"), http.StatusBadRequest, "CHECK_IN_THREAD_KIND")
+	}
 
 	thread := f.thread(t, "Report here on the hour.")
-	requireStatus(t, "a check-in every 3 hours", f.send(t, http.MethodPut, "/api/v2/comments/"+thread+"/check-in",
-		map[string]any{"session_id": apitest.AnswersSession, "interval_hours": 3}, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
-	requireStatus(t, "a check-in with no session", f.send(t, http.MethodPut, "/api/v2/comments/"+thread+"/check-in",
-		map[string]any{}, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
+	for name, body := range map[string]map[string]any{
+		"every 3 hours":   {"thread_id": thread, "session_id": apitest.AnswersSession, "interval_hours": 3},
+		"no session":      {"thread_id": thread},
+		"no thread":       {"session_id": apitest.AnswersSession},
+		"an empty body":   {},
+		"a removed state": {"thread_id": thread, "session_id": apitest.AnswersSession, "state": "removed"},
+	} {
+		requireStatus(t, "a turn-on with "+name, f.send(t, http.MethodPut, target, body, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
+	}
 	f.turnOn(t, thread, apitest.AnswersSession, "bob")
-	requireStatus(t, "settings every 3 hours", f.send(t, http.MethodPut, "/api/v2/issues/"+f.Issue+"/check-in-settings",
-		map[string]any{"prompt": "Say what you did.", "interval_hours": 3}, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
-	requireStatus(t, "a prompt on a check-in that exists", f.send(t, http.MethodPut, "/api/v2/comments/"+thread+"/check-in",
-		map[string]any{"prompt": "Say what you did."}, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
+	requireStatus(t, "a change to every 3 hours", f.send(t, http.MethodPut, target, map[string]any{"interval_hours": 3}, "bob"),
+		http.StatusBadRequest, "CHECK_IN_INPUT")
+	requireStatus(t, "a change with an empty body", f.send(t, http.MethodPut, target, map[string]any{}, "bob"),
+		http.StatusBadRequest, "CHECK_IN_INPUT")
+	requireStatus(t, "a move to another issue's comment", f.send(t, http.MethodPut, target, map[string]any{"thread_id": elsewhere}, "bob"),
+		http.StatusBadRequest, "CHECK_IN_THREAD_KIND")
 	if changes := f.changes(t); len(changes) != 1 {
 		t.Fatalf("the refused writes wrote check_in.changed events %+v, want the create's alone", changes)
 	}
 }
 
-func TestTheIssueSettingsMoveEveryCheckInOfTheIssue(t *testing.T) {
+func TestTheIssuesCheckInReadsTheCheckInAndItsRemindersAtOneTime(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
-	first, second := f.thread(t, "Report here on the hour."), f.thread(t, "And here.")
-	f.turnOn(t, first, apitest.AnswersSession, "bob")
-	f.turnOn(t, second, apitest.AnswersOther, "carol")
-
-	const prompt = "Say what merged, with links."
-	changed := f.send(t, http.MethodPut, "/api/v2/issues/"+f.Issue+"/check-in-settings", map[string]any{"prompt": prompt, "interval_hours": 4}, "carol")
-	requireStatus(t, "carol's settings", changed, http.StatusOK, "")
-	if settings := apitest.DecodeBody[checkInSettings](t, changed); settings.Prompt != prompt || settings.IntervalHours != 4 {
-		t.Fatalf("the settings answer %+v", settings)
-	}
-	settingsChanges := map[string]bool{}
-	for _, change := range f.changes(t) {
-		if change.Change == model.CheckInChangeSettings {
-			settingsChanges[change.ThreadID] = true
-		}
-	}
-	if len(settingsChanges) != 2 || !settingsChanges[first] || !settingsChanges[second] {
-		t.Fatalf("the settings change wrote change settings for the threads %v, want %s and %s", settingsChanges, first, second)
-	}
-	listed := f.send(t, http.MethodGet, "/api/v2/issues/"+f.Issue+"/check-ins", nil, "alice")
-	requireStatus(t, "the issue's check-ins", listed, http.StatusOK, "")
-	got := apitest.DecodeBody[checkInsOfIssue](t, listed)
-	if got.Settings == nil || got.Settings.Prompt != prompt || got.Settings.IntervalHours != 4 || len(got.CheckIns) != 2 {
-		t.Fatalf("the issue's check-ins read %+v", got)
-	}
-	for _, view := range got.CheckIns {
-		if view.Prompt != prompt || view.IntervalHours != 4 || view.NextDueAt == nil || !view.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) {
-			t.Errorf("the check-in of %s reads %+v, want the new prompt, every 4 hours from its start", view.ThreadID, view)
-		}
-	}
-}
-
-func TestTheIssuesCheckInsReadTheSettingsAndTheRowsAtOneTime(t *testing.T) {
-	t.Parallel()
-	f := newCheckInFixture(t)
-	f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
-	held := apitest.HoldGateRow(t, f.Database, "the check-ins", `lock table check_ins in access exclusive mode`)
+	view := f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
+	held := apitest.HoldGateRow(t, f.Database, "the session titles", `lock table session_titles in access exclusive mode`)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/issues/"+f.Issue+"/check-ins", nil, "alice")
+		answered <- apitest.DispatchRequest(t, f.Handler, http.MethodGet, checkInTarget(f.Issue), nil, "alice")
 	}()
-	apitest.WaitForLockWait(t, f.Database, "%from public.check_ins ci%", answered)
-	if _, err := held.Tx.Exec(t.Context(), `update issue_check_in_settings set prompt = 'Say what merged.', interval_hours = 4 where issue_key = $1`, f.Issue); err != nil {
-		t.Fatalf("change the settings while the read waits: %v", err)
+	apitest.WaitForLockWait(t, f.Database, "%from session_titles where session_id%", answered)
+	const prompt = "Say what merged."
+	if _, err := held.Tx.Exec(t.Context(), `update check_ins set prompt = $2 where id = $1::uuid`, view.ID, prompt); err != nil {
+		t.Fatalf("change the prompt while the read waits: %v", err)
+	}
+	if _, err := held.Tx.Exec(t.Context(), `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, text, event_id)
+		values ($1::uuid, $2, $3, $3, $4, 0)`, view.ID, apitest.AnswersSession, checkInStart.Add(2*time.Hour), prompt); err != nil {
+		t.Fatalf("record a reminder while the read waits: %v", err)
 	}
 	held.Commit(t)
 	response := <-answered
-	requireStatus(t, "the issue's check-ins", response, http.StatusOK, "")
-	got := apitest.DecodeBody[checkInsOfIssue](t, response)
-	if got.Settings == nil || len(got.CheckIns) != 1 || got.CheckIns[0].Prompt != got.Settings.Prompt || got.CheckIns[0].IntervalHours != got.Settings.IntervalHours {
-		t.Fatalf("one answer reads the settings and the check-ins of two times: %s", response.Body.String())
+	requireStatus(t, "the issue's check-in", response, http.StatusOK, "")
+	got := apitest.DecodeBody[issueCheckIn](t, response)
+	if got.CheckIn == nil || (got.CheckIn.Prompt == prompt) != (len(got.Reminders) == 1) {
+		t.Fatalf("one answer reads the check-in and its reminders of two times: %s", response.Body.String())
 	}
 }
 
 const checkInOutsider = "check-in-outsider@example.com"
 
-// noGateHandler serves one route with the framework's sight check off, so a test sees whether the
-// handler holds a hidden row by itself.
 func noGateHandler(t *testing.T, f checkInFixture, method, pattern string) http.Handler {
 	t.Helper()
 	for _, route := range api.ServerRoutesForTest(f.Served) {
@@ -510,32 +640,22 @@ func noGateHandler(t *testing.T, f checkInFixture, method, pattern string) http.
 	return nil
 }
 
-func TestAReaderWhoCannotSeeAThreadDoesNotSeeItsCheckIn(t *testing.T) {
+func TestAReaderWhoCannotSeeAnIssueDoesNotSeeItsCheckIn(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
-	thread := f.thread(t, "Report here on the hour.")
-	f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
 	testserver.SeedMember(t, f.Database, f.Deps, checkInOutsider, "restricted", "")
 
-	visible := f.send(t, http.MethodGet, "/api/v2/comments/"+thread+"/check-in", nil, "alice")
-	requireStatus(t, "alice's read of the thread's check-in", visible, http.StatusOK, "")
-	if got := apitest.DecodeBody[checkInOfThread](t, visible); got.CheckIn == nil || got.Settings == nil || got.Reminders == nil {
-		t.Fatalf("alice reads the thread's check-in as %s", visible.Body.String())
+	if got := f.readIssue(t, f.Issue, "alice"); got.CheckIn == nil || got.Reminders == nil {
+		t.Fatalf("alice reads the issue's check-in as %+v", got)
 	}
-	reads := map[string]http.Handler{
-		"the route":                  f.Handler,
-		"the handler with no gate":   noGateHandler(t, f, http.MethodGet, "/api/v2/comments/{id}/check-in"),
-		"the list route":             f.Handler,
-		"the list handler (no gate)": noGateHandler(t, f, http.MethodGet, "/api/v2/issues/{key}/check-ins"),
-	}
-	for name, handler := range reads {
-		target, code := "/api/v2/comments/"+thread+"/check-in", "COMMENT_NOT_FOUND"
-		if strings.HasPrefix(name, "the list") {
-			target, code = "/api/v2/issues/"+f.Issue+"/check-ins", "ISSUE_NOT_FOUND"
-		}
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, checkInOutsider)
-		if response.Code != http.StatusNotFound || apitest.RefusalCode(response.Body.Bytes()) != code {
-			t.Errorf("%s answers the outsider %d %s, want 404 %s", name, response.Code, response.Body.String(), code)
+	for name, handler := range map[string]http.Handler{
+		"the route":                f.Handler,
+		"the handler with no gate": noGateHandler(t, f, http.MethodGet, "/api/v2/issues/{key}/check-in"),
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, checkInTarget(f.Issue), nil, checkInOutsider)
+		if response.Code != http.StatusNotFound || apitest.RefusalCode(response.Body.Bytes()) != "ISSUE_NOT_FOUND" {
+			t.Errorf("%s answers the outsider %d %s, want 404 ISSUE_NOT_FOUND", name, response.Code, response.Body.String())
 		}
 		if strings.Contains(response.Body.String(), apitest.AnswersSession) {
 			t.Errorf("%s names the check-in's session to the outsider: %s", name, response.Body.String())

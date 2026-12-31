@@ -459,10 +459,10 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.served).OutageIssueProjects = prior }()
 			return v.Send(t, v.built.send.rekeyed(), v.built.target)
 		}},
-	{code: apicode.CheckInNotOwner, check: "the check-in writes' hold of the caller to the person who turned the check-in on (deleteCheckIn, putCheckInSettings)",
-		why:     "the person rule admits every person who may see the thread, and only the write's transaction reads, under the issue's lock, who owns the thread's check-in or a check-in of the issue",
-		mounts:  []string{"DELETE /api/v2/comments/{id}/check-in", "PUT /api/v2/issues/{key}/check-in-settings"},
-		witness: callerMounted{server: callerServer{public: true}, mount: "DELETE /api/v2/comments/{id}/check-in"},
+	{code: apicode.CheckInNotOwner, check: "the check-in removal's hold of the caller to the person who turned the check-in on (deleteCheckIn)",
+		why:     "the person rule admits every person who may see the issue, and only the write's transaction reads, under the issue's lock, who owns the issue's check-in",
+		mounts:  []string{"DELETE /api/v2/issues/{key}/check-in"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "DELETE /api/v2/issues/{key}/check-in"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			person := v.credentialActor(t, built)
@@ -470,11 +470,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 			if person.Owner != nil {
 				login = *person.Owner
 			}
-			if strings.Contains(v.mount.pattern, "{key}") {
-				v.Exec(t, `update check_ins set owner_login = $2 where issue_key = $1`, v.mount.pathValue(built.send.target, "{key}"), model.CanonicalLogin(login))
-			} else {
-				v.Exec(t, `update check_ins set owner_login = $2 where thread_id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), model.CanonicalLogin(login))
-			}
+			v.Exec(t, `update check_ins set owner_login = $2 where issue_key = $1`, v.mount.pathValue(built.send.target, "{key}"), model.CanonicalLogin(login))
 			return v.Send(t, built.send, built.target)
 		}},
 	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",

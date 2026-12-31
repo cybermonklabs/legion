@@ -20,10 +20,15 @@
     },
     "text": {
       "type": "string"
+    },
+    "thread_id": {
+      "description": "The first comment of the thread the reminder is in: its check-in's thread, which a move does not change.",
+      "type": "string"
     }
   },
   "required": [
     "id",
+    "thread_id",
     "session_id",
     "session_title",
     "due_at",

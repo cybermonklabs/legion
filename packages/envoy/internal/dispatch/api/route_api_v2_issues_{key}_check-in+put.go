@@ -1,0 +1,43 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/check-in", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Description: "Turn on, change, move, pause or resume the issue's check-in, with a person's credential: the named agent " +
+			"session gets the prompt every interval_hours in one comment thread of the issue, and an issue has one check-in " +
+			"that is not removed. thread_id names a comment of the issue, and the check-in takes the thread that holds it. " +
+			"With no check-in, the body names thread_id and session_id and the write turns one on (201): the caller becomes " +
+			"its owner and takes part in the thread with nothing unread, and a check-in with no prompt or interval_hours " +
+			"takes the default prompt and comes every 2 hours. With a check-in, only its owner writes; anyone else is 403 " +
+			"CHECK_IN_NOT_OWNER, also a person whose turn-on another person's turn-on at the same moment beat. A thread_id " +
+			"of another thread moves the check-in (201): the check-in of the old thread is removed and keeps its reminders " +
+			"there, and a new one starts in the new thread with the session, prompt, interval_hours and state the body " +
+			"gives, else the old ones, its next due time one interval after the move, and no former reminder counted " +
+			"toward its silence. Any other body changes session_id, prompt, interval_hours or state (200): a resume starts " +
+			"a new interval from now, and a change of the session, prompt or interval keeps the start of the interval, so " +
+			"the next due time moves with the interval. session_id names a session Dispatch knows, as GET " +
+			"/api/v2/known-sessions answers, else 400 CHECK_IN_INPUT. Each change appends one check_in.changed (created, " +
+			"moved, agent, settings, paused or resumed); a body that changes nothing writes nothing. 400 " +
+			"CHECK_IN_THREAD_KIND where thread_id names no comment of the issue, a comment of an ask's thread or of a " +
+			"thread with no first comment. 404 ISSUE_NOT_FOUND for an issue that does not exist or that the caller may " +
+			"not read.",
+		Handler:  (&server{Server: s}).putCheckIn,
+		Resource: "check-in", Kind: core.KindSingletonForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkInInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkInView{}, Also: []core.RouteAnswer{{Status: http.StatusOK, Body: checkInView{}}}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		NoCommand: "program-only:check-ins",
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, checkInThreadKindRefusal, checkInOffAnIssueRefusal,
+			checkInInputRefusal, checkInNotOwnerRefusal,
+		},
+	}
+})

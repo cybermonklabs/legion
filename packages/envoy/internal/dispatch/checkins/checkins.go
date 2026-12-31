@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// DefaultPrompt is the issue's prompt until a person sets another.
+// DefaultPrompt is the prompt of a check-in that a person turns on without one.
 const DefaultPrompt = "What merged or reached production since the last check-in? Give links. How did the critical path move? What stands in the way of the next step, and what do you do about it? What do you need, and from whom?"
 
-// DefaultIntervalHours is the interval of an issue that has no settings.
+// DefaultIntervalHours is the interval of a check-in that a person turns on without one.
 const DefaultIntervalHours = 2
 
 // Intervals are the hours a check-in may come every; nothing else is accepted.
@@ -27,14 +27,14 @@ var Intervals = []int{1, 2, 4, 12, 24}
 // "Not reminded".
 const NotRemindedAfter = 10 * time.Minute
 
-// MaxPromptLength is the longest prompt the settings table takes.
+// MaxPromptLength is the longest prompt a check-in takes.
 const MaxPromptLength = 4000
 
 // ValidInterval reports whether hours is one of Intervals.
 func ValidInterval(hours int) bool { return slices.Contains(Intervals, hours) }
 
-// NextDue is the next due time after anchor: the check-in's start, the end of its last pause, its
-// issue's last reopen or its last reminder.
+// NextDue is the next due time after anchor: the check-in's start or move, the end of its last
+// pause, its issue's last reopen or its last reminder.
 func NextDue(anchor time.Time, hours int) time.Time {
 	return anchor.Add(time.Duration(hours) * time.Hour)
 }
@@ -57,8 +57,7 @@ func MarkOf(state string, issueOpen bool, nextDue time.Time, silentSince *time.T
 
 // Judge is the mark of the check-in row at now, where silent is the time its silence counts from
 // (SilentSinceSQL), and its next due time. Only an active check-in of an open issue has a next due
-// time, since no reminder comes otherwise. The interval is the row's, which ScanRow reads as
-// DefaultIntervalHours for an issue that has no settings.
+// time, since no reminder comes otherwise.
 func Judge(row Row, silent *time.Time, now time.Time) (model.CheckInMark, *time.Time) {
 	next := NextDue(row.AnchorAt, row.IntervalHours)
 	mark := MarkOf(row.State, row.IssueOpen, next, silent, now)
@@ -87,8 +86,7 @@ const SilentSinceSQL = `(select min(r.recorded_at)
 		  and c.author->>'kind' = 'session' and c.author->>'id' = ci.session_id
 	  )))`
 
-// Row is one check-in with its issue's prompt and interval, the defaults where the issue has no
-// settings.
+// Row is one check-in and whether its issue is open.
 type Row struct {
 	ID, IssueKey, ThreadID, OwnerLogin, SessionID, State string
 	AnchorAt                                             time.Time
@@ -97,27 +95,20 @@ type Row struct {
 	IssueOpen                                            bool
 }
 
-// RowColumns are the columns ScanRow reads, over check_ins ci, issues i and issue_check_in_settings s.
+// RowColumns are the columns ScanRow reads, over check_ins ci and issues i.
 const RowColumns = `ci.id::text, ci.issue_key, ci.thread_id::text, ci.owner_login, ci.session_id, ci.state, ci.anchor_at,
-	s.interval_hours, s.prompt, i.closed_at is null`
+	ci.interval_hours, ci.prompt, i.closed_at is null`
 
-// RowFrom joins a check-in to its issue and its issue's settings.
+// RowFrom joins a check-in to its issue.
 const RowFrom = `from public.check_ins ci
-	join public.issues i on i.key = ci.issue_key
-	left join public.issue_check_in_settings s on s.issue_key = ci.issue_key`
+	join public.issues i on i.key = ci.issue_key`
 
-// ScanRow reads one row of RowColumns, with the defaults where the issue has no settings.
+// ScanRow reads one row of RowColumns, then extra.
 func ScanRow(row pgx.Row, extra ...any) (Row, error) {
 	var r Row
-	var hours *int
-	var prompt *string
 	if err := row.Scan(append([]any{&r.ID, &r.IssueKey, &r.ThreadID, &r.OwnerLogin, &r.SessionID, &r.State, &r.AnchorAt,
-		&hours, &prompt, &r.IssueOpen}, extra...)...); err != nil {
+		&r.IntervalHours, &r.Prompt, &r.IssueOpen}, extra...)...); err != nil {
 		return Row{}, err
-	}
-	r.IntervalHours, r.Prompt = DefaultIntervalHours, DefaultPrompt
-	if hours != nil && prompt != nil {
-		r.IntervalHours, r.Prompt = *hours, *prompt
 	}
 	return r, nil
 }
@@ -132,10 +123,10 @@ func LoadForUpdate(ctx context.Context, tx pgx.Tx, id string) (Row, error) {
 	return r, nil
 }
 
-// Reassign moves each check-in of issueKey that names the session previous and is not removed to
-// the session next, at a takeover of the issue's claim. It keeps each anchor, so the next due time
+// Reassign moves the check-in of issueKey to the session next where it names the session previous
+// and is not removed, at a takeover of the issue's claim. It keeps the anchor, so the next due time
 // stays, and it starts the assignment of next, so no reminder before the takeover counts toward a
-// silence. It answers one claim_takeover change for each check-in it moved.
+// silence. It answers one claim_takeover change where it moved the check-in.
 func Reassign(ctx context.Context, tx pgx.Tx, issueKey, previous, next string, now time.Time) ([]model.CheckInChangedPayload, error) {
 	changes, err := changedRows(ctx, tx, `with moved as (
 			update public.check_ins set session_id = $3, session_since = clock_timestamp(), updated_at = $4
@@ -149,9 +140,9 @@ func Reassign(ctx context.Context, tx pgx.Tx, issueKey, previous, next string, n
 	return changes, nil
 }
 
-// RestartOnReopen starts a new interval at now for each active check-in of issueKey, as its issue
+// RestartOnReopen starts a new interval at now for the active check-in of issueKey, as its issue
 // opens again, so the time the issue was closed brings no reminder due at once. It answers one
-// reopened change for each.
+// reopened change where the issue has an active check-in.
 func RestartOnReopen(ctx context.Context, tx pgx.Tx, issueKey string, now time.Time) ([]model.CheckInChangedPayload, error) {
 	changes, err := changedRows(ctx, tx, `with restarted as (
 			update public.check_ins set anchor_at = $2, updated_at = $2

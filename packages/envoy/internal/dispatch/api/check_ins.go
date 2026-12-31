@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -29,7 +28,6 @@ var (
 	checkInOffAnIssueRefusal = apicode.Refusal{Condition: apicode.CheckInOffAnIssue, Code: apicode.CheckInThreadKind}
 	checkInInputRefusal      = apicode.Refusal{Condition: apicode.CheckInRequestInvalid, Code: apicode.CheckInInput}
 	checkInNotOwnerRefusal   = apicode.Refusal{Condition: apicode.CheckInOfAnotherPerson, Code: apicode.CheckInNotOwner}
-	checkInExistsRefusal     = apicode.Refusal{Condition: apicode.CheckInAlreadyOnTheThread, Code: apicode.CheckInExists}
 	checkInMissingRefusal    = apicode.Refusal{Condition: apicode.CheckInMissing, Code: apicode.CheckInNotFound}
 
 	checkInIDUnknownRefusal    = apicode.Refusal{Condition: apicode.CheckInIDUnknown, Code: apicode.CheckInNotFound}
@@ -40,24 +38,14 @@ var (
 	checkInsOfAnotherSession   = apicode.Refusal{Condition: apicode.CheckInsNotTheSession, Code: apicode.SessionScope}
 )
 
-// maxCheckInReminders bounds the reminders a thread's check-in read answers.
 const maxCheckInReminders = 200
 
 type checkInInput struct {
-	SessionID     *string `json:"session_id,omitempty" description:"The agent session that gets the issue's prompt. Required to turn a check-in on; the owner's change of it moves the check-in to another session."`
+	ThreadID      *string `json:"thread_id,omitempty" description:"A comment of the issue: the check-in takes the thread that holds it. Required to turn a check-in on; a comment of another thread moves the check-in there."`
+	SessionID     *string `json:"session_id,omitempty" description:"The agent session that gets the prompt. Required to turn a check-in on; a change moves the check-in to another session."`
+	Prompt        *string `json:"prompt,omitempty" description:"The prompt, 1 to 4000 characters. A check-in turned on without one takes the default prompt."`
+	IntervalHours *int    `json:"interval_hours,omitempty" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
 	State         *string `json:"state,omitempty" enum:"active,paused" description:"active or paused. A resume starts a new interval from now."`
-	Prompt        *string `json:"prompt,omitempty" description:"The issue's prompt, 1 to 4000 characters. Taken only by a create on an issue that has no settings."`
-	IntervalHours *int    `json:"interval_hours,omitempty" description:"The issue's interval: 1, 2, 4, 12 or 24. Taken only by a create on an issue that has no settings."`
-}
-
-type checkInSettingsInput struct {
-	Prompt        string `json:"prompt" description:"The issue's prompt, 1 to 4000 characters."`
-	IntervalHours int    `json:"interval_hours" description:"Hours between reminders: 1, 2, 4, 12 or 24."`
-}
-
-type checkInSettingsView struct {
-	Prompt        string `json:"prompt"`
-	IntervalHours int    `json:"interval_hours"`
 }
 
 type checkInView struct {
@@ -77,6 +65,7 @@ type checkInView struct {
 
 type checkInReminderView struct {
 	ID           string    `json:"id"`
+	ThreadID     string    `json:"thread_id" description:"The first comment of the thread the reminder is in: its check-in's thread, which a move does not change."`
 	SessionID    string    `json:"session_id"`
 	SessionTitle string    `json:"session_title"`
 	DueAt        time.Time `json:"due_at"`
@@ -84,14 +73,11 @@ type checkInReminderView struct {
 	Text         string    `json:"text"`
 }
 
-type threadCheckInView struct {
-	CheckIn   *checkInView          `json:"check_in"`
-	Settings  *checkInSettingsView  `json:"settings"`
+type issueCheckInView struct {
+	CheckIn   *checkInView          `json:"check_in" description:"The issue's check-in that is not removed; null where it has none."`
 	Reminders []checkInReminderView `json:"reminders" nullable:"false"`
 }
 
-// sessionCheckInView is a check-in as its agent session reads it to know when its next reminder
-// is due.
 type sessionCheckInView struct {
 	ID            string     `json:"id"`
 	IssueKey      string     `json:"issue_key"`
@@ -113,7 +99,7 @@ type checkInReminderRecord struct {
 	ID         string    `json:"id"`
 	DueAt      time.Time `json:"due_at" description:"The due time the reminder answers: one interval after the start of the interval it ends."`
 	RecordedAt time.Time `json:"recorded_at" description:"Dispatch's check-in clock at the record; the next interval starts here."`
-	Text       string    `json:"text" description:"The issue's prompt at the record."`
+	Text       string    `json:"text" description:"The check-in's prompt at the record."`
 	ThreadURL  string    `json:"thread_url"`
 	IssueKey   string    `json:"issue_key"`
 	ThreadID   string    `json:"thread_id"`
@@ -125,8 +111,6 @@ type recordedCheckInReminder struct {
 	Now       time.Time             `json:"now" description:"Dispatch's check-in clock at the record."`
 }
 
-// checkInNotDueBody is the refusal of an early reminder. due_at and now are members of the body
-// itself, so the plugin waits due_at - now without reading the message.
 type checkInNotDueBody struct {
 	Code  string    `json:"code" enum:"CHECK_IN_NOT_DUE"`
 	Error string    `json:"error"`
@@ -138,30 +122,14 @@ func checkInThreadURL(issueKey, thread string) string {
 	return "dispatch://" + issueKey + "/comment/" + thread
 }
 
-type issueCheckInsView struct {
-	Settings *checkInSettingsView `json:"settings"`
-	CheckIns []checkInView        `json:"check_ins" nullable:"false"`
-}
-
 func checkInInputError(format string, args ...any) error {
 	return core.Errorf(apicode.CheckInInput, format, args...)
 }
 
-func validCheckInPrompt(prompt string) error {
-	if n := utf8.RuneCountInString(prompt); n < 1 || n > checkins.MaxPromptLength {
-		return checkInInputError("prompt holds %d characters, and a prompt holds 1 to %d", n, checkins.MaxPromptLength)
-	}
-	return nil
-}
-
-func validCheckInInterval(hours int) error {
-	if !checkins.ValidInterval(hours) {
-		return checkInInputError("interval_hours is %d, and a check-in comes every 1, 2, 4, 12 or 24 hours", hours)
-	}
-	return nil
-}
-
 func (input checkInInput) validate() error {
+	if input.ThreadID == nil && input.SessionID == nil && input.Prompt == nil && input.IntervalHours == nil && input.State == nil {
+		return checkInInputError("the body names none of thread_id, session_id, prompt, interval_hours and state")
+	}
 	if input.SessionID != nil && !native.ValidNativeSessionID(*input.SessionID) {
 		return checkInInputError("session_id %q is no session id that Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
 			*input.SessionID, native.NativeSessionIDMaxBytes)
@@ -170,18 +138,16 @@ func (input checkInInput) validate() error {
 		return checkInInputError("state is %q, and a check-in is active or paused", *input.State)
 	}
 	if input.Prompt != nil {
-		if err := validCheckInPrompt(*input.Prompt); err != nil {
-			return err
+		if n := utf8.RuneCountInString(*input.Prompt); n < 1 || n > checkins.MaxPromptLength {
+			return checkInInputError("prompt holds %d characters, and a prompt holds 1 to %d", n, checkins.MaxPromptLength)
 		}
 	}
-	if input.IntervalHours != nil {
-		return validCheckInInterval(*input.IntervalHours)
+	if input.IntervalHours != nil && !checkins.ValidInterval(*input.IntervalHours) {
+		return checkInInputError("interval_hours is %d, and a check-in comes every 1, 2, 4, 12 or 24 hours", *input.IntervalHours)
 	}
 	return nil
 }
 
-// requireKnownSession refuses a session_id that names no session Dispatch knows, so a typo does
-// not start a check-in that nobody gets.
 func (s *server) requireKnownSession(ctx context.Context, input checkInInput) error {
 	if input.SessionID == nil {
 		return nil
@@ -196,47 +162,47 @@ func (s *server) requireKnownSession(ctx context.Context, input checkInInput) er
 	return nil
 }
 
-// checkInTx opens the write of a check-in on the thread of comment id under its issue's lock.
-func (s *server) checkInTx(ctx context.Context, id string, actor model.Actor) (pgx.Tx, model.Comment, error) {
-	var comment model.Comment
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if comment, err = s.LoadComment(ctx, tx, id); err != nil {
-			return err
+func (s *server) checkInTx(ctx context.Context, issueKey string, actor model.Actor) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := core.RefuseMissingIssue(ctx, tx, issueKey); err != nil {
+			return core.IssueNotFoundOf(err, issueKey)
 		}
-		return s.Deps.Events.LockOwners(ctx, tx, core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil))
+		return s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", actor, nil))
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = missingCommentV2(id)
-	}
-	return tx, comment, err
 }
 
-// checkInThread is the first comment of the issue thread that holds comment, or the refusal of a
-// thread that holds no check-in.
-func checkInThread(ctx context.Context, q core.Queryer, comment model.Comment) (string, error) {
-	if comment.IssueKey == nil {
-		return "", core.Errorf(apicode.CheckInThreadKind, "comment %s is on a document, and a check-in belongs to a comment thread of an issue", comment.ID)
+func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, commentID string) (string, error) {
+	offTheIssue := core.Errorf(apicode.CheckInThreadKind, "thread_id %s names no comment of %s, and a check-in belongs to a comment thread of its issue", commentID, issueKey)
+	if _, err := uuid.Parse(commentID); err != nil {
+		return "", offTheIssue
 	}
-	root, askID, err := threadRootOf(ctx, q, comment.ID)
+	comment, err := s.LoadComment(ctx, q, commentID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), err == nil && (comment.IssueKey == nil || *comment.IssueKey != issueKey):
+		return "", offTheIssue
+	case err != nil:
+		return "", err
+	}
+	root, askID, err := threadRootOf(ctx, q, commentID)
 	switch {
 	case err != nil:
 		return "", err
 	case askID != "":
-		return "", core.Errorf(apicode.CheckInThreadKind, "comment %s is in the thread of ask %s, and a check-in belongs to a comment thread", comment.ID, askID)
+		return "", core.Errorf(apicode.CheckInThreadKind, "comment %s is in the thread of ask %s, and a check-in belongs to a comment thread", commentID, askID)
 	case root == "":
-		return "", core.Errorf(apicode.CheckInThreadKind, "comment %s's thread reaches no first comment", comment.ID)
+		return "", core.Errorf(apicode.CheckInThreadKind, "comment %s's thread reaches no first comment", commentID)
 	}
 	return root, nil
 }
 
-func liveCheckInOf(ctx context.Context, tx pgx.Tx, thread string) (checkins.Row, bool, error) {
+func liveCheckInOf(ctx context.Context, tx pgx.Tx, issueKey string) (checkins.Row, bool, error) {
 	var id string
-	err := tx.QueryRow(ctx, `select id::text from check_ins where thread_id = $1 and state <> 'removed'`, thread).Scan(&id)
+	err := tx.QueryRow(ctx, `select id::text from check_ins where issue_key = $1 and state <> 'removed'`, issueKey).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return checkins.Row{}, false, nil
 	}
 	if err != nil {
-		return checkins.Row{}, false, fmt.Errorf("read the check-in of thread %s: %w", thread, err)
+		return checkins.Row{}, false, fmt.Errorf("read the check-in of %s: %w", issueKey, err)
 	}
 	row, err := checkins.LoadForUpdate(ctx, tx, id)
 	return row, err == nil, err
@@ -261,8 +227,8 @@ func (s *server) appendCheckInChanges(ctx context.Context, tx pgx.Tx, actor mode
 }
 
 func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) || !s.requireReadCommentV2(w, r, id) {
+	key := r.PathValue("key")
+	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -279,30 +245,32 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, comment, err := s.checkInTx(ctx, id, actor)
+	tx, err := s.checkInTx(ctx, key, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	thread, err := checkInThread(ctx, tx, comment)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	row, found, err := liveCheckInOf(ctx, tx, thread)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	login, now := model.CanonicalLogin(actor.ID), s.CheckInClock().Now()
+	row, found, err := liveCheckInOf(ctx, tx, key)
+	if err == nil && found && row.OwnerLogin != login {
+		err = core.Errorf(apicode.CheckInNotOwner, "only %s, who turned on the check-in of %s, changes it", row.OwnerLogin, key)
+	}
+	thread := ""
+	if err == nil && input.ThreadID != nil {
+		thread, err = s.checkInThread(ctx, tx, key, *input.ThreadID)
+	}
 	var changes []model.CheckInChangedPayload
-	status := http.StatusOK
-	if !found {
-		status = http.StatusCreated
-		row, changes, err = createCheckIn(ctx, tx, *comment.IssueKey, thread, login, input, now)
-	} else {
-		changes, err = changeCheckIn(ctx, tx, &row, login, input, now)
+	status := http.StatusCreated
+	switch {
+	case err != nil:
+	case !found:
+		row, changes, err = startCheckIn(ctx, tx, key, thread, login, input, now)
+	case thread != "" && thread != row.ThreadID:
+		row, changes, err = moveCheckIn(ctx, tx, row, thread, input, now)
+	default:
+		status = http.StatusOK
+		changes, err = changeCheckIn(ctx, tx, &row, input, now)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -314,7 +282,6 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 func (s *server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, row checkins.Row, status int, changes []model.CheckInChangedPayload) {
 	ctx := r.Context()
 	events, err := s.appendCheckInChanges(ctx, tx, actor, row.IssueKey, changes...)
-	// The answer is read before the commit, so a write that committed never answers an error.
 	var views []checkInView
 	if err == nil {
 		views, err = s.checkInViews(ctx, tx, `ci.id = $1`, row.ID)
@@ -333,67 +300,82 @@ func (s *server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx p
 	core.WriteJSON(w, status, views[0])
 }
 
-func createCheckIn(ctx context.Context, tx pgx.Tx, issueKey, thread, login string, input checkInInput, now time.Time) (checkins.Row, []model.CheckInChangedPayload, error) {
-	if input.SessionID == nil {
-		return checkins.Row{}, nil, checkInInputError("the thread has no check-in, and turning one on names session_id")
+func applyCheckInInput(row *checkins.Row, input checkInInput) {
+	if input.SessionID != nil {
+		row.SessionID = *input.SessionID
 	}
-	state := model.CheckInStateActive
 	if input.State != nil {
-		state = *input.State
+		row.State = *input.State
 	}
-	prompt, hours := checkins.DefaultPrompt, checkins.DefaultIntervalHours
 	if input.Prompt != nil {
-		prompt = *input.Prompt
+		row.Prompt = *input.Prompt
 	}
 	if input.IntervalHours != nil {
-		hours = *input.IntervalHours
+		row.IntervalHours = *input.IntervalHours
 	}
-	if _, err := tx.Exec(ctx, `insert into issue_check_in_settings (issue_key, prompt, interval_hours, updated_at, updated_by)
-		values ($1, $2, $3, $4, $5) on conflict (issue_key) do nothing`, issueKey, prompt, hours, now, login); err != nil {
-		return checkins.Row{}, nil, fmt.Errorf("seed the check-in settings of %s: %w", issueKey, err)
+}
+
+func startCheckIn(ctx context.Context, tx pgx.Tx, issueKey, thread, login string, input checkInInput, now time.Time) (checkins.Row, []model.CheckInChangedPayload, error) {
+	if thread == "" || input.SessionID == nil {
+		return checkins.Row{}, nil, checkInInputError("%s has no check-in, and turning one on names thread_id and session_id", issueKey)
 	}
-	var id string
-	err := tx.QueryRow(ctx, `insert into check_ins (issue_key, thread_id, owner_login, session_id, state, anchor_at, created_at, updated_at)
-		values ($1, $2, $3, $4, $5, $6, $6, $6) returning id::text`, issueKey, thread, login, *input.SessionID, state, now).Scan(&id)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return checkins.Row{}, nil, core.Errorf(apicode.CheckInExists, "the thread of comment %s has a check-in already", thread)
+	row := checkins.Row{
+		IssueKey: issueKey, ThreadID: thread, OwnerLogin: login, State: model.CheckInStateActive,
+		Prompt: checkins.DefaultPrompt, IntervalHours: checkins.DefaultIntervalHours,
 	}
-	if err != nil {
-		return checkins.Row{}, nil, fmt.Errorf("turn on a check-in on thread %s: %w", thread, err)
-	}
-	// The owner takes part in the thread with nothing unread, so its replies reach the owner's Inbox.
-	if _, err := tx.Exec(ctx, `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
-		values (user_threads_login($1), $2, 'comment', (select project_key from issues where key = $3), $3, clock_timestamp())
-		on conflict (login, thread_id) do nothing`, login, thread, issueKey); err != nil {
-		return checkins.Row{}, nil, fmt.Errorf("record %s's place in thread %s: %w", login, thread, err)
-	}
-	row, err := checkins.LoadForUpdate(ctx, tx, id)
+	applyCheckInInput(&row, input)
+	row, err := insertCheckIn(ctx, tx, row, now)
 	if err != nil {
 		return checkins.Row{}, nil, err
 	}
 	return row, []model.CheckInChangedPayload{checkInChange(row, model.CheckInChangeCreated, "")}, nil
 }
 
-// changeCheckIn applies the owner's change to the live check-in row. Another person's body that
-// names a session reads as a create, which a thread that has a check-in refuses with 409.
-func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, login string, input checkInInput, now time.Time) ([]model.CheckInChangedPayload, error) {
-	if row.OwnerLogin != login {
-		if input.SessionID != nil {
-			return nil, core.Errorf(apicode.CheckInExists, "the thread of comment %s has a check-in already, which %s owns", row.ThreadID, row.OwnerLogin)
-		}
-		return nil, core.Errorf(apicode.CheckInNotOwner, "only %s, who turned on this check-in, changes it", row.OwnerLogin)
+func moveCheckIn(ctx context.Context, tx pgx.Tx, old checkins.Row, thread string, input checkInInput, now time.Time) (checkins.Row, []model.CheckInChangedPayload, error) {
+	if _, err := tx.Exec(ctx, `update check_ins set state = 'removed', updated_at = $2 where id = $1`, old.ID, now); err != nil {
+		return checkins.Row{}, nil, fmt.Errorf("end check-in %s in thread %s: %w", old.ID, old.ThreadID, err)
 	}
-	switch {
-	case input.Prompt != nil || input.IntervalHours != nil:
-		return nil, checkInInputError("the thread has a check-in; PUT /api/v2/issues/%s/check-in-settings changes the issue's prompt and interval", row.IssueKey)
-	case input.SessionID == nil && input.State == nil:
-		return nil, checkInInputError("the body names neither session_id nor state")
+	next := old
+	next.ThreadID = thread
+	applyCheckInInput(&next, input)
+	row, err := insertCheckIn(ctx, tx, next, now)
+	if err != nil {
+		return checkins.Row{}, nil, err
 	}
+	previous := ""
+	if row.SessionID != old.SessionID {
+		previous = old.SessionID
+	}
+	change := checkInChange(row, model.CheckInChangeMoved, previous)
+	change.PreviousThreadID = old.ThreadID
+	return row, []model.CheckInChangedPayload{change}, nil
+}
+
+func insertCheckIn(ctx context.Context, tx pgx.Tx, row checkins.Row, now time.Time) (checkins.Row, error) {
+	var id string
+	if err := tx.QueryRow(ctx, `insert into check_ins (issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8) returning id::text`,
+		row.IssueKey, row.ThreadID, row.OwnerLogin, row.SessionID, row.Prompt, row.IntervalHours, row.State, now).Scan(&id); err != nil {
+		return checkins.Row{}, fmt.Errorf("turn on a check-in on thread %s: %w", row.ThreadID, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
+		values (user_threads_login($1), $2, 'comment', (select project_key from issues where key = $3), $3, clock_timestamp())
+		on conflict (login, thread_id) do nothing`, row.OwnerLogin, row.ThreadID, row.IssueKey); err != nil {
+		return checkins.Row{}, fmt.Errorf("record %s's place in thread %s: %w", row.OwnerLogin, row.ThreadID, err)
+	}
+	return checkins.LoadForUpdate(ctx, tx, id)
+}
+
+func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, input checkInInput, now time.Time) ([]model.CheckInChangedPayload, error) {
 	var changes []model.CheckInChangedPayload
 	if input.SessionID != nil && *input.SessionID != row.SessionID {
 		previous := row.SessionID
 		row.SessionID = *input.SessionID
 		changes = append(changes, checkInChange(*row, model.CheckInChangeAgent, previous))
+	}
+	if input.Prompt != nil && *input.Prompt != row.Prompt || input.IntervalHours != nil && *input.IntervalHours != row.IntervalHours {
+		applyCheckInInput(row, checkInInput{Prompt: input.Prompt, IntervalHours: input.IntervalHours})
+		changes = append(changes, checkInChange(*row, model.CheckInChangeSettings, ""))
 	}
 	if input.State != nil && *input.State != row.State {
 		row.State = *input.State
@@ -406,9 +388,9 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, login stri
 	if len(changes) == 0 {
 		return nil, nil
 	}
-	if _, err := tx.Exec(ctx, `update check_ins set session_id = $2, state = $3, anchor_at = $4, updated_at = $5,
-			session_since = case when session_id = $2 then session_since else clock_timestamp() end
-		where id = $1`, row.ID, row.SessionID, row.State, row.AnchorAt, now); err != nil {
+	if _, err := tx.Exec(ctx, `update check_ins set session_id = $2, state = $3, anchor_at = $4, prompt = $5, interval_hours = $6,
+			updated_at = $7, session_since = case when session_id = $2 then session_since else clock_timestamp() end
+		where id = $1`, row.ID, row.SessionID, row.State, row.AnchorAt, row.Prompt, row.IntervalHours, now); err != nil {
 		return nil, fmt.Errorf("change check-in %s: %w", row.ID, err)
 	}
 	for index := range changes {
@@ -418,8 +400,8 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, login stri
 }
 
 func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) || !s.requireReadCommentV2(w, r, id) {
+	key := r.PathValue("key")
+	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -427,29 +409,19 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, comment, err := s.checkInTx(ctx, id, actor)
+	tx, err := s.checkInTx(ctx, key, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	missing := core.Errorf(apicode.CheckInNotFound, "the thread of comment %s has no check-in", id)
-	thread, err := checkInThread(ctx, tx, comment)
-	if err != nil {
-		var refused *apicode.Refused
-		if errors.As(err, &refused) {
-			err = missing
-		}
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	row, found, err := liveCheckInOf(ctx, tx, thread)
+	row, found, err := liveCheckInOf(ctx, tx, key)
 	switch {
 	case err != nil:
 	case !found:
-		err = missing
+		err = core.Errorf(apicode.CheckInNotFound, "%s has no check-in", key)
 	case row.OwnerLogin != model.CanonicalLogin(actor.ID):
-		err = core.Errorf(apicode.CheckInNotOwner, "only %s, who turned on this check-in, removes it", row.OwnerLogin)
+		err = core.Errorf(apicode.CheckInNotOwner, "only %s, who turned on the check-in of %s, removes it", row.OwnerLogin, key)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -464,110 +436,24 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 	s.finishCheckInWrite(w, r, tx, actor, row, http.StatusOK, []model.CheckInChangedPayload{checkInChange(row, model.CheckInChangeRemoved, "")})
 }
 
-func (s *server) putCheckInSettings(w http.ResponseWriter, r *http.Request) {
+func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
 		return
 	}
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	input := core.V2Body[checkInSettingsInput](r)
-	err := validCheckInPrompt(input.Prompt)
-	if err == nil {
-		err = validCheckInInterval(input.IntervalHours)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	ctx := r.Context()
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := core.RefuseMissingIssue(ctx, tx, key); err != nil {
-			return core.IssueNotFoundOf(err, key)
-		}
-		return s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(key).Event("", actor, nil))
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	login, now := model.CanonicalLogin(actor.ID), s.CheckInClock().Now()
-	rows, err := tx.Query(ctx, `select `+checkins.RowColumns+` `+checkins.RowFrom+`
-		where ci.issue_key = $1 and ci.state <> 'removed' order by ci.created_at, ci.id for update of ci`, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the check-ins of %s: %w", key, err))
-		return
-	}
-	live, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (checkins.Row, error) { return checkins.ScanRow(row) })
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the check-ins of %s: %w", key, err))
-		return
-	}
-	owns := false
-	changes := make([]model.CheckInChangedPayload, 0, len(live))
-	for _, row := range live {
-		owns = owns || row.OwnerLogin == login
-		changes = append(changes, checkInChange(row, model.CheckInChangeSettings, ""))
-	}
-	if !owns {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.CheckInNotOwner, "only a person who owns a check-in on %s changes its prompt and interval", key))
-		return
-	}
-	if _, err := tx.Exec(ctx, `insert into issue_check_in_settings (issue_key, prompt, interval_hours, updated_at, updated_by)
-		values ($1, $2, $3, $4, $5)
-		on conflict (issue_key) do update set prompt = excluded.prompt, interval_hours = excluded.interval_hours,
-			updated_at = excluded.updated_at, updated_by = excluded.updated_by`, key, input.Prompt, input.IntervalHours, now, login); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("write the check-in settings of %s: %w", key, err))
-		return
-	}
-	events, err := s.appendCheckInChanges(ctx, tx, actor, key, changes...)
-	if err == nil {
-		err = tx.Commit(ctx)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, events...)
-	core.WriteJSON(w, http.StatusOK, checkInSettingsView{Prompt: input.Prompt, IntervalHours: input.IntervalHours})
-}
-
-func (s *server) getThreadCheckIn(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) || !s.requireReadCommentV2(w, r, id) {
-		return
-	}
-	answer := threadCheckInView{Reminders: []checkInReminderView{}}
-	// One snapshot, so the check-in and its reminders agree with each other and with the settings.
+	answer := issueCheckInView{Reminders: []checkInReminderView{}}
 	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
 		ctx := r.Context()
-		comment, err := s.LoadComment(ctx, tx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return missingCommentV2(id)
-		}
-		if err != nil || comment.IssueKey == nil {
-			return err
-		}
-		if answer.Settings, err = checkInSettingsOf(ctx, tx, *comment.IssueKey); err != nil {
-			return err
-		}
-		root, askID, err := threadRootOf(ctx, tx, id)
-		if err != nil || askID != "" || root == "" {
-			return err
-		}
-		views, err := s.checkInViews(ctx, tx, `ci.thread_id = $1 and ci.state <> 'removed'`, root)
+		views, err := s.checkInViews(ctx, tx, `ci.issue_key = $1 and ci.state <> 'removed'`, key)
 		switch {
 		case err != nil:
 			return err
 		case len(views) > 1:
-			return fmt.Errorf("thread %s holds %d check-ins that are not removed, and check_ins_one_per_thread allows one", root, len(views))
+			return fmt.Errorf("%s holds %d check-ins that are not removed, and check_ins_one_per_issue allows one", key, len(views))
 		case len(views) == 1:
 			answer.CheckIn = &views[0]
 		}
-		answer.Reminders, err = checkInReminders(ctx, tx, root)
+		answer.Reminders, err = checkInReminders(ctx, tx, key)
 		return err
 	})
 	if err != nil {
@@ -575,49 +461,6 @@ func (s *server) getThreadCheckIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *server) listIssueCheckIns(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	_, viewer, ok := s.ActingViewer(w, r)
-	if !ok {
-		return
-	}
-	sight := access.VisibilityArgument(viewer)
-	answer := issueCheckInsView{}
-	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
-		ctx := r.Context()
-		var seen bool
-		err := tx.QueryRow(ctx, `select `+inboxsql.ThreadVisible("i.project_key", "$2")+` from issues i where i.key = $1`, key, sight).Scan(&seen)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && !seen {
-			return core.IssueNotFoundV2(key)
-		}
-		if err != nil {
-			return err
-		}
-		if answer.Settings, err = checkInSettingsOf(ctx, tx, key); err != nil {
-			return err
-		}
-		answer.CheckIns, err = s.checkInViews(ctx, tx, `ci.issue_key = $1 and ci.state <> 'removed' and `+inboxsql.ThreadVisible("i.project_key", "$2"), key, sight)
-		return err
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-func checkInSettingsOf(ctx context.Context, q core.Queryer, issueKey string) (*checkInSettingsView, error) {
-	var settings checkInSettingsView
-	err := q.QueryRow(ctx, `select prompt, interval_hours from issue_check_in_settings where issue_key = $1`, issueKey).Scan(&settings.Prompt, &settings.IntervalHours)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the check-in settings of %s: %w", issueKey, err)
-	}
-	return &settings, nil
 }
 
 // checkInRead is one check-in and, where the read asked for it, the time its silence counts from.
@@ -682,22 +525,20 @@ func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string,
 	return views, nil
 }
 
-// checkInReminders reads the newest maxCheckInReminders reminders of the thread, oldest first, so a
-// long-running check-in still shows its latest reminders.
-func checkInReminders(ctx context.Context, q core.Queryer, thread string) ([]checkInReminderView, error) {
-	rows, err := q.Query(ctx, `select r.id::text, r.session_id, r.due_at, r.recorded_at, r.text
+func checkInReminders(ctx context.Context, q core.Queryer, issueKey string) ([]checkInReminderView, error) {
+	rows, err := q.Query(ctx, `select r.id::text, ci.thread_id::text, r.session_id, r.due_at, r.recorded_at, r.text
 		from check_in_reminders r join check_ins ci on ci.id = r.check_in_id
-		where ci.thread_id = $1 order by r.inserted_at desc, r.id desc limit $2`, thread, maxCheckInReminders)
+		where ci.issue_key = $1 order by r.inserted_at desc, r.id desc limit $2`, issueKey, maxCheckInReminders)
 	if err != nil {
-		return nil, fmt.Errorf("read the reminders of thread %s: %w", thread, err)
+		return nil, fmt.Errorf("read the reminders of %s: %w", issueKey, err)
 	}
 	reminders, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (checkInReminderView, error) {
 		var one checkInReminderView
-		err := row.Scan(&one.ID, &one.SessionID, &one.DueAt, &one.RecordedAt, &one.Text)
+		err := row.Scan(&one.ID, &one.ThreadID, &one.SessionID, &one.DueAt, &one.RecordedAt, &one.Text)
 		return one, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the reminders of thread %s: %w", thread, err)
+		return nil, fmt.Errorf("read the reminders of %s: %w", issueKey, err)
 	}
 	slices.Reverse(reminders)
 	sessions := make([]string, 0, len(reminders))

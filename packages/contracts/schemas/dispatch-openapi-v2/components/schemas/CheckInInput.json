@@ -1,15 +1,15 @@
 {
   "properties": {
     "interval_hours": {
-      "description": "The issue's interval: 1, 2, 4, 12 or 24. Taken only by a create on an issue that has no settings.",
+      "description": "Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours.",
       "type": "integer"
     },
     "prompt": {
-      "description": "The issue's prompt, 1 to 4000 characters. Taken only by a create on an issue that has no settings.",
+      "description": "The prompt, 1 to 4000 characters. A check-in turned on without one takes the default prompt.",
       "type": "string"
     },
     "session_id": {
-      "description": "The agent session that gets the issue's prompt. Required to turn a check-in on; the owner's change of it moves the check-in to another session.",
+      "description": "The agent session that gets the prompt. Required to turn a check-in on; a change moves the check-in to another session.",
       "type": "string"
     },
     "state": {
@@ -18,6 +18,10 @@
         "active",
         "paused"
       ],
+      "type": "string"
+    },
+    "thread_id": {
+      "description": "A comment of the issue: the check-in takes the thread that holds it. Required to turn a check-in on; a comment of another thread moves the check-in there.",
       "type": "string"
     }
   },

@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/check-ins/{id}/reminders", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.CheckInOtherSession}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
-		Description: "Record that the agent session the check-in names gave itself the issue's prompt for the due time that " +
+		Description: "Record that the agent session the check-in names gave itself the check-in's prompt for the due time that " +
 			"came. Under a bearer credential, by that session alone: it names itself in actor where its credential proves " +
 			"none, and a person's cookie or another session is 403 CHECK_IN_OTHER_SESSION. The record takes the due time, " +
 			"one interval after the start of the interval, and the prompt as text, and starts the next interval at now, " +

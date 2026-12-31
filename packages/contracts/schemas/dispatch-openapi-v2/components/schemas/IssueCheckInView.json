@@ -9,28 +9,18 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "The issue's check-in that is not removed; null where it has none."
     },
     "reminders": {
       "items": {
         "$ref": "#/components/schemas/CheckInReminderView"
       },
       "type": "array"
-    },
-    "settings": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/CheckInSettingsView"
-        },
-        {
-          "type": "null"
-        }
-      ]
     }
   },
   "required": [
     "check_in",
-    "settings",
     "reminders"
   ],
   "type": "object"

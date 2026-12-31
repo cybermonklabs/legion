@@ -136,18 +136,13 @@ func (f checkInFixture) reply(t *testing.T, thread, body, as string) string {
 	return f.Comment(t, map[string]any{"body": body, "reply_to": thread}, as)
 }
 
-// issueCheckIn is the check-in of thread as GET /issues/{key}/check-ins answers it to alice.
 func (f checkInFixture) issueCheckIn(t *testing.T, issue, thread string) checkInView {
 	t.Helper()
-	response := f.send(t, http.MethodGet, "/api/v2/issues/"+issue+"/check-ins", nil, "alice")
-	requireStatus(t, "the issue's check-ins", response, http.StatusOK, "")
-	for _, view := range apitest.DecodeBody[checkInsOfIssue](t, response).CheckIns {
-		if view.ThreadID == thread {
-			return view
-		}
+	read := f.readIssue(t, issue, "alice")
+	if read.CheckIn == nil || read.CheckIn.ThreadID != thread {
+		t.Fatalf("GET /issues/%s/check-in reads %+v, want the check-in of thread %s", issue, read.CheckIn, thread)
 	}
-	t.Fatalf("GET /issues/%s/check-ins lists no check-in of thread %s: %s", issue, thread, response.Body.String())
-	return checkInView{}
+	return *read.CheckIn
 }
 
 func (f checkInFixture) claim(t *testing.T, issue, session string) {
@@ -358,7 +353,7 @@ func TestAnAgentChangeBackBringsNoFormerSilence(t *testing.T) {
 			f.claim(t, f.Issue, apitest.AnswersSession)
 			thread := f.thread(t, "Report here every two hours.")
 			view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
-			target := "/api/v2/comments/" + thread + "/check-in"
+			target := checkInTarget(f.Issue)
 			move := func(from, to string) {
 				t.Helper()
 				if by == "the owner" {
@@ -538,7 +533,7 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	f := newCheckInFixtureOn(t, checkInStart, client, intercept)
 	thread, prompt := promptThread(t, f)
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
-	requireStatus(t, "bob sets the prompt", f.send(t, http.MethodPut, "/api/v2/issues/"+f.Issue+"/check-in-settings",
+	requireStatus(t, "bob sets the prompt", f.send(t, http.MethodPut, checkInTarget(f.Issue),
 		map[string]any{"prompt": prompt, "interval_hours": 2}, "bob"), http.StatusOK, "")
 
 	f.clock.Advance(2 * time.Hour)
@@ -548,7 +543,7 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	requireStatus(t, "the second agent's reminder", f.record(t, view.ID, apitest.AnswersOther), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 	reminded := f.recorded(t, "the first agent's reminder", view.ID, apitest.AnswersSession)
 	if reminded.Reminder.Text != prompt {
-		t.Fatalf("the reminder holds %q, want the issue's prompt %q", reminded.Reminder.Text, prompt)
+		t.Fatalf("the reminder holds %q, want the check-in's prompt %q", reminded.Reminder.Text, prompt)
 	}
 	if rows := f.reminderRows(t, view.ID); rows != 1 {
 		t.Fatalf("the check-in holds %d reminders, want the first agent's one", rows)
@@ -660,7 +655,7 @@ func TestResumeAndReopenStartANewInterval(t *testing.T) {
 	f := newCheckInFixture(t)
 	thread := f.thread(t, "Report here every two hours.")
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
-	target := "/api/v2/comments/" + thread + "/check-in"
+	target := checkInTarget(f.Issue)
 	requireNotDueUntil := func(step string, due time.Time) {
 		t.Helper()
 		refused := f.record(t, view.ID, apitest.AnswersSession)
@@ -734,24 +729,61 @@ func TestASessionThatStartsLateGetsOneReminder(t *testing.T) {
 	}
 }
 
+func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	f.clock.Set(checkInStart.Add(2*time.Hour + time.Minute))
+	first := f.recorded(t, "the first reminder", view.ID, apitest.AnswersSession)
+	if first.Reminder.Text != approvedDefaultPrompt || !first.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) {
+		t.Fatalf("the first reminder is due %s with %q, want %s with the default prompt", first.Reminder.DueAt, first.Reminder.Text, checkInStart.Add(2*time.Hour))
+	}
+
+	const prompt = "Say what merged since the last reminder, with links."
+	requireStatus(t, "bob's change of the prompt and the interval", f.send(t, http.MethodPut, checkInTarget(f.Issue),
+		map[string]any{"prompt": prompt, "interval_hours": 4}, "bob"), http.StatusOK, "")
+	due := first.Reminder.RecordedAt.Add(4 * time.Hour)
+	f.clock.Set(due.Add(-time.Minute))
+	early := f.record(t, view.ID, apitest.AnswersSession)
+	requireStatus(t, "a record a minute before the new due time", early, http.StatusConflict, "CHECK_IN_NOT_DUE")
+	if got := apitest.DecodeBody[notDueRefusal](t, early); !got.DueAt.Equal(due) || !got.Now.Equal(due.Add(-time.Minute)) {
+		t.Fatalf("the early record names due_at %s and now %s, want %s and a minute before", got.DueAt, got.Now, due)
+	}
+	f.clock.Set(due)
+	second := f.recorded(t, "the record at the new due time", view.ID, apitest.AnswersSession)
+	if second.Reminder.Text != prompt || !second.Reminder.DueAt.Equal(due) || !second.NextDueAt.Equal(due.Add(4*time.Hour)) {
+		t.Fatalf("the second reminder is due %s with %q and next due %s, want %s with %q and four hours later",
+			second.Reminder.DueAt, second.Reminder.Text, second.NextDueAt, due, prompt)
+	}
+	if listed := f.listOf(t, apitest.AnswersSession).CheckIns; len(listed) != 1 || listed[0].Prompt != prompt || listed[0].IntervalHours != 4 {
+		t.Fatalf("the session lists %+v, want its one check-in with the new prompt every 4 hours", listed)
+	}
+}
+
 func TestRecordRefusals(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	early := f.turnOn(t, f.thread(t, "Early."), apitest.AnswersSession, "bob")
-	paused := f.turnOn(t, f.thread(t, "Paused."), apitest.AnswersSession, "bob")
-	removedThread := f.thread(t, "Removed.")
-	removed := f.turnOn(t, removedThread, apitest.AnswersSession, "bob")
-	requireStatus(t, "bob's pause", f.send(t, http.MethodPut, "/api/v2/comments/"+paused.ThreadID+"/check-in", map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
-	requireStatus(t, "bob's removal", f.send(t, http.MethodDelete, "/api/v2/comments/"+removedThread+"/check-in", nil, "bob"), http.StatusOK, "")
-	closedIssue := f.secondIssue(t, "A closed issue")
-	closedActive := f.turnOn(t, f.threadOn(t, closedIssue, "Closed and active."), apitest.AnswersSession, "bob")
-	closedPausedThread := f.threadOn(t, closedIssue, "Closed and paused.")
-	closedPaused := f.turnOn(t, closedPausedThread, apitest.AnswersSession, "bob")
-	requireStatus(t, "bob's pause", f.send(t, http.MethodPut, "/api/v2/comments/"+closedPausedThread+"/check-in", map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
-	closedRemovedThread := f.threadOn(t, closedIssue, "Closed and removed.")
-	closedRemoved := f.turnOn(t, closedRemovedThread, apitest.AnswersSession, "bob")
-	requireStatus(t, "bob's removal", f.send(t, http.MethodDelete, "/api/v2/comments/"+closedRemovedThread+"/check-in", nil, "bob"), http.StatusOK, "")
-	f.setIssueStatus(t, closedIssue, "done")
+	onIssue := func(title, state string, closed bool) checkInView {
+		t.Helper()
+		issue := f.secondIssue(t, title)
+		view := f.turnOn(t, f.threadOn(t, issue, title), apitest.AnswersSession, "bob")
+		switch state {
+		case model.CheckInStatePaused:
+			requireStatus(t, "bob's pause on "+issue, f.send(t, http.MethodPut, checkInTarget(issue), map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
+		case model.CheckInStateRemoved:
+			requireStatus(t, "bob's removal on "+issue, f.send(t, http.MethodDelete, checkInTarget(issue), nil, "bob"), http.StatusOK, "")
+		}
+		if closed {
+			f.setIssueStatus(t, issue, "done")
+		}
+		return view
+	}
+	paused := onIssue("Paused.", model.CheckInStatePaused, false)
+	removed := onIssue("Removed.", model.CheckInStateRemoved, false)
+	closedActive := onIssue("Closed and active.", model.CheckInStateActive, true)
+	closedPaused := onIssue("Closed and paused.", model.CheckInStatePaused, true)
+	closedRemoved := onIssue("Closed and removed.", model.CheckInStateRemoved, true)
 
 	now := checkInStart.Add(time.Hour)
 	f.clock.Set(now)
@@ -914,7 +946,7 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 		})
 	}
 
-	requireStatus(t, "mallory reads the issue's check-ins", f.bearer(t, mallory, http.MethodGet, "/api/v2/issues/"+f.Issue+"/check-ins", "", ""),
+	requireStatus(t, "mallory reads the issue's check-in", f.bearer(t, mallory, http.MethodGet, checkInTarget(f.Issue), "", ""),
 		http.StatusNotFound, "ISSUE_NOT_FOUND")
 	if listsTheCheckIn("mallory lists the session's check-ins", f.bearer(t, mallory, http.MethodGet, sessionList, "", "")) {
 		t.Fatalf("mallory, who does not see %s, lists the session's check-in %s of it", f.Issue, view.ID)
@@ -951,7 +983,7 @@ func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 		f.Handler.ServeHTTP(response, caller.Presenting(t, method, target, own, map[string]any{}))
 		return response
 	}
-	requireStatus(t, "the session's own token reads the issue's check-ins", itself(http.MethodGet, "/api/v2/issues/"+f.Issue+"/check-ins"),
+	requireStatus(t, "the session's own token reads the issue's check-in", itself(http.MethodGet, checkInTarget(f.Issue)),
 		http.StatusNotFound, "ISSUE_NOT_FOUND")
 	if !listsTheCheckIn("the session's own token lists its check-ins", itself(http.MethodGet, sessionList)) {
 		t.Fatalf("the session's own token does not list its check-in %s", view.ID)
@@ -1131,11 +1163,11 @@ func TestAPersonalTokensListHoldsACheckInWriteToTheProjectsItSees(t *testing.T) 
 	}
 	writes := func(issue, thread string) []write {
 		return []write{
-			{"turn the check-in on", http.MethodPut, "/api/v2/comments/" + thread + "/check-in",
-				map[string]any{"session_id": apitest.AnswersSession}, http.StatusCreated},
-			{"change the settings", http.MethodPut, "/api/v2/issues/" + issue + "/check-in-settings",
+			{"turn the check-in on", http.MethodPut, checkInTarget(issue),
+				map[string]any{"thread_id": thread, "session_id": apitest.AnswersSession}, http.StatusCreated},
+			{"change the prompt and the interval", http.MethodPut, checkInTarget(issue),
 				map[string]any{"prompt": "What moved?", "interval_hours": 4}, http.StatusOK},
-			{"remove the check-in", http.MethodDelete, "/api/v2/comments/" + thread + "/check-in", nil, http.StatusOK},
+			{"remove the check-in", http.MethodDelete, checkInTarget(issue), nil, http.StatusOK},
 		}
 	}
 
@@ -1351,7 +1383,7 @@ func TestACheckInReminderFollowsItsIssuesProject(t *testing.T) {
 			thread := apitest.DecodeBody[struct {
 				ID string `json:"id"`
 			}](t, posted).ID
-			turned := rig.AsPerson(t, http.MethodPut, "/api/v2/comments/"+thread+"/check-in", map[string]any{"session_id": session})
+			turned := rig.AsPerson(t, http.MethodPut, checkInTarget(issue), map[string]any{"thread_id": thread, "session_id": session})
 			apitest.RequireTaken(t, "turn on a check-in on "+issue, turned, http.StatusCreated)
 			view := apitest.DecodeBody[checkInView](t, turned)
 			ahead = max(ahead, view.NextDueAt.Sub(view.Now)+time.Minute)

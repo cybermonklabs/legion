@@ -982,12 +982,14 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's daemon-state transport is generated from the daemon's exported JSON Schemas; the fields it takes are listed in `packages/contracts/scripts/gen-go-daemon-state.ts`, and observations retain their own conversions.
   Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
 
-- A check-in (`internal/dispatch/checkins`) gives the issue's prompt to one agent session in one comment thread, on the issue's schedule, after a person turns it on for that thread; nothing turns one on by itself.
+- A check-in (`internal/dispatch/checkins`) gives its own prompt to one agent session in one comment thread of an issue, once in each interval it names, after a person turns it on for that thread; nothing turns one on by itself.
+  An issue has at most one check-in that is not removed (`check_ins_one_per_issue`), and a person reads, turns on, changes and removes it at `/api/v2/issues/{key}/check-in`.
+  A move to another thread of the issue removes the old check-in and starts a new one in one write, so the old thread's reminders count for no silence in the new one.
   The session's plugin reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each reminder (`POST /api/v2/check-ins/{id}/reminders`), and the record starts the next interval.
   The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
   A reminder writes no comment and no `user_threads` row: the owner's thread stays read until the agent posts, and `check_in.reminded` reaches no subscriber.
   `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
-  A takeover of the issue's claim from one session to another moves its check-ins to the new session (`checkins.Reassign`), and a reopen starts a new interval for each active one (`checkins.RestartOnReopen`).
+  A takeover of the issue's claim from one session to another moves its check-in to the new session (`checkins.Reassign`), and a reopen starts a new interval for an active one (`checkins.RestartOnReopen`).
   A change of a check-in (`check_in.changed`) is quiet: it passes no Notify gate and goes on no subject of the issue, so the issue's route, claimant and subscribers do not get it.
   The outbox sends it as a direct copy to the session that the check-in names and to the session that it named before, whoever made the change, and the session's plugin starts no turn for it.
   Two clocks judge a check-in.

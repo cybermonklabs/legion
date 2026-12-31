@@ -2,8 +2,8 @@ package apicode
 
 import "net/http"
 
-// CheckInNotOwner refuses a check-in request: only the person who turned on a check-in changes, pauses, resumes or removes it, and only an owner of a check-in on the issue changes the issue's prompt and interval.
-var CheckInNotOwner = v2Only("CHECK_IN_NOT_OWNER", http.StatusForbidden, "Only the person who turned on a check-in changes, pauses, resumes or removes it, and only an owner of a check-in on the issue changes the issue's prompt and interval.")
+// CheckInNotOwner refuses a check-in request: only the person who turned on the issue's check-in changes, moves, pauses, resumes or removes it.
+var CheckInNotOwner = v2Only("CHECK_IN_NOT_OWNER", http.StatusForbidden, "Only the person who turned on the issue's check-in changes, moves, pauses, resumes or removes it.")
 
-// CheckInOfAnotherPerson is a change of a check-in by a person who does not own it, or of an issue's settings by a person who owns no check-in on it.
+// CheckInOfAnotherPerson is a write of the issue's check-in by a person who did not turn it on, also a turn-on that another person's turn-on at the same moment beat.
 var CheckInOfAnotherPerson = Condition{"a change of another person's check-in"}

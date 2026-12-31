@@ -5,7 +5,8 @@
     "thread_id": "66666666-6666-4666-8666-666666666666",
     "session_id": "session-review",
     "previous_session_id": "session-earlier",
+    "previous_thread_id": "55555555-5555-4555-8555-555555555555",
     "state": "active",
-    "change": "claim_takeover"
+    "change": "moved"
   }
 }

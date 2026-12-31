@@ -162,7 +162,7 @@ var v2CreateCalls = map[string]createCall{
 			apitest.RequireTaken(t, "write the thread a check-in reminds", remark, http.StatusCreated)
 			thread := apitest.DecodeBody[model.Comment](t, remark).ID
 			apitest.RequireTaken(t, "turn on the check-in", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
-				"/api/v2/comments/"+thread+"/check-in", map[string]any{"session_id": "s1"}, "alice"), http.StatusCreated)
+				"/api/v2/issues/"+fixture.issue+"/check-in", map[string]any{"thread_id": thread, "session_id": "s1"}, "alice"), http.StatusCreated)
 			var checkIn string
 			if err := rig.Database.Pool.QueryRow(t.Context(), `update check_ins set anchor_at = anchor_at - interval '1 day'
 				where thread_id = $1::uuid and state = 'active' returning id::text`, thread).Scan(&checkIn); err != nil {

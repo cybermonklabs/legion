@@ -2,13 +2,14 @@ package model
 
 import "time"
 
-// CheckInChanged and CheckInReminded are the event types of a check-in on a comment thread.
+// CheckInChanged and CheckInReminded are the event types of an issue's check-in.
 const (
 	CheckInChanged  = "check_in.changed"
 	CheckInReminded = "check_in.reminded"
 )
 
-// The states of a check-in. A removed check-in keeps its row, so its reminders stay in its thread.
+// The states of a check-in. A removed check-in keeps its row, so its reminders stay in its thread; a
+// move to another thread removes the check-in of the old thread.
 const (
 	CheckInStateActive  = "active"
 	CheckInStatePaused  = "paused"
@@ -32,6 +33,7 @@ type CheckInMark struct {
 // The changes a check_in.changed event names.
 const (
 	CheckInChangeCreated       = "created"
+	CheckInChangeMoved         = "moved"
 	CheckInChangeAgent         = "agent"
 	CheckInChangePaused        = "paused"
 	CheckInChangeResumed       = "resumed"
@@ -49,11 +51,14 @@ var (
 )
 
 // CheckInChangedPayload is one check-in after one change of it. SessionID is the agent session the
-// check-in names now, and PreviousSessionID the one it named before, where the change moved it.
-// Change is one of created, agent, paused, resumed, removed, settings, claim_takeover or reopened.
+// check-in names now, and PreviousSessionID the one it named before, where the change moved it to
+// another session. A move to another thread names the new check-in and the thread it left,
+// PreviousThreadID. Change is one of created, moved, agent, paused, resumed, removed, settings,
+// claim_takeover or reopened.
 type CheckInChangedPayload struct {
 	CheckInID         string `json:"check_in_id"`
 	ThreadID          string `json:"thread_id"`
+	PreviousThreadID  string `json:"previous_thread_id,omitempty"`
 	SessionID         string `json:"session_id"`
 	PreviousSessionID string `json:"previous_session_id,omitempty"`
 	State             string `json:"state"`
@@ -61,7 +66,7 @@ type CheckInChangedPayload struct {
 }
 
 // CheckInRemindedPayload is one reminder that Dispatch recorded: the issue of the check-in, the due
-// time it is for, the time Dispatch recorded it, and the issue's prompt at that time. The event is a
+// time it is for, the time Dispatch recorded it, and the check-in's prompt at that time. The event is a
 // record of the issue that no issue owns, as step.recorded is, so Issue names the issue under the
 // member that the records use.
 type CheckInRemindedPayload struct {

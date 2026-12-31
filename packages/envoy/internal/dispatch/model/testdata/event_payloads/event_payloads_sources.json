@@ -2117,7 +2117,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/check_ins.go",
       "source_symbol": "server.appendCheckInChanges",
-      "notes": "The writers and their struct came after base_commit, with this fixture. Dispatch writes the event where a person turns a check-in on, changes, pauses, resumes or removes it or changes the issue's settings (server.appendCheckInChanges), where a takeover moves the check-ins of the claim's former session (server.moveCheckInsOnTakeover), and where a reopen restarts them (Server.PrepareIssueWrite). Values are manually constructed from the writers, not observed writer output.",
+      "notes": "The writers and their struct came after base_commit, with this fixture. Dispatch writes the event where a person turns a check-in on, moves it to another thread of its issue, changes its agent, prompt or interval, pauses, resumes or removes it (server.appendCheckInChanges), where a takeover moves the check-in of the claim's former session (server.moveCheckInsOnTakeover), and where a reopen restarts it (Server.PrepareIssueWrite). This recording is a move that also changes the agent, so it holds both previous members. Values are manually constructed from the writers, not observed writer output.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/api/issue_claim.go",
