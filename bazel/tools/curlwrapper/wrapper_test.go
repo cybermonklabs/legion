@@ -36,8 +36,11 @@ const (
 	authorityName = "legion curl wrapper test ca"
 	body          = "served over TLS"
 	hostHelper    = "CURLWRAPPER_HOST_CERTIFICATE"
-	noNamespace   = "curlwrapper: no mount namespace: "
+	mountDenied   = "curlwrapper: this machine denies the mount: "
+	setupFailed   = "curlwrapper: the host directory was not set up: "
 )
+
+var errDenied = errors.New("denied")
 
 // TestMain runs this test binary as the helper that puts an authority in /etc/ssl/certs of a new
 // mount namespace and then runs curl there, when a test starts it with CURLWRAPPER_HOST_CERTIFICATE.
@@ -49,21 +52,35 @@ func TestMain(m *testing.M) {
 }
 
 func runWithHostDirectory(certificate string) int {
-	if err := mountHostDirectory(certificate); err != nil {
-		fmt.Fprintln(os.Stderr, noNamespace+err.Error())
+	data, err := os.ReadFile(certificate)
+	if err == nil {
+		err = mountHostDirectory(data)
+	}
+	if err == nil {
+		env := slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, hostHelper+"=") })
+		err = fmt.Errorf("exec %s: %w", os.Args[1], syscall.Exec(os.Args[1], os.Args[1:], env))
+	}
+	if errors.Is(err, errDenied) {
+		fmt.Fprintln(os.Stderr, mountDenied+err.Error())
 		return 125
 	}
-	env := slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, hostHelper+"=") })
-	fmt.Fprintln(os.Stderr, syscall.Exec(os.Args[1], os.Args[1:], env))
-	return 126
+	fmt.Fprintln(os.Stderr, setupFailed+err.Error())
+	return 124
 }
 
-func mountHostDirectory(certificate string) error {
-	data, err := os.ReadFile(certificate)
-	if err != nil {
-		return err
+func mount(source, target, fstype string, flags uintptr, data string) error {
+	err := syscall.Mount(source, target, fstype, flags, data)
+	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+		return fmt.Errorf("mount %s: %w: %w", target, err, errDenied)
 	}
-	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
+	if err != nil {
+		return fmt.Errorf("mount %s: %w", target, err)
+	}
+	return nil
+}
+
+func mountHostDirectory(certificate []byte) error {
+	if err := mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
 		return err
 	}
 	target := "/etc"
@@ -73,13 +90,13 @@ func mountHostDirectory(certificate string) error {
 			break
 		}
 	}
-	if err := syscall.Mount("tmpfs", target, "tmpfs", 0, "mode=0755"); err != nil {
+	if err := mount("tmpfs", target, "tmpfs", 0, "mode=0755"); err != nil {
 		return err
 	}
 	if err := os.MkdirAll("/etc/ssl/certs", 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join("/etc/ssl/certs", hashedName()), data, 0o644)
+	return os.WriteFile(filepath.Join("/etc/ssl/certs", hashedName()), certificate, 0o644)
 }
 
 func hashedName() string {
@@ -226,13 +243,18 @@ func curlArguments(args ...string) []string {
 	return append([]string{"-sS", "-v", "--max-time", "30"}, args...)
 }
 
-func (w wrapper) curl(t *testing.T, env []string, args ...string) result {
+func (w wrapper) run(t *testing.T, env []string, args ...string) result {
 	t.Helper()
-	got, err := execute(t, exec.Command(w.path, curlArguments(args...)...), env...)
+	got, err := execute(t, exec.Command(w.path, args...), env...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return got
+}
+
+func (w wrapper) curl(t *testing.T, env []string, args ...string) result {
+	t.Helper()
+	return w.run(t, env, curlArguments(args...)...)
 }
 
 var trustLine = regexp.MustCompile(`(?m)^\*\s+(CAfile|CApath): (.*)$`)
@@ -241,6 +263,16 @@ func trust(stderr string) map[string]string {
 	found := map[string]string{}
 	for _, m := range trustLine.FindAllStringSubmatch(stderr, -1) {
 		found[m[1]] = m[2]
+	}
+	return found
+}
+
+func directories(stderr string) []string {
+	var found []string
+	for _, m := range trustLine.FindAllStringSubmatch(stderr, -1) {
+		if m[1] == "CApath" {
+			found = append(found, m[2])
+		}
 	}
 	return found
 }
@@ -268,7 +300,8 @@ func TestCurlTrustsAnIssuerItsCallerNames(t *testing.T) {
 		env, args    []string
 		file, folder string
 	}{
-		{name: "--cacert", args: []string{"--cacert", a.certificate}, file: a.certificate},
+		{name: "--cacert", args: []string{"--cacert", a.certificate}, file: a.certificate, folder: w.rootDir},
+		{name: "--capath", args: []string{"--capath", a.hashed}, file: w.roots, folder: a.hashed},
 		{name: "SSL_CERT_FILE", env: []string{"SSL_CERT_FILE=" + a.certificate}, file: a.certificate, folder: w.rootDir},
 		{name: "CURL_CA_BUNDLE", env: []string{"CURL_CA_BUNDLE=" + a.certificate}, file: a.certificate, folder: w.rootDir},
 		{name: "SSL_CERT_DIR", env: []string{"SSL_CERT_DIR=" + a.hashed}, file: w.roots, folder: a.hashed},
@@ -279,7 +312,7 @@ func TestCurlTrustsAnIssuerItsCallerNames(t *testing.T) {
 				t.Fatalf("curl exited %d with %q, want 0 with %q:\n%s", got.code, got.stdout, body, got.stderr)
 			}
 			found := trust(got.stderr)
-			if found["CAfile"] != c.file || c.folder != "" && found["CApath"] != c.folder {
+			if found["CAfile"] != c.file || found["CApath"] != c.folder {
 				t.Fatalf("curl trusted %v, want CAfile %s and CApath %s:\n%s", found, c.file, c.folder, got.stderr)
 			}
 		})
@@ -290,34 +323,66 @@ func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 	t.Parallel()
 	w := declaredCurl(t)
 	a := newAuthority(t, serve)
-	named := w.namespaced(t, a, "SSL_CERT_FILE="+w.roots, "SSL_CERT_DIR=/etc/ssl/certs")
-	if named.code != 0 || named.stdout != body {
-		t.Fatalf("curl exited %d where its caller names the directory that holds the issuer, want 0:\n%s", named.code, named.stderr)
+	curlrc := t.TempDir()
+	if err := os.WriteFile(filepath.Join(curlrc, ".curlrc"), []byte("insecure\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	got := w.namespaced(t, a)
-	if got.code != 60 {
-		t.Fatalf("curl exited %d for an issuer that only /etc/ssl/certs holds, want 60 (peer verification failed):\n%s", got.code, got.stderr)
+	rows := []struct {
+		name      string
+		env, args []string
+		transfers int
+	}{
+		{"no option", nil, curlArguments(a.url), 1},
+		{"--cacert", nil, curlArguments("--cacert", w.roots, a.url), 1},
+		{"-q", []string{"CURL_HOME=" + curlrc}, append([]string{"-q"}, curlArguments("--cacert", w.roots, a.url)...), 1},
+		{"--next", nil, curlArguments(a.url, "--next", "--cacert", w.roots, a.url), 2},
+		{"-:", nil, curlArguments(a.url, "-:", "--cacert", w.roots, a.url), 2},
 	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			got := w.run(t, r.env, r.args...)
+			found := directories(got.stderr)
+			if got.code != 60 || len(found) != r.transfers || slices.ContainsFunc(found, func(d string) bool { return d != w.rootDir }) {
+				t.Fatalf("curl exited %d with CApath %q, want 60 with %s for each of %d transfers:\n%s", got.code, found, w.rootDir, r.transfers, got.stderr)
+			}
+		})
+	}
+	t.Run("an issuer in /etc/ssl/certs of a mount namespace", func(t *testing.T) {
+		named := w.namespaced(t, a, []string{"SSL_CERT_FILE=" + w.roots, "SSL_CERT_DIR=/etc/ssl/certs"}, curlArguments(a.url)...)
+		if named.code != 0 || named.stdout != body {
+			t.Fatalf("curl exited %d where its caller names the directory that holds the issuer, want 0:\n%s", named.code, named.stderr)
+		}
+		for _, r := range rows {
+			if got := w.namespaced(t, a, r.env, r.args...); got.code != 60 {
+				t.Errorf("%s: curl exited %d for an issuer that only /etc/ssl/certs holds, want 60 (peer verification failed):\n%s", r.name, got.code, got.stderr)
+			}
+		}
+	})
 }
 
-func (w wrapper) namespaced(t *testing.T, a authority, env ...string) result {
+func (w wrapper) namespaced(t *testing.T, a authority, env []string, args ...string) result {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(self, append([]string{w.path}, curlArguments(a.url)...)...)
+	cmd := exec.Command(self, append([]string{w.path}, args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
 		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 	}
-	got, err := execute(t, cmd, append(env, hostHelper+"="+a.certificate)...)
-	if err != nil {
+	got, err := execute(t, cmd, slices.Concat(env, []string{hostHelper + "=" + a.certificate})...)
+	denied := func(e error) bool { return errors.Is(err, e) }
+	switch {
+	case err != nil && slices.ContainsFunc([]error{syscall.EPERM, syscall.EINVAL, syscall.ENOSPC, syscall.EUSERS}, denied):
 		t.Skipf("this machine starts no user and mount namespace: %v", err)
-	}
-	if got.code == 125 && strings.Contains(got.stderr, noNamespace) {
+	case err != nil:
+		t.Fatalf("the namespace helper did not start: %v", err)
+	case got.code == 125 && strings.HasPrefix(got.stderr, mountDenied):
 		t.Skipf("this machine gives a user namespace no mount: %s", got.stderr)
+	case got.code == 124 && strings.HasPrefix(got.stderr, setupFailed):
+		t.Fatal(strings.TrimSpace(got.stderr))
 	}
 	return got
 }

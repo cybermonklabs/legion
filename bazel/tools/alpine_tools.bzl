@@ -11,12 +11,14 @@ its system configuration is too unless the caller names a file (GIT_CONFIG_SYSTE
 come from the pinned packages, and so do its network trust roots wherever neither the caller's
 environment nor git's configuration names a bundle. Git's helper path holds its shell commands
 and wraps each executable with the same loader. curl always takes OpenSSL's configuration and
-modules from the pinned packages, and runs with no LD_PRELOAD. Its trust roots are the pinned
+modules from the pinned packages, and runs with no LD_PRELOAD. Each transfer trusts the pinned
 bundle (SSL_CERT_FILE) and the bundle's directory (SSL_CERT_DIR), which holds no hashed name, so
-libcurl's built-in directory, /etc/ssl/certs, adds none. A caller's SSL_CERT_FILE or SSL_CERT_DIR
-replaces the matching default. A caller's CURL_CA_BUNDLE becomes SSL_CERT_FILE, because curl reads
-neither variable while CURL_CA_BUNDLE is set. A --cacert or --capath also makes curl read neither
-variable, so a --cacert alone leaves libcurl's directory in use.
+libcurl's built-in file and directory, /etc/ssl/cert.pem and /etc/ssl/certs, add none. A caller's
+SSL_CERT_FILE or SSL_CERT_DIR replaces the matching default, and a caller's CURL_CA_BUNDLE replaces
+SSL_CERT_FILE. curl reads neither variable for a transfer that names --cacert or --capath, so the
+wrapper passes the two as --cacert and --capath before the caller's arguments (after a leading -q
+or --disable, which curl reads only there) and again after each --next or -:. A caller's own
+--cacert or --capath comes later and replaces the one the wrapper passed for that transfer.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -79,6 +81,14 @@ case "${{0##*/}}" in
         fi
         : "${{SSL_CERT_FILE:=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt}}" "${{SSL_CERT_DIR:=$p/ca-certificates-bundle/etc/ssl/certs}}"
         export SSL_CERT_FILE SSL_CERT_DIR
+        first=
+        case "${{1-}}" in -q*|--disable) first=$1; shift ;; esac
+        for a do
+            shift
+            set -- "$@" "$a"
+            case $a in --next|-:) set -- "$@" --cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR" ;; esac
+        done
+        set -- ${{first:+"$first"}} --cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR" "$@"
         ;;
 esac
 exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{program}" "$@"
