@@ -43,11 +43,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"the latest saved version or the new version created from the supplied Markdown. A document rebuilt from " +
 		"its stored edits gets its version at its next settlement, so source_version names the latest version " +
 		"saved before the rebuild.\n\n" +
-		"Dispatch refuses supplied Markdown for the plan document of an issue that has a plan task. Only the plan " +
-		"holder's current architect, on its own proven session in the holding team's project, can pass the plan-writer " +
-		"check for supplied Markdown, and this route needs the person scope, which such a credential does not hold. The " +
-		"plan document is the document in the plan role, or the document of the issue's newest plan. " +
-		core.PlanDocumentChecksText + " A rebuild without supplied Markdown skips the plan-document authority checks.",
+		core.PlanDocumentWriteText("Supplied Markdown for") + " This route writes only as a person, never as that " +
+		"architect's session, so Dispatch refuses supplied Markdown for the plan document. A rebuild without supplied " +
+		"Markdown skips the plan-document authority checks.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).rebuildArtifact(arg0, arg1)
 	},

@@ -95,12 +95,15 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 }
 
 // PlanDocumentWriteText says, for a v1 route description, which writer RequirePlanDocumentWrite
-// admits to a managed plan document, then PlanDocumentChecksText. write names the route's write,
-// such as "An edit of", and opens the text.
+// admits to a managed plan document, then PlanDocumentChecksText. ManagedPlanDocument manages a
+// document once a take of the issue's plan task has stored the task's slot, and DocumentPlays also
+// counts a document with no role under the plan role's slug. write names the route's write, such
+// as "An edit of", and opens the text.
 func PlanDocumentWriteText(write string) string {
-	return write + " the plan document of an issue that has a plan task needs the plan holder's current architect, " +
+	return write + " the plan document of an issue whose plan task has been taken needs the plan holder's current architect, " +
 		"on its own proven session in the holding team's project. The plan document is the document in the plan role, " +
-		"or the document of the issue's newest plan. " + PlanDocumentChecksText
+		"a document that is not retired, has no role and has the slug " + model.RoleDocumentSlugs[model.ArtifactRolePlan] +
+		", or the document of the issue's newest plan. " + PlanDocumentChecksText
 }
 
 // PlanDocumentChecksText gives, in RequireTaskPlanSelection's order, the codes a v1 write to a

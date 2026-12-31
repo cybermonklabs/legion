@@ -15,18 +15,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI, OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
-			"A task can keep a need into another issue that it holds in the selected plan. Dispatch adds a new need into another issue " +
-			"only when the block schema it runs is 27 or later. This applies to a need of a task and to a need of a whole issue. " +
-			"The deployment must also confirm that every Dispatch process that serves this database runs block schema 25 or later. " +
-			"Otherwise the write is 400 PLAN_INPUT. " +
+			core.QualifiedNeedText +
 			"A task's child_issue binds the existing child named in the plan document. " +
 			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
 			"A task's latest producing report can name a commit that is not yet delivered. To remove such a task, transfer its original " +
 			"slot with transfers: [{task, binding}]. Or cancel it with cancellations: [{task, reason}] and a verified archive of that " +
 			"commit in the reporting launch's repository. Without such a report, a cancellation can still record an optional verified " +
-			"archive while the task's current producing attempt has no report and a confirmed launch bound to a worker session and a " +
-			"placement. Whenever that attempt has such a " +
-			"launch, the archive must also be in that launch's repository. " +
+			"archive while the task's current producing attempt has no report and its latest launch is confirmed, bound to a worker " +
+			"session and a placement. An older launch of that attempt does not count. Whenever that attempt's latest launch is so " +
+			"confirmed, the archive must also be in that launch's repository. " +
 			"Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. " +
 			"To select new text for an imported positional plan, write under the selected plan's id. Send the selected previous_version, " +
 			"a higher version and an empty tasks list, with the selected plan's artifact_id, generation and plan_group, and source owner. " +
@@ -52,7 +49,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version 0. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write records the plan under the given id. " +
 			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
-			"and archives for removed work. Only the proven daemon of the issue's project can select this form. " +
+			"and archives for removed work. Until a take records the issue's plan task, only the proven daemon of the issue's project " +
+			"can select this form. After that, only the plan task's current holder can, through its team's proven daemon or its " +
+			"architect's own proven session. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
 			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
 			DependencyConflictText +
@@ -63,18 +62,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
 			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. " + planEventText + " While its Idempotency-Key is still held, a cancellation sent again with " +
-			"changes under that key is 422 KEY_REUSED, before Dispatch reads the plan version's receipt. Once the key has expired, " +
-			"such a write that reaches the receipt is 400 PLAN_INPUT. Answers 200 the plan " +
-			"as it stands after the write, artifact_id " +
-			"and version null for a default plan. A value that plan validation finds outside its form, a need or an attester that names no task " +
-			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
-			"step whose role a step record refuses naming the step and its role, and, in an ordinary write that Dispatch stores, an id whose plan is another " +
-			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer. " +
-			"A body member of the wrong JSON type, such as a string in generation, is 400 INVALID_JSON. " +
-			"A task-form write with source default writes nothing if the issue's newest plan has source owner and the same or a later " +
-			"generation. If no earlier step answers, it answers 200 that plan, under the plan's own id, or 400 PLAN_INPUT if it " +
-			"names transfers. This check comes before Dispatch validates the plan record that it would store.",
+			"project's daemon writes only while it holds legion-status. " + planEventText + " While its Idempotency-Key is still held, a " +
+			"cancellation sent again under that key with other bytes is 422 KEY_REUSED, before Dispatch reads the plan version's " +
+			"receipt. Once the key has expired, such a write reaches the receipt, which compares the decoded body as above. " +
+			"Answers 200 the plan as it stands after the write, artifact_id and version null for a default plan. " +
+			planSourceDefaultText + planInputText +
+			"A value that plan validation finds outside its form is 400 PLAN_INPUT naming the field. In a positional plan, this " +
+			"includes a need or an attester that names no task of the plan, an attester's place below 1 and an attester named " +
+			"twice. A step whose role a step record refuses is 400 PLAN_INPUT naming the step and its role. In an ordinary write " +
+			"that Dispatch stores, an id whose plan is another issue's is 409 PLAN_OTHER_ISSUE. An issue that does not exist is " +
+			"404 ISSUE_NOT_FOUND, once its rule admits the writer.",
 		Handler:  (&Server{Server: s}).putIssuePlanV2,
 		Resource: "plans", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.PlanRecordInput{}},

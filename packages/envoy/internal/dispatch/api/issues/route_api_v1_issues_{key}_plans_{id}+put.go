@@ -35,9 +35,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"plan_attempt or the current one, while another project's team holds the plan task under the plan grant it recorded. " +
 		"It may name the plan group, task placement and attestations, and archives for removed work. " +
 		"In a task-form plan, a task's needs name other tasks of the plan, selected tasks in other issues, or whole issues. " +
-		"A task can keep a need into another issue that it holds in the selected plan. Dispatch adds a new need into another issue " +
-		"only when the block schema it runs is 27 or later. The deployment must also confirm that every Dispatch process that serves this database runs block schema 25 or later. " +
-		"Otherwise the write is 400 PLAN_INPUT. " +
+		core.QualifiedNeedText +
 		"A first task-form plan in the owner-alone plan group must be a default plan that the issue's proven daemon writes: " +
 		"once the route's other checks admit a write, any other is 403 ROLE_HOLDER_FORBIDDEN. " +
 		"A plan that lists steps cannot replace the selected task plan. A 409 STATE_STALE from the graph check means the selected plan or " +
@@ -50,11 +48,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A person or a broker session without legion-status cannot write (403 STEP_WRITER). " +
 		planEventText + " Returns the stored plan with 200. " +
 		"Plan validation refuses invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 with 400 PLAN_INPUT. " +
-		"A field of the wrong JSON type, such as a string in generation, returns 400 INVALID_JSON. " +
-		"This route takes no text edit: once the caller check admits a request that names previous_version, it returns 400 PLAN_INPUT. " +
-		"A task-form write with source default writes nothing if the issue's newest plan has source owner and the same or a later generation. " +
-		"If no earlier step answers, it returns that plan with 200, under the plan's own id, or 400 PLAN_INPUT if it names transfers. " +
-		"This check comes before Dispatch validates the plan record that it would store. " +
+		planInputText +
+		"This route takes no text edit: once the caller check admits a request that gives previous_version a value, it returns 400 PLAN_INPUT. " +
+		"A null previous_version counts as absent. " +
+		planSourceDefaultText +
 		"When Dispatch stores the plan, a plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).putIssuePlan(arg0, arg1)
