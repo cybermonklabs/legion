@@ -532,7 +532,7 @@ func (r *personHandoverRig) mintPersonalToken(name string, scopes ...string) str
 		Token  string   `json:"token"`
 		Scopes []string `json:"scopes"`
 	}
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/me/agent-tokens",
+	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": name, "scopes": scopes}, &minted)
 	if minted.Token == "" || !slices.Equal(minted.Scopes, scopes) {
 		r.t.Fatalf("Dispatch minted the person's token %q holding %v; want a token holding %v", name, minted.Scopes, scopes)
@@ -1018,9 +1018,14 @@ func (r *personHandoverRig) outboxRows(key string, kind record.OutboxKind, paylo
 	return count
 }
 
-func (r *personHandoverRig) triageNotices(key string) int {
+func (r *personHandoverRig) controllerNotices(key string) int {
 	r.t.Helper()
-	return r.outboxRows(key, record.OutboxKindControllerNotice, string(record.TriageNotice))
+	var count int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where kind = $1 and issue = $2`,
+		string(record.OutboxKindControllerNotice), key).Scan(&count); err != nil {
+		r.t.Fatalf("count the controller notices queued on %s: %v", key, err)
+	}
+	return count
 }
 
 func (r *personHandoverRig) designApprovedNotices(key string) int {
@@ -1206,8 +1211,8 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	handed := r.create(asPerson, "Rollout handed over by hand", nil)
 	labelled := r.addLabel(handed.Key, asPerson, "legion")
 	r.queuedByThePerson(handed.Key, "event", 1)
-	if notices := r.triageNotices(handed.Key); notices != 0 {
-		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none: the daemon queued its todo instead", notices, handed.Key)
+	if notices := r.controllerNotices(handed.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d controller notices on %s, a root a person labelled; want none: the daemon queued its todo instead", notices, handed.Key)
 	}
 	if lines := r.personHandoverLogLines(handed.Key, "listing") + r.personHandoverLogLines(handed.Key, "approval"); lines != 0 {
 		t.Fatalf("the daemon logged %d queues of %s from a source other than its label's event; its log:\n%s", lines, handed.Key, r.logs.String())
@@ -1215,26 +1220,22 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the person's label on %s (Dispatch sequence %d) was queued by the daemon as the root's todo", handed.Key, labelled.LastSeq)
 
 	agentRoot := r.create(asSession, "Sibling an agent files", nil)
-	r.addLabel(agentRoot.Key, asSession, "legion")
-	testwait.Eventually(t, "the daemon to queue the triage wake of "+agentRoot.Key, func() bool {
-		return r.triageNotices(agentRoot.Key) >= 1
-	})
-	if notices := r.triageNotices(agentRoot.Key); notices != 1 {
-		t.Fatalf("the daemon queued %d triage notices on %s for a session's label; want one", notices, agentRoot.Key)
+	agentLabel := r.addLabel(agentRoot.Key, asSession, "legion")
+	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == agentLabel.LastSeq }))
+	if notices := r.controllerNotices(agentRoot.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d controller notices on %s for a session's label; want none", notices, agentRoot.Key)
 	}
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a session's label on %s woke the controller once and queued no todo", agentRoot.Key)
+	t.Logf("a session's label on %s told the controller nothing and queued no todo", agentRoot.Key)
 
 	r.comment(agentRoot.Key, "Looks like the docs need a pass first.")
-	r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
-	testwait.Eventually(t, "the daemon to queue the second triage wake of "+agentRoot.Key, func() bool {
-		return r.triageNotices(agentRoot.Key) >= 2
-	})
-	if notices := r.triageNotices(agentRoot.Key); notices != 2 {
-		t.Fatalf("the daemon queued %d triage notices on %s once a person added an unrelated label; want two, one per labelled observation", notices, agentRoot.Key)
+	unrelated := r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
+	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == unrelated.LastSeq }))
+	if notices := r.controllerNotices(agentRoot.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d controller notices on %s once a person added an unrelated label; want none", notices, agentRoot.Key)
 	}
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: a triage wake again, no todo", agentRoot.Key)
+	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: no todo", agentRoot.Key)
 
 	back := r.setStatus(handed.Key, "triage")
 	r.applied(r.newestEvent(handed.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == back.LastSeq }))
@@ -1287,8 +1288,8 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	if lines := r.personHandoverLogLines(booted.Key, "event"); lines != 0 {
 		t.Fatalf("the first boot's consumer saw the person's label of %s and queued it from the event: the consumer was not positioned after it; its log:\n%s", booted.Key, r.logs.String())
 	}
-	if notices := r.triageNotices(booted.Key); notices != 0 {
-		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none", notices, booted.Key)
+	if notices := r.controllerNotices(booted.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d controller notices on %s, a root a person labelled; want none", notices, booted.Key)
 	}
 	testwait.Eventually(t, "the outbox to finish the handover row of "+booted.Key, func() bool {
 		return len(r.personHandoverRows(booted.Key)) == 0
