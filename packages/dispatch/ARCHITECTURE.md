@@ -205,7 +205,7 @@ Each concern goes through one module (paths under `web/src/`):
   In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
   The second starts again when an answer, approval, decline or question back lands, when the sent item leaves, when the next one comes, however late, when Approve, held while its request's documents load or while the reader's question back or upload is out, becomes free, and when the version that Approve, Answer or Send request for changes would name changes, since each of the five can bring a button under the reader's hand that they have not read yet.
   When the reading pane holds these controls until it draws the version they name, that version changes when the pane draws it, so a version the reader picks to read changes none.
-  A press whose pointer went down before the change counts as like the earlier one, since it went down on the older version.
+  A press whose pointer or key was down when the version changed sends nothing however long it stays down, since it went down on the older version; the next press goes by the second.
   A question back, a decline and a reply name no version, so a change of version starts no second for them (`NAMES_THE_VERSION`).
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).

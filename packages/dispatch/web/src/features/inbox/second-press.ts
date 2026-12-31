@@ -44,6 +44,7 @@ interface Seen {
 }
 
 interface Presses {
+  down?: Act | undefined;
   run?: Run | undefined;
   sent?:
     | {
@@ -75,6 +76,7 @@ function pressesIn(queryClient: QueryClient): Presses {
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
     const { run } = presses;
+    presses.down = act;
     if (run?.acts.some((known) => isSameAct(known, act)) === true) {
       run.acts = [act, ...run.acts];
       return;
@@ -105,6 +107,23 @@ function pressesIn(queryClient: QueryClient): Presses {
     },
     true
   );
+  const lift = ({ isPrimary }: PointerEvent): void => {
+    if (isPrimary && presses.down !== undefined && "x" in presses.down) presses.down = undefined;
+  };
+  window.addEventListener("pointerup", lift, true);
+  window.addEventListener("pointercancel", lift, true);
+  window.addEventListener(
+    "keyup",
+    ({ key }) => {
+      if (presses.down !== undefined && "key" in presses.down && presses.down.key === key) {
+        presses.down = undefined;
+      }
+    },
+    true
+  );
+  window.addEventListener("blur", () => {
+    presses.down = undefined;
+  });
   window.addEventListener(
     "input",
     (event) => {
@@ -131,7 +150,9 @@ function useItemPresses(item: string, held = false, version?: string | null) {
   const freed = useRef<Seen>({ at: 0, by: undefined });
   const moved = useRef<Seen>({ at: 0, by: undefined });
   const named = useRef(version);
+  const namedFor = useRef(item);
   const lastNamed = useRef(version);
+  const downAtMove = useRef<Act | undefined>(undefined);
   const heldFrom = useRef<Act | undefined>(undefined);
   const heldBefore = useRef(false);
   const press = useMemo(() => {
@@ -146,6 +167,7 @@ function useItemPresses(item: string, held = false, version?: string | null) {
     const isSecond = (action?: PressAction): boolean => {
       const { run, sent } = presses;
       const namesIt = action !== undefined && NAMES_THE_VERSION[action];
+      if (namesIt && run !== undefined && run.acts[0] === downAtMove.current) return true;
       if (
         action !== undefined &&
         sent?.action === action &&
@@ -203,6 +225,7 @@ function useItemPresses(item: string, held = false, version?: string | null) {
       },
       moved: () => {
         moved.current = seen(undefined);
+        downAtMove.current = presses.down;
       },
       press: (action: PressAction, fn: () => void) => {
         if (isSecond(action)) return;
@@ -229,10 +252,16 @@ function useItemPresses(item: string, held = false, version?: string | null) {
   }, [held, press]);
   useLayoutEffect(() => {
     named.current = version;
+    if (namedFor.current !== item) {
+      namedFor.current = item;
+      lastNamed.current = version;
+      downAtMove.current = undefined;
+      return;
+    }
     if (version === undefined || version === lastNamed.current) return;
     lastNamed.current = version;
     press.moved();
-  }, [press, version]);
+  }, [item, press, version]);
   return press;
 }
 
