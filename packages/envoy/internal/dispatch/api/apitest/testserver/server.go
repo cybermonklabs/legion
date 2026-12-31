@@ -182,6 +182,8 @@ type TestServerOptions struct {
 	ControllerFeedWrites   bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	ControllerDeliveryGate bool
+	AdmissionMaxPayload    int
 
 	NewIssueLabel            string
 	NewIssueSession          string
@@ -378,6 +380,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
 	deps.ControllerFeedWrites = options.ControllerFeedWrites
+	deps.ControllerDeliveryGate = options.ControllerDeliveryGate
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
@@ -418,6 +421,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		publisher := options.OutboxPublisher
 		if publisher == nil {
 			publisher = &apitest.RecordingOutboxPublisher{}
+		}
+		if options.ControllerDeliveryGate {
+			publisher = AdmittedOutboxPublisher{Publisher: publisher, Admission: ControllerDeliveryAdmissionUpTo(t, database, options.AdmissionMaxPayload)}
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
 	}
@@ -692,7 +698,11 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.Relaying.Store(true)
 	quietServers.Unlock()
-	runRelayBesideUntil(beside.served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
+	var publisher outbox.Publisher = &apitest.RecordingOutboxPublisher{}
+	if deps := api.ServerDepsForTest(beside.served); deps.ControllerDeliveryGate {
+		publisher = AdmittedOutboxPublisher{Publisher: publisher, Admission: ControllerDeliveryAdmission(t, deps.Store)}
+	}
+	runRelayBesideUntil(beside.served, publisher, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.Relaying.Store(false)

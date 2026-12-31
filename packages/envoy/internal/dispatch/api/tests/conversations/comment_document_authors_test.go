@@ -53,7 +53,7 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, ControllerDeliveryGate: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "DOCS", "Document comments", "The issue's own spec.")
 
 	upload := func(t *testing.T, target, name, content string, actor any) string {
@@ -96,7 +96,7 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	}
 	reached := func(t *testing.T, commentID string) (bool, []string) {
 		t.Helper()
-		deliveries := apitest.EventDeliveries(t, database, "comment.created", commentID)
+		deliveries := apitest.PublishedEventDeliveries(t, database, "comment.created", commentID)
 		if len(deliveries) != 1 {
 			t.Fatalf("comment.created events for %s = %#v, want one", commentID, deliveries)
 		}
