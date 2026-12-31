@@ -38,6 +38,7 @@ import {
   type ModRowAttributionAnswer,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
+import { hostRecordsProof } from "./host-records-proof"
 import { readSessionHandoff } from "./session-identity"
 import { shorterInterval } from "./shorter-interval"
 
@@ -530,6 +531,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       answerJson(response, 200, { ok: true } satisfies ModAckBody)
       return
     }
+    if (path === present && places.size > 1) await hostRecordsProof("mod-moves", { recordIds: [path] })
     heard()
     follow()
     if (path === present) leaveOthers()
