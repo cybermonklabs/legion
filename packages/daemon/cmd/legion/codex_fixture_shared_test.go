@@ -40,6 +40,15 @@ func codexFixturePrograms(t *testing.T) (codex, bun string) {
 	return codex, bun
 }
 
+func requireCodexSandbox(t *testing.T, ctx context.Context, binary string, env []string) {
+	t.Helper()
+	sandbox := exec.CommandContext(ctx, binary, "sandbox", "/bin/true")
+	sandbox.Env = env
+	if output, err := sandbox.CombinedOutput(); err != nil {
+		t.Fatalf("this machine cannot start the sandbox of Codex, which needs unprivileged user namespaces: %v: %s", err, output)
+	}
+}
+
 func codexFixtureRoot(t *testing.T) (root string, write func(name, body string, mode os.FileMode) string) {
 	t.Helper()
 	parent := os.Getenv("TEST_TMPDIR")
