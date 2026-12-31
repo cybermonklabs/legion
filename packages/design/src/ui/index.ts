@@ -48,7 +48,6 @@ export {
   type DialogCloseProps,
   DialogDescription,
   type DialogDescriptionProps,
-  type DialogPlacement,
   DialogPopup,
   type DialogPopupProps,
   type DialogProps,
@@ -58,6 +57,8 @@ export {
   type DialogTriggerProps,
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
+export type { DialogPlacement } from "./dialog-look";
+export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
   Description,
   ErrorText,
