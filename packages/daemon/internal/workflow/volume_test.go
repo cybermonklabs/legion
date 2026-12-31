@@ -430,6 +430,23 @@ func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T)
 			not: []string{"ended early", "was cut", "measured none of", `"caches/uv" holds at least`},
 		},
 		{
+			name: "a directory whose time was over",
+			sweep: func(sweep *record.VolumeNearFull) {
+				sweep.Sizes = append(sweep.Sizes, record.VolumeSize{Path: pack, Bytes: 7, BytesOverHour: 5, BytesOverDay: 3, Cut: true})
+			},
+			want: []string{strconv.Quote(pack) + " holds at least 7 bytes (5 older than an hour, 3 older than a day, of what the walk could read): its time was over before the walk had counted all of it;",
+				`"caches/uv" holds 12884901888 bytes`},
+			not: []string{"could not make", "was cut", "measured none of", `"caches/uv" holds at least`},
+		},
+		{
+			name: "a directory whose time was over after a refused read",
+			sweep: func(sweep *record.VolumeNearFull) {
+				sweep.Sizes = append(sweep.Sizes, record.VolumeSize{Path: pack, Bytes: 7, Cut: true, Refused: under, Refusals: 2})
+			},
+			want: []string{"its time was over before the walk had counted all of it, and the walk could not make 2 of its reads under it, the first at " + strconv.Quote(under)},
+			not:  []string{"was cut", "measured none of"},
+		},
+		{
 			name: "a directory the walk could not open",
 			sweep: func(sweep *record.VolumeNearFull) {
 				sweep.SizesMissing = []record.VolumeMissing{{Path: "/legion/scratch/sealed", Reason: "openat: permission denied"}}

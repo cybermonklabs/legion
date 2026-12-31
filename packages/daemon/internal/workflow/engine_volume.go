@@ -110,13 +110,22 @@ func volumeNoticeReason(issue string, report record.VolumeNearFull) string {
 		}
 	}
 	for _, size := range report.Sizes {
-		if size.Refused == "" {
+		if !size.Cut && size.Refused == "" {
 			fmt.Fprintf(&out, "; %q holds %d bytes (%d older than an hour, %d older than a day)",
 				size.Path, size.Bytes, size.BytesOverHour, size.BytesOverDay)
 			continue
 		}
-		fmt.Fprintf(&out, "; %q holds at least %d bytes (%d older than an hour, %d older than a day, of what the walk could read): the walk could not make %d of its reads under it, the first at %q",
-			size.Path, size.Bytes, size.BytesOverHour, size.BytesOverDay, size.Refusals, size.Refused)
+		fmt.Fprintf(&out, "; %q holds at least %d bytes (%d older than an hour, %d older than a day, of what the walk could read): ",
+			size.Path, size.Bytes, size.BytesOverHour, size.BytesOverDay)
+		if size.Cut {
+			out.WriteString("its time was over before the walk had counted all of it")
+		}
+		if size.Cut && size.Refused != "" {
+			out.WriteString(", and ")
+		}
+		if size.Refused != "" {
+			fmt.Fprintf(&out, "the walk could not make %d of its reads under it, the first at %q", size.Refusals, size.Refused)
+		}
 	}
 	if len(report.Sizes) > 0 {
 		out.WriteString("; each size is the apparent size of the files at or under its path, with a file linked under more than one name counted under each name, so the sizes can sum past the bytes the volume uses")

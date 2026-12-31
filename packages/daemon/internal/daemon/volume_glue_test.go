@@ -57,7 +57,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 		UsedBytes: 46_000_000_000, FreeBytes: 3_000_000_000, FreedBytes: 0,
 		StopReason: "no entry is eligible",
 		Sizes: []shimwire.LauncherVolumeSize{{Path: "/legion/scratch/tmp", Bytes: 21_000_000_000,
-			Refused: "/legion/scratch/tmp/locked", Refusals: 1}},
+			Cut: true, Refused: "/legion/scratch/tmp/locked", Refusals: 1}},
 		SizesAt: now}
 
 	notices := func() []record.Notice {
@@ -96,8 +96,8 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 		}
 	}
 	if volume := first[0].Volume; volume == nil || len(volume.Sizes) != 1 ||
-		volume.Sizes[0] != (record.VolumeSize{Path: "/legion/scratch/tmp", Bytes: 21_000_000_000, Refused: "/legion/scratch/tmp/locked", Refusals: 1}) {
-		t.Errorf("the notice carries sizes %+v, want the launcher's own size with its refused read", volume)
+		volume.Sizes[0] != (record.VolumeSize{Path: "/legion/scratch/tmp", Bytes: 21_000_000_000, Cut: true, Refused: "/legion/scratch/tmp/locked", Refusals: 1}) {
+		t.Errorf("the notice carries sizes %+v, want the launcher's own size, cut short and with its refused read", volume)
 	}
 
 	now = now.Add(2 * time.Hour)

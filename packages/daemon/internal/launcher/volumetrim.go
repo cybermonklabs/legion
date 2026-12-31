@@ -486,11 +486,12 @@ func (t *trimmer) sizes(ctx context.Context) walkResult {
 		return t.walk
 	}
 	t.walk = sizeWalk{
-		root:    t.volumeRoot,
-		now:     t.now,
-		after:   t.ticks,
-		budget:  volumeWalkBudget,
-		measure: t.measure,
+		root:     t.volumeRoot,
+		freeable: freeableTargets(t.volumeRoot, t.roots),
+		now:      t.now,
+		after:    t.ticks,
+		budget:   volumeWalkBudget,
+		measure:  t.measure,
 	}.run(ctx)
 	if line := walkShortfall(t.walk); line != "" {
 		t.logf(volumeTrimLog+"%s", line)
@@ -499,15 +500,19 @@ func (t *trimmer) sizes(ctx context.Context) walkResult {
 }
 
 func walkShortfall(walk walkResult) string {
-	var partly []string
+	var partly, short []string
 	for _, size := range walk.Sizes {
+		if size.Cut {
+			short = append(short, strconv.Quote(redact.Runes(size.Path, volumeReportPathRunes)))
+		}
 		if size.Refused != "" {
 			partly = append(partly, fmt.Sprintf("%q at %q",
 				redact.Runes(size.Path, volumeReportPathRunes), redact.Runes(size.Refused, volumeReportPathRunes)))
 		}
 	}
 	partlyAll := len(partly) + walk.PartlyOmitted
-	if !walk.Partial && partlyAll == 0 && len(walk.Missing) == 0 {
+	shortAll := len(short) + walk.CutOmitted
+	if !walk.Partial && partlyAll == 0 && shortAll == 0 && len(walk.Missing) == 0 {
 		return ""
 	}
 	var line strings.Builder
@@ -516,6 +521,16 @@ func walkShortfall(walk walkResult) string {
 		line.WriteString("was cut by its budget or the container's stop before it reached every target: it ")
 	}
 	fmt.Fprintf(&line, "measured %d sizes", len(walk.Sizes)+walk.SizesOmitted)
+	if shortAll > 0 {
+		fmt.Fprintf(&line, ", %d of them cut short when their time was over", shortAll)
+		if len(short) > 0 {
+			fmt.Fprintf(&line, " (%s", strings.Join(short, ", "))
+			if walk.CutOmitted > 0 {
+				fmt.Fprintf(&line, ", and %d more", walk.CutOmitted)
+			}
+			line.WriteString(")")
+		}
+	}
 	if partlyAll > 0 {
 		fmt.Fprintf(&line, ", %d of them only in part, a read under each refused by the kernel or deeper than the walk descends", partlyAll)
 		if len(partly) > 0 {
@@ -535,7 +550,7 @@ func walkShortfall(walk walkResult) string {
 			}
 		}
 		and := " and"
-		if partlyAll > 0 {
+		if partlyAll > 0 || shortAll > 0 {
 			and = ", and"
 		}
 		fmt.Fprintf(&line, "%s left %d unmeasured (%s", and, len(walk.Missing)+walk.MissingOmitted, strings.Join(missing, ", "))

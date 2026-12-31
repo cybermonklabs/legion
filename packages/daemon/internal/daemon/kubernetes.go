@@ -624,7 +624,7 @@ func volumeSizes(sizes []shimwire.LauncherVolumeSize) []record.VolumeSize {
 	for _, size := range sizes {
 		kept = append(kept, record.VolumeSize{Path: size.Path, Bytes: size.Bytes,
 			BytesOverHour: size.BytesOverHour, BytesOverDay: size.BytesOverDay,
-			Refused: size.Refused, Refusals: size.Refusals})
+			Cut: size.Cut, Refused: size.Refused, Refusals: size.Refusals})
 	}
 	return kept
 }

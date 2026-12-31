@@ -23,26 +23,16 @@ const (
 	volumeSizeDay      = 24 * time.Hour
 )
 
-const (
-	volumeScratchDir = "scratch"
-	volumeGoDir      = "go"
-)
-
-const (
-	walkGroupScratch = iota
-	walkGroupGo
-	walkGroupRest
-	walkGroups
-)
-
 type walkResult struct {
 	Sizes          []shimwire.LauncherVolumeSize
 	SizesOmitted   int
 	PartlyOmitted  int
+	CutOmitted     int
 	At             time.Time
 	Partial        bool
 	Missing        []shimwire.LauncherVolumeMissing
 	MissingOmitted int
+	freeable       int
 }
 
 func (r *walkResult) miss(path, reason string) {
@@ -58,9 +48,9 @@ func (r *walkResult) keep(size shimwire.LauncherVolumeSize) {
 		r.Sizes = append(r.Sizes, size)
 		return
 	}
-	least := 0
-	for at, kept := range r.Sizes {
-		if kept.Bytes <= r.Sizes[least].Bytes {
+	least := r.freeable
+	for at := r.freeable; at < len(r.Sizes); at++ {
+		if r.Sizes[at].Bytes <= r.Sizes[least].Bytes {
 			least = at
 		}
 	}
@@ -72,6 +62,9 @@ func (r *walkResult) keep(size shimwire.LauncherVolumeSize) {
 	r.SizesOmitted++
 	if dropped.Refused != "" {
 		r.PartlyOmitted++
+	}
+	if dropped.Cut {
+		r.CutOmitted++
 	}
 }
 
@@ -91,70 +84,118 @@ type walkTarget struct {
 }
 
 type sizeWalk struct {
-	root    string
-	now     func() time.Time
-	after   func(time.Duration) (<-chan time.Time, func())
-	budget  time.Duration
-	measure func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured
+	root     string
+	freeable []walkTarget
+	now      func() time.Time
+	after    func(time.Duration) (<-chan time.Time, func())
+	budget   time.Duration
+	measure  func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured
+}
+
+func freeableTargets(volumeRoot string, roots []ReclaimableRoot) []walkTarget {
+	var targets []walkTarget
+	for _, root := range roots {
+		names := strings.SplitN(strings.TrimPrefix(root.Path, volumeRoot+"/"), "/", 3)
+		if len(names) < 2 {
+			continue
+		}
+		if target := (walkTarget{child: names[0], inside: names[1]}); !slices.Contains(targets, target) {
+			targets = append(targets, target)
+		}
+	}
+	return targets
 }
 
 func (w sizeWalk) run(ctx context.Context) walkResult {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	budget, stopBudget := w.after(w.budget)
-	defer stopBudget()
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-budget:
-			cancel()
-		case <-done:
-		}
-	}()
-
+	ctx, stop := w.limit(ctx, w.budget)
+	defer stop()
+	result := walkResult{At: w.now()}
 	handle, err := openVolumeDir(w.root)
 	if err != nil {
-		result := walkResult{At: w.now()}
 		result.miss(w.root, unreadReason(err))
 		return result
 	}
 	defer func() { _ = handle.Close() }()
-	targets, result := w.targets(ctx, handle)
-	result.At = w.now()
-	if result.Partial {
-		return result
-	}
+	w.measureEach(ctx, handle, w.freeableThere(handle, &result), 1, &result)
+	result.freeable = len(result.Sizes)
+	w.measureEach(ctx, handle, w.targets(ctx, handle, &result), 0, &result)
+	return result
+}
 
-	for from, target := range targets {
-		if ctx.Err() != nil {
-			w.cut(&result, targets[from:])
-			return result
+func (w sizeWalk) limit(ctx context.Context, within time.Duration) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	ended, stop := w.after(within)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ended:
+			cancel()
+		case <-done:
 		}
-		one, err := w.measureTarget(ctx, handle, target, result.At)
+	}()
+	return ctx, func() {
+		close(done)
+		stop()
+		cancel()
+	}
+}
+
+func (w sizeWalk) freeableThere(handle *dirHandle, result *walkResult) []walkTarget {
+	var there []walkTarget
+	for _, target := range w.freeable {
+		info, err := lstatInside(handle, target)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			result.miss(w.pathOf(target), unreadReason(err))
+		case info.IsDir():
+			there = append(there, target)
+		}
+	}
+	return there
+}
+
+func lstatInside(root *dirHandle, target walkTarget) (os.FileInfo, error) {
+	child, err := root.open(target.child)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = child.Close() }()
+	return child.Lstat(target.inside)
+}
+
+func (w sizeWalk) measureEach(ctx context.Context, handle *dirHandle, targets []walkTarget, others int, result *walkResult) {
+	for at, target := range targets {
+		if ctx.Err() != nil {
+			w.cut(result, targets[at:])
+			return
+		}
+		one, err := w.measureTarget(ctx, handle, target, len(targets)-at+others, result.At)
 		if err != nil {
 			result.miss(w.pathOf(target), unreadReason(err))
 			continue
-		}
-		if one.cut {
-			w.cut(&result, targets[from:])
-			return result
 		}
 		if one.unread != "" {
 			result.miss(w.pathOf(target), one.unread)
 			continue
 		}
 		one.size.Path = w.pathOf(target)
+		one.size.Cut = one.cut
 		if one.refused > 0 {
 			one.size.Refused = refusedPath(one.size.Path, one.refusedName, one.refusedDepth)
 			one.size.Refusals = one.refused
 		}
 		result.keep(one.size)
 	}
-	return result
 }
 
-func (w sizeWalk) measureTarget(ctx context.Context, root *dirHandle, target walkTarget, at time.Time) (measured, error) {
+func (w sizeWalk) measureTarget(ctx context.Context, root *dirHandle, target walkTarget, shares int, at time.Time) (measured, error) {
+	if shares > 1 {
+		left := w.budget - w.now().Sub(at)
+		share, stop := w.limit(ctx, max(left/time.Duration(shares), time.Nanosecond))
+		defer stop()
+		ctx = share
+	}
 	if target.inside == "" {
 		return w.measure(ctx, root, target.child, at), nil
 	}
@@ -170,6 +211,8 @@ func (w sizeWalk) pathOf(target walkTarget) string {
 	return filepath.Join(w.root, target.child, target.inside)
 }
 
+const restUnlisted = "the walk ended before it listed what else is in it"
+
 func (w sizeWalk) cut(result *walkResult, targets []walkTarget) {
 	result.Partial = true
 	for at, target := range targets {
@@ -177,8 +220,16 @@ func (w sizeWalk) cut(result *walkResult, targets []walkTarget) {
 			result.MissingOmitted += len(targets) - at
 			return
 		}
-		result.miss(w.pathOf(target), "")
+		reason := ""
+		if target.inside == "" && w.holdsFreeable(target.child) {
+			reason = restUnlisted
+		}
+		result.miss(w.pathOf(target), reason)
 	}
+}
+
+func (w sizeWalk) holdsFreeable(child string) bool {
+	return slices.ContainsFunc(w.freeable, func(target walkTarget) bool { return target.child == child })
 }
 
 func unreadReason(err error) string {
@@ -198,47 +249,31 @@ func unreadReason(err error) string {
 	return op + ": " + errno.Error()
 }
 
-func (w sizeWalk) targets(ctx context.Context, handle *dirHandle) ([]walkTarget, walkResult) {
-	result := walkResult{}
+func (w sizeWalk) targets(ctx context.Context, handle *dirHandle, result *walkResult) []walkTarget {
 	children, cut, err := readBatched(ctx, handle)
 	switch {
 	case cut:
 		result.Partial = true
 		result.miss(w.root, "")
-		return nil, result
+		return nil
 	case err != nil:
 		result.miss(w.root, unreadReason(err))
-		return nil, result
+		return nil
 	}
-	groups := make([][]walkTarget, walkGroups)
-	listed := func() []walkTarget {
-		var targets []walkTarget
-		for _, group := range groups {
-			targets = append(targets, group...)
-		}
-		return targets
-	}
-	cutFrom := func(at int) ([]walkTarget, walkResult) {
-		rest := listed()
+	var targets []walkTarget
+	cutFrom := func(at int) []walkTarget {
 		for _, unlisted := range children[at:] {
-			rest = append(rest, walkTarget{child: unlisted.Name()})
+			targets = append(targets, walkTarget{child: unlisted.Name()})
 		}
-		w.cut(&result, rest)
-		return nil, result
+		w.cut(result, targets)
+		return nil
 	}
 	for at, child := range children {
 		if ctx.Err() != nil {
 			return cutFrom(at)
 		}
-		group := walkGroupRest
-		switch child.Name() {
-		case volumeScratchDir:
-			group = walkGroupScratch
-		case volumeGoDir:
-			group = walkGroupGo
-		}
 		if !child.IsDir() {
-			groups[group] = append(groups[group], walkTarget{child: child.Name()})
+			targets = append(targets, walkTarget{child: child.Name()})
 			continue
 		}
 		inside, cut, err := w.readChild(ctx, handle, child.Name())
@@ -251,16 +286,17 @@ func (w sizeWalk) targets(ctx context.Context, handle *dirHandle) ([]walkTarget,
 		}
 		holdsDirs := slices.ContainsFunc(inside, func(entry os.DirEntry) bool { return entry.IsDir() })
 		if !holdsDirs {
-			groups[group] = append(groups[group], walkTarget{child: child.Name()})
+			targets = append(targets, walkTarget{child: child.Name()})
 			continue
 		}
 		for _, entry := range inside {
-			if entry.IsDir() || entry.Type().IsRegular() {
-				groups[group] = append(groups[group], walkTarget{child: child.Name(), inside: entry.Name()})
+			target := walkTarget{child: child.Name(), inside: entry.Name()}
+			if (entry.IsDir() || entry.Type().IsRegular()) && !slices.Contains(w.freeable, target) {
+				targets = append(targets, target)
 			}
 		}
 	}
-	return listed(), result
+	return targets
 }
 
 func (w sizeWalk) readChild(ctx context.Context, handle *dirHandle, name string) (entries []os.DirEntry, cut bool, err error) {

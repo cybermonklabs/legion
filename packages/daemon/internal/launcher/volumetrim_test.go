@@ -150,6 +150,15 @@ func rebase(root, path string) string {
 	return filepath.Join(root, strings.TrimPrefix(path, VolumeRoot+"/"))
 }
 
+func (f *trimFixture) endWalk(ctx context.Context) measured {
+	f.t.Helper()
+	if at, live := f.ticks.live(volumeWalkBudget); !live || !f.ticks.offer(f.t, at, waitBound(f.t)) {
+		f.t.Error("the walk is not waiting on its budget: nothing took the tick")
+	}
+	<-ctx.Done()
+	return measured{cut: true}
+}
+
 func rebasedRoots(root string) []ReclaimableRoot {
 	out := make([]ReclaimableRoot, 0, len(ReclaimableRoots))
 	for _, reclaimable := range ReclaimableRoots {
@@ -5567,7 +5576,7 @@ func TestAReportOfAVolumeHoldingThousandsOfDirectoriesIsOneTheConnectionTakes(t 
 	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
 		walked++
 		if walked > walkedTargets {
-			return measured{cut: true}
+			return f.endWalk(ctx)
 		}
 		return measureTree(ctx, dir, name, at)
 	}
@@ -5597,14 +5606,14 @@ func TestAReportOfAVolumeHoldingThousandsOfDirectoriesIsOneTheConnectionTakes(t 
 	switch {
 	case len(report.Sizes) != shimwire.VolumeReportSizes:
 		t.Errorf("the report carries %d sizes, want the %d this launcher bounds it to", len(report.Sizes), shimwire.VolumeReportSizes)
-	case len(report.Sizes)+report.SizesOmitted != walkedTargets:
-		t.Errorf("the report carries %d sizes and says %d were left out, want the %d the walk measured",
+	case len(report.Sizes)+report.SizesOmitted != walkedTargets+1:
+		t.Errorf("the report carries %d sizes and says %d were left out, want the %d the walk measured and the one it was cut in",
 			len(report.Sizes), report.SizesOmitted, walkedTargets)
 	case len(report.SizesMissing) != shimwire.VolumeReportSizesMissing:
 		t.Errorf("the report names %d unmeasured directories, want the %d this launcher bounds it to", len(report.SizesMissing), shimwire.VolumeReportSizesMissing)
-	case len(report.SizesMissing)+report.SizesMissingOmitted < planted-walkedTargets:
+	case len(report.SizesMissing)+report.SizesMissingOmitted < planted-walkedTargets-1:
 		t.Errorf("the report names %d unmeasured directories and says %d were left out, want at least the %d the walk never reached",
-			len(report.SizesMissing), report.SizesMissingOmitted, planted-walkedTargets)
+			len(report.SizesMissing), report.SizesMissingOmitted, planted-walkedTargets-1)
 	case len(report.Faults) != shimwire.VolumeReportFaults:
 		t.Errorf("the report carries %d faults, want the newest %d", len(report.Faults), shimwire.VolumeReportFaults)
 	case len(report.Faults)+report.FaultsOmitted != faults:
