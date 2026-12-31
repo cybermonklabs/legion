@@ -430,12 +430,29 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 		}
 		return id
 	}
+	became := func(what, message, to string, may ...string) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "write what became of "+what, `
+			insert into events (seq, type, actor, payload, notify)
+			select seq, became.type, actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw', 'state', 'sent',
+				'session_id', $2::text, 'target', 'session:' || $2::text, 'accepted_as', 'user_turn', 'turn_id', 'turn'), false
+			from events cross join (values ('message.delivery'), ('message.accepted'), ('message.withdrawn')) became(type)
+			where events.type = 'message.created' and events.payload->>'id' = $1`, message, to)
+		for event, kind := range rig.messageEvents(t, message) {
+			if kind != model.MessageCreated.Type() {
+				names[event], readers[event] = "the "+kind+" of "+what, may
+			}
+		}
+	}
 	asked := post("a person's message to the visible agent", personCaller("alice"), openAgent, "", bob, carol, openAgent)
 	begun := post("the hidden agent's first message", hidden, openAgent, "", bob, openAgent)
 	post("a reply to the hidden agent's first message", personCaller(bob), openAgent, begun, bob, openAgent)
 	post("the hidden agent's message in the visible agent's conversation", hidden, openAgent, asked, bob, openAgent)
 	question := post("the visible agent's message to the hidden agent", visible, vaultAgent, "", bob, openAgent)
 	post("the hidden agent's answer to the visible agent", hidden, vaultAgent, question, bob)
+	became("a person's message to the visible agent", asked, openAgent, bob, carol, openAgent)
+	became("the hidden agent's first message", begun, openAgent, bob, openAgent)
+	became("the visible agent's message to the hidden agent", question, vaultAgent, bob)
 	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 	for reader, page := range pages {
 		got := page.through(t, last)
