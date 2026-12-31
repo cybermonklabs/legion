@@ -310,7 +310,7 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 	held := kvwatchtest.NewHeldStreamRead(t, kv.Streams())
 	waits := &kvwatchtest.Waits{}
 	heldWatcher := kvwatch.New(heldName, bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), held), discardingCache{},
-		kvwatch.WithLogger(logs.logger), kvwatch.WithStreamProbeInterval(heldProbeEvery), kvwatch.WithAfterFunc(waits.After))
+		kvwatch.WithLogger(logs.logger), kvwatch.WithStreamProbeEvery(heldProbeEvery), kvwatch.WithAfterFunc(waits.After))
 	heldWatcher.Start()
 	waitFor(t, "the held watcher's first read to complete", heldWatcher.Following)
 	admin := testnats.Connect(t, uri)

@@ -140,15 +140,29 @@ func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	return kept, nil
 }
 
-func (c *guardedCuts) guarded() ([]byte, error) {
+func (c *guardedCuts) guarded(ctx context.Context) ([]byte, error) {
 	if c == nil || len(c.parts) == 0 {
 		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	parts := make([][]byte, 0, len(c.parts))
 	for _, version := range slices.Sorted(maps.Keys(c.parts)) {
 		parts = append(parts, c.parts[version])
 	}
 	return mergeUpdates(parts)
+}
+
+func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
+	guarded, err := c.guarded(ctx)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return restoreGuardedScratch(doc, guarded)
 }
 
 type guardedLoadResult struct {
@@ -166,13 +180,19 @@ func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (gu
 	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
-func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
+func stateWithGuarded(ctx context.Context, state, guarded []byte, maxPending int) ([]byte, error) {
 	if len(guarded) == 0 {
 		return state, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	doc := newCappedDocumentCopy(maxPending)
 	defer doc.Destroy()
 	if err := decodeStoredState(doc, state); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := restoreGuardedScratch(doc, guarded); err != nil {

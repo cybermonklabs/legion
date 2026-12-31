@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,6 +61,149 @@ func TestEveryKeyIsItsParents(t *testing.T) {
 	})
 }
 
+const rowSecurityKeyCaseParts = 4
+
+var rowSecurityKeyCasePart = regexp.MustCompile(`Part(\d+)$`)
+
+func takesRowSecurityKeyCase(test string, place int) bool {
+	part := rowSecurityKeyCasePart.FindStringSubmatch(test)
+	return part == nil || part[1] == strconv.Itoa(place%rowSecurityKeyCaseParts+1)
+}
+
+func TestEachRowSecurityKeyCaseIsInOnePart(t *testing.T) {
+	for _, parts := range [][rowSecurityKeyCaseParts]func(*testing.T){
+		{TestTheKeyFillFillsEveryStoredRowPart1, TestTheKeyFillFillsEveryStoredRowPart2, TestTheKeyFillFillsEveryStoredRowPart3, TestTheKeyFillFillsEveryStoredRowPart4},
+		{TestTheKeyFillChangesNothingElsePart1, TestTheKeyFillChangesNothingElsePart2, TestTheKeyFillChangesNothingElsePart3, TestTheKeyFillChangesNothingElsePart4},
+		{TestAnUnfilledRowTakesTheOldWritersUpdatesPart1, TestAnUnfilledRowTakesTheOldWritersUpdatesPart2, TestAnUnfilledRowTakesTheOldWritersUpdatesPart3, TestAnUnfilledRowTakesTheOldWritersUpdatesPart4},
+	} {
+		for place := range len(RowSecurityClasses) {
+			var takers []string
+			for _, part := range parts {
+				if name := runtime.FuncForPC(reflect.ValueOf(part).Pointer()).Name(); takesRowSecurityKeyCase(name, place) {
+					takers = append(takers, name)
+				}
+			}
+			if len(takers) != 1 {
+				t.Errorf("the key case at place %d is run by %q, want one test", place, takers)
+			}
+		}
+	}
+}
+
+func TestTheKeyFillFillsEveryStoredRowPart1(t *testing.T) { theKeyFillFillsEveryStoredRow(t) }
+func TestTheKeyFillFillsEveryStoredRowPart2(t *testing.T) { theKeyFillFillsEveryStoredRow(t) }
+func TestTheKeyFillFillsEveryStoredRowPart3(t *testing.T) { theKeyFillFillsEveryStoredRow(t) }
+func TestTheKeyFillFillsEveryStoredRowPart4(t *testing.T) { theKeyFillFillsEveryStoredRow(t) }
+
+func theKeyFillFillsEveryStoredRow(t *testing.T) {
+	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
+		stamped := rowSecurityKeyRows(t, database, fixture.Tables)
+		stripRowSecurityProtection(t, database, fixture.Tables)
+		fillRowSecurityKeys(t, database)
+		requireRowSecurityExpectedKeys(t, database, fixture.Tables)
+		filled := rowSecurityKeyRows(t, database, fixture.Tables)
+		for _, table := range fixture.Tables {
+			if stamped[table] != filled[table] {
+				t.Errorf("the fill gives the rows of %s other keys than their writes did\nwritten: %s\nfilled: %s", table, stamped[table], filled[table])
+			}
+		}
+		fixture.Verify(t, database, "filled")
+	})
+}
+
+func TestTheKeyFillChangesNothingElsePart1(t *testing.T) { theKeyFillChangesNothingElse(t) }
+func TestTheKeyFillChangesNothingElsePart2(t *testing.T) { theKeyFillChangesNothingElse(t) }
+func TestTheKeyFillChangesNothingElsePart3(t *testing.T) { theKeyFillChangesNothingElse(t) }
+func TestTheKeyFillChangesNothingElsePart4(t *testing.T) { theKeyFillChangesNothingElse(t) }
+
+func theKeyFillChangesNothingElse(t *testing.T) {
+	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
+		stripRowSecurityProtection(t, database, fixture.Tables)
+		before := rowSecurityContentRows(t, database, fixture.Tables)
+		fillRowSecurityKeys(t, database)
+		requireRowSecurityExpectedKeys(t, database, fixture.Tables)
+		fixture.Verify(t, database, "filled")
+		filled := rowSecurityContentRows(t, database, fixture.Tables)
+		for _, table := range fixture.Tables {
+			if before[table] != filled[table] {
+				t.Errorf("the fill changed more than the keys of %s\nbefore: %s\nafter: %s", table, before[table], filled[table])
+			}
+		}
+		if fixture.WriteOld == nil {
+			t.Logf("%v: no earlier build updates these rows: %s", fixture.Tables, fixture.WriteOldNotApplicable)
+			return
+		}
+		fixture.WriteOld(t, database)
+		requireRowSecurityWrites(t, fixture, filled, rowSecurityContentRows(t, database, fixture.Tables))
+	})
+}
+
+func waitForTheirFill(tables []string) map[string]bool {
+	waiting := map[string]bool{}
+	for at, table := range tables {
+		waiting[table] = slices.ContainsFunc(RowSecurityClasses[table].edges(), func(edge RowSecurityParent) bool {
+			return waiting[edge.Table] || slices.Contains(tables[at:], edge.Table)
+		})
+	}
+	return waiting
+}
+
+func TestAnUnfilledRowTakesTheOldWritersUpdatesToAMessage(t *testing.T) {
+	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	const id, reply = "44444444-4444-4444-8444-444444444444", "44444444-4444-4444-8444-444444444445"
+	plant(t, database, "messages", map[string]any{
+		"id": id, "issue_key": "ALPHA-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "before",
+	})
+	plant(t, database, "messages", map[string]any{
+		"id": reply, "target": "session:replied-to", "author": map[string]any{"kind": "user", "id": "carol"}, "in_reply_to": id,
+	})
+	changeRow(t, database, `update messages set body = 'after' where id = $1`, id)
+	var body, project string
+	if err := database.Pool.QueryRow(t.Context(), `select body, project_key from messages where id = $1`, id).Scan(&body, &project); err != nil || body != "after" || project != "ALPHA" {
+		t.Fatalf("old writer update stored body=%q project=%q (%v), want after ALPHA", body, project, err)
+	}
+	var waiting bool
+	if err := database.Pool.QueryRow(t.Context(), `select project_key is null and owner is null from messages where id = $1`, reply).Scan(&waiting); err != nil || !waiting {
+		t.Errorf("the write to a message gave its reply keys: %t (%v), want them left to the fill", !waiting, err)
+	}
+}
+
+// TestAnUnfilledRowTakesTheOldWritersUpdatesPart1 and the parts after it: no fill has started. The update gives a row
+// its keys where its parents have theirs, and the fill gives the rest theirs without losing what the update wrote: a
+// parent's first key passes to the rows of a table only once the fill of that table has started.
+func TestAnUnfilledRowTakesTheOldWritersUpdatesPart1(t *testing.T) {
+	anUnfilledRowTakesTheOldWritersUpdates(t)
+}
+func TestAnUnfilledRowTakesTheOldWritersUpdatesPart2(t *testing.T) {
+	anUnfilledRowTakesTheOldWritersUpdates(t)
+}
+func TestAnUnfilledRowTakesTheOldWritersUpdatesPart3(t *testing.T) {
+	anUnfilledRowTakesTheOldWritersUpdates(t)
+}
+func TestAnUnfilledRowTakesTheOldWritersUpdatesPart4(t *testing.T) {
+	anUnfilledRowTakesTheOldWritersUpdates(t)
+}
+
+func anUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
+	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
+		if fixture.WriteOld == nil {
+			t.Logf("%v: no earlier build updates these rows: %s", fixture.Tables, fixture.WriteOldNotApplicable)
+			return
+		}
+		stripRowSecurityProtection(t, database, fixture.Tables)
+		before := rowSecurityContentRows(t, database, fixture.Tables)
+		fixture.WriteOld(t, database)
+		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
+		waiting := waitForTheirFill(fixture.Tables)
+		requireRowSecurityExpectedKeys(t, database, slices.DeleteFunc(slices.Clone(fixture.Tables), func(table string) bool { return waiting[table] }))
+		fillRowSecurityKeys(t, database)
+		requireRowSecurityExpectedKeys(t, database, fixture.Tables)
+		fixture.Verify(t, database, "old-write")
+	})
+}
+
 func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowSecurityKeyCase)) {
 	t.Helper()
 	allocated := map[string][]string{}
@@ -74,6 +221,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	}
 	catalog := openTestStore(t)
 	requireInstalledRowSecurity(t, catalog)
+	place, taken := 0, 0
 	for _, surface := range slices.Sorted(maps.Keys(allocated)) {
 		provider := rowSecurityKeyCaseProviders[surface]
 		if provider == nil {
@@ -84,7 +232,13 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		declared := provider(t, catalog)
 		requireRowSecurityKeyCoverage(t, surface, allocated[surface], declared)
 		for _, declaration := range declared {
+			place++
+			if !takesRowSecurityKeyCase(t.Name(), place) {
+				continue
+			}
+			taken++
 			t.Run(surface+"/"+declaration.Name, func(t *testing.T) {
+				t.Parallel()
 				database := openTestStore(t)
 				fixtures := provider(t, database)
 				at := slices.IndexFunc(fixtures, func(fixture rowSecurityKeyCase) bool { return fixture.Name == declaration.Name })
@@ -104,6 +258,9 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 				prove(t, database, fixture)
 			})
 		}
+	}
+	if taken == 0 {
+		t.Errorf("%s runs none of the %d key cases", t.Name(), place)
 	}
 }
 
@@ -146,6 +303,15 @@ func requireRowSecurityKeyCoverage(t *testing.T, surface string, allocated []str
 	for _, table := range allocated {
 		if covered[table] == "" {
 			t.Errorf("no key case of the surface %s stores a row of %s", surface, table)
+		}
+	}
+}
+
+func requireRowSecurityWrites(t *testing.T, fixture rowSecurityKeyCase, before, after map[string]string) {
+	t.Helper()
+	for _, table := range fixture.Tables {
+		if before[table] == after[table] {
+			t.Errorf("the earlier build's writes left %s as it was: %s", table, before[table])
 		}
 	}
 }
@@ -300,6 +466,25 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 			t.Logf("%s remains complete without %v: its retained original project identity supplies the complete key", table, stripped[table])
 		}
 	}
+}
+
+func fillRowSecurityKeys(t *testing.T, database *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if err := database.FillKeys(ctx, discardLog); err != nil {
+		t.Fatalf("fill the keys: %v", err)
+	}
+	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
+		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true", done, err)
+	}
+}
+
+func rowSecurityContentRows(t *testing.T, database *Store, tables []string) map[string]string {
+	t.Helper()
+	return rowSecurityRows(t, database, tables, func(table string) (string, []string) {
+		all, _ := rowSecurityStoredProtection(t, database, table)
+		return "to_jsonb(t) - $1::text[]", all
+	})
 }
 
 func rowSecurityKeyRows(t *testing.T, database *Store, tables []string) map[string]string {

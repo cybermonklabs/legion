@@ -3,8 +3,8 @@ package upkeep
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -65,7 +65,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 		from pg_catalog.pg_locks l join `+cmp.Or(r.activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
 		where a.datname = current_database() and l.pid <> pg_backend_pid()
 		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'
-		  and `+store.ClientBackend).Scan(&writers); err != nil {
+		  and `+store.WritingClientBackend).Scan(&writers); err != nil {
 		return fmt.Errorf("read transactions open when marking began: %w", err)
 	}
 	started := time.Now()
@@ -155,10 +155,10 @@ select kind, id from (
 
 func (r *runner) reconcile(ctx context.Context) error {
 	pending := pendingKey{at: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
-	waited := false
+	held := heldItems{}
 	for {
 		var last pendingKey
-		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+		page, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
 			rows, err := tx.Query(ctx, reconcilePending, pending.at, pending.kind, pending.id, r.reconcileLimit())
 			if err != nil {
 				return nil, err
@@ -170,33 +170,24 @@ func (r *runner) reconcile(ctx context.Context) error {
 			if err != nil || len(items) == 0 {
 				return nil, err
 			}
-			slices.SortFunc(items, func(a, b item) int {
-				return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
-			})
+			slices.SortFunc(items, compareItems)
 			return items, nil
 		})
-		if errors.Is(err, errOwnersHeld) {
-			if err := r.waitForOwners(ctx, &waited); err != nil {
-				return err
-			}
-			continue
-		}
 		if err != nil {
 			return err
 		}
-		if !found {
+		if len(page) == 0 {
 			break
 		}
-		pending, waited = last, false
-		if r.afterPendingBatch != nil {
-			if err := r.afterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
-				return err
-			}
+		pending = last
+		held.settle(page, left)
+		if err := r.runAfterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
+			return err
 		}
 	}
 	for cursor := (item{}); ; {
 		var last item
-		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+		page, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
 			rows, err := tx.Query(ctx, reconcileItems, cursor.kind, cursor.id, r.reconcileLimit())
 			if err != nil {
 				return nil, err
@@ -207,33 +198,66 @@ func (r *runner) reconcile(ctx context.Context) error {
 			}
 			return items, err
 		})
-		if errors.Is(err, errOwnersHeld) {
-			if err := r.waitForOwners(ctx, &waited); err != nil {
-				return err
-			}
-			continue
-		}
-		if err != nil || !found {
+		if err != nil {
 			return err
 		}
-		cursor, waited = last, false
+		if len(page) == 0 {
+			return r.reconcileHeld(ctx, held)
+		}
+		cursor = last
+		held.settle(page, left)
 	}
+}
+
+func compareItems(a, b item) int {
+	return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
+}
+
+type heldItems map[item]struct{}
+
+func (h heldItems) settle(page, left []item) {
+	for _, item := range page {
+		delete(h, item)
+	}
+	for _, item := range left {
+		h[item] = struct{}{}
+	}
+}
+
+func (r *runner) reconcileHeld(ctx context.Context, held heldItems) error {
+	for logged := false; len(held) != 0; {
+		before := len(held)
+		for tried := range slices.Chunk(slices.SortedFunc(maps.Keys(held), compareItems), r.reconcileLimit()) {
+			page, left, err := r.reconcileBatch(ctx, func(pgx.Tx) ([]item, error) { return tried, nil })
+			if err != nil {
+				return err
+			}
+			if len(page) == 0 {
+				r.Logger.Warn("dispatch upkeep: the kept triggers are gone; the reconcile ends with items that other writers held", "items", len(held))
+				return nil
+			}
+			held.settle(page, left)
+		}
+		if len(held) < before {
+			continue
+		}
+		if !logged {
+			logged = true
+			r.Logger.Info("dispatch upkeep: other writers hold the last items of the reconcile; it tries them again each second until it has done each one", "items", len(held))
+		}
+		if err := r.waitForHeld(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *runner) reconcileLimit() int {
 	return cmp.Or(r.reconcileBatchSize, batchSize)
 }
 
-var errOwnersHeld = errors.New("another writer holds an owner lock of the reconcile's page")
-
-func (r *runner) waitForOwners(ctx context.Context, waited *bool) error {
-	if !*waited {
-		*waited = true
-		r.Logger.Info("dispatch upkeep: a reconcile page holds an item whose owner another writer holds; the reconcile takes none of the page's owners and reads the page again each second until it can take them all")
-	}
-	if r.metHeldOwner != nil {
-		r.metHeldOwner()
-	}
+func (r *runner) waitForHeld(ctx context.Context) error {
+	r.runBeforeHeldRetry()
 	timer := time.NewTimer(pollInterval)
 	defer timer.Stop()
 	select {
@@ -244,9 +268,8 @@ func (r *runner) waitForOwners(ctx context.Context, waited *bool) error {
 	}
 }
 
-func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
-	var found bool
-	err := r.write(ctx, func(tx pgx.Tx) error {
+func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {
+	err = r.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 			return err
 		}
@@ -260,36 +283,28 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err != nil || !kept {
 			return err
 		}
-		items, err := read(tx)
-		if err != nil || len(items) == 0 {
+		page, err = read(tx)
+		if err != nil || len(page) == 0 {
 			return err
-		}
-		found = true
-		kinds, ids, slots := itemInputs(items)
-		owners, err := reconcileOwners(ctx, tx, kinds, ids)
-		if err != nil {
-			return err
-		}
-		took, err := store.TryLockOwners(ctx, tx, owners...)
-		if err != nil {
-			return err
-		}
-		if len(took) != len(owners) {
-			return errOwnersHeld
 		}
 		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
 			return err
 		}
-		if err := LockSlots(ctx, tx, slots...); err != nil {
+		kinds, ids := itemInputs(page)
+		taken, err := TakeItems(ctx, tx, kinds, ids)
+		if err != nil {
 			return err
 		}
+		left = without(page, taken)
+		if len(taken) == 0 {
+			return nil
+		}
+		kinds, ids = pick(kinds, taken), pick(ids, taken)
 		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
 			return err
 		}
-		if r.beforeReconcileWrite != nil {
-			if err := r.beforeReconcileWrite(ctx); err != nil {
-				return err
-			}
+		if err := r.runBeforeReconcileWrite(ctx); err != nil {
+			return err
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {
 			return err
@@ -297,7 +312,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		_, err = tx.Exec(ctx, reconcileQueue, kinds, ids, OwnSources)
 		return err
 	})
-	return found, err
+	return page, left, err
 }
 
 func lockReconcileIssues(ctx context.Context, tx pgx.Tx) error {
@@ -355,29 +370,12 @@ func collectItems(rows pgx.Rows) ([]item, error) {
 	})
 }
 
-func itemInputs(items []item) ([]string, []string, []Slot) {
-	kinds, ids := make([]string, len(items)), make([]string, len(items))
-	slots := make([]Slot, len(items))
+func itemInputs(items []item) (kinds, ids []string) {
+	kinds, ids = make([]string, len(items)), make([]string, len(items))
 	for i, item := range items {
-		kinds[i], ids[i], slots[i] = item.kind, item.id, ItemSlot(item.kind, item.id)
+		kinds[i], ids[i] = item.kind, item.id
 	}
-	return kinds, ids, slots
-}
-
-func reconcileOwners(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]store.Owner, error) {
-	owners, err := ItemOwners(ctx, tx, kinds, ids)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[store.Owner]bool, len(owners))
-	distinct := owners[:0]
-	for _, owner := range owners {
-		if owner.Key != "" && !seen[owner] {
-			seen[owner] = true
-			distinct = append(distinct, owner)
-		}
-	}
-	return distinct, nil
+	return kinds, ids
 }
 
 var ageFillBatch = `select kind, id from embeddings
@@ -407,22 +405,15 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 			return err
 		}
 		if len(items) != 0 {
-			kinds, ids, _ := itemInputs(items)
-			kept, err := TakeItemOwners(ctx, tx, kinds, ids)
+			kinds, ids := itemInputs(items)
+			kept, err := TakeItems(ctx, tx, kinds, ids)
 			if err != nil {
-				return err
-			}
-			keptKinds, keptIDs, slots := make([]string, len(kept)), make([]string, len(kept)), make([]Slot, len(kept))
-			for i, k := range kept {
-				keptKinds[i], keptIDs[i], slots[i] = kinds[k], ids[k], ItemSlot(kinds[k], ids[k])
-			}
-			if err := LockSlots(ctx, tx, slots...); err != nil {
 				return err
 			}
 			if err := r.requireActivation(ctx, tx, true); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, RefreshWindowAges, keptKinds, keptIDs); err != nil {
+			if _, err := tx.Exec(ctx, RefreshWindowAges, pick(kinds, kept), pick(ids, kept)); err != nil {
 				return err
 			}
 			last := items[len(items)-1]
@@ -459,7 +450,7 @@ const inputsLockTimeout = 80 * time.Second
 
 // WholeInputTimeout bounds what reads search upkeep's whole input tables: each statement of the
 // activation's counts fill (fillCounts), and embedqueue's upkeep recount. A fill that it cuts starts
-// the activation over, and no process embeds until an activation has ended.
+// the activation over, and no process embeds queued items until an activation has ended.
 const WholeInputTimeout = 30 * time.Minute
 
 // EndWithClient has the server end a statement within a second of its client's connection closing.
@@ -504,10 +495,8 @@ func (r *runner) fillCounts(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources); err != nil {
 		return err
 	}
-	if r.beforeActivationFill != nil {
-		if err := r.beforeActivationFill(ctx, tx); err != nil {
-			return err
-		}
+	if err := r.runBeforeActivationFill(ctx, tx); err != nil {
+		return err
 	}
 	tag, err := tx.Exec(ctx, `update search_upkeep_state set activated_at = clock_timestamp()
 		where id and holder = $1 and marking and ages_filled_at is not null`, r.holder)

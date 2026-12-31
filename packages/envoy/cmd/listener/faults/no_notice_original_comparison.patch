@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/relay_socket_notice.go
++++ b/packages/envoy/cmd/listener/relay_socket_notice.go
+@@ -101,7 +101,7 @@
+ 	if err != nil {
+ 		return noticeHold(withheldNoticeUnread), err
+ 	}
+-	checked, refusal := copyrules.ReadStoredFrame(original.Subject, original.Data)
++	checked, refusal := copyrules.ReadStoredFrame("", original.Data)
+ 	if refusal != "" {
+ 		return frameVerdict{action: frameEnd, reason: refusal, storedSubject: original.Subject}, nil
+ 	}

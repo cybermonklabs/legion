@@ -426,6 +426,7 @@ export async function readFootElements(): Promise<FootElements> {
       "the live view's composer": '[data-testid="agent-composer"]',
       "the live view's rows": '[data-testid="agent-composer-footer"]',
       "Jump to latest": '[data-testid="jump-to-latest"]',
+      "the Inbox card's held foot": "[data-held-foot]",
     })
       .map(([name, selector]) => [name, document.querySelector(selector)] as const)
       .filter((entry): entry is readonly [string, Element] => shown(entry[1]));
@@ -514,6 +515,7 @@ export async function readFootElements(): Promise<FootElements> {
       )) {
         const rect = control.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
+        if (getComputedStyle(control).clipPath === "inset(50%)") continue;
         const x = rect.left + rect.width / 2;
         const y = rect.top + rect.height / 2;
         if (y < 0 || y >= innerHeight || x < 0 || x >= innerWidth) continue;

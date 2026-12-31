@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -324,7 +325,7 @@ func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T)
 			t.Fatalf("the repeated stale close answered %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
 		}
 	}
-	if record := apitest.DecodeBody[api.IssueCloseRefusalBodyForTest](t, first); record.RequestID != strings.ToLower(request) {
+	if record := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, first); record.RequestID != strings.ToLower(request) {
 		t.Fatalf("the first answer has request_id %q, want %q", record.RequestID, strings.ToLower(request))
 	}
 	testserver.WantCloseError(t, rig.Close(t, rig.Daemon, request, current), apicode.CloseRequestReused)
@@ -573,7 +574,7 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 	if state := rig.CloseState(t, actor); state.Request == nil || !strings.Contains(state.Request.Reason, joiner) {
 		t.Fatalf("the actor reads request %+v, want its reason naming %s", state.Request, joiner)
 	}
-	wantRestrictedReason := func(t *testing.T, state api.IssueCloseStateForTest) {
+	wantRestrictedReason := func(t *testing.T, state issues.IssueCloseStateForTest) {
 		t.Helper()
 		if state.Request == nil || state.Request.RequestID != requestID || state.Request.Code == nil ||
 			*state.Request.Code != apicode.CloseDeliveryMissing.Name() {
@@ -669,7 +670,7 @@ func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
 				if event.Type != delivery.FinalizedEventType {
 					continue
 				}
-				payload, ok := event.Payload.(delivery.PullRequestFinalizedEventPayload)
+				payload, ok := event.Payload.(model.PullRequestFinalizedEventPayload)
 				if !ok || payload.Number != pull.Number || payload.State != state || payload.Merge != pull.MergeCommitSHA ||
 					payload.Protected != (state == "merged") || event.IssueKey == nil || *event.IssueKey != rig.Issue {
 					t.Fatalf("published finalization %+v, want %s for %s#%d on %s", event, state, apitest.CloseRepo, pull.Number, rig.Issue)
@@ -683,18 +684,25 @@ func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
 			}
 		}
 	}
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
+	requestClose := func() *httptest.ResponseRecorder {
+		t.Helper()
+		response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+		contract.HoldStatusOrDefault(t, route, response)
+		return response
+	}
 	write("open", "")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
+	testserver.WantCloseRefused(t, requestClose(), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	if rig.Status(t) == "done" {
 		t.Fatalf("the refused close closed %s", rig.Issue)
 	}
 	write("closed", "")
 	wantPublished("closed", 1)
 	write("open", "")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
+	testserver.WantCloseRefused(t, requestClose(), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	write("merged", apitest.MergeCommit)
 	wantPublished("merged", 2)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, requestClose(), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
@@ -828,37 +836,44 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 				joiner = &other
 			}
 			apitest.SeedJoinedPulls(t, rig.Database, rig.Issue, joiner, true)
+			contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
+			requestClose := func(t *testing.T) *httptest.ResponseRecorder {
+				t.Helper()
+				response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+				contract.HoldStatusOrDefault(t, route, response)
+				return response
+			}
 			t.Run("pending without a plan", func(t *testing.T) {
-				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing,
+				testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing,
 					"acme/widgets#1358", "merged through acme/widgets#1360")
 			})
 			plan := map[string]any{"tasks": []any{apitest.CloseTask("input", map[string]any{"merges": true})}}
 			apitest.WantStatus(t, "register the input task's plan", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
 			rig.SeedAttempt(t, "input", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, apitest.CloseRepo))
 			t.Run("pending with a plan", func(t *testing.T) {
-				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing,
+				testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing,
 					"input", "merged through acme/widgets#1360")
 			})
 			apitest.FinishJoinedPull(t, rig.Database)
 			if joiner != nil {
 				t.Run("terminal row without the owning issue's finalization", func(t *testing.T) {
-					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, "input")
+					testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing, "input")
 					tx, err := rig.Database.Pool.Begin(t.Context())
 					if err != nil {
 						t.Fatal(err)
 					}
 					defer tx.Rollback(t.Context())
 					if _, err := api.ServerDepsForTest(rig.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(rig.Issue),
-						"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, map[string]any{
-							"repository": apitest.CloseRepo, "number": 1360, "head": apitest.IntegrationCommit, "base": "main",
-							"merge": apitest.MergeCommit, "state": "merged", "protected": true,
+						"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, model.PullRequestFinalizedEventPayload{
+							Repository: apitest.CloseRepo, Number: 1360, Head: apitest.IntegrationCommit, Base: "main",
+							Merge: apitest.MergeCommit, State: "merged", Protected: true,
 						})); err != nil {
 						t.Fatal(err)
 					}
 					if err := tx.Commit(t.Context()); err != nil {
 						t.Fatal(err)
 					}
-					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, "input")
+					testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing, "input")
 				})
 				now := time.Now().UTC()
 				terminal := apitest.WithTestPullIDs(delivery.PullRequestHead{
@@ -872,7 +887,7 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 				}
 			}
 			t.Run("delivered", func(t *testing.T) {
-				testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, requestClose(t), core.CloseOutcomeClosedForTest)
 			})
 		})
 	}

@@ -6,9 +6,11 @@ Usage: main-cache-parts.py divide|build-parts SELECTION DIRECTORY
 SELECTION holds one target label a line, or the one line //... for every target. The script writes
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
 is the workflow's matrix. A target belongs to the part that names the deepest directory above its
-package. The Dispatch layout suite and its shards run together outside the other web tests.
-Expand the browser suite e2e_all before dividing targets: it includes those same layout shards.
+package. Dispatch layout tests run on layout and multiprocess targets on events, apart from web.
+Expand the browser suite e2e_all first so web does not repeat tests assigned to other parts.
 The agent-session tests share a job with their control inventory.
+The listener's controls run apart from its other targets, since each compiles and links its own copy
+of a large test binary. A selection gives labels and no rule class, so the name tells a control.
 The runner-bound tests of .github/scripts/ci-larger-parts.py, the shards that one runner cannot finish,
 go to the parts runner-bound-1 to runner-bound-K, dealt as its hosted_parts() deals them. Those jobs
 test every size of test; the others run only the small tests. build-parts, for disk-cache.yaml,
@@ -20,8 +22,8 @@ It fails, and prints no list, unless the files hold each selected target exactly
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
 that as one target where a package has a target of the name `all`, so a BUILD file that names one
 is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
-rules of the web and scripts packages, and of each package of a runner-bound test, to separate their
-targets even on a full selection.
+rules of the web, scripts and listener packages, and of each package of a runner-bound test, to separate
+their targets even on a full selection.
 """
 
 import json
@@ -39,7 +41,7 @@ BOUND = 'runner-bound'
 REST = 'rest'
 PARTS = {
     'daemon': ('packages/daemon',),
-    'sessions': ('packages/daemon/internal/agentsession',),
+    'sessions': ('packages/daemon/internal/agentsession', 'packages/daemon/internal/runtime'),
     'envoy': ('packages/envoy',),
     'libraries': ('packages/envoy/internal',),
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
@@ -49,23 +51,26 @@ PARTS = {
     'dispatch': ('packages/envoy/internal/dispatch',),
     # A runner's Build and test step has 3,590 s. Together, the commands took 3,016 s to build and
     # left 70 tests without a verdict (main 52712848618), and the server and its telemetry tests
-    # left 4 (52703791904). So the listener, the Lean event jobs and telemetry each get a runner.
+    # left 4 (52703791904). Keep the listener, event jobs and telemetry apart from the server.
+    # Main run 52899878578 left 16 tests on clients and 18 on web without a verdict. Telemetry
+    # now takes claude-envoy from clients, and events takes the multiprocess suites from web.
     'programs': ('packages/envoy/cmd',),
     'listener': ('packages/envoy/cmd/listener',),
     'events': ('packages/envoy/cmd/event-jobs',),
     'server': ('packages/envoy/cmd/dispatch',),
-    'telemetry': ('packages/envoy/internal/dispatch/telemetry',),
+    'telemetry': ('packages/envoy/internal/dispatch/telemetry', 'packages/claude-envoy'),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
-    'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
+    'layout': ('packages/design', 'packages/envoy-client', 'packages/pi-envoy', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 WEB = '//packages/dispatch:'
 SCRIPTS = '//scripts:'
+LISTENER = '//packages/envoy/cmd/listener:'
 # The packages of the runner-bound tests, whose shards a full selection must name one by one.
 BOUND_PACKAGES = tuple(sorted({test.partition(':')[0] + ':' for test in LARGER['RUNNER_BOUND']}))
-EXPANDED = (WEB, SCRIPTS, *BOUND_PACKAGES)
+EXPANDED = (WEB, SCRIPTS, LISTENER, *BOUND_PACKAGES)
 
 
 def part_of(label):
@@ -74,6 +79,10 @@ def part_of(label):
         return 'sessions'
     if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
         return 'layout'
+    if local == WEB + 'e2e_multiprocess' or local.startswith(WEB + 'e2e_multiprocess_'):
+        return 'events'
+    if local.startswith(LISTENER + 'control_'):
+        return 'controls'
     package = local.removeprefix('//').partition(':')[0]
     owners = {
         directory: part

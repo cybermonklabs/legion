@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runreport"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -148,38 +147,22 @@ func KeepForwardReportRefusal(ctx context.Context, pool store.TxPool, records re
 	if err != nil {
 		return err
 	}
+	return KeepReportNotice(ctx, pool, records, issue, key,
+		"Dispatch refused a forwarded task report. "+storetext.FarSideError(refusal.Message), at)
+}
+
+// KeepReportNotice queues a notice about a report, or about a launch that Dispatch refuses, for the architect
+// of the issue, one for each key.
+func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, key, reason string, at time.Time) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key)
 		if err != nil || !fresh {
 			return err
 		}
-		reason := "Dispatch refused a forwarded task report. " + storetext.FarSideError(refusal.Message)
 		row, err := record.NewOutboxRow(issue, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason}, at.UTC())
 		if err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, row)
 	})
-}
-
-func (s *server) cancelTaskReports(ctx context.Context, issue, task string) error {
-	client, ok := s.dispatch.(dispatch.RunReports)
-	if !ok {
-		return nil
-	}
-	var launches []record.ReportLaunch
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		launches, err = record.TaskReportLaunches(ctx, tx, issue, task)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	for _, launch := range launches {
-		if err := runreport.Cancel(ctx, s.pool, client, launch); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -22,6 +22,7 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import {
   closedOf,
+  isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
@@ -32,6 +33,7 @@ import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
 
@@ -86,6 +88,7 @@ export interface TreeRowProps {
   readonly mayWrite: boolean;
   readonly maySettle: boolean;
   readonly pending: boolean;
+  readonly unsaved?: boolean;
   readonly note: string | undefined;
   readonly editing: boolean;
   readonly draft: string;
@@ -275,7 +278,7 @@ function useAskedBack(issueKey: string, askId: string | undefined): boolean {
     enabled: askId !== undefined,
     select: (asks: readonly Ask[]) => {
       const ask = askId === undefined ? undefined : asks.find((each) => each.id === askId);
-      return ask?.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
+      return ask !== undefined && isAskedBack(ask);
     },
   });
   return asked.data === true;
@@ -502,6 +505,7 @@ function StatusLine({
   maySettle,
   mayWrite,
   pending,
+  unsaved,
   note,
   hands,
 }: {
@@ -509,12 +513,13 @@ function StatusLine({
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
   readonly pending: boolean;
+  readonly unsaved: boolean;
   readonly note: string | undefined;
   readonly hands: RowHands;
 }): ReactNode {
   const waits = row.state === "proposed" && maySettle;
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${note ?? ""}`);
+  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${unsaved}|${note ?? ""}`);
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
@@ -543,17 +548,21 @@ function StatusLine({
         )}
         {waits ? (
           <span className="flex shrink-0 items-center gap-1 group-data-[fit-tight]/fit:gap-0">
-            <ActButton act="accept" onPress={() => hands.act(row.id, "accept")} pending={pending}>
-              {TREE_WORDS.acts.accept}
-            </ActButton>
+            {unsaved ? null : (
+              <ActButton act="accept" onPress={() => hands.act(row.id, "accept")} pending={pending}>
+                {TREE_WORDS.acts.accept}
+              </ActButton>
+            )}
             {mayWrite ? (
               <ActButton act="edit" onPress={() => hands.act(row.id, "edit")} pending={pending}>
                 {TREE_WORDS.acts.edit}
               </ActButton>
             ) : null}
-            <ActButton act="reject" onPress={() => hands.act(row.id, "reject")} pending={pending}>
-              {TREE_WORDS.acts.reject}
-            </ActButton>
+            {unsaved ? null : (
+              <ActButton act="reject" onPress={() => hands.act(row.id, "reject")} pending={pending}>
+                {TREE_WORDS.acts.reject}
+              </ActButton>
+            )}
           </span>
         ) : null}
         {note === undefined ? null : <RefusalNote place={waits ? "after" : "alone"} words={note} />}
@@ -718,6 +727,7 @@ function TreeRowView({
   mayWrite,
   maySettle,
   pending,
+  unsaved = false,
   note,
   editing,
   draft,
@@ -741,7 +751,10 @@ function TreeRowView({
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
-  const quote = mayWrite ? (blocks: readonly string[]) => hands.quote(row.id, blocks) : undefined;
+  const quote =
+    mayWrite && kindsUnder(row).length > 0
+      ? (blocks: readonly string[]) => hands.quote(row.id, blocks)
+      : undefined;
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
@@ -878,6 +891,7 @@ function TreeRowView({
               note={note}
               pending={pending}
               row={row}
+              unsaved={unsaved}
             />
           ) : (
             <ByLine issueKey={issueKey} note={note} row={row} />

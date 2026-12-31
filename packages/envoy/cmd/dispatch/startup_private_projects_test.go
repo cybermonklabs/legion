@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -17,8 +18,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -59,7 +66,7 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('ONE', 'One', $1)`, privateStartOwner); err != nil {
 		t.Fatalf("seed the project: %v", err)
 	}
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: append(grant.Publish, natsgrant.PrivateProjectsWrite()...), Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -110,7 +117,7 @@ func (first firstRequest) require(t *testing.T, process *dispatchProcess, status
 		if answer.status != status {
 			t.Fatalf("the first answer to a full member is %d %s, want %d:\n%s", answer.status, answer.body, status, process.Output.String())
 		}
-		t.Log("Dispatch logged:\n" + strings.Join(process.logLines("private project"), "\n"))
+		t.Log("Dispatch logged:\n" + process.Output.Lines("private project"))
 	case err := <-first.failed:
 		t.Fatalf("the first request: %v:\n%s", err, process.Output.String())
 	case <-process.Exited:
@@ -211,6 +218,64 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 			t.Errorf("the administrator who owns LOST reads %d %s, want 200", answer.status, answer.body)
 		}
 	})
+}
+
+func TestARoomsProcessFollowsPrivateProjectsWithoutNotifications(t *testing.T) {
+	t.Parallel()
+	restored := newRestoredStart(t)
+	if _, err := restored.database.Pool.Exec(t.Context(), `update projects set owner = $1 where key = 'ONE'`, privateStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.database.Pool.Exec(t.Context(), `drop trigger events_notify on events; drop trigger search_items_queue_notify on search_items_queue`); err != nil {
+		t.Fatal(err)
+	}
+	process := startDispatchProcessWith(t, databaseURLOf(t, restored.database), dispatchOptions{
+		NATSURL: restored.nats, SkipProvision: true,
+		Env: map[string]string{"DISPATCH_ADMINS": privateStartAdmin, "DISPATCH_ROLES": roomsRole.String()},
+	})
+	process.WaitForOutput(t, "dispatch: the private-projects bucket holds the private projects")
+	_, js := streamCheckBus(t, restored.admin)
+	list, err := js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range 6 {
+		time.Sleep(1200 * time.Millisecond)
+		visibility := model.ProjectPrivate
+		if n%2 == 1 {
+			visibility = model.ProjectPublic
+		}
+		tx, err := restored.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "ONE", visibility, model.Actor{Kind: "user", ID: privateStartOwner}); err != nil {
+			_ = tx.Rollback(t.Context())
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now()
+		for {
+			_, err := list.Get("ONE")
+			if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatal(err)
+			}
+			listed, want := err == nil, visibility == model.ProjectPrivate
+			took := time.Since(at)
+			if listed == want {
+				if took > 3*time.Second {
+					t.Fatalf("switch %d to %s reached the private-projects list after %v, want at most 3s", n+1, visibility, took)
+				}
+				break
+			}
+			if took >= 3*time.Second {
+				t.Fatalf("switch %d to %s: private-projects list contains ONE = %t after %v, want %t within 3s", n+1, visibility, listed, took, want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 }
 
 func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
