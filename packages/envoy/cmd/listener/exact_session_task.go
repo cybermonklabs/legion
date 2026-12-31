@@ -167,7 +167,7 @@ func sendTaskHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeJSONError(w, http.StatusServiceUnavailable, "could not read the recipient's registration")
 			return
 		}
-		if hidden || err != nil || !sessionIsLive(state) {
+		if hidden || err != nil {
 			writeJSONError(w, http.StatusNotFound, "no live recipient for this exact-session task")
 			return
 		}
@@ -176,16 +176,17 @@ func sendTaskHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeJSONError(w, http.StatusServiceUnavailable, "could not confirm the recipient's registration")
 			return
 		}
-		if !edgeScopeOf(r, nil).shows(current) || d.privateProjects.holdOf(r).unseen(entryScope(current)) != nil ||
-			d.sessions.EntryState(current) != session.Live {
+		if !found || !edgeScopeOf(r, nil).shows(current) || d.privateProjects.holdOf(r).unseen(entryScope(current)) != nil ||
+			d.sessions.EntryState(current) == session.Gone {
 			writeJSONError(w, http.StatusNotFound, "no live recipient for this exact-session task")
 			return
 		}
 		binding := taskBindingOf(current)
 		project, shared := taskPartition(taskPartitions(r, caller.Projects), taskPartitions(r, current.Projects))
-		if !found || !binding.ready() || !shared {
-			// No listener refuses a deliberate message: a recipient that cannot take this task natively
-			// gets it by ordinary delivery.
+		if !sessionIsLive(state) || d.sessions.EntryState(current) != session.Live || !binding.ready() || !shared {
+			// No listener refuses a deliberate message: a recipient that cannot take this task natively,
+			// because it is not live, takes no native task, or shares no project with the sender, gets it
+			// by ordinary delivery, as the send route stores a message for any session that is not gone.
 			d.sendTaskAsMessage(ctx, w, r, logger, request, project, checkOnly)
 			return
 		}
