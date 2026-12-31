@@ -3,10 +3,13 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -22,8 +25,15 @@ import (
 //   - the retro reports (outcome passed, cause report; Engine.reportRetro);
 //   - the retro's agent's claim fails (outcome stopped, cause agent_gone; Engine.endRetroOfFailedClaim);
 //   - the issue goes back to todo or starts a next change (outcome stopped, cause todo or next_change;
-//     Engine.EndOpenRetro), after which the issue is open and its slot follows an open issue's rules;
-//   - the last retro of a member of a lingering tree reports (finishRetroAfterClose reads TreeLingers then).
+//     Engine.EndOpenRetro), after which the issue is open and its slot follows an open issue's rules, and the
+//     ended retro keeps nothing when the issue closes again;
+//   - the last retro of a member of a tree that still lingers reports: the tree's linger keeps nothing of the
+//     member's once its retro ended.
+//
+// The open retros are those of both kinds the record holds: a retro after the close (a run_retros row) and a
+// retro of a plan task (a task_retros row), as the retro_lifecycles view joins them. The keep is per claim and
+// per current attempt, as the check keep is: it keeps only the task whose current attempt's launch ran the
+// retro's agent.
 //
 // Dispatch has no closed state but done: a closed issue has status done and a closed_at, and the close's
 // disposition (verified, ordinary or cancelled) is a field of its issue.closed event (envoy
@@ -31,7 +41,10 @@ import (
 // nothing (envoy dispatch/api/core/issue_close.go:205-206). So no move of a done issue to another closed state
 // can end the keep; a move out of done is a reopen (the third way above), or a stop (a move to backlog, icebox
 // or triage, or the label's removal: envoy dispatch/api/core/issue_stop_fanout.go:64-74), which releases every
-// task. Beside the retro's end, a stop, a cancel of the task or a release under way frees the slot.
+// task. Beside the retro's end, a stop (a person's stop, or the removal of the root's legion label), a cancel of
+// the task or a release under way frees the slot. A stop so ends the session the retro uses, where workflow's
+// stopMembers spares the retro's agent (workflow/linger.go:937-955): a person's stop ends the issue's work, the
+// checker's included, with no start again (the custody review's second condition).
 
 // retroKeptWhy names the reconcile after the check closed while the retro after the close works the checker.
 const retroKeptWhy = "the reconcile after the check closed while the retro after the close works the checker"
@@ -76,7 +89,9 @@ func endCheckerRetroAs(t *testing.T, rig *checkerRig, outcome record.RetroOutcom
 	}
 }
 
-// lingeringMember makes the rig's issue a member of the tree of a done, lingering root.
+// lingeringMember makes the rig's issue a member of the tree of a done root whose linger still runs, as a
+// tree lingers after its root's close while a member's check or retro is open. The keep reads that root
+// (closedTaskCheckers, record.LingerHolds); a done root's linger holds no member's worker.
 func lingeringMember(t *testing.T, rig *checkerRig) {
 	t.Helper()
 	const root = "LEGION-208"
@@ -115,7 +130,9 @@ func (c *checkerRig) graphSlot(key string) (taskgraph.Issue, taskgraph.Slot) {
 // TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep: each way workflow/retro.go ends a retro after the close
 // ends the keep of the task whose worker works it. Where the issue stays done, the next reconcile releases the
 // task in Dispatch and stops its process. Where the issue is open again, the facts of its next reconcile flag
-// nothing, so the slot follows an open issue's rules.
+// nothing, so the slot follows an open issue's rules; when the issue closes again with no retro open, the
+// ended retro keeps nothing and the reconcile releases the task. The open-issue rule (an open issue keeps no
+// checker) does not decide that last step: only the read of the open retros does.
 func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -129,8 +146,8 @@ func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 		{name: "the retro's agent's claim fails", outcome: record.RetroOutcomeStopped, cause: record.RetroEndAgentGone},
 		{name: "the issue goes back to todo", outcome: record.RetroOutcomeStopped, cause: record.RetroEndTodo, reopen: "todo"},
 		{name: "a next change of the issue starts", outcome: record.RetroOutcomeStopped, cause: record.RetroEndNextChange, reopen: "in_progress"},
-		{name: "the last retro of a member of a lingering tree reports", setup: lingeringMember, outcome: record.RetroOutcomePassed,
-			cause: record.RetroEndReport},
+		{name: "the last retro of a member of a tree that still lingers reports", setup: lingeringMember,
+			outcome: record.RetroOutcomePassed, cause: record.RetroEndReport},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -149,6 +166,11 @@ func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 				t.Errorf("%s, with the issue %s again: the next reconcile decides on closed=%t and the checker's slot %+v, "+
 					"want an open issue's slot that no retro and no check keeps", why, tc.reopen, facts.Closed, slot)
 			}
+			rig.snapshot.Open, rig.snapshot.Status = false, record.DoneStatus
+			again := why + ", after the issue was " + tc.reopen + " and closed again with no retro open"
+			rig.reconcile()
+			rig.requireReleased(checkerTask.key, again)
+			rig.requireReleaseLine(again, map[string]string{checkerTask.key: "done"}, nil)
 		})
 	}
 }
@@ -180,6 +202,9 @@ func (c *checkerRig) restart() {
 // starts it again: not after its worker's launch ended, and not after a daemon restart, also where Dispatch
 // readies a new launch of the task's current, unreported attempt. Only an open production check starts its
 // worker again (taskgraph.Slot.Checking); a retro after the close keeps its worker's process and starts nothing.
+// Every start of a task whose launch ended first asks Dispatch to retire that launch (runSelectedTask,
+// retireSelectedTaskLaunch), so the client counts that ask: a start shows there even where the daemon drops
+// the refusal's error.
 func TestNothingStartsTheRetroWorkersTaskAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -196,16 +221,16 @@ func TestNothingStartsTheRetroWorkersTaskAgain(t *testing.T) {
 			if tc.restart {
 				rig.restart()
 			}
+			reports := &retireCountingClient{checkerReleaseClient: rig.client}
+			rig.w.dispatch = reports
 			rig.readyRelaunch(checkerTask.key)
-			spawns := len(rig.r.rt.CallsOf("Spawn"))
 			why := "the reconcile " + tc.name + ", while the retro after the close works the checker and Dispatch readies a new launch"
-			// A start again first retires the ended launch 1 in Dispatch (runSelectedTask, retireSelectedTaskLaunch).
-			// The rig's client takes no run report write, so such a start returns the daemon's error here.
 			if err := rig.w.applyTaskSnapshot(t.Context(), rig.snapshot, nil, nil); err != nil {
 				t.Errorf("%s: the reconcile returned %v, want none: nothing may start the task again", why, err)
 			}
-			if got := len(rig.r.rt.CallsOf("Spawn")) - spawns; got != 0 {
-				t.Errorf("%s: the daemon spawned %d processes, want none", why, got)
+			if retired, other := reports.asks(); len(retired) != 0 || len(other) != 0 {
+				t.Errorf("%s: the daemon asked Dispatch to retire launches %v of the task, the first step of a start again, "+
+					"and made the other run report writes %q; want none", why, retired, other)
 			}
 			if closes := rig.client.closes(checkerTask.key); closes != 0 {
 				t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want none", why, closes, checkerTask.key)
@@ -248,9 +273,68 @@ func (c *checkerRig) readyRelaunch(key string) {
 	}
 }
 
+// retireCountingClient is the rig's client with the run report writes (dispatch.RunReports). It records each
+// launch the daemon asks it to retire and refuses the ask, and records and refuses each other run report write.
+type retireCountingClient struct {
+	*checkerReleaseClient
+	asked   sync.Mutex
+	retired []uint64
+	other   []string
+}
+
+func (c *retireCountingClient) asks() ([]uint64, []string) {
+	c.asked.Lock()
+	defer c.asked.Unlock()
+	return append([]uint64(nil), c.retired...), append([]string(nil), c.other...)
+}
+
+func (c *retireCountingClient) refuse(write string) error {
+	c.asked.Lock()
+	defer c.asked.Unlock()
+	c.other = append(c.other, write)
+	return &dispatch.Error{Status: 409}
+}
+
+func (c *retireCountingClient) RetireReportLaunch(_ context.Context, _, _ string, number uint64) (report.Retirement, error) {
+	c.asked.Lock()
+	defer c.asked.Unlock()
+	c.retired = append(c.retired, number)
+	return report.Retirement{}, &dispatch.Error{Status: 409}
+}
+
+func (c *retireCountingClient) BindReportLaunch(context.Context, string, string, uint64, report.Binding) error {
+	return c.refuse("BindReportLaunch")
+}
+
+func (c *retireCountingClient) CancelReportLaunch(context.Context, string, string, uint64) error {
+	return c.refuse("CancelReportLaunch")
+}
+
+func (c *retireCountingClient) RunReport(context.Context, string, string) (report.Receipt, error) {
+	return report.Receipt{}, c.refuse("RunReport")
+}
+
+func (c *retireCountingClient) RunReportReceipt(context.Context, string, string, string) (report.Receipt, error) {
+	return report.Receipt{}, c.refuse("RunReportReceipt")
+}
+
+func (c *retireCountingClient) SubmitRunReport(context.Context, string, string, report.Submission) (report.Receipt, error) {
+	return report.Receipt{}, c.refuse("SubmitRunReport")
+}
+
+func (c *retireCountingClient) ApplyRunReport(context.Context, string, string, string) error {
+	return c.refuse("ApplyRunReport")
+}
+
+func (c *retireCountingClient) ReturnRunReport(context.Context, string, string, string, string) error {
+	return c.refuse("ReturnRunReport")
+}
+
+var _ dispatch.RunReports = (*retireCountingClient)(nil)
+
 // TestAStopACancelOrAReleaseUnderWayFreesTheRetroWorkersTask: while an open retro after the close keeps the
-// task, a stop of the issue, Dispatch's cancel of the task and a release already under way still release it,
-// each named in the release line.
+// task, a stop of the issue (a person's stop, or the removal of the done root's legion label: R36), Dispatch's
+// cancel of the task and a release already under way still release it, each named in the release line.
 func TestAStopACancelOrAReleaseUnderWayFreesTheRetroWorkersTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -267,6 +351,9 @@ func TestAStopACancelOrAReleaseUnderWayFreesTheRetroWorkersTask(t *testing.T) {
 		}},
 		{"a release under way", "under way", func(_ *testing.T, rig *checkerRig) {
 			rig.changeSlot(checkerTask.key, func(s *dispatch.WorkflowTaskSlot) { s.ReleaseRequired = true })
+		}},
+		{"a person's removal of the legion label", "the issue is done", func(_ *testing.T, rig *checkerRig) {
+			rig.snapshot.Labeled = false
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,4 +431,88 @@ func TestTheRetrosEndWakesTheReleaseOfItsWorkersTask(t *testing.T) {
 	if o, err := rig.r.rt.Probe(t.Context(), *launched.launch.ProcessLocator); err == nil && o.Kind == runtime.Alive {
 		t.Errorf("after the retro's end, task %s's worker process still probes alive", checkerTask.key)
 	}
+}
+
+// TestAnOpenRetroAfterTheCloseKeepsOnlyItsAgentsCurrentLaunch: the retro keep is per claim and per current
+// attempt, as the check keep is (closedTaskCheckers). While the checker's worker works an open retro after the
+// close, the done issue keeps only the task whose current attempt's launch ran that claim. It releases a task
+// that another claim runs, also where the retro's agent ran an ended launch of that task's earlier attempt.
+func TestAnOpenRetroAfterTheCloseKeepsOnlyItsAgentsCurrentLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		earlier bool
+	}{
+		{name: "a task another claim runs"},
+		{name: "a task whose earlier attempt the retro's agent ran", earlier: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckerRig(t, checkerTask, builderTask)
+			check := rig.openCheck(checkerTask.role)
+			worker := rig.launched[checkerTask.key].launch.Claim
+			built := rig.launched[builderTask.key].launch
+			if built.Claim == worker {
+				t.Fatalf("premise: build's current launch runs the checker's claim %s", worker)
+			}
+			if tc.earlier {
+				if _, err := rig.st.Pool().Exec(t.Context(), `insert into task_agent_launches (issue, task_key, attempt, launch, team_run, claim_token, ended_at)
+					values ($1, $2, $3::uuid, 1, $4::uuid, $5, now())`, custodyTestIssue, builderTask.key, uuid.NewString(), built.TeamRun, string(worker)); err != nil {
+					t.Fatalf("record build's ended launch of an earlier attempt by the retro's agent: %v", err)
+				}
+			}
+			openCheckerRetro(t, rig, worker)
+			rig.closeCheck(check, record.CheckRecorded)
+			why := retroKeptWhy + ", beside " + tc.name
+			rig.reconcile()
+			rig.requireLive(checkerTask.key, why)
+			rig.requireReleased(builderTask.key, why)
+			rig.requireReleaseLine(why, map[string]string{builderTask.key: "done"},
+				map[string]string{checkerTask.key: "works the retro after the close"})
+		})
+	}
+}
+
+// TestARetroOfAPlanTaskKeepsItsAgentsTaskUntilItEnds: an open retro of a plan task (a task_retros row, as
+// workflow's openRetroOn records it with record.OpenTaskRetro) that the checker's worker works keeps the
+// checker's task after the check closes, as a retro after the close does: the open retros read both kinds
+// (record.OpenRetrosOfIssue over the retro_lifecycles view). Its end (record.EndTaskRetro) releases the task.
+func TestARetroOfAPlanTaskKeepsItsAgentsTaskUntilItEnds(t *testing.T) {
+	t.Parallel()
+	rig := newCheckerRig(t, checkerTask)
+	check := rig.openCheck(checkerTask.role)
+	worker := rig.launched[checkerTask.key].launch.Claim
+	issue := readIssue(t, rig.st.Pool(), custodyTestIssue)
+	key := record.TaskRetroKey{Issue: issue.Key, Generation: issue.Generation, Task: builderTask.key}
+	records := record.NewStore()
+	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	if err := store.Transact(t.Context(), rig.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, started.Add(-24*time.Hour), false); err != nil {
+			return err
+		}
+		return records.OpenTaskRetro(ctx, tx, key, issue.Tree, started, started, worker, 0)
+	}); err != nil {
+		t.Fatalf("open the retro of task %s of %s: %v", key.Task, issue.Key, err)
+	}
+	rig.closeCheck(check, record.CheckRecorded)
+	why := "the reconcile after the check closed while the retro of task build works the checker"
+	rig.reconcile()
+	rig.requireLive(checkerTask.key, why)
+	rig.requireReleaseLine(why, nil, map[string]string{checkerTask.key: "works the retro after the close"})
+	if t.Failed() {
+		return
+	}
+	if err := store.Transact(t.Context(), rig.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, ended, err := records.EndTaskRetro(ctx, tx, key, time.Now().UTC().Truncate(time.Microsecond), record.RetroOutcomePassed, record.RetroEndReport)
+		if err == nil && !ended {
+			err = fmt.Errorf("no open retro of task %s", key.Task)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("end the retro of task %s of %s: %v", key.Task, issue.Key, err)
+	}
+	ended := "the reconcile after the retro of task build ended"
+	rig.reconcile()
+	rig.requireReleased(checkerTask.key, ended)
+	rig.requireReleaseLine(ended, map[string]string{checkerTask.key: "done"}, nil)
 }
