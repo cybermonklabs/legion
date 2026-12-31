@@ -101,9 +101,6 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 	if c.options.Path == "" {
 		return Session{}, &Error{Code: "not_connected", Applied: "no", Detail: "no Envoy socket is configured"}
 	}
-	if parent.Err() != nil {
-		return Session{}, cancelled(parent.Err(), "no")
-	}
 	ctx, cancel := context.WithTimeout(parent, c.options.Timeout)
 	defer cancel()
 	select {
@@ -131,9 +128,6 @@ func (c *Client) perform(parent context.Context, method, path string, input, out
 		}
 		if !errors.Is(err, errConnectionLost) {
 			return session, err
-		}
-		if parent.Err() != nil {
-			return Session{}, cancelled(parent.Err(), "no")
 		}
 		timer := time.NewTimer(50 * time.Millisecond)
 		select {
