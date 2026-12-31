@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -439,68 +440,83 @@ func (w *oneSourceWorld) inbox(p *dispatchProcess, role string) ([]any, error) {
 	return shown, nil
 }
 
-func (w *oneSourceWorld) read(p *dispatchProcess) ([]string, error) {
-	var lines []string
-	show := func(what string, value any, err error) error {
-		if err != nil {
-			return err
+func (w *oneSourceWorld) readItem(p *dispatchProcess, item oneSourceItem) (any, error) {
+	var value any
+	var err error
+	id := item.id
+	switch item.kind {
+	case "comment":
+		var shown struct {
+			Comment oneSourceComment `json:"comment"`
 		}
-		line, err := json.Marshal(value)
-		lines = append(lines, what+": "+string(line))
-		return err
+		err = w.get(p, w.person("asker"), "/api/v1/comments/"+item.id, &shown)
+		value, id = shown.Comment, shown.Comment.ID
+	case "question":
+		var question oneSourceQuestion
+		question, err = w.question(p, item.id)
+		value, id = question, question.ID
+	case "short answer":
+		value, err = w.servers.follow(p, w.person("asker"), item.id).whole(w.servers.ctx)
+	case "queued run":
+		var run oneSourceQueuedRun
+		err = w.get(p, w.person("asker"), "/api/v2/going-runs/"+item.id, &run)
+		value, id = run, run.ID
 	}
+	if err == nil && id != item.id {
+		err = fmt.Errorf("the read of the %s %s shows the id %q", item.label, item.id, id)
+	}
+	return value, err
+}
+
+type oneSourceRead struct {
+	what string
+	do   func() (any, error)
+}
+
+func (w *oneSourceWorld) read(p *dispatchProcess) ([]string, error) {
+	var reads []oneSourceRead
 	for _, item := range w.items {
-		var value any
-		var err error
-		id := item.id
-		switch item.kind {
-		case "comment":
-			var shown struct {
-				Comment oneSourceComment `json:"comment"`
-			}
-			err = w.get(p, w.person("asker"), "/api/v1/comments/"+item.id, &shown)
-			value, id = shown.Comment, shown.Comment.ID
-		case "question":
-			var question oneSourceQuestion
-			question, err = w.question(p, item.id)
-			value, id = question, question.ID
-		case "short answer":
-			stream := w.servers.follow(p, w.person("asker"), item.id)
-			value, err = stream.whole(w.servers.ctx)
-		case "queued run":
-			var run oneSourceQueuedRun
-			err = w.get(p, w.person("asker"), "/api/v2/going-runs/"+item.id, &run)
-			value, id = run, run.ID
-		}
-		if err == nil && id != item.id {
-			err = fmt.Errorf("the read of the %s %s shows the id %q", item.label, item.id, id)
-		}
-		if err := show(item.label, value, err); err != nil {
-			return nil, err
-		}
+		reads = append(reads, oneSourceRead{item.label, func() (any, error) { return w.readItem(p, item) }})
 	}
 	for _, role := range oneSourcePeople {
-		inbox, err := w.inbox(p, role)
-		if err := show("the Inbox of the "+role, inbox, err); err != nil {
-			return nil, err
-		}
+		reads = append(reads, oneSourceRead{"the Inbox of the " + role, func() (any, error) { return w.inbox(p, role) }})
 	}
-	return lines, nil
+	lines, failed := make([]string, len(reads)), make([]error, len(reads))
+	var all sync.WaitGroup
+	for i, read := range reads {
+		all.Go(func() {
+			value, err := read.do()
+			if err != nil {
+				failed[i] = err
+				return
+			}
+			line, err := json.Marshal(value)
+			lines[i], failed[i] = read.what+": "+string(line), err
+		})
+	}
+	all.Wait()
+	return lines, errors.Join(failed...)
 }
 
 func (w *oneSourceWorld) agree() error {
-	for _, p := range w.servers.running() {
+	servers := w.servers.running()
+	shown, failed := make([][]string, len(servers)), make([]error, len(servers))
+	var all sync.WaitGroup
+	for i, p := range servers {
+		all.Go(func() { shown[i], failed[i] = w.read(p) })
+	}
+	all.Wait()
+	for i, p := range servers {
 		name := w.servers.builds.buildName(p)
-		shown, err := w.read(p)
-		if err != nil {
-			return fmt.Errorf("read through the %s: %w", name, err)
+		if failed[i] != nil {
+			return fmt.Errorf("read through the %s: %w", name, failed[i])
 		}
 		if w.seen == nil {
-			w.seen = shown
+			w.seen = shown[i]
 			continue
 		}
-		if at, differs := firstDifference(shown, w.seen); differs {
-			return fmt.Errorf("the %s shows\n%s\nand the other build showed\n%s", name, lineAt(shown, at), lineAt(w.seen, at))
+		if at, differs := firstDifference(shown[i], w.seen); differs {
+			return fmt.Errorf("the %s shows\n%s\nand the other build showed\n%s", name, lineAt(shown[i], at), lineAt(w.seen, at))
 		}
 	}
 	return nil
