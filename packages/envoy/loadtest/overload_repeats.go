@@ -321,7 +321,13 @@ func (a *api) sendRepeated(ctx context.Context, req mixRequest, path, contentTyp
 			own.userAgent = agent
 			return a.send(ctx, req.method, path, req.who, contentType, payload, key, own)
 		}}
-	return r.run(ctx, time.Now, sleepUntil)
+	res := r.run(ctx, time.Now, sleepUntil)
+	if res.wrote == 0 {
+		// The run counts what it wrote as sent and the rest as left out. A request whose tries got no
+		// connection was not left out: its client asked, and each try stands in the attempts as a failure.
+		res.wrote = res.start
+	}
+	return res
 }
 
 func (r *repeatedRequest) run(ctx context.Context, now func() time.Time, sleep func(context.Context, time.Time) bool) callResult {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -769,4 +770,32 @@ func TestTheJudgeJoinsEachTryWithItsLine(t *testing.T) {
 	if d.dropped != 3 || len(d.unsent) != 1 || d.unsent["GET /a"] != 4 || len(d.unnamed) != 1 || d.unnamed[0].Name != "GET /new" || d.perDay != 1000 {
 		t.Errorf("left out: %d dropped, unsent %v, unnamed %v of %v a day", d.dropped, d.unsent, d.unnamed, d.perDay)
 	}
+}
+
+func TestARequestThatGotNoConnectionIsNotLeftOut(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		l, err := newAttemptLog(t.TempDir(), "loadgen-replay/n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.until.Store(math.MaxInt64)
+		a := &api{base: "http://dispatch.example", attempts: l, client: &http.Client{Transport: apiTestTransport(func(*http.Request) (*http.Response, error) {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+		})}}
+		res := a.sendRepeated(t.Context(), mixRequest{entry: &mixEntry{Route: "/r"}, method: http.MethodGet, browser: true}, "/r", "", nil, "", sendOptions{anonymous: true})
+		if res.err == nil || res.wrote == 0 {
+			t.Errorf("a request without a connection answers %+v, want an error and a request that counts as sent", res)
+		}
+		if err := l.close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(l.file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(raw), "\n") - 1; n != pageReadTries {
+			t.Errorf("the attempts hold %d tries, want %d:\n%s", n, pageReadTries, raw)
+		}
+	})
 }
