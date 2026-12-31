@@ -171,7 +171,7 @@ func visitTypedBlocks(tree *pmdoc.Node, blockType string, texts map[string]strin
 		seen[id] = struct{}{}
 		var blockTree TypedBlockTree
 		if trees {
-			source := BlockTreeSource{Labels: pmdoc.CalledFootnoteLabels(node), piece: true}
+			source := BlockTreeSource{Labels: pmdoc.CalledFootnoteLabels(node), Piece: true}
 			var content string
 			if whole, held := texts[id]; held {
 				content = blockTextContent(whole, true, fencePrefix(whole))
