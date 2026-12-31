@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -407,8 +409,11 @@ func TestTheNewsOfALostRoleDoesNotOutliveTheLoss(t *testing.T) {
 // The agent asks for its role itself while the news of the loss is still on its way into the turn.
 func TestTheAgentTakesALostRoleBackItself(t *testing.T) {
 	t.Parallel()
-	for _, waits := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the news waits=%t", waits), func(t *testing.T) {
+	for _, row := range []struct {
+		name           string
+		waits, unsaved bool
+	}{{"the news waits", true, false}, {"the agent has the news", false, false}, {"the news waits, and the disk fails", true, true}} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			l, told := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
 				switch {
@@ -421,18 +426,27 @@ func TestTheAgentTakesALostRoleBackItself(t *testing.T) {
 			})
 			l.Role = "lead"
 			l.takeBack = func(id string) bool {
-				if waits {
+				if row.waits {
 					*told = slices.DeleteFunc(*told, func(m Message) bool { return m.ID == id })
 				}
-				return waits
+				return row.waits
 			}
 			require.NoError(t, l.change(func(a *asked) { a.Session = ownSession }))
 			require.NoError(t, l.register(t.Context()))
 			require.Len(t, *told, 1)
+			if row.unsaved {
+				require.NoError(t, os.Remove(l.askedFile()))
+				require.NoError(t, os.MkdirAll(filepath.Join(l.askedFile(), "in the way"), 0o700))
+			}
 			_, err := l.takeRole(t.Context(), "lead")
+			if row.unsaved {
+				require.Error(t, err)
+				require.Len(t, *told, 1, "the agent never reads of the loss")
+				return
+			}
 			require.NoError(t, err)
 			require.Empty(t, l.wants().Lost)
-			if waits {
+			if row.waits {
 				require.Empty(t, *told)
 				require.Empty(t, l.wants().News)
 				return
