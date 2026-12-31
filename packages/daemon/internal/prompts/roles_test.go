@@ -60,12 +60,11 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 	}
 	pod := []string{
 		"A base merge alone does not restart a task, so the role that sees the new head tells the role that decides, or the architect when no one holds that role.",
-		"At a head that is a base merge, each applicable non-CI `before_merge` check needs its own result, and one role decides it.",
+		"At a head that is a base merge, each applicable non-CI `before_merge` check needs its own result.",
 		"If the merger made the merge, the merger decides.",
-		"If anyone else made it, such as an implementer, another agent, a merge train or bot, or a person, the tester decides.",
-		"In that case, if the issue has no tester, the reviewer decides, and if the plan names neither, the architect decides.",
+		"Otherwise each role that recorded a result for the check decides.",
 		"Then it runs the check and records the result, or it records why the pass still holds with `dispatch result --issue <issue> --check <id> --commit <merge head> --carried-from <commit of that pass> --reason \"<one line>\"`.",
-		"No other role records a result for the check at that head, and an implementer records none for its own base merge.",
+		"No other role records a result for the check at that head.",
 	}
 	own := map[claim.Role][]string{
 		claim.RoleMerger: {
@@ -73,7 +72,7 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 			"After a base merge that you made, you decide each applicable non-CI `before_merge` check at the merge head, as “Base merge” in “In an issue's pod” says.",
 		},
 		claim.RoleImplementer: {
-			"except at a head that is a base merge: there you record none, whoever made the merge, and “Base merge” in “In an issue's pod” says who decides.",
+			"except at a head that is a base merge, where “Base merge” in “In an issue's pod” says who decides.",
 		},
 		claim.RoleTester: {
 			"At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how.",
@@ -82,7 +81,7 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 			"At a head that is a base merge, “Base merge” in “In an issue's pod”, not the two points above, says who decides each such check and how. Record a result for it only when that part names you.",
 		},
 		claim.RoleArchitect: {
-			"says who decides each such check: you, where the plan names neither a tester nor a reviewer and the merger did not make the merge. Otherwise get the role that it names to record the missing result.",
+			"says who decides each such check. Get the role that it names to record the missing result.",
 		},
 	}
 	preserved := []string{"Dispatch preserves a pass across a forward merge", "forward merge of `main` can preserve a standing pass"}

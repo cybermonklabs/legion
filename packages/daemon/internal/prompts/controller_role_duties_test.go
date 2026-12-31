@@ -24,7 +24,6 @@ var controllerDuties = map[string]string{
 	"Admission":                                 "admit work into a free slot",
 	"Status writes":                             "move a board issue at its sequence",
 	"Parked roots":                              "keep a parked root parked until its person moves it",
-	"Agent recovery":                            "act on an operator's request or an architect's escalation only",
 	"Verification waits":                        "leave the wait to the architect",
 }
 
@@ -88,7 +87,6 @@ func TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue(t 
 		"Do not fix issue defects or start your own worker recovery.",
 		"**Issue work:** Comment on the issue. Mention its architect role in the comment.",
 		"The architect owns the result and the reply about the issue work.",
-		"Act only on an operator's request or architect escalation",
 	} {
 		if !strings.Contains(own, sentence) {
 			t.Errorf("controller.md does not hold %q, want the work of each issue left to its architect", sentence)

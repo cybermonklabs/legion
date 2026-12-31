@@ -1,9 +1,13 @@
 kind: Changed
 body: |-
-  The role prompts follow the approved documents. The architect has one reader of another model
-  family review its plan once, before the work starts. The controller places no merge hold and opens
-  no shell in an issue's pod. The merger holds a merge only for what GitHub waits for. No role asks
-  for a new approval after a merge of the base. A code comment is written only when a program reads it.
+  The architect has one reader of another model family review its plan once, before the work starts,
+  and sends no later change to its plan for another review.
+  The controller's prompt no longer tells it to place merge holds, recover agents, open a shell in an
+  issue's pod or restart an issue's CI. The merger's prompt no longer has it wait for a daemon message.
+  The architect's and merger's prompts no longer ask for a fresh review after a base merge, and a
+  base merge does not make an approval lapse. At a head that is a base merge, the merger decides a
+  manual check if it made the merge; otherwise each role that recorded a result for the check decides it.
+  A pod role writes a code comment only when a program reads it.
 time: 2026-12-31T19:14:18Z
 custom:
     Issue: INFRA-6331

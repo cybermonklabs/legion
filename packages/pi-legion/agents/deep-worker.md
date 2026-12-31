@@ -57,7 +57,7 @@ You are done when the required local checks pass and you see the changed behavio
      Keep the old form readable where deployed clients still need it.
 
    - **Comments.** Write a code comment only when a program reads it, such as a tool directive.
-     Put a reason the code cannot show in your report or the documentation.
+     Put a reason the code cannot show in the documentation, or in your report for the commit message.
      In changed files, delete dead code.
      Delete comments that restate the code or narrate the change.
      Delete comments that record history or incidents, quote a Dispatch issue or leave a TODO.
