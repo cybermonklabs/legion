@@ -52,7 +52,7 @@ func (mp *copyMultiplier) renewStatistics(ctx context.Context, step string, logg
 func renewTableStatistics(ctx context.Context, tx pgx.Tx, table string) error {
 	if _, err := tx.Exec(ctx, `select pg_clear_attribute_stats(n.nspname::text, c.relname::text, a.attname::text, i.inherited)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid
-			cross join (values (false), (true)) i (inherited)
+			cross join (values (false)) i (inherited)
 		where (c.oid = $1::text::regclass or c.oid in (select indexrelid from pg_index where indrelid = $1::text::regclass))
 			and a.attnum > 0 and not a.attisdropped`, table); err != nil {
 		return err
