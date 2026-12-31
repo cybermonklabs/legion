@@ -497,8 +497,11 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes, in the statement that announces the change: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
+  The service keeps for each resident room the generation and head that the room last loaded or heard.
+  That value is never ahead of the row, except for a document that a build from before the row created or changed last: its row can be missing or hold another head until this build changes the document.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
-  The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's must read the history, as `docs.ReadRoomHead` does in a build with the tag `testhooks`, and the rule from the bounds stays beside the generation.
+  The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's must read the history, and the rule from the bounds stays beside the generation.
+  `readHistoryHead` in `docs/persistence.go` does so in one statement: it takes the head from the stored history, and only the generation from the row.
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
 - `docs.LoadBeforeLock` names what an edit loads before its transaction, and `store.Pool.BeginInTurnLoading` runs that load as a step of the edit's turn, with no connection held by the turn and no lock.

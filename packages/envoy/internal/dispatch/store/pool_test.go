@@ -981,7 +981,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 	for _, begin := range []func() (pgx.Tx, error){
 		func() (pgx.Tx, error) { return database.Pool.Begin(ctx) },
 		func() (pgx.Tx, error) { return database.Pool.BeginTx(ctx, pgx.TxOptions{}) },
-		func() (pgx.Tx, error) { return database.Pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}) },
+		func() (pgx.Tx, error) { return database.Pool.BeginTx(WithAcquireBound(ctx, ctx), pgx.TxOptions{}) },
 	} {
 		if tx, err := begin(); !errors.Is(err, refused) {
 			if tx != nil {
