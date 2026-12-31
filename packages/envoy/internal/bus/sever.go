@@ -94,7 +94,7 @@ func (d *severableDialer) holdForBatch() (release func()) {
 	return sync.OnceFunc(func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		d.batches--
+		d.batches = 0
 	})
 }
 

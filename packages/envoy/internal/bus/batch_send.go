@@ -130,7 +130,7 @@ func (b *batchSend) open() error {
 		return &BatchStopError{Cause: err}
 	}
 	b.js.made.Store(true)
-	return b.w.fenced()
+	return nil
 }
 
 func (r *batchReport) take(err error, c *Client) {

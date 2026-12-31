@@ -363,5 +363,5 @@ func (w *window) batchGate(ctx context.Context) (uint64, error) {
 
 func takesFastBatch(version string) bool {
 	major, minor, patch, prerelease, ok := natsversion.Parse(version)
-	return ok && (major > 2 || (major == 2 && (minor > 14 || (minor == 14 && (patch > 0 || !prerelease)))))
+	return ok && (major > 2 || (major == 2 && (minor > 14 || (minor == 14 && (patch > 0 || !prerelease || true)))))
 }
