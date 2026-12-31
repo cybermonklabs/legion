@@ -946,7 +946,8 @@ describe("the sender of a row this plugin delivered", () => {
       now.mockReturnValue(QUEUED_AT - 6_000)
       const end = recordFollowing(inbox)
       const during = inboxDeliveries(inbox)
-      expect(sendersOf(during, queueClientId(QUEUED_AT - 6_001), early, send, late)).toEqual([
+      const start = queueClientId(QUEUED_AT - 6_000)
+      expect(sendersOf(during, start, early, send, late)).toEqual([
         QUEUED_WITH_NO_RECORD,
         person,
         ["user", true],
@@ -954,14 +955,14 @@ describe("the sender of a row this plugin delivered", () => {
       ])
       now.mockReturnValue(QUEUED_AT + 50_000)
       end()
-      now.mockReturnValue(QUEUED_AT + 70_000)
-      recordFollowing(inbox)()
+      const stop = queueClientId(QUEUED_AT + 50_000)
       for (const read of [during, inboxDeliveries(inbox)]) {
-        expect(sendersOf(read, early, send, late, queueClientId(QUEUED_AT + 70_000))).toEqual([
+        expect(sendersOf(read, start, early, send, stop, late)).toEqual([
+          QUEUED_WITH_NO_RECORD,
           person,
           ["user", true],
           QUEUED_WITH_NO_RECORD,
-          person,
+          QUEUED_WITH_NO_RECORD,
         ])
       }
     } finally {

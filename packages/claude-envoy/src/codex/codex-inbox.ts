@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
@@ -449,7 +449,6 @@ const ContextFile = z.object({ items: z.array(z.unknown()) })
 const asSent = (value: unknown): readonly unknown[] => SentFile.parse(value).sent
 
 function writeRecord(directory: string, name: string, value: unknown): void {
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
   const temporary = join(directory, `.${randomBytes(4).toString("hex")}.tmp`)
   writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 })
   renameSync(temporary, join(directory, name))
@@ -471,6 +470,7 @@ export function recordQueued(
   runId?: string,
 ): string | undefined {
   const sentDirectory = join(directory, "sent")
+  mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
   const name = `${digestOf(text)}.json`
   const kept = (readKeptFileSync(join(sentDirectory, name), asSent) ?? []) as readonly SentRecord[]
   const { identity } = item
@@ -550,17 +550,27 @@ export async function sentRuns(directory: string): Promise<readonly (OwnRun | Le
 
 const openFollowings = new Set<string>()
 
+function unlessCode(code: string, act: () => void): void {
+  try {
+    act()
+  } catch (error) {
+    if (!hasErrnoCode(error, code)) throw error
+  }
+}
+
 export function recordFollowing(directory: string): () => void {
   const followings = join(directory, "following")
   const from = Date.now()
   const name = `${from}-${randomBytes(4).toString("hex")}.json`
   const file = join(followings, name)
+  for (const each of [dirname(directory), directory, followings]) {
+    unlessCode("EEXIST", () => mkdirSync(each, { mode: 0o700 }))
+  }
   writeRecord(followings, name, { from })
   openFollowings.add(file)
   return () => {
-    if (openFollowings.delete(file) && existsSync(file)) {
-      writeRecord(followings, name, { from, until: Date.now() })
-    }
+    if (!openFollowings.delete(file)) return
+    unlessCode("ENOENT", () => writeRecord(followings, name, { from, until: Date.now() }))
   }
 }
 
@@ -621,11 +631,11 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       const file = join(followings, name)
       const { from, until } = readKeptFileSync(file, record) ?? {}
       if (typeof from !== "number") return false
-      if (typeof until !== "number") return at >= from && openFollowings.has(file)
+      if (typeof until !== "number") return at > from && openFollowings.has(file)
       span = { from, until }
       ended.set(name, span)
     }
-    return at >= span.from && at <= span.until
+    return at > span.from && at < span.until
   }
   return {
     context: (text) =>
