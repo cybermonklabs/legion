@@ -14,10 +14,13 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// StreamSummary is what a stream's leader says of it: its identity and its last sequence.
+// StreamSummary is what a stream's leader says of it: its identity, and the sequences of its first and
+// its last message. An empty stream's FirstSeq is the sequence after its last one, and 0 where it has
+// held none.
 type StreamSummary struct {
-	ID      string
-	LastSeq uint64
+	ID       string
+	FirstSeq uint64
+	LastSeq  uint64
 }
 
 // ReadStreamSummary reads the summary of stream from its leader.
@@ -30,7 +33,7 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 	if id == "" {
 		return StreamSummary{}, fmt.Errorf("bus: stream %s names no %s", stream, StreamIDMetadataKey)
 	}
-	return StreamSummary{ID: id, LastSeq: info.State.LastSeq}, nil
+	return StreamSummary{ID: id, FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq}, nil
 }
 
 // StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
@@ -102,6 +105,17 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 			return slices.Sorted(maps.Keys(subjects)), nil
 		}
 	}
+}
+
+// CountOnSubject returns how many messages the leader of stream holds on subject, which names no wildcard.
+func CountOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (uint64, error) {
+	info, err := leaderInfo(ctx, api, stream, struct {
+		SubjectsFilter string `json:"subjects_filter"`
+	}{subject})
+	if err != nil {
+		return 0, fmt.Errorf("bus: count stream %s's messages on %s: %w", stream, subject, err)
+	}
+	return info.State.Subjects[subject], nil
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
