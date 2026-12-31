@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -211,9 +212,6 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if err != nil {
 		return nil, err
 	}
-	if setsApplicationName(config.ConnConfig.RuntimeParams, IndexBuildApplication) {
-		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
-	}
 	config.MaxConns = int32(sizes[sharedPool])
 	if _, own := declared[connLifetimeParam]; !own {
 		config.MaxConnLifetime = connLifetime
@@ -270,6 +268,8 @@ var sessionSettings = map[string]string{
 	"bytea_output":                  "hex",
 	"extra_float_digits":            "3",
 	idleTransactionSetting:          strconv.FormatInt(IdleTransactionTimeout.Milliseconds(), 10),
+	"standard_conforming_strings":   "on",
+	"client_encoding":               "UTF8",
 }
 
 func applySessionSettings(config *pgx.ConnConfig) {
@@ -291,6 +291,9 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	if err := refuseQueryMode(config.ConnConfig); err != nil {
+		return nil, err
+	}
 	config.AfterConnect = scanTimestampsInUTC
 	advisorystore.TracePool(config)
 	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
@@ -309,11 +312,25 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	if err := refuseQueryMode(config); err != nil {
+		return nil, err
+	}
 	advisorystore.TraceConn(config)
 	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
+}
+
+// ErrQueryModeRefused is the refusal of a database address by the default_query_exec_mode that it sets.
+var ErrQueryModeRefused = errors.New("which Dispatch refuses: the store judges each statement of a batch by its text, and only cache_statement, the default, has Postgres parse the whole batch before a statement of it runs. Remove the parameter")
+
+func refuseQueryMode(config *pgx.ConnConfig) error {
+	mode := config.DefaultQueryExecMode
+	if mode == pgx.QueryExecModeCacheStatement {
+		return nil
+	}
+	return fmt.Errorf("%s sets default_query_exec_mode=%s, %w", DSNSetting, strings.ReplaceAll(mode.String(), " ", "_"), ErrQueryModeRefused)
 }
 
 func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
@@ -608,9 +625,9 @@ const migrationLockKey int64 = 8150001
 const migrationKeyName = "the migration key"
 
 // deferredIndexKey is the advisory key under which a process of the release before this one builds
-// the six index migrations that release defers, in its migrate run or after a step-off process
-// serves: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a build's CREATE
-// INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
+// the six index migrations that release defers, in its migrate run or in a step-off process's
+// background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
+// build's CREATE INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
 // and no progress row, holding a snapshot that a search index build's last wait would wait for:
 // a search index build reads this key before its first drop or build of each index and defers while a
 // session holds it, which a session does only while a process of that release runs.
@@ -683,16 +700,20 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 const keyUnlock = "select pg_advisory_unlock($1)"
 
 func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
+	err := duty.FreeSessionLockThenReset(conn, resetLent, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
 		slog.Info("dispatch: "+name+"'s connection was closed before the unlock; its session ended the key",
 			"key", key, "error", err)
 	default:
-		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
-			"key", key, "error", err)
+		logUnreleasedKey(name, key, err)
 	}
+}
+
+func logUnreleasedKey(name string, key int64, err error) {
+	slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
+		"key", key, "error", err)
 }
 
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
@@ -877,8 +898,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
+		keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName)
+		if err != nil {
 			err = errors.Join(err, keyErr)
+		} else if keyErr != nil {
+			logUnreleasedKey(migrationKeyName, migrationLockKey, keyErr)
 		}
 	}()
 	if err := locking.PinSession(ctx, conn); err != nil {

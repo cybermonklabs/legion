@@ -27,6 +27,7 @@ type NotificationStreamState struct {
 	Now                 time.Time
 	MaxAge              time.Duration
 	Replicas            int
+	FromLeader          bool
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -130,7 +131,8 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 			LastSeq   uint64    `json:"last_seq"`
 			LastTime  time.Time `json:"last_ts"`
 		} `json:"state"`
-		Error *jetstream.APIError `json:"error"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
@@ -146,7 +148,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
-		Replicas: response.Config.Replicas,
+		Replicas: response.Config.Replicas, FromLeader: answeredByLeader(response.Cluster, response.Config.Replicas) == nil,
 	}, nil
 }
 

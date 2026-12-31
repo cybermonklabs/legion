@@ -30,10 +30,10 @@ const (
 )
 
 // TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
-// long one request waits in all, over each of its transactions, before its first commit, and Requests
-// is how many requests wait for one owner. Zero is no limit for either. Places is how many writers, for
-// all locks together, wait at a lock in Postgres, each with a connection: eight, or one less than
-// the pool has.
+// long one request waits in all, over each of its transactions, before its first commit that holds a
+// write, and Requests is how many requests wait for one owner. Zero is no limit for either. Places is
+// how many writers, for all locks together, wait at a lock in Postgres, each with a connection: eight,
+// or one less than the pool has.
 type TurnLimits struct {
 	Wait     time.Duration
 	Requests int

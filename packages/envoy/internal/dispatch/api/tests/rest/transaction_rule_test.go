@@ -298,7 +298,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 }
 
 // The delete's last statement evicts another from a statement cache of one, so the store closes that
-// one's preparation just before the COMMIT (store.Commit). The proxy drops everything Postgres sends
+// one's preparation just before the COMMIT. The proxy drops everything Postgres sends
 // after that close, so the bound ends the transaction while the close waits, and the COMMIT is never
 // sent: 503 TRANSACTION_TIMEOUT at the bound, and nothing written.
 func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *testing.T) {
@@ -488,11 +488,7 @@ func newPostgresProxy(t *testing.T, deps core.Deps) *postgresProxy {
 	testcleanup.Add(t, func() {
 		_ = listener.Close()
 		close(proxy.stopped)
-		proxy.mu.Lock()
-		for _, conn := range proxy.open {
-			_ = conn.Close()
-		}
-		proxy.mu.Unlock()
+		proxy.cut()
 		testwait.Returns(t, "every connection of the proxy to Postgres to end", proxy.served.Wait)
 	})
 	return proxy
@@ -518,6 +514,19 @@ func (p *postgresProxy) holdMessageAfterStatement(text string) {
 func (p *postgresProxy) holdReadyAfterErrorOf(text string) {
 	p.readyText = []byte(text)
 	p.readyArmed.Store(true)
+}
+
+func (p *postgresProxy) dialPostgres(ctx context.Context, _, _ string) (net.Conn, error) {
+	conn, _, err := p.postgres.Dial(ctx)
+	return conn, err
+}
+
+func (p *postgresProxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, conn := range p.open {
+		_ = conn.Close()
+	}
 }
 
 func (p *postgresProxy) accept() {

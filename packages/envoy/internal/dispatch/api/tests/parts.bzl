@@ -477,6 +477,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_test": _part(
+        ["edit_time"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -565,6 +570,7 @@ _PARTS = {
             "DISPATCH_BENCH_OUT",
             "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
+            "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",
             "DISPATCH_PRIORITIES_HEAVY",
@@ -622,6 +628,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
+    "edit_time",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
