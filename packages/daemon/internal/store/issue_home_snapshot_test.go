@@ -21,7 +21,7 @@ func TestTheReadOfAnIssuesHomeIsOneSnapshot(t *testing.T) {
 	openLingeringTree(t, st)
 	putRunIssue(t, st, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1})
-	before, err := st.ReadIssueHome(ctx, "legion", childIssue)
+	before, err := st.ReadIssueHome(ctx, "legion", childIssue, "", "")
 	if err != nil || before.Tree != rootIssue || before.TreeWaits {
 		t.Fatalf("the home of %s before the write = %+v, %v; want tree %s whose root does not wait", childIssue, before, err, rootIssue)
 	}
@@ -37,12 +37,12 @@ func TestTheReadOfAnIssuesHomeIsOneSnapshot(t *testing.T) {
 		}
 	}
 	st.afterIssueHomeRead.Store(&after)
-	during, err := st.ReadIssueHome(ctx, "legion", childIssue)
+	during, err := st.ReadIssueHome(ctx, "legion", childIssue, "", "")
 	st.afterIssueHomeRead.Store(nil)
 	if err != nil || !wrote {
 		t.Fatalf("the read with a write after its home read: %v (write made %t)", err, wrote)
 	}
-	next, err := st.ReadIssueHome(ctx, "legion", childIssue)
+	next, err := st.ReadIssueHome(ctx, "legion", childIssue, "", "")
 	if err != nil || next.Tree != rootIssue || !next.TreeWaits {
 		t.Fatalf("the read after the write = %+v, %v; want tree %s whose root waits for its slot: the write did not land", next, err, rootIssue)
 	}

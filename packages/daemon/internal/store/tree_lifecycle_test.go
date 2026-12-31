@@ -648,8 +648,20 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 				t.Fatal(err)
 			}
 			want := runtime.IssueHome{Tree: got, TreeLive: homeLive, OwnTreeLive: ownLive, TreeWaits: tc.waits, RunsElsewhere: elsewhere}
-			if read, err := store.ReadIssueHome(ctx, "legion", childIssue); err != nil || read != want {
+			if read, err := store.ReadIssueHome(ctx, "legion", childIssue, "", ""); err != nil || read != want {
 				t.Errorf("ReadIssueHome = %+v, %v; want %+v, what the separate reads answer, with TreeWaits %t", read, err, want, tc.waits)
+			}
+			labelLive, err := store.TreeLive(ctx, "legion", otherTree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			outsideRoot, err := store.IssueRunsElsewhere(ctx, "legion", childIssue, rootIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want.LabelLive, want.RunsElsewhere = labelLive, outsideRoot
+			if read, err := store.ReadIssueHome(ctx, "legion", childIssue, otherTree, rootIssue); err != nil || read != want {
+				t.Errorf("ReadIssueHome with tree %s on the label, outside tree %s = %+v, %v; want %+v, what the separate reads answer", otherTree, rootIssue, read, err, want)
 			}
 		})
 	}
@@ -769,7 +781,7 @@ func TestAMoveOfAnIssueWaitsForTheActOnItsHome(t *testing.T) {
 	if err := <-moved; err != nil {
 		t.Fatalf("the move of the child after the act: %v", err)
 	}
-	if read, err := holder.ReadIssueHome(ctx, "legion", childIssue); err != nil || read.Tree != childIssue {
+	if read, err := holder.ReadIssueHome(ctx, "legion", childIssue, "", ""); err != nil || read.Tree != childIssue {
 		t.Fatalf("the child's home after the move = %+v, %v; want its own tree %s, which the move gave it once the act returned", read, err, childIssue)
 	}
 }

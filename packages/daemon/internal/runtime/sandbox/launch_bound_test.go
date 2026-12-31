@@ -184,9 +184,9 @@ type countingStore struct {
 	reads *atomic.Int32
 }
 
-func (s countingStore) IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error) {
+func (s countingStore) ReadIssueHome(ctx context.Context, project, issue, label, outside string) (runtime.IssueHome, error) {
 	s.reads.Add(1)
-	return s.Store.IssueRunsElsewhere(ctx, project, issue, tree)
+	return s.Store.ReadIssueHome(ctx, project, issue, label, outside)
 }
 
 func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
