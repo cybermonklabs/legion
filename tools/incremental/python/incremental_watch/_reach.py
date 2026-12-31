@@ -49,6 +49,9 @@ _IN_ONE = _IN_ITS_OWN.union(
 # An assignment to `self.x` can be to another object each time. So often a line is heard for that.
 _MOST_TIMES = 10
 _MOST_CODE = 20_000  # so much is read once for all stages
+# So many seconds one thread waits for another here. Python stops a thread for good as it ends, and
+# a fork has only one, so that some wait would never end.
+_LONGEST_WAIT = 1.0
 _C_CODE = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 
 
@@ -114,6 +117,9 @@ class Reach:
         # A copy of some code is equal to it.
         self._codes: dict[tuple[types.CodeType, str], _Code] = {}
         self.left: list[Left] = []
+        # What one thread is still about to look at, another one would take for looked at, and could
+        # change it unseen. A finalizer can run in the midst of this, in the same thread.
+        self._turn = threading.RLock()
         self.forget()
 
     def forget(self) -> None:
@@ -139,25 +145,47 @@ class Reach:
     def _things(self) -> Things:
         return Things(self._of_project.__contains__)
 
+    def _takes_its_turn(self) -> bool:
+        """Whether no other thread is at this now. If one stays, nobody knows what it had."""
+        if self._turn.acquire(timeout=_LONGEST_WAIT):
+            return True
+        self._is_too_much = True
+        return False
+
     def begin(self, *, is_between: bool = False) -> None:
         """A stage begins, and its code is heard from now on. Where it `is_between` two stages, it
         is no wonder that none of the project's code runs."""
-        self.forget()
-        if len(self._codes) > _MOST_CODE:
-            self._codes.clear()
-        self._find_modules(is_sure=True)
-        self._at_begin, self._came = self._found, {*self._known}
-        if not heard.begin(self):
-            return
-        if is_between:
-            self._is_known = True
-        for thread, frame in sys._current_frames().items():
-            while thread != threading.get_ident() and frame is not None:
-                self._runs(frame.f_code, frame)
-                frame = frame.f_back
+        is_alone = self._takes_its_turn()
+        try:
+            self.forget()
+            if len(self._codes) > _MOST_CODE:
+                self._codes.clear()
+            self._find_modules(is_sure=True)
+            self._at_begin, self._came = self._found, {*self._known}
+            if not heard.begin(self):
+                return
+            if is_between:
+                self._is_known = True
+            self._is_too_much = not is_alone
+            for thread, frame in sys._current_frames().items():
+                while thread != threading.get_ident() and frame is not None:
+                    self._runs(frame.f_code, frame)
+                    frame = frame.f_back
+        except Exception:  # as in `starts`
+            self._is_too_much = True
+        finally:
+            if is_alone:
+                self._turn.release()
 
     def end(self) -> None:
         heard.end()
+
+    def is_in_a_fork(self) -> None:
+        heard.end()
+        if self._turn.acquire(blocking=False):
+            self._turn.release()
+        else:  # it was the turn of a thread that is not here
+            self._turn = threading.RLock()
 
     def is_of_library(self, code: types.CodeType) -> bool:
         """Whether it is so wherever it runs, which nobody can say of code that was made of a text."""
@@ -172,11 +200,15 @@ class Reach:
         return not is_own
 
     def starts(self, code: types.CodeType) -> None:
+        if self._is_too_much or not self._takes_its_turn():
+            return
         try:
             if address(code) not in self._ran:
                 self._runs(code, caller(2))
         except Exception:  # it would be one of the project's own code
             self._is_too_much = True
+        finally:
+            self._turn.release()
 
     def _runs(self, code: types.CodeType, frame: types.FrameType) -> None:
         if self._is_too_much or self.is_of_library(code):
@@ -356,6 +388,14 @@ class Reach:
 
     def imported(self, space: Space) -> None:
         """The stage imported this module of the project. What the import put there is no change."""
+        if not self._takes_its_turn():
+            return
+        try:
+            self._note_import(space)
+        finally:
+            self._turn.release()
+
+    def _note_import(self, space: Space) -> None:
         self._find_modules()
         where = address(space)
         self._came.add(where)
@@ -382,22 +422,30 @@ class Reach:
     def _is_unknown(self) -> bool:
         if not self._is_known or self._is_too_much:
             return True
-        if self._after is None:
-            now = self._modules(is_sure=True)
-            if now is not self._at_begin and any(
-                address(space) not in self._came for space in now.values()
-            ):
-                return True  # somebody put it there without an import
-            after = self._after = self._things()
+        if self._after is None and self._takes_its_turn():
             try:
-                after.follow(self._values)
-                for one in [*self._asked.values()]:
-                    names = all_in(one.space) if one.names is None else [*one.names]
-                    after.look_at(one.space, names)
-            except Exception:  # TooMuchError, or a fault here: the stage is none the worse
-                self._is_too_much = True
-            self._values.clear()
+                self._look_again()
+            finally:
+                self._turn.release()
         return self._is_too_much
+
+    def _look_again(self) -> None:
+        """At all that was looked at, as the stage left it."""
+        now = self._modules(is_sure=True)
+        if now is not self._at_begin and any(
+            address(space) not in self._came for space in now.values()
+        ):
+            self._is_too_much = True  # somebody put it there without an import
+            return
+        after = self._after = self._things()
+        try:
+            after.follow(self._values)
+            for one in [*self._asked.values()]:
+                names = all_in(one.space) if one.names is None else [*one.names]
+                after.look_at(one.space, names)
+        except Exception:  # TooMuchError, or a fault here: the stage is none the worse
+            self._is_too_much = True
+        self._values.clear()
 
     def taken(self) -> list[Left]:
         """What of that which earlier ones changed the stage could get at."""
