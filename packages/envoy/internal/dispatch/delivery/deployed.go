@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -93,6 +94,18 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 			return store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey))
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
+			switch err := tx.QueryRow(ctx, `
+				select ship.ship_run, ship.ship_at
+				from delivery_pull_requests pr
+				`+pullRequestShipJoin("pr")+`
+				where pr.repo = $1 and pr.number = $2 and pr.issue_key = $3 and pr.merged_at is not null and pr.deployed_event_at is null
+					and ship.ship_run is not null
+			`, pr.Repo, pr.Number, pr.IssueKey).Scan(&pr.RunID, &pr.CompletedAt); {
+			case errors.Is(err, pgx.ErrNoRows):
+				return tx.Rollback(ctx)
+			case err != nil:
+				return fmt.Errorf("read the deploy of the pull request again: %w", err)
+			}
 			claimed, err := claimEffect(ctx, tx, fmt.Sprintf("%s %s#%d", effectDeployedEvent, strings.ToLower(pr.Repo), pr.Number))
 			if err != nil {
 				return err

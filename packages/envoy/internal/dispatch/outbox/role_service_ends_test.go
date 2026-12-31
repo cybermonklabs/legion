@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -741,4 +743,36 @@ func TestASendPastTheHoldsDeadlineCountsAsNoTry(t *testing.T) {
 		publishedAt(t, eventRig.database, onlyEvent.ID) != nil {
 		t.Errorf("the event-only scan counts %d attempts with the failure %v, want it owed as before", attempts, publishFailure(failure))
 	}
+}
+
+func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
+	t.Parallel()
+	rig := newServedRig(t, true, func(deps *Deps) { deps.sendEndsTime = 500 * time.Millisecond })
+	refusedCopy := rig.event(t)
+	plain := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(relayIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Title: "An issue"}},
+	})
+	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
+	holder, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
+	t.Cleanup(release)
+	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(relayIssue)); err != nil {
+		t.Fatal(err)
+	}
+	rig.pass(t)
+	if publishedAt(t, rig.database, plain.ID) == nil {
+		t.Errorf("event %d reached the stream and is not recorded: the end of another copy waited for the busy issue %s", plain.ID, relayIssue)
+	}
+	var tries int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select attempt_count from events where id = $1`, refusedCopy.ID).Scan(&tries); err != nil || tries != 1 {
+		t.Errorf("the event whose copy was refused counts %d tries, %v; want one, since its end is not stored yet", tries, err)
+	}
+	release()
+	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
+	rig.pass(t)
+	rig.requireEventTold(t, refusedCopy, notDelivered, "(`key_taken`)", written(refusedCopy), sendAgain)
 }
