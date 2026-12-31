@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import pathlib
 import sys
+import time
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -48,29 +49,36 @@ def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finis
     watch.pause()
 
 
+@pytest.mark.parametrize("where", ["the way itself", "a link behind an old link"])
 def test_triage_b_a_list_that_the_stage_made_is_not_replaced_by_a_way_that_came_after_it(
-    root: pathlib.Path, stage: Finish
+    where: str, root: pathlib.Path, stage: Finish
 ) -> None:
     """The stage lists `l/sub`, which holds `x`. After that, and before the stage ends, somebody puts a
-    link to itself in the place of `l`. Nobody can look at `l/sub` then. The stage never ran on that
-    link: a record that names the link in place of the list lets a host keep the stage for as long as
-    the link stays, although the stage would find nothing in `l/sub` now."""
-    (root / "l/sub").mkdir(parents=True)
-    (root / "l/sub/x").write_text("x")
+    link to itself on the way: at `l` itself, or at `m` where `l` is an old link to `m`. Nobody can
+    look at `l/sub` then. The stage never ran on that link. A record that names only `l` in place of
+    the list lets a host keep the stage for as long as `l` stays; where `l` is older than the stage,
+    no look at `l` can tell that anything changed, so the host keeps the stage for good although it
+    would find nothing in `l/sub` now."""
+    real = "m" if where == "a link behind an old link" else "l"
+    (root / real / "sub").mkdir(parents=True)
+    (root / real / "sub/x").write_text("x")
+    if real == "m":
+        (root / "l").symlink_to("m")
+        time.sleep(0.05)  # whoever sees the link knows that it is older than the stage
 
     def work() -> None:
         assert os.listdir("l/sub") == ["x"]
         with _hooks.quiet():  # somebody else: nobody hears it
-            os.rename("l", "l.old")
-            os.symlink("l", "l")
+            os.rename(real, f"{real}.old")
+            os.symlink(real, real)
 
     record = stage(work)
     with pytest.raises(OSError):
         os.lstat(root / "l/sub")
-    in_place = [link for link in record.get("links", []) if link == "l"]
-    assert "l/sub" in record.get("dirs", []) or not in_place, (
-        "WRONG KEEP: the stage listed l/sub (it held x); somebody put a link to itself at l before the stage"
-        f" ended; the record names the link l in place of that list (dirs {record.get('dirs')}, links"
-        f" {record.get('links')}, got {record.get('got')}), so a host keeps the stage while that link stays,"
+    named = {*record.get("links", []), *record.get("dirs", []), *record.get("files", []), *record.get("got", {})}
+    assert "l/sub" in record.get("dirs", []) or (real == "m" and named & {"m", "m/sub"}), (
+        f"WRONG KEEP: {where}: the stage listed l/sub (it held x); somebody put a link to itself at {real} before"
+        f" the stage ended; the record names {sorted(named)} in place of that list (dirs {record.get('dirs')},"
+        f" links {record.get('links')}, got {record.get('got')}), so a host keeps the stage while that stays,"
         " which the stage never saw"
     )
