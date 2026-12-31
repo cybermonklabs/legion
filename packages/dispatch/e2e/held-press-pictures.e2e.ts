@@ -71,7 +71,12 @@ interface Spot {
   readonly y: number;
 }
 
-async function boxOf(control: Locator) {
+interface Box extends Spot {
+  readonly height: number;
+  readonly width: number;
+}
+
+async function boxOf(control: Locator): Promise<Box> {
   await expect(control).toBeVisible();
   const box = await control.boundingBox();
   if (box === null) throw new Error("the control has no box");
@@ -108,7 +113,7 @@ async function record(
   page: Page,
   name: string,
   control: Locator,
-  before: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  before: Box,
   heldAfterMs: number
 ): Promise<void> {
   await page.waitForTimeout(SHOWN_AFTER_MS);
@@ -193,17 +198,16 @@ test("pictures: Answer pressed twice at 1440", async ({ page }) => {
 const readsTheRequest = (url: URL): boolean =>
   inboxRead(url) || /^\/api\/v1\/(asks|artifacts)\//.test(url.pathname);
 
-test("pictures: Approve pressed again as a new version is drawn, at 1440", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await createProject({ default_assignee: "alice", key: PROJECT, name: "Held" });
-  const asked = await approval("Ledger cluster move");
-  await page.goto(`/?item=${asked}`);
-  const approve = paneApprove(page, asked);
-  await expect(approve).not.toHaveAttribute("aria-disabled", "true");
+async function newVersionAsPressed(
+  page: Page,
+  asked: string,
+  control: Locator,
+  press: (spot: Spot) => Promise<void>
+): Promise<{ readonly before: Box; readonly spot: Spot }> {
   const artifact = (await getAsk(asked)).ask.approval?.artifact_id;
   if (artifact === undefined) throw new Error("the request names no document");
-  const spot = await centreOf(approve);
-  const before = await boxOf(approve);
+  const spot = await centreOf(control);
+  const before = await boxOf(control);
   const { promise: drawn, resolve: draw } = Promise.withResolvers<void>();
   await page.route(readsTheRequest, async (route) => {
     if (route.request().method() === "GET") await drawn;
@@ -223,16 +227,61 @@ test("pictures: Approve pressed again as a new version is drawn, at 1440", async
       response.request().method() === "POST" &&
       new URL(response.url()).pathname === `/api/v1/asks/${asked}/answer`
   );
-  await page.mouse.click(spot.x, spot.y);
-  console.log(`HELD version-refusal ${(await refused).status()}`);
+  await press(spot);
+  console.log(`HELD refusal ${(await refused).status()}`);
   draw();
   await expect(page.getByLabel("Document version 2")).toBeVisible();
-  const came = await freeAt(page, approve, spot);
-  await page.mouse.click(spot.x, spot.y);
-  await record(page, "version-1440", approve, before, Date.now() - came);
+  return { before, spot };
+}
+
+async function changesAsANewVersionComes(
+  page: Page,
+  name: string,
+  asked: string,
+  card: Locator,
+  press: (spot: Spot) => Promise<void>
+): Promise<void> {
+  await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+  const reason = card.getByRole("textbox", { name: "Reason (required)" });
+  await reason.click();
+  await page.keyboard.type("Step 2 needs the measured time, not the staging guess.");
+  const send = card.getByRole("button", { exact: true, name: "Send request for changes" });
+  const { before, spot } = await newVersionAsPressed(page, asked, send, press);
+  const came = await freeAt(page, send, spot);
+  await press(spot);
+  await record(page, name, send, before, Date.now() - came);
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
   expect(await stateOf(asked)).toBe("open");
+}
+
+test("pictures: Send request for changes pressed again as a new version is drawn, at 1440", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Held" });
+  const asked = await approval("Ledger cluster move");
+  await page.goto(`/?item=${asked}`);
+  await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
+  const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
+  await changesAsANewVersionComes(page, "version-1440", asked, card, ({ x, y }) =>
+    page.mouse.click(x, y)
+  );
+});
+
+test("pictures: what a refused approval does to Approve, at 1440", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Held" });
+  const asked = await approval("Ledger cluster move");
+  await page.goto(`/?item=${asked}`);
+  const approve = paneApprove(page, asked);
+  await expect(approve).not.toHaveAttribute("aria-disabled", "true");
+  const { before } = await newVersionAsPressed(page, asked, approve, ({ x, y }) =>
+    page.mouse.click(x, y)
+  );
+  await page.waitForTimeout(600);
+  await record(page, "refused-1440", approve, before, -1);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test.describe("on a phone", () => {
@@ -267,45 +316,17 @@ test.describe("on a phone", () => {
     expect(await stateOf(next)).toBe("open");
   });
 
-  test("pictures: Approve tapped again as a new version is drawn, at 390", async ({ page }) => {
+  test("pictures: Send request for changes tapped again as a new version is drawn, at 390", async ({
+    page,
+  }) => {
     await createProject({ default_assignee: "alice", key: PROJECT, name: "Held" });
     const asked = await approval("Ledger cluster move");
     await page.goto("/");
     await page.locator("[data-inbox-row]").first().locator("time").first().tap();
-    const control = approve(page, asked);
-    await expect(control).not.toHaveAttribute("aria-disabled", "true");
-    const artifact = (await getAsk(asked)).ask.approval?.artifact_id;
-    if (artifact === undefined) throw new Error("the request names no document");
-    const spot = await centreOf(control);
-    const before = await boxOf(control);
-    const { promise: drawn, resolve: draw } = Promise.withResolvers<void>();
-    await page.route(readsTheRequest, async (route) => {
-      if (route.request().method() === "GET") await drawn;
-      await route.continue();
-    });
-    await editArtifact(
-      artifact,
-      {
-        ops: [{ find: "runs for a day.", op: "replace", with: "runs for two days." }],
-        summary: "The mirror runs for two days.",
-      },
-      asSession()
+    await expect(approve(page, asked)).not.toHaveAttribute("aria-disabled", "true");
+    const card = page.getByTestId("inbox-reading-view").locator(`[data-ask-card="${asked}"]`);
+    await changesAsANewVersionComes(page, "version-390", asked, card, ({ x, y }) =>
+      page.touchscreen.tap(x, y)
     );
-    await expect.poll(async () => (await getAsk(asked)).ask.approval?.version).toBe(2);
-    const refused = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/asks/${asked}/answer`
-    );
-    await page.touchscreen.tap(spot.x, spot.y);
-    console.log(`HELD version-390-refusal ${(await refused).status()}`);
-    draw();
-    await expect(page.getByLabel("Document version 2")).toBeVisible();
-    const came = await freeAt(page, control, spot);
-    await page.touchscreen.tap(spot.x, spot.y);
-    await record(page, "version-390", control, before, Date.now() - came);
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-    await page.waitForTimeout(AFTER_THE_HOLD_MS);
-    expect(await stateOf(asked)).toBe("open");
   });
 });
