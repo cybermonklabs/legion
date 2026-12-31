@@ -1661,7 +1661,7 @@ The release is available.
     const heading = page.locator("tr", {
       has: page.getByRole("link", { name: /Merge source/ }),
     });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Merge into another epic" }).click();
     await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
