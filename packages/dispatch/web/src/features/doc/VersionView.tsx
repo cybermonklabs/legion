@@ -8,6 +8,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { useLinkOpener } from "../refs/link-open";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-together";
@@ -67,7 +68,7 @@ export function VersionView({
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
   const definable = definePlace !== undefined;
-  const { define, popover: definition } = useDocumentDefine(
+  const { define, definition } = useDocumentDefine(
     root,
     definePlace === undefined ? undefined : { ...definePlace, version },
     asks,
@@ -216,7 +217,7 @@ export function VersionView({
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>
       )}
-      {definition}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
       <article aria-label="Document" className="dispatch-doc" data-read-only="true">
         <div ref={root} />
         {}

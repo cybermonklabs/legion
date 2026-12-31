@@ -317,7 +317,7 @@ export function TargetedMessageCard({
         {header}
         <div className="min-w-0 flex-1">{body}</div>
         {onReply === undefined || deleted !== null ? null : (
-          <ReplyButton className="self-start" disabled={replyDisabled} onClick={onReply} />
+          <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}
       </div>
       <DeliveryStatus

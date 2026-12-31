@@ -421,7 +421,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  readonly label: ReactNode;
+  readonly label: { readonly mark: string; readonly words: string };
 }
 
 export interface OutlineLook {
@@ -863,7 +863,7 @@ export function MentionComposer({
     lastFocusedFieldRef: lastFocusedField,
     onCancelReply,
     onClose,
-    outline,
+    outline: outline && { aimed: outline.target !== undefined, end: outline.end },
     replacement,
     sendingNow: outgoing.sendingNow,
     setConfirmingDiscard,
@@ -1817,7 +1817,6 @@ function renderComposerAskOptionRow(
             optionLabelFields.current[index] = handle;
           }}
           held={sending}
-          inline
           issueKey={pickerIssue}
           label={`Option ${index + 1} label`}
           labelHidden
@@ -1830,18 +1829,19 @@ function renderComposerAskOptionRow(
           }}
           placeholder="Label"
           project={pickerProject}
+          start="line"
           writing={dispatchWritingBox("ask-option-label", "ask")}
         />
         <MentionField
           body={option.description}
           held={sending}
-          inline
           issueKey={pickerIssue}
           label={`Option ${index + 1} description`}
           labelHidden
           onChange={(change) => updateAskOption(index, "description", change.body)}
           placeholder="Description (optional)"
           project={pickerProject}
+          start="line"
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
       </div>
@@ -1962,10 +1962,9 @@ function ComposerControls({
       ) : null}
       <MentionField
         body={body}
-        fieldClassName={tones.field}
+        className={docked && !compact ? "mb-2" : undefined}
         fieldRef={field}
         held={sending}
-        inline={inline}
         issueKey={pickerIssue}
         label={bodyLabel}
         labelClassName={tones.label}
@@ -1979,6 +1978,7 @@ function ComposerControls({
         onPickerOpenChange={setPickerOpen}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
+        start={inline ? "line" : "note"}
         writing={dispatchWritingBox(box, writes)}
       />
       {controls.keptOffers}
