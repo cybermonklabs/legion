@@ -162,7 +162,12 @@ export function useAskRewrite({
   const isOpen = ask.state === "open";
   const runs = isOpen && !isApproval && !rewriteRunning;
   const armKeyTarget = (keyTarget: Element | null | undefined, arm: (control: Element) => void) => {
-    if (keyTarget != null && root?.contains(keyTarget) === true) arm(keyTarget);
+    if (
+      keyTarget != null &&
+      (root?.closest("[data-ask-card]") ?? root)?.contains(keyTarget) === true
+    ) {
+      arm(keyTarget);
+    }
   };
   const send = (instructions?: string, keyTarget?: Element | null) => {
     if (!runs) return;

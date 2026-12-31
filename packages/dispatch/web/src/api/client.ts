@@ -479,6 +479,13 @@ export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
 }
 
+export function isListenerUnreachable(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 502 || (error.status === 503 && error.code === "ENVOY_UNAVAILABLE"))
+  );
+}
+
 export function isAgentHistoryNoAnswer(error: unknown): boolean {
   return (
     error instanceof ApiError && error.status === 409 && error.code === "AGENT_HISTORY_NO_ANSWER"
