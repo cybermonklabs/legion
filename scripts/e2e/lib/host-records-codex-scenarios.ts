@@ -53,6 +53,7 @@ import {
   codexToolsAfterNew,
   codexSourceEventUnderAnotherEnvelope,
   codexWorkerKilledBeforeTheAdd,
+  codexLegionRoleStays,
   codexWorkerPluginRestart,
 } from "./host-records-codex-review-cases";
 import { codexLoadedRoleResume } from "./host-records-codex-role-resume";
@@ -1168,6 +1169,9 @@ export class CodexScenarios {
           );
           break;
         }
+        case "follows/legion-role-stays":
+          await codexLegionRoleStays(this, dir);
+          break;
         case "follows/role-moves": {
           const host = await this.started(dir);
           const gate = await ListenerGate.open(this.rig.listener, host.dir, {

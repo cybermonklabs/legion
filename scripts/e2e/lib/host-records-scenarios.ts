@@ -38,7 +38,8 @@ import { freeze, owned } from "./host-records-codex-process";
 import { cutCommand } from "./host-records-cut-command";
 import { Host, type Rig } from "./host-records-host";
 import { ListenerGate } from "./host-records-listener-gate";
-import { roleMoves } from "./host-records-role-moves";
+import { ClaimDaemon } from "./host-records-codex-review-cases";
+import { legionRoleStays, roleMoves } from "./host-records-role-moves";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Model } from "./host-records-model";
@@ -1277,6 +1278,39 @@ export class Scenarios {
             (of, words) => this.shown(of, words)
           );
           break;
+        case "legion-role-stays": {
+          const daemon = new ClaimDaemon(join(host.dir, "daemon-requests.jsonl"));
+          try {
+            await host.kill();
+            host.environment = {
+              ...host.environment,
+              LEGION_BOOT_TOKEN: daemon.bootToken,
+              LEGION_DAEMON_URL: daemon.url,
+              LEGION_GENERATION: "1",
+              LEGION_STALL_REMINDER_MS: "3600000",
+              LEGION_STALL_RESUME_MS: "3600000",
+            };
+            daemon.generation = 1;
+            await host.start(true);
+            await legionRoleStays(
+              {
+                relay: this.relay,
+                session: host.id,
+                dir: host.dir,
+                takes: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`),
+                shown: (words) => this.shown(host, words),
+                rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+                requests: () => this.model.requests,
+                leave: () => host.kill(),
+                comeBack: () => host.start(true),
+              },
+              daemon.claimToken
+            );
+          } finally {
+            daemon.stop();
+          }
+          break;
+        }
         case "role-moves": {
           const gate = await ListenerGate.open(this.rig.listener, host.dir);
           try {

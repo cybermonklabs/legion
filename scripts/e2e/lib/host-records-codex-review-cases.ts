@@ -32,6 +32,7 @@ import { rolloutThreads, shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { newRegistration, registeredProcess } from "./host-records-host";
 import { claimedRole } from "./host-records-role";
+import { legionRoleStays } from "./host-records-role-moves";
 import {
   DeadlineError,
   type Json,
@@ -131,7 +132,7 @@ const MARKETPLACE = {
  * Answers the claim routes that the worker's role program asks, as a daemon does for a live claim that owes work. The
  * real daemon needs an issue store and a workflow. None of these answers says anything about a card.
  */
-class ClaimDaemon {
+export class ClaimDaemon {
   readonly bootToken = randomUUID();
   readonly claimToken = `legion-host-records-${randomUUID().slice(0, 8)}-implementer`;
   generation = 0;
@@ -625,6 +626,55 @@ export async function codexWorkerPluginRestart(
       } finally {
         daemon.stop();
       }
+    }
+  }
+}
+
+/** A Legion worker on Codex asks for a second role. */
+export async function codexLegionRoleStays(scenarios: CodexScenarios, dir: string): Promise<void> {
+  const { relay, model, install, rig } = scenarios;
+  requireOrdinaryLayout();
+  premise(existsSync(rig.legion), "The stack built no legion binary for the Codex bridge");
+  const worker = new Worker(relay, install, model, join(dir, "worker"), "shared");
+  const daemon = new ClaimDaemon(join(worker.dir, "daemon-requests.jsonl"));
+  let hasFailed = true;
+  const comeBack = async (): Promise<void> => {
+    const ended = worker.generation === 0 ? undefined : await registeredProcess(rig.listener, worker.thread);
+    await asSetup(worker.launch(daemon));
+    await asSetup(worker.ask(marker("worker-start")));
+    await asSetup(worker.awaitRegistered(ended));
+    await asSetup(worker.idle());
+  };
+  try {
+    worker.prepare(daemon);
+    await comeBack();
+    await legionRoleStays(
+      {
+        relay,
+        session: worker.thread,
+        dir: worker.dir,
+        takes: async (role) => {
+          await worker.ask(`HOST-RECORDS-ROLE:${role}`);
+          await worker.idle();
+        },
+        shown: async (words) => {
+          await scenarios.shown(worker, words);
+          await worker.idle();
+        },
+        rows: async (words) => worker.shown(words).length,
+        requests: () => model.requests,
+        leave: () => worker.kill(),
+        comeBack,
+      },
+      daemon.claimToken
+    );
+    await worker.capture("legion-role-stays");
+    hasFailed = false;
+  } finally {
+    try {
+      await saveFinal([worker], hasFailed);
+    } finally {
+      await worker.dispose().finally(() => daemon.stop());
     }
   }
 }

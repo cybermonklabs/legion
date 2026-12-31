@@ -140,6 +140,7 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "fork-in-a-new-process", placement: ["local"] },
   { case: "follows", name: "role-message", placement: ["local"] },
   { case: "follows", name: "role-moves", placement: ["local"] },
+  { case: "follows", name: "legion-role-stays", placement: ["local"] },
   { case: "follows", name: "unsubscribed-by-a-person", placement: ["local"] },
   { case: "follows", name: "unsubscribed-in-the-other-spelling", placement: ["local"] },
   { case: "follows", name: "unsubscribed-while-it-follows", placement: ["local"] },
