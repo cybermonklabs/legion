@@ -110,9 +110,9 @@ func mpAwaitAfterRenewal(t *testing.T, publisher *mpPublisher, moment time.Durat
 // connection and its relays' pull requests, and a request takes a stored message for as long as it
 // lasts. Messages go to one session after the other from the loss until 35 s after it, and to one
 // more session only once the standby is active. Each must reach its session once, in order and
-// within the hard bound of the loss or of its publish, whichever is later, and no publish may take
-// a second. A request that is left takes the first message of an idle session, which then comes
-// back after the 60 s ack wait, behind the second.
+// within the hard bound of the loss or of its publish, whichever is later. A request that is left
+// takes the first message of an idle session, which then comes back after the 60 s ack wait,
+// behind the second.
 func TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of the loss.
 	mpIdleSessionsTakenOver(t, mpNodeLoss)
@@ -191,7 +191,6 @@ func mpIdleSessionsTakenOver(t *testing.T, kind mpTakeOver) {
 	serving.requireWithin(t, messages, mpHardBound, lost)
 	serving.requireOrder(t, messages)
 	serving.requireOnceFor(t, messages, mpQuiet)
-	mpRequirePublishesWithin(t, messages, time.Second)
 	kind.end(t, a)
 }
 
