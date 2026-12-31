@@ -1465,7 +1465,9 @@ test("words written over a requirement's edit that has no answer wait for it: th
     await waitFor(() => expect(ops).toHaveLength(1));
     rewrite(alice.view, key, "Other words.");
     await waitFor(() =>
-      expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+      expect(alice.view.result.current.lines[0]?.failed).toBe(
+        TREE_WORDS.notes.textUnsaved(TREE_WORDS.notes.noAnswer)
+      )
     );
     rewrite(alice.view, key, "The words.");
     await waitFor(() => expect(ops).toHaveLength(4));
@@ -1494,7 +1496,9 @@ for (const [landing, answer] of [
       await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe("k1"));
       rewrite(alice.view, key, "Other words.");
       await waitFor(() =>
-        expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+        expect(alice.view.result.current.lines[0]?.failed).toBe(
+          TREE_WORDS.notes.textUnsaved(TREE_WORDS.notes.noAnswer)
+        )
       );
       alice.tree.nodes = [...alice.tree.nodes, checkRow("Other words.", "It fails so.")];
       rewrite(alice.view, key, "The last words.");

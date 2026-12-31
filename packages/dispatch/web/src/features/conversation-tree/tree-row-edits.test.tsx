@@ -627,6 +627,32 @@ for (const { kind, row: id } of EDITS.filter(
     }));
 }
 
+for (const { kind, row: id } of EDITS.filter(
+  (each) => each.kind === "post" || each.kind === "requirement"
+)) {
+  test(`a saved ${kind} whose edit was stored but whose answer was lost loses its note at the first read made after the loss, before the next try`, () =>
+    withServer(async (server) => {
+      server.reply = async (now, request) => {
+        server.reply = stores;
+        await stores(now, request);
+        throw new SendStoppedError();
+      };
+      const tree = await openTree();
+      const read = Promise.withResolvers<void>();
+      server.reads = read.promise;
+      await tree.user.type(await editRow(tree, id), " Mine.");
+      const mine = fieldOf(tree.row(id))?.value ?? "";
+      await tree.user.keyboard("{Escape}");
+      const unanswered = TREE_WORDS.notes.textUnsaved(TREE_WORDS.notes.noAnswer);
+      await waitFor(() => expect(noteOf(tree.row(id))).toBe(unanswered));
+      read.resolve();
+      await rest(100);
+      expect(noteOf(tree.row(id))).toBe("");
+      expect(tree.row(id).textContent).toContain(mine);
+      expect(server.sent).toHaveLength(1);
+    }));
+}
+
 test("when the tree opens, the last row with kept words stands open in its own place with its by-line; another row's kept words go out once the read shows it still holds what they were made on, and a row changed since keeps them with the note and sends nothing", () =>
   withServer(async (server) => {
     const post = textOf(server, POST);

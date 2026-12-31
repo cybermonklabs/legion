@@ -646,7 +646,7 @@ test("a refused edit of the reader's own post, or one whose send failed, closes 
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(row(question).querySelector("[data-tree-note]")?.textContent).toBe(
-        TREE_WORDS.notes.unsaved
+        "Dispatch did not answer; yours stay here, not saved."
       )
     );
     expect(field(question)).toBeNull();
