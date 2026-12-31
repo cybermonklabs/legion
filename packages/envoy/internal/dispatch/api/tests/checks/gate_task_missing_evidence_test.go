@@ -199,6 +199,7 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 // accepted, and the merge of that revision is the delivery of one task, the group's merge task. A
 // merge of a later revision delivers nothing.
 func TestEachFixedGroupDeliversItsAcceptedRevisionOnce(t *testing.T) {
+	t.Parallel()
 	plans := map[string][]map[string]any{
 		"default": {
 			{"id": "planner", "role": "planner"},
@@ -215,6 +216,7 @@ func TestEachFixedGroupDeliversItsAcceptedRevisionOnce(t *testing.T) {
 	for _, group := range []string{"default", "owner-alone"} {
 		for _, later := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/later revision merged=%t", group, later), func(t *testing.T) {
+				t.Parallel()
 				f := testserver.NewTaskSettlementFixture(t)
 				apitest.WantStatus(t, "record the "+group+" group's plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
 					"source": "default", "generation": 1, "plan_group": group, "tasks": plans[group],
