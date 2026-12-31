@@ -47,6 +47,14 @@ func deliveredNow(t *testing.T, a testAttempt, seq uint64) Message {
 	return msg
 }
 
+func laneServing(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update ci_lane_controls set serving = true, backfill_completed_at = now()
+		where generation = (select max(generation) from ci_lane_controls)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // WorkflowRunsAt answers every attempt the record holds of the workflow's runs that the event
 // started at the head, in (run, attempt) order, and reads them whole where nothing says the record
 // may lack a run or a newer state of one. Runs of another workflow or event at the head are left
@@ -94,6 +102,7 @@ func TestWorkflowRunsAtAnswersTheHeadsAttemptsWhole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, _ := testPool(t)
+			laneServing(t, pool)
 			var seq sequence
 			sha := strings.Repeat("4", 40)
 			tc.seed(t, pool, &seq, sha)
@@ -113,6 +122,7 @@ func TestWorkflowRunsAtAnswersTheHeadsAttemptsWhole(t *testing.T) {
 func TestWorkflowRunsAtReadsTheNewest100AttemptsWhole(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
+	laneServing(t, pool)
 	var seq sequence
 	sha := strings.Repeat("6", 40)
 	for n := 1; n <= 101; n++ {
@@ -126,11 +136,12 @@ func TestWorkflowRunsAtReadsTheNewest100AttemptsWhole(t *testing.T) {
 }
 
 // WorkflowRunsAt is not whole, with the first reason in this order, where the record may lack a run
-// of the head or a newer state of one: the lane's gap, the head held before the activation, no run
-// held, a stub or gone row, a hole in a run's attempts, a newest attempt not started after the
-// activation, an attempt with no status, an uncovered workflow_run receipt, a workflow-run repair
-// that gave up at the head, and a running newest attempt with no evidence newer than 30 minutes.
-// Mutants: each rule left out (that case reads whole; fails).
+// of the head or a newer state of one: the lane's gap, the lane not serving, the head held before
+// the activation, no run held, a stub or gone row, a hole in a run's attempts, a newest attempt not
+// started after the activation, an attempt with no status, an uncovered workflow_run receipt, a
+// workflow-run repair that gave up at the head, and a running newest attempt with no evidence newer
+// than 30 minutes. A case of a later rule seeds a serving lane. Mutants: each rule left out (that
+// case reads whole; fails).
 func TestWorkflowRunsAtIsNotWholeWhereTheRecordMayLackARun(t *testing.T) {
 	t.Parallel()
 	exec := func(t *testing.T, pool *store.Pool, sql string, args ...any) {
@@ -154,6 +165,10 @@ func TestWorkflowRunsAtIsNotWholeWhereTheRecordMayLackARun(t *testing.T) {
 			exec(t, pool, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
 				values (2, $1, 'pause', 'test', now(), $2, 1, 'lane-control:2:pause', '{}')`, contracts.LaneSuspend, testEpoch)
 		}, GapLaneSuspended},
+		{"the lane active and not serving", false, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
+			activatedLongAgo(t, pool)
+			applyEach(t, pool, one(sha).delivery(t, seq.take()))
+		}, "lane_not_serving"},
 		{"the head held before the activation", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()))
 			exec(t, pool, `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
@@ -186,8 +201,8 @@ func TestWorkflowRunsAtIsNotWholeWhereTheRecordMayLackARun(t *testing.T) {
 		}, GapAttemptMissing},
 		{"a run started before the activation", false, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()))
-			exec(t, pool, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-				values (1, 'activate', 'now', 'test', now(), $1, 0, 'lane-control:1:now', '{}')`, testEpoch)
+			exec(t, pool, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control,
+				serving, backfill_completed_at) values (1, 'activate', 'now', 'test', now(), $1, 0, 'lane-control:1:now', '{}', true, now())`, testEpoch)
 		}, GapBeforeActivation},
 		{"a newest attempt with no start", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()), newTestAttempt(9401, 2, 8411, sha, time.Time{}).delivery(t, seq.take()))
@@ -224,6 +239,7 @@ func TestWorkflowRunsAtIsNotWholeWhereTheRecordMayLackARun(t *testing.T) {
 			pool, _ := bareTestPool(t)
 			if tc.active {
 				activatedLongAgo(t, pool)
+				laneServing(t, pool)
 			}
 			var seq sequence
 			sha := strings.Repeat("5", 40)

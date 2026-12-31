@@ -74,9 +74,10 @@ func runsGitHub(t *testing.T, counts *runReads) mergebotgithub.Reads {
 
 // OwnCI, MergeGroupRuns and EventRun take run state from a whole stored answer with no runs
 // listing and no attempt read, and give main's answer. A store that is not set, not whole, fails,
-// lacks a run's attempt 1, or (for EventRun) lacks the bound run reads GitHub as main does: one
-// listing, with the same answer. Mutants: the store's answer taken when not whole; attempt 1 not
-// required; the store left unread (each whole case lists).
+// lacks a run's attempt 1, or (for EventRun) lacks the bound run or the head branch of its attempt
+// 1 reads GitHub as main does: one listing, with the same answer. Mutants: the store's answer taken
+// when not whole; attempt 1 not required; the bound run taken with no head branch; the store left
+// unread (each whole case lists).
 func TestRunStateReadsTakeAWholeStoredAnswerAndReadGitHubForAnyOther(t *testing.T) {
 	t.Parallel()
 	type answer func(held []cievents.StoredAttempt) (cievents.StoredRuns, error)
@@ -141,13 +142,20 @@ func TestRunStateReadsTakeAWholeStoredAnswerAndReadGitHubForAnyOther(t *testing.
 	} {
 		cases := answers
 		if read.name == "EventRun" {
-			cases = append(slices.Clone(answers), struct {
+			cases = append(slices.Clone(answers), []struct {
 				name   string
 				answer answer
 				listed bool
-			}{"a whole answer without the bound run", func([]cievents.StoredAttempt) (cievents.StoredRuns, error) {
-				return whole([]cievents.StoredAttempt{storedAttempt(702, 1, pushBranch, "completed", "success", 0, 10)})
-			}, true})
+			}{
+				{"a whole answer without the bound run", func([]cievents.StoredAttempt) (cievents.StoredRuns, error) {
+					return whole([]cievents.StoredAttempt{storedAttempt(702, 1, pushBranch, "completed", "success", 0, 10)})
+				}, true},
+				{"a whole answer with no head branch of attempt 1", func(held []cievents.StoredAttempt) (cievents.StoredRuns, error) {
+					held = slices.Clone(held)
+					held[0].HeadBranch = ""
+					return whole(held)
+				}, true},
+			}...)
 		}
 		for _, tc := range cases {
 			t.Run(read.name+"/"+tc.name, func(t *testing.T) {

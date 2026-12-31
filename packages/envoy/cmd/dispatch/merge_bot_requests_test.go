@@ -163,8 +163,9 @@ func (p plantingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-func runRequestsCase(t *testing.T, kind string, stored, plant bool) []passCount {
+func runRequestsCase(t *testing.T, kind, record string, plant bool) []passCount {
 	t.Helper()
+	stored, serving := record != "store_lacks_run", record != "lane_not_serving"
 	database := storetest.Open(t)
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -179,8 +180,9 @@ func runRequestsCase(t *testing.T, kind string, stored, plant bool) []passCount 
 			values ($1::bigint, $2::int, $1::bigint + 1000, $3, $4, '.github/workflows/ci.yaml', $5, $6, $7, $8, now() - interval '10 minutes',
 			now() - interval '5 minutes', now(), now(), now(), now(), 1, 1, 'requests')`, run, attempt, requestsRepo, sha, event, branch, status, conclusion)
 	}
-	exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (1, 'activate', 'requests', 'test', now() - interval '1 day', 1, 0, 'lane-control:1:requests', '{}')`)
+	exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
+		values (1, 'activate', 'requests', 'test', now() - interval '1 day', 1, 0, 'lane-control:1:requests', '{}', $1::boolean,
+		case when $1::boolean then now() - interval '1 hour' end)`, serving)
 
 	fake := &requestsGitHub{t: t}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
@@ -284,33 +286,40 @@ func logPassCounts(t *testing.T, name string, counts []passCount) {
 // The merge bot's window pass (its own-CI read, OwnCI), outcome step (the merge group's runs,
 // GitHub.MergeGroupRuns) and staging step (Step on an in-flight staging whose push run is bound and
 // running) send no more GitHub requests per pass than main does, against a fake GitHub that answers
-// 304 to a matching If-None-Match. Where the CI record holds the runs whole (stored) they list no
-// runs and read no attempt; where it holds none (store_lacks_run) each pass lists the runs once.
-// A pass that sends one request more (planted_excess) fails the bound.
+// 304 to a matching If-None-Match. Where the CI record holds the runs whole and the CI lane serves
+// (stored) they list no runs and read no attempt. Where the record holds none (store_lacks_run),
+// or holds them while the lane is active and not serving (lane_not_serving), each pass lists the
+// runs once; lane_not_serving is bounded by main's store_lacks_run counts, since main never reads
+// the record, so the rows it holds cannot change main's requests. A pass that sends one request
+// more (planted_excess) fails the bound.
 func TestMergeBotPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"window", "outcome", "staging"} {
-		for _, stored := range []bool{true, false} {
-			name := kind + "/" + map[bool]string{true: "stored", false: "store_lacks_run"}[stored]
+		for _, record := range []string{"stored", "store_lacks_run", "lane_not_serving"} {
+			name := kind + "/" + record
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				counts := runRequestsCase(t, kind, stored, false)
+				counts := runRequestsCase(t, kind, record, false)
 				logPassCounts(t, name, counts)
 				for i, c := range counts {
-					if stored && (c.listings != 0 || c.attempts != 0) {
+					if record == "stored" && (c.listings != 0 || c.attempts != 0) {
 						t.Errorf("%s pass %d listed runs %d times and read %d attempts, want neither from a whole CI record", name, i+1, c.listings, c.attempts)
 					}
-					if !stored && c.listings != 1 {
-						t.Errorf("%s pass %d listed runs %d times, want once where the CI record lacks the run", name, i+1, c.listings)
+					if record != "stored" && c.listings != 1 {
+						t.Errorf("%s pass %d listed runs %d times, want once where the CI record may lack the run", name, i+1, c.listings)
 					}
 				}
-				measured, recorded := mainPassCounts[name]
+				bound := name
+				if record == "lane_not_serving" {
+					bound = kind + "/store_lacks_run"
+				}
+				measured, recorded := mainPassCounts[bound]
 				if !recorded {
-					t.Logf("%s: no count of main's is recorded", name)
+					t.Logf("%s: no count of main's is recorded", bound)
 					return
 				}
 				for _, over := range overBound(counts, measured[:]) {
-					t.Errorf("%s sends more than main: %s", name, over)
+					t.Errorf("%s sends more than main's %s: %s", name, bound, over)
 				}
 			})
 		}
@@ -318,12 +327,12 @@ func TestMergeBotPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
 	t.Run("planted_excess", func(t *testing.T) {
 		t.Parallel()
 		const name = "window/store_lacks_run"
-		planted := runRequestsCase(t, "window", false, true)
+		planted := runRequestsCase(t, "window", "store_lacks_run", true)
 		logPassCounts(t, name+" with one request planted", planted)
 		bound, recorded := mainPassCounts[name]
 		bounds := bound[:]
 		if !recorded {
-			bounds = runRequestsCase(t, "window", false, false)
+			bounds = runRequestsCase(t, "window", "store_lacks_run", false)
 			logPassCounts(t, name+" unplanted", bounds)
 		}
 		over := overBound(planted, bounds)
