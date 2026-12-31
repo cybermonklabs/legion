@@ -4,9 +4,11 @@
 # per removed row, with no more seconds than that row: a renamed case, whose note reads
 # `moved from <label> <case>` and whose old row the same change removes; or a new test that takes
 # over the limit of a test above 60 s that the same change removes or cuts, with case - and seconds -
-# and the note `moved from <label>`. Remove a row once its case runs in 60 s or less. The note names
-# the repair under way. A case row for //pkg:name covers the targets //pkg:name_shard_<n> that split
-# it. A newly added shard of an existing allowed test names its own moved target allowance.
+# and the note `moved from <label>`. Remove a row once its case runs in 60 s or less, and once its
+# test target is gone: bazel/test-inventory.sh refuses a row whose label is no test target of the
+# tree, except that a row for //pkg:name stays while a target //pkg:name_shard_<n> exists. The note
+# names the repair under way. A case row for //pkg:name covers the targets //pkg:name_shard_<n> that
+# split it. A newly added shard of an existing allowed test names its own moved target allowance.
 # label	case	seconds	note
 //packages/daemon/internal/launcher:launcher_test	TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns	300	no repair named yet
 //packages/daemon/internal/launcher:launcher_test	TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns	300	no repair named yet
@@ -37,6 +39,7 @@
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_12
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	300	moved from //packages/envoy/internal/dispatch/api:api_test TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/access:no_database_test
+//packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_4	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_64
 //packages/envoy/internal/dispatch/api/tests/documents:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_35
 //packages/envoy/internal/dispatch/api/tests/github:github_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_14
 //packages/envoy/internal/dispatch/api/tests/going:going_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_15
@@ -79,7 +82,6 @@
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTheMountedServerAnswersEachReadOnlyTokenByItsClass
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/going:no_database_test
-//packages/envoy/internal/dispatch/api/tests/search:access_plan_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_access_plan_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_29
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent

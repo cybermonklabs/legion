@@ -806,6 +806,7 @@ filegroup(
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
         "scripts/dispatch-log-line.ts",
+        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -1287,7 +1288,9 @@ bun_test(
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
             "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
-        } | ((_BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE) if group["mode"] == "real" else {}),
+        } | ((_BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE) if group["mode"] == "real" else {}) | (
+            {"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"} if "e2e/task-comment-drawing.e2e.ts" in group["specs"] else {}
+        ),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
@@ -1604,35 +1607,52 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ],
 )
 
-bun_script_test(
-    name = "e2e_going_agent",
-    size = "small",
-    before = _SEALED_BROWSER_BEFORE,
-    command = _BUILT + ["e2e/going-card-ci.sh"],
-    command_case = False,
-    data = _BUILT_DATA + [
-        "e2e/going-agent-answer.e2e.ts",
-        "e2e/going-answer.e2e.ts",
-        "e2e/going-card-ci.sh",
-        "e2e/playwright-junit.sh",
-        ":e2e_harness_data",
-        ":layout_postgres_template",
-    ],
-    directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["tar"],
-)
+[
+    bun_script_test(
+        name = name,
+        size = "small",
+        before = _SEALED_BROWSER_BEFORE,
+        command = _BUILT + [
+            "e2e/going-card-ci.sh",
+            models,
+        ],
+        command_case = False,
+        data = _BUILT_DATA + specs + [
+            "e2e/going-card-ci.sh",
+            ":e2e_harness_data",
+            ":layout_postgres_template",
+        ],
+        directory = "packages/dispatch",
+        env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+        env_inherit = [
+            "DISPATCH_E2E_PG_CONNECTIONS",
+            "DISPATCH_E2E_PG_IMAGE",
+            "HOME",
+        ],
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for name, models, specs in [
+        (
+            "e2e_going_agent",
+            "fake",
+            [
+                "e2e/going-agent-answer.e2e.ts",
+                "e2e/going-answer.e2e.ts",
+            ],
+        ),
+        (
+            "e2e_going_no_model",
+            "none",
+            ["e2e/going-answer.e2e.ts"],
+        ),
+    ]
+]
 
 _RELEASE_WEB_WALKS = {
     "1_assets": "the visits that load every asset render with their page from Dispatch A",
@@ -2211,9 +2231,7 @@ test_suite(
 e2e_population(
     name = "e2e_population",
     discovery = ["e2e_cross_build_roster"],
-    on_demand = {
-        "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
-    },
+    on_demand = {},
     specs = glob(["e2e/**/*.e2e.ts"]),
 )
 
@@ -2284,6 +2302,7 @@ e2e_import_closure(
         "e2e/verified-identity.ts",
         "package.json",
         "tsconfig.json",
+        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
     ],
     reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
