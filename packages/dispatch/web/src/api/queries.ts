@@ -642,6 +642,12 @@ export const myAnswersQuery = () =>
     queryKey: ["me", "answers"],
   });
 
+export const myProxyReceiptsKey = ["me", "proxy-receipts"] as const;
+
+export function isProxyLedgerName(name: string): boolean {
+  return /^owner-proxy-record-\d{4}-\d\d-\d\d\.md$/.test(name);
+}
+
 export const myAgreementsKey = ["me", "agreements"] as const;
 
 export const MY_AGREEMENTS_PAGE = 200;

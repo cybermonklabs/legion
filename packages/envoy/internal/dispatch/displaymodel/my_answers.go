@@ -16,30 +16,43 @@ type MyAnswerReply struct {
 	model.NamedDocument
 }
 
-type MyAnswerItem struct {
-	Kind            string               `json:"kind"`
-	At              time.Time            `json:"at"`
-	AskID           string               `json:"ask_id"`
-	Ref             string               `json:"ref"`
-	Question        string               `json:"question"`
-	QuestionTree    DisplayTree          `json:"question_tree,omitempty"`
-	AskKind         string               `json:"ask_kind"`
-	AskState        string               `json:"ask_state"`
-	EditedAt        *string              `json:"edited_at"`
-	Owner           model.OpenAskOwner   `json:"owner"`
-	Answer          *AskAnswerWithTree   `json:"answer,omitempty"`
-	Current         bool                 `json:"current"`
-	Reply           *MyAnswerReply       `json:"reply,omitempty"`
-	EventID         *int64               `json:"event_id,omitempty"`
-	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
-	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
+type MyAnswerContent struct {
+	Kind         string             `json:"kind"`
+	At           time.Time          `json:"at"`
+	AskID        string             `json:"ask_id"`
+	Ref          string             `json:"ref"`
+	Question     string             `json:"question"`
+	QuestionTree DisplayTree        `json:"question_tree,omitempty"`
+	AskKind      string             `json:"ask_kind"`
+	AskState     string             `json:"ask_state"`
+	EditedAt     *string            `json:"edited_at"`
+	Owner        model.OpenAskOwner `json:"owner"`
+	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
+	Current      bool               `json:"current"`
+	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 	model.NamedDocument
 }
 
+type MyAnswerDetails struct {
+	EventID         *int64               `json:"event_id,omitempty"`
+	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
+	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
+}
+
+type MyAnswerItem struct {
+	MyAnswerContent
+	MyAnswerDetails
+}
+
 type MyAnswerRow struct {
-	MyAnswerItem
+	MyAnswerContent
 	Project string `json:"project,omitempty"`
 	Root    string `json:"root,omitempty"`
+	MyAnswerDetails
+}
+
+func (row MyAnswerRow) V2Item() MyAnswerItem {
+	return MyAnswerItem{MyAnswerContent: row.MyAnswerContent, MyAnswerDetails: row.MyAnswerDetails}
 }
 
 type MyAnswersResponse struct {

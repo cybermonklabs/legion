@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each item is an answer (with the original ask.answered event ID, its recorded act, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
+    "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each item is an answer (with the original ask.answered event ID, its recorded act, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link. Use session for the recorded session and token_id for the stable ID of the recorded credential. When both are supplied, each row must match both. Dispatch uses the credential to identify the caller and determine access. Needs the person scope. Use limit 1 to 200 (default 50) and offset. Returns {items, total, limit, offset}.",
     "operationId": "getApiV2MeAnswers",
     "parameters": [
       {
@@ -25,7 +25,13 @@
       {
         "name": "session",
         "in": "query",
-        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "token_id",
+        "in": "query",
         "schema": {
           "type": "string"
         }

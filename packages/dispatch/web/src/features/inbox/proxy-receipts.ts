@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import type { DispatchFeedbackSources } from "../../../../../../skills/owner-proxy/scripts/lib/dispatch-feedback-act";
 import { readMarkedEntries } from "../../../../../../skills/owner-proxy/scripts/lib/entry-format";
 import { api } from "../../api/client";
+import { isProxyLedgerName, myProxyReceiptsKey } from "../../api/queries";
 
 type ProxySender = NonNullable<DispatchFeedbackSources["proxySenders"]>[number];
 interface ReceiptRead {
@@ -10,7 +11,6 @@ interface ReceiptRead {
   missing: string[];
 }
 
-const LEDGER_NAME = /^owner-proxy-record-\d{4}-\d\d-\d\d\.md$/;
 const LEDGER_REF =
   /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)(?:\/(?:artifact\/([A-Za-z0-9_.-]+)|(spec)))?$/;
 
@@ -77,7 +77,7 @@ async function readDispatchReceipts(ref: string): Promise<ReceiptRead> {
       total = page.total;
       for (const { id, kind, name } of page.items) {
         seen.add(id);
-        if (kind === "doc" && LEDGER_NAME.test(name)) documents.push({ id, name });
+        if (kind === "doc" && isProxyLedgerName(name)) documents.push({ id, name });
       }
       offset += page.items.length;
       if (offset >= page.total) break;
@@ -114,7 +114,7 @@ export function useProxyReceipts(
   const local = owner !== undefined && file?.owner === owner ? file.read : undefined;
   const source = useQuery({
     enabled: done && owner !== undefined && ref !== undefined,
-    queryKey: ["me", "proxy-receipts", owner, ref],
+    queryKey: [...myProxyReceiptsKey, owner, ref],
     queryFn: () => readDispatchReceipts(ref ?? ""),
   });
   async function loadFile(picked: File) {

@@ -215,7 +215,7 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
 	for index := range answers.Rows {
-		items[index] = answers.Rows[index].MyAnswerItem
+		items[index] = answers.Rows[index].V2Item()
 	}
 	core.WriteJSON(w, http.StatusOK, core.NewPage(items, answers.Total, query.PageQuery))
 }

@@ -27,7 +27,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"recorded write's time; a malformed bound, or since after until, returns 400 INVALID_QUERY. The filters " +
 		"combine before the total and the page are read. Issue rows also carry optional project and root keys, " +
 		"root being the root of the issue's whole tree even when the filter starts at an intermediate issue. " +
-		"GET /api/v2/me/answers keeps its unfiltered row shape and takes only limit and offset.",
+		"GET /api/v2/me/answers returns the version 2 item shape and accepts session and token_id filters.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).listMyAnswers(arg0, arg1)
 	},

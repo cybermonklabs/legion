@@ -40,13 +40,15 @@ var (
 	proxyLedgerRef    = regexp.MustCompile(`^dispatch://(?:[A-Z][A-Z0-9]*|[A-Z][A-Z0-9]*-\d+/(?:artifact/[A-Za-z0-9_.-]+|spec)|[A-Z][A-Z0-9]*/(?:artifact/[A-Za-z0-9_.-]+|spec))$`)
 )
 
+const ownerProxyLedgerSetting = "DISPATCH_OWNER_PROXY_LEDGERS"
+
 func ownerProxyLedgers(value string) (map[string]string, error) {
 	ledgers := make(map[string]string)
 	for _, entry := range strings.Fields(value) {
 		login, ref, ok := strings.Cut(entry, "=")
 		login = strings.ToLower(login)
 		if !ok || login == "" || !proxyLedgerRef.MatchString(ref) || ledgers[login] != "" {
-			return nil, errors.New("use one login=dispatch://PROJECT or login=dispatch://PROJECT/artifact/slug per owner, separated by spaces")
+			return nil, errors.New(ownerProxyLedgerSetting + " requires one login=dispatch://PROJECT entry per owner, separated by spaces. The address can also name a project or issue document.")
 		}
 		ledgers[login] = ref
 	}
@@ -270,9 +272,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
 	boot.FormerOrigins, err = parseOriginList("DISPATCH_FORMER_ORIGINS", env.get("DISPATCH_FORMER_ORIGINS"))
 	problems.invalid("DISPATCH_FORMER_ORIGINS", err)
-	const ledgerSetting = "DISPATCH_OWNER_PROXY_LEDGERS"
-	boot.OwnerProxyLedgers, err = ownerProxyLedgers(env.get(ledgerSetting))
-	problems.invalid(ledgerSetting, err)
+	boot.OwnerProxyLedgers, err = ownerProxyLedgers(env.get(ownerProxyLedgerSetting))
+	problems.invalid(ownerProxyLedgerSetting, err)
 	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
 	boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting))
 	problems.invalid(conversationFrameSetting, err)
