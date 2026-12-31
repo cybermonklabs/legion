@@ -1393,6 +1393,9 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 
 // EndIncompatibleTaskSession leaves the old session's report identity intact.
 // The caller holds Dispatch's confirmation for a new launch without a session.
+// The worker is ready or idle, its process ended, or an end let its process go and kept its session (letGo): that
+// queued worker has no process to stop. A claim with an unfinished launch is none of them, since a process of it may
+// run that no locator names.
 func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim, start TaskStart, role claim.Role, why string) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1404,11 +1407,13 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 	}
 	c := m.claim
 	ended := c.State == StateQueued && !c.ProcessEndedAt().IsZero()
+	kept := c.State == StateQueued && c.Locator == nil && expected.Locator == nil && c.ProcessEndedAt().IsZero() && !c.UnfinishedLaunch()
 	if c.Token != expected.Token || c.Generation != expected.Generation || c.Session != expected.Session ||
-		c.Session == "" || c.Locator == nil || expected.Locator == nil ||
-		c.Locator.Claim != c.Token || expected.Locator.Claim != c.Token ||
-		c.Locator.Incarnation != expected.Locator.Incarnation || start.refuses(&c) ||
-		c.Pending != nil || !ended && c.State != StateReady && c.State != StateIdle {
+		c.Session == "" || start.refuses(&c) || c.Pending != nil ||
+		!kept && (c.Locator == nil || expected.Locator == nil ||
+			c.Locator.Claim != c.Token || expected.Locator.Claim != c.Token ||
+			c.Locator.Incarnation != expected.Locator.Incarnation ||
+			!ended && c.State != StateReady && c.State != StateIdle) {
 		return errors.New("the task worker changed before its incompatible process could be replaced")
 	}
 	const request = "replace an incompatible task session"
@@ -1416,7 +1421,7 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 	if err != nil {
 		return err
 	}
-	if !ended {
+	if !ended && !kept {
 		observed, err := m.stopAndProbeTaskProcess(ctx, *c.Locator)
 		if err != nil {
 			return err
