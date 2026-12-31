@@ -53,6 +53,37 @@ _TASK_LAUNCH_ROLES = [
 
 PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE + _TASK_LAUNCH_ROLES
 
+def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
+    for case in [
+        "child-wait-defaults",
+        "unplanned-takeover",
+        "subset",
+        "outside-verified-close",
+    ]:
+        go_test_part(
+            name = "composed_" + case.replace("-", "_") + "_test",
+            size = "small",
+            timeout = "short",
+            of = "step_records_writer_live_test",
+            args = [
+                "-test.run",
+                anchored(["TestComposedWorkflowsLive"]),
+                "-test.v",
+            ],
+            data = daemon_test_data,
+            deadline = 60,
+            env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
+            images = [],
+            race = "off",
+            services = ["postgres_dispatch"],
+            tools = [
+                "bun",
+                "git",
+                "jj",
+                "tmux",
+            ],
+        )
+
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
     go_test_part(
