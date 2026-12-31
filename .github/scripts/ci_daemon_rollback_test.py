@@ -441,10 +441,12 @@ class MovedRunnerRemedyTest(PlanJobCase):
         return rollback.run_wait(self.env(merge), call=call, sleep=slept.append)
 
     def test_the_plan_job_passes_the_remedy_and_refuses_the_move_alone(self):
-        # The plan job's half of the remedy, which the plan job did before the wait left it the verdict.
-        # The three test_the_base_waiter_* tests below fail with the wait's old call.
+        # The remedy must pass both copies: the plan job runs the merge's, ci's wait the base's.
         remedied = self.move(listed=self.NEW)
         self.assertEqual(["migrations=true", "templates=true"], self.run_plan(remedied))
+        passed = {job: "success" for job in (rollback.PLAN_JOB, rollback.STATIC_JOB, rollback.REPLAY_JOB,
+                                             rollback.TEMPLATE_JOB)}
+        self.assertEqual(0, self.wait(remedied, passed, []))
         self.repo.git("reset", "-q", "--hard", self.base)
         moved = self.move()
         with self.assertRaisesRegex(SystemExit, "no longer defines Store.Migrate: name the file that does in MIGRATION_RUNNER"):
