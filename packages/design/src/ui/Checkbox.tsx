@@ -42,7 +42,6 @@ export function Checkbox({
       onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
         onKeyDown?.(event);
         if (!held || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
-        event.preventBaseUIHandler();
         event.preventDefault();
       })}
       readOnly={held}

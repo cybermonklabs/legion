@@ -1,6 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
-import { placeInPage } from "./place-in-page";
+import { windowOfThePage } from "./rows";
 
 async function open(page: Page, width: number, surface = "") {
   await page.setViewportSize({ width, height: 900 });
@@ -460,6 +459,7 @@ test.describe("coarse pointer", () => {
 for (const width of [1440, 1024, 390]) {
   test(`a status change moves no place or first action at ${width} px`, async ({ page }) => {
     const card = await open(page, width);
+    await windowOfThePage(page, width);
     const room = card.locator("[data-card-badge-room]");
     const issue =
       width === 390 ? card.getByRole("navigation").getByRole("link") : place(card, "issue");
@@ -470,15 +470,13 @@ for (const width of [1440, 1024, 390]) {
       card.getByRole("button", { name: "Snooze" }),
       card.getByTestId("card-question"),
     ];
-    const places = () =>
-      Promise.all(locators.map(async (each) => placeInPage(page, await box(each))));
-    const before = await places();
+    const before = await Promise.all(locators.map(box));
     expect((await box(card.locator("[data-card-byline]"))).height).toBe(width === 390 ? 36 : 28);
     for (const state of ["Saving…", "Saved", "Could not save", "Rewriting…", "Rewritten", ""]) {
       await page.getByRole("button", { name: "Next state" }).click();
       if (state !== "") await expect(room.getByText(state, { exact: true })).toBeVisible();
       await expect(place(card, "status")).toHaveText(width === 390 ? "" : "Answered");
-      const after = await places();
+      const after = await Promise.all(locators.map(box));
       for (const [index, rect] of after.entries()) {
         const original = before[index];
         if (original === undefined) throw new Error(`Missing original box at index ${index}`);

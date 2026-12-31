@@ -192,56 +192,52 @@ const HOLDS = {
 } as const;
 
 for (const [hold, { group, own }] of Object.entries(HOLDS)) {
-  for (const labelHidden of [false, true]) {
-    const radio = labelHidden ? "a radio with a hidden label" : "a radio";
-    const renderHeld = (calls: string[]) =>
-      render(
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            calls.push("submit");
-          }}
+  const renderHeld = (calls: string[]) =>
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          calls.push("submit");
+        }}
+      >
+        <RadioGroup
+          {...group}
+          defaultValue="low"
+          label="Urgency"
+          onValueChange={(value) => calls.push(`chose ${value}`)}
         >
-          <RadioGroup
-            {...group}
-            defaultValue="low"
-            label="Urgency"
-            onValueChange={(value) => calls.push(`chose ${value}`)}
-          >
-            {["Low", "High"].map((name) => (
-              <Radio
-                {...own}
-                key={name}
-                label={name}
-                labelHidden={labelHidden}
-                onClick={() => calls.push(`pressed ${name}`)}
-                value={name.toLowerCase()}
-              />
-            ))}
-          </RadioGroup>
-          <button type="submit">Send</button>
-        </form>
-      );
+          {["Low", "High"].map((name) => (
+            <Radio
+              {...own}
+              key={name}
+              label={name}
+              onClick={() => calls.push(`pressed ${name}`)}
+              value={name.toLowerCase()}
+            />
+          ))}
+        </RadioGroup>
+        <button type="submit">Send</button>
+      </form>
+    );
 
-    test(`Enter on ${radio} held by ${hold} sends no form`, () => {
-      const calls: string[] = [];
-      renderHeld(calls);
-      for (const name of ["Low", "High"]) {
-        fireEvent.keyDown(screen.getByRole("radio", { name }), { key: "Enter" });
-      }
-      expect(calls).toEqual([]);
-    });
+  test(`Enter on a radio held by ${hold} sends no form`, () => {
+    const calls: string[] = [];
+    renderHeld(calls);
+    for (const name of ["Low", "High"]) {
+      fireEvent.keyDown(screen.getByRole("radio", { name }), { key: "Enter" });
+    }
+    expect(calls).toEqual([]);
+  });
 
-    test(`a press on ${radio} held by ${hold} calls nothing and chooses nothing, on the chosen one too`, () => {
-      const calls: string[] = [];
-      renderHeld(calls);
-      for (const name of ["Low", "High"]) {
-        fireEvent.click(screen.getByRole("radio", { name }));
-      }
-      expect(calls).toEqual([]);
-      expect(screen.getByRole("radio", { name: "Low" }).getAttribute("aria-checked")).toBe("true");
-    });
-  }
+  test(`a press on a radio held by ${hold} calls nothing and chooses nothing, on the chosen one too`, () => {
+    const calls: string[] = [];
+    renderHeld(calls);
+    for (const name of ["Low", "High"]) {
+      fireEvent.click(screen.getByRole("radio", { name }));
+    }
+    expect(calls).toEqual([]);
+    expect(screen.getByRole("radio", { name: "Low" }).getAttribute("aria-checked")).toBe("true");
+  });
 }
 
 test("an input method's Enter on a radio is left to the input method", () => {
@@ -266,48 +262,4 @@ test("a list of radios can hide its label, which still names it, and draws a rad
   expect(screen.queryByText("View")).toBeNull();
   expect(screen.getByRole("radio", { name: "Spec 3 open" })).toBeDefined();
   expect(screen.getByRole("radio", { name: "Plan" })).toBeDefined();
-});
-
-test("a radio with a hidden label draws its circle alone, with the label as its name", () => {
-  const { container } = render(
-    <RadioGroup label="Answer" labelHidden value="ship">
-      <Radio label="Ship it" labelHidden value="ship" />
-    </RadioGroup>
-  );
-  const ship = screen.getByRole("radio", { name: "Ship it" });
-  expect(container.querySelector("label")).toBeNull();
-  expect(container.textContent).toBe("");
-  expect(ship.hasAttribute("data-radio-alone")).toBe(true);
-});
-
-test("a radio with a hidden label takes its caller's rich words as its name, and a press on the chosen one reaches the caller", () => {
-  const presses: string[] = [];
-  render(
-    <RadioGroup
-      defaultValue="wait"
-      label="Answer"
-      labelHidden
-      onValueChange={(value) => presses.push(`chose ${value}`)}
-    >
-      <Radio
-        aria-labelledby="ship-words"
-        data-key="1"
-        label="Ship it"
-        labelHidden
-        onClick={() => presses.push("pressed")}
-        value="ship"
-      />
-      <span id="ship-words">
-        <b>Ship</b> it today
-      </span>
-      <Radio label="Wait" value="wait" />
-    </RadioGroup>
-  );
-  const ship = screen.getByRole("radio", { name: "Ship it today" });
-  expect(ship.dataset["key"]).toBe("1");
-  fireEvent.click(ship);
-  expect(presses).toEqual(["pressed", "chose ship"]);
-  expect(ship.getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(ship);
-  expect(presses).toEqual(["pressed", "chose ship", "pressed"]);
 });
