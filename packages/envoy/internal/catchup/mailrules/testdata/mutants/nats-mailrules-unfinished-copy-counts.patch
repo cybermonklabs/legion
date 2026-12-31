@@ -1,0 +1,10 @@
+# nats-mailrules-unfinished-copy-counts: a change decides by the copy while another writing is open.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAChangeNeverAnswersFromAnUnfinishedList
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -72,3 +72,3 @@
+-	if f.Writing {
++	if false {
+ 		return ListDecision{Status: "unavailable"}
+ 	}

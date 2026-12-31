@@ -64,6 +64,11 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
 `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
+`TestListShortRuleModel` in `internal/catchup/mailrules` searches every order of a few small cases of the list rules.
+`ENVOY_LIST_RULE_MODEL=full go test -tags testhooks -timeout 0 -run '^TestListShortRuleModel$/^<row>$' ./internal/catchup/mailrules` searches a wider case; the longest ones take hours and tens of gigabytes.
+`ENVOY_LIST_RULE_STATES` raises its limit of 6,000,000 states.
+`ENVOY_LIST_RULE_MIRROR=check` also compares each state with its mirror image, in which the two programs have changed places, and `off` counts both.
+
 Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites.
 A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15_4` to that server's absolute path; without it, each test that starts the server fails at once.
 For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.

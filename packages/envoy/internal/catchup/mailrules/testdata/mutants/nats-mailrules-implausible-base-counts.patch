@@ -1,0 +1,12 @@
+# nats-mailrules-implausible-base-counts: an implausible base becomes a lost list and holds every write.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnImplausibleListBaseCountsAsNullWithoutHoldingTheLog
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -126,5 +126,5 @@
+-	if base.LogSeq > highest && base.LogSeq-highest > 1000000 {
++	if false {
+ 		return nil, true
+ 	}
+ 	return base, false
+ }

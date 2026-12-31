@@ -1,0 +1,11 @@
+# nats-mailrules-gap-name-includes-open-start: a receipt qualifies the gap id by its session hint.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnOpenStartIsNotPartOfAGapsReceiptName
+# must fail: TestAGapReceiptComparesOnlyItsID
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -165,3 +165,3 @@
+ 	for _, gap := range open {
+-		if !slices.ContainsFunc(saved, func(name GapReceipt) bool { return gap.ID == name.ID }) {
++		if !slices.ContainsFunc(saved, func(name GapReceipt) bool { return gap.ID == name.ID && gap.Session == name.Session }) {
+ 			out = append(out, gap)
