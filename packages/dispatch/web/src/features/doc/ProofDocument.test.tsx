@@ -58,13 +58,12 @@ beforeEach(() => {
         title: "Review the spec",
       } satisfies IssueReferenceSummary)
     ),
-    http.get("/api/v1/reference-targets", ({ request }) =>
-      Response.json({
-        targets: new URL(request.url).searchParams
-          .getAll("ref")
-          .map((ref): ReferenceTarget => ({ gone: true, kind: "artifact", name: "", ref })),
-      })
-    ),
+    http.get("/api/v2/reference-targets", ({ request }) => {
+      const items = new URL(request.url).searchParams
+        .getAll("ref")
+        .map((ref): ReferenceTarget => ({ gone: true, kind: "artifact", name: "", ref }));
+      return Response.json({ items, limit: 256, offset: 0, total: items.length });
+    }),
     ...documentSurfaceHandlers()
   );
 });

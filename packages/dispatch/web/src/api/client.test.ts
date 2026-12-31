@@ -258,7 +258,8 @@ test("a request aborted during a no-route wait rejects at once with the abort an
 
 test("a large buffered comments response lets another browser task run before the body drains", async () => {
   const comments = [{ body: "a".repeat(2 * 1024 * 1024), id: "comment-a" }];
-  const encoded = new TextEncoder().encode(JSON.stringify(comments));
+  const page = { items: comments, limit: 200, offset: 0, total: comments.length };
+  const encoded = new TextEncoder().encode(JSON.stringify(page));
   const chunkBytes = 64 * 1024;
   const { promise: otherTask, resolve: recordOtherTask } = Promise.withResolvers<number>();
   let offset = 0;

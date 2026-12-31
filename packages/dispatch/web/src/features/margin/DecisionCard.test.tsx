@@ -31,7 +31,7 @@ import type {
   IssueDecisions,
   IssueDetails,
   ReferenceTarget,
-  ReferenceTargets,
+  ReferenceTargetsAnswer,
 } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
@@ -1205,7 +1205,7 @@ function tie({ block, ref }: (typeof SHAPED)[number]): DecisionLink {
 
 test("a refused read of the statements' names is told after the decisions' region and outside it, and the Retry names the statements and clears the alert", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<ReferenceTargetsAnswer>();
   const names = spyOn(api, "getReferenceTargets")
     .mockReturnValueOnce(held.promise)
     .mockImplementation(async (refs) => ({

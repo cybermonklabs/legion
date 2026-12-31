@@ -32,7 +32,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
-import { everyRow } from "./every-row";
+import { everyRow, type PagedList, pageSlots } from "./every-row";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -48,7 +48,7 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
-  ReferenceTarget,
+  ReferenceTargetsAnswer,
 } from "./types";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -433,10 +433,6 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   return batches;
 }
 
-export interface ReferenceTargetsAnswer {
-  readonly targets: readonly ReferenceTarget[];
-}
-
 export const referenceTargetsQuery = (refs: readonly string[]) => {
   const named = [...new Set(refs)].sort();
   return queryOptions({
@@ -446,7 +442,7 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
       const answers = await Promise.all(
         referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
       );
-      return { targets: answers.flatMap((answer) => answer.targets ?? []) };
+      return { targets: answers.flatMap((answer) => answer.targets) };
     },
   });
 };
@@ -792,17 +788,25 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
     },
   });
 
+const PROJECT_DOCUMENTS: PagedList<ArtifactV2> = {
+  ifItKeepsMoving: "rows",
+  keyOf: ({ id }) => id,
+  slot: pageSlots(),
+};
+
 export function listAllProjectDocuments(
   project: string,
   includeDeleted = false
 ): Promise<ArtifactV2[]> {
-  return everyRow((offset) =>
-    api.listProjectArtifacts(project, {
-      issue: "none",
-      ...(includeDeleted ? { include_deleted: true } : {}),
-      limit: 200,
-      offset,
-    })
+  return everyRow(
+    (offset) =>
+      api.listProjectArtifacts(project, {
+        issue: "none",
+        ...(includeDeleted ? { include_deleted: true } : {}),
+        limit: 200,
+        offset,
+      }),
+    PROJECT_DOCUMENTS
   );
 }
 

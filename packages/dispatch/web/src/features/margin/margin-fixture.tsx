@@ -228,6 +228,8 @@ const PX_PER_REM = 16;
 const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
 function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
+  const negated = /^not all and (.+)$/i.exec(query.trim())?.[1];
+  if (negated !== undefined) return !viewportMatches(widthPx, remPx, negated);
   return query.split(/\s+and\s+/i).every((clause) => {
     const match = WIDTH_CLAUSE.exec(clause.trim());
     if (match === null) throw new Error(`stubViewport cannot read the media query "${query}"`);

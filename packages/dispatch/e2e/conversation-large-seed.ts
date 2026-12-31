@@ -292,7 +292,7 @@ async function expectWritten(
     onAsks !== ASK_COMMENTS
   ) {
     throw new Error(
-      `GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${roots.length} of them thread roots, ${replies} replies in the seed's threads and ${onAsks} on the seed's asks, where the SQL wrote ${COMMENTS}: ${THREADS} roots, ${REPLIES} replies and ${ASK_COMMENTS} on asks`
+      `GET /api/v2/issues/${key}/comments lists ${listed.length} comments, ${roots.length} of them thread roots, ${replies} replies in the seed's threads and ${onAsks} on the seed's asks, where the SQL wrote ${COMMENTS}: ${THREADS} roots, ${REPLIES} replies and ${ASK_COMMENTS} on asks`
     );
   }
   const paged: string[] = [];

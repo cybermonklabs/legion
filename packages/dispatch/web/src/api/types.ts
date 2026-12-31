@@ -263,7 +263,6 @@ export type {
   ReferenceQuestion,
   ReferenceQuestions,
   ReferenceTarget,
-  ReferenceTargets,
   ReplyBlockWithTrees,
   RequirementCoverage,
   ResultCommitStands,
@@ -314,7 +313,11 @@ export type {
   ProjectV2,
 } from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type {
+  IssueCollaboratorAgent,
+  IssueCollaboratorLegion,
+  ReferenceTarget,
+} from "@legion/contracts";
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;
@@ -324,5 +327,9 @@ export interface ProjectDefaultAssignee {
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;
 };
+
+export interface ReferenceTargetsAnswer {
+  readonly targets: readonly ReferenceTarget[];
+}
 
 export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";

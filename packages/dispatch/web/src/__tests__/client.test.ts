@@ -1352,8 +1352,48 @@ test("API client reads the default assignee of every project, page by page", asy
   );
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=0"],
-    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=200"],
+    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=199"],
   ]);
+});
+
+test("a list that moves on every walk gives each project once, and refuses the comments", async () => {
+  const row = (name: string) => ({
+    default_assignee: `${name}@example.com`,
+    id: name,
+    key: name,
+  });
+  const movingList = () => {
+    const rows = Array.from({ length: 400 }, (_, index) => row(`P${index}`));
+    const stub = stubFetch(({ path }) => {
+      const query = new URL(path, "http://dispatch.test").searchParams;
+      const offset = Number(query.get("offset"));
+      const limit = Number(query.get("limit"));
+      if (offset === 199) rows.unshift(row(`NEW${rows.length}`));
+      return Response.json({
+        items: rows.slice(offset, offset + limit),
+        limit,
+        offset,
+        total: rows.length,
+      });
+    });
+    return { api: createApiClient(stub.fetch), requests: stub.requests, rows };
+  };
+
+  const projects = movingList();
+  const assignees = await projects.api.listProjectDefaultAssignees();
+  expect(assignees).toEqual(
+    projects.rows.slice(1).map(({ default_assignee, key }) => ({
+      assignee: default_assignee,
+      project: key,
+    }))
+  );
+  expect(projects.requests).toHaveLength(9);
+
+  const comments = movingList();
+  await expect(comments.api.listComments("CORE-1")).rejects.toThrow(
+    "The comments kept changing while they were read. Try again."
+  );
+  expect(comments.requests).toHaveLength(9);
 });
 
 test("API client reads every agent token of the reader, page by page", async () => {
@@ -1374,7 +1414,7 @@ test("API client reads every agent token of the reader, page by page", async () 
   expect(listed.map(({ id }) => id)).toEqual(tokens.map(({ id }) => id));
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/me/agent-tokens?limit=200&offset=0"],
-    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=200"],
+    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=199"],
   ]);
 });
 
@@ -1491,7 +1531,44 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/events?after=3&limit=20",
     "/api/v1/issues/CORE-1/events?before=40&order=desc",
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
-    "/api/v1/issues/CORE-1/comments?artifact=spec",
+    "/api/v2/issues/CORE-1/comments?artifact=spec&limit=200&offset=0",
+  ]);
+});
+
+test("API client reads the whole list of an issue's comments, in order, over more than one page", async () => {
+  const rows = Array.from({ length: 450 }, (_, index) => ({ id: `comment-${index}` }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch").searchParams;
+    const [limit, offset] = [Number(query.get("limit")), Number(query.get("offset"))];
+    return Response.json({
+      items: rows.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: rows.length,
+    });
+  });
+  const api = createApiClient(stub.fetch);
+
+  const comments = await api.listComments("CORE-1");
+
+  expect(comments.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/comments?limit=200&offset=0",
+    "/api/v2/issues/CORE-1/comments?limit=200&offset=199",
+    "/api/v2/issues/CORE-1/comments?limit=200&offset=398",
+  ]);
+});
+
+test("API client reads what many references name in one request", async () => {
+  const target = { gone: false, kind: "issue", name: "Ship it", ref: "dispatch://CORE-1" };
+  const stub = stubFetch(() => Response.json({ items: [target], limit: 256, offset: 0, total: 1 }));
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.getReferenceTargets(["dispatch://CORE-1", "dispatch://CORE-2"])).toEqual({
+    targets: [target],
+  } as unknown as Awaited<ReturnType<typeof api.getReferenceTargets>>);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/reference-targets?ref=dispatch%3A%2F%2FCORE-1&ref=dispatch%3A%2F%2FCORE-2",
   ]);
 });
 test("API client searches with the documented query parameters", async () => {

@@ -283,6 +283,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
           offset === 0
             ? filler
             : [
+                ...filler.slice(-1),
                 {
                   ...row,
                   latest_version: 1,
@@ -313,7 +314,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
     const page = await screen.findByTestId("deleted-document");
     expect(listProjectArtifacts.mock.calls).toEqual([
       ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 0 }],
-      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 200 }],
+      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 199 }],
     ]);
     expect(page.textContent).toContain("Deleted by alice at ");
     expect(page.textContent).toContain("This Dispatch does not restore documents yet.");

@@ -58,8 +58,9 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import { everyComment } from "./comment-pages";
 import { noteDispatchTime } from "./dispatch-clock";
-import { everyRow } from "./every-row";
+import { everyRow, type PagedList, pageSlots } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -83,6 +84,7 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
+  AgentToken,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
@@ -101,6 +103,8 @@ import type {
   NewIssueSettings,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
+  ProjectV2,
+  ReferenceTargetsAnswer,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -841,7 +845,17 @@ async function errorFrom(response: Response): Promise<ApiError> {
 
 const REFERENCE_READS_IN_FLIGHT = 6;
 const PROJECTS_PAGE = 200;
+const PROJECTS: PagedList<ProjectV2> = {
+  ifItKeepsMoving: "rows",
+  keyOf: ({ key }) => key,
+  slot: pageSlots(),
+};
 const AGENT_TOKENS_PAGE = 200;
+const AGENT_TOKENS: PagedList<AgentToken> = {
+  ifItKeepsMoving: "rows",
+  keyOf: ({ id }) => id,
+  slot: pageSlots(),
+};
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1441,12 +1455,14 @@ export class DispatchApiClient {
   }
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
-    const projects = await everyRow((offset) =>
-      this.read(
-        "/api/v2/projects",
-        {},
-        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
-      )
+    const projects = await everyRow(
+      (offset) =>
+        this.read(
+          "/api/v2/projects",
+          {},
+          { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
+        ),
+      PROJECTS
     );
     return projects.flatMap(({ default_assignee: assignee, key }) =>
       assignee === undefined ? [] : [{ assignee, project: key }]
@@ -1506,8 +1522,9 @@ export class DispatchApiClient {
   }
 
   listAgentTokens() {
-    return everyRow((offset) =>
-      this.read("/api/v2/me/agent-tokens", {}, { limit: AGENT_TOKENS_PAGE, offset })
+    return everyRow(
+      (offset) => this.read("/api/v2/me/agent-tokens", {}, { limit: AGENT_TOKENS_PAGE, offset }),
+      AGENT_TOKENS
     );
   }
 
@@ -1837,20 +1854,10 @@ export class DispatchApiClient {
     await this.send(askFollowerRequest(id, sessionId), bounds);
   }
 
-  async listComments(
-    key: string,
-    artifact?: string,
-    press?: NamedPress
-  ): Promise<CommentWithTrees[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueComments,
-      { key },
-      { artifact },
-      press
+  listComments(key: string, artifact?: string): Promise<CommentWithTrees[]> {
+    return everyComment((page) =>
+      this.read("/api/v2/issues/{key}/comments", { key }, { artifact, ...page })
     );
-    return Array.isArray(answer)
-      ? answer
-      : (answer.threads ?? []).flatMap(({ comment, replies }) => [comment, ...(replies ?? [])]);
   }
 
   async listCommentThreads(
@@ -2271,8 +2278,9 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/collaborators", { key });
   }
 
-  getReferenceTargets(refs: readonly string[]) {
-    return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+  async getReferenceTargets(refs: readonly string[]): Promise<ReferenceTargetsAnswer> {
+    const { items } = await this.read("/api/v2/reference-targets", {}, { ref: [...refs] });
+    return { targets: items ?? [] };
   }
 
   #referenceReadsRouteAbsent = false;
