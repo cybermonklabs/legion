@@ -653,7 +653,8 @@ func TestAPushTimeFarAheadOfTheClockCountsAsNoTime(t *testing.T) {
 				if _, err := in.parkPastCap(ctx, envelope.Topic, window); err != nil {
 					t.Fatalf("park the push: %v", err)
 				}
-				record = `select case when pushed_owed_at = owed_at then pushed_at end from merge_window_base_moves_owed where repo = 'acme/widgets' and base_ref = 'release'`
+				record = `select case when pushed_owed_at = owed_at then nullif(rewrite_pushed_at, '-infinity') end from merge_window_base_moves_owed
+					where repo = 'acme/widgets' and base_ref = 'release'`
 			} else if _, err := in.route(ctx, nil, &envelope); err != nil {
 				t.Fatalf("route the push: %v", err)
 			}

@@ -47,8 +47,6 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	return standing
 }
 
-// readRelationShapes gives each table and view in the current schema as its columns, its options, its policies and, for a
-// view, its definition. Rights are left out: a grant takes no lock on the relation.
 func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(ctx, `

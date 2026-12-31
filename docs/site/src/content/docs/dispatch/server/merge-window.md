@@ -56,7 +56,7 @@ The branch's saved file lists stay where it does, and are dropped where it does 
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
 A read that begins less than `windowBaseLag` after Dispatch applied a push to the branch, and finds an older tip that the stored tip descends from, takes it for GitHub's lag: it keeps the stored tip and the saved file lists, reads no CODEOWNERS at that tip, and does not count as a complete read.
 A read that begins `windowBaseLag` or more after that push and still finds that tip takes it for a reset to an older commit, and drops the lists.
-A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip, even where it moves the branch away and back to the same commit, so the read marks no rewrite and the next pass compares again.
+A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip and the CODEOWNERS file stored for it, even where it moves the branch away and back to the same commit, so the read marks no rewrite, does not renew `read_at`, and the next pass compares again.
 A push whose body was too large for one message arrives as a marker, and the window reads that push from the envelope's own fields, which the listener writes from the same body.
 A marker to the default branch always marks its CODEOWNERS as owed a read, since the marker holds no commit paths that rule out a change to that file; the read itself follows the rules of the code-owner step.
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
@@ -68,7 +68,8 @@ The places for failed heads are kept in each pass, however many other heads wait
 A move that the window cannot judge, from a push that names no `forced` flag, drops only the lists read since the branch's last confirmed rewrite to the catch-up allowance of `windowFileBootstrapRequests` requests an hour, which every replica shares, so a busy repository's lists can take hours to read again.
 A forced push that is applied after a later push with no `forced` flag still confirms the rewrite of the lists read before its push time, by GitHub's clock; the lists read between the two pushes still wait for the allowance.
 A confirmed rewrite also sends the lists that the upgrade to saved file lists left to the allowance to the regular file step, where they were read before the rewrite.
-A repair pass records the parked forced pushes of one branch as one confirmed rewrite at the newest forced push's time, and a later parked push with no `forced` flag as a move at its own time, so the lists read between the two wait for the allowance.
+A repair pass marks the parked pushes of one branch that name no `forced` flag as one move at the newest of their push times, and then the parked forced pushes as one confirmed rewrite at the newest of theirs, so the lists read between a forced push and a later push with no `forced` flag wait for the allowance.
+A parked push with no usable push time is marked as the branch's newest move.
 Until the repair pass records a parked move, none of the branch's saved file lists counts as current, so a list read before a parked force push judges no code owners.
 The repair records a parked push at its own push time, so it does not drop the lists read after a later forced push, or a later push with no `forced` flag, that the window recorded first.
 A later ordinary push records no move, so a parked force push still drops the lists read after it.
@@ -115,6 +116,8 @@ A partial read that leaves `read_at` because more pull requests are owed than on
 A partial read that did not get the CODEOWNERS file, or that leaves `read_at` only because a repair read failed, does not, so a repository whose GitHub reads fail still gives way after `GitHubReadBound`.
 A complete read that did not get the CODEOWNERS file of its base leaves `read_at` too, though it records `complete_read_at`, so while the file stays unread the window gives way after `GitHubReadBound`, and a later complete read does not turn the heads that wait for their code owners back to Not judged.
 A failed read of the file at the base whose file the window already holds counts as a read of that file.
+Any other failed read marks the file owed, so each repair pass after it asks for the file again and leaves `read_at` too.
+The first read of a repository that does not get the file records `read_at` at the time the evaluator began to watch the repository, where it did, so a give-way that began before that read goes on.
 A complete read ends each repair owed before it began whose pull request it read, a `mergeable` repair only where GitHub answered `MERGEABLE`, or `CONFLICTING` at its current base; a repair owed again during the read, and one of a pull request that the read passed over (one with no approval, where the merge bot is off), stay owed.
 The `dispatch: merge window repository repair` line's `uncounted` field lists why a partial read left `read_at`: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, `codeowners_unread`, or `events_behind` (events not applied through the pass's start).
 A `dispatch: merge window repository read` line has the field only where the complete read left `read_at`, with `codeowners_unread`.

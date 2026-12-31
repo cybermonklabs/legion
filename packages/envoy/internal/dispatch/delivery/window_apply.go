@@ -599,17 +599,18 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 		return false, err
 	}
 	if move != nil {
+		newest := func(owed, parked string) string {
+			return `case when ` + owed + ` = '-infinity' or ` + parked + ` = '-infinity' then '-infinity'::timestamptz else greatest(` + owed + `, ` + parked + `) end`
+		}
 		if _, err := tx.Exec(ctx, `
-			insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain, pushed_at, rewrite_pushed_at, pushed_owed_at)
-			select $1, $2, parked_at, $3::boolean, $4::timestamptz, case when not $3 then $4::timestamptz end, parked_at
-			from (select clock_timestamp() as parked_at) clock
+			insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain, uncertain_pushed_at, rewrite_pushed_at, pushed_owed_at)
+			select $1, $2, parked_at, $3::boolean, case when $3 then pushed end, case when not $3 then pushed end, parked_at
+			from (select clock_timestamp() as parked_at, coalesce($4::timestamptz, '-infinity') as pushed) clock
 			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain,
-				pushed_at = case when owed.pushed_owed_at = owed.owed_at and owed.pushed_at is not null and excluded.pushed_at is not null
-					then greatest(owed.pushed_at, excluded.pushed_at) end,
-				rewrite_pushed_at = case when excluded.uncertain then case when owed.pushed_owed_at = owed.owed_at then owed.rewrite_pushed_at end
-					when owed.uncertain then excluded.rewrite_pushed_at
-					when owed.pushed_owed_at = owed.owed_at and owed.rewrite_pushed_at is not null and excluded.rewrite_pushed_at is not null
-						then greatest(owed.rewrite_pushed_at, excluded.rewrite_pushed_at) end,
+				uncertain_pushed_at = `+newest(`(case when owed.pushed_owed_at = owed.owed_at then owed.uncertain_pushed_at
+					when owed.uncertain then '-infinity'::timestamptz end)`, "excluded.uncertain_pushed_at")+`,
+				rewrite_pushed_at = `+newest(`(case when owed.pushed_owed_at = owed.owed_at then owed.rewrite_pushed_at
+					when not owed.uncertain then '-infinity'::timestamptz end)`, "excluded.rewrite_pushed_at")+`,
 				pushed_owed_at = excluded.owed_at`,
 			repo, move.ref, move.uncertain, move.pushedAt); err != nil {
 			return false, err

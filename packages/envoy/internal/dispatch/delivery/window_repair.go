@@ -424,32 +424,34 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	rows, err := tx.Query(ctx, `
-		select base_ref, uncertain, case when pushed_owed_at = owed_at then pushed_at end, case when pushed_owed_at = owed_at then rewrite_pushed_at end
+		select base_ref, uncertain or coalesce(pushed_owed_at = owed_at and uncertain_pushed_at is not null, false), not uncertain,
+			case when pushed_owed_at = owed_at then nullif(uncertain_pushed_at, '-infinity') end,
+			case when pushed_owed_at = owed_at then nullif(rewrite_pushed_at, '-infinity') end
 		from merge_window_base_moves_owed where repo = $1 order by base_ref for update`, repo)
 	if err != nil {
 		return err
 	}
 	type owedMove struct {
-		ref                   string
-		uncertain             bool
-		pushedAt, rewrittenAt *time.Time
+		ref                      string
+		uncertain, rewritten     bool
+		uncertainAt, rewrittenAt *time.Time
 	}
 	moves, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedMove, error) {
 		var move owedMove
-		return move, row.Scan(&move.ref, &move.uncertain, &move.pushedAt, &move.rewrittenAt)
+		return move, row.Scan(&move.ref, &move.uncertain, &move.rewritten, &move.uncertainAt, &move.rewrittenAt)
 	})
 	if err != nil || len(moves) == 0 {
 		return err
 	}
 	refs := make([]string, len(moves))
 	for i, move := range moves {
-		if !move.uncertain {
-			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.rewrittenAt, false); err != nil {
+		if move.uncertain {
+			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.uncertainAt, true); err != nil {
 				return err
 			}
 		}
-		if move.uncertain || move.pushedAt != nil && move.rewrittenAt != nil && move.pushedAt.After(*move.rewrittenAt) {
-			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.pushedAt, true); err != nil {
+		if move.rewritten {
+			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.rewrittenAt, false); err != nil {
 				return err
 			}
 		}

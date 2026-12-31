@@ -714,16 +714,13 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	whole = complete
 	stage = "code owners"
 	readFile := (complete || codeOwnersOwed) && !lagging
-	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, readFile, cost)
+	owners, codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, readFile, cost)
 	if err != nil {
 		return whole, err
 	}
 	stage = "prune files"
 	if err := r.pruneWindowFiles(ctx, repo); err != nil {
 		return whole, err
-	}
-	if (complete || codeOwnersOwed) && !codeOwnersRead {
-		left = append(left, windowLeftCodeOwners)
 	}
 	stage = "prune checks"
 	if _, err := duty.ExecFenced(ctx, r.pool, `
@@ -753,20 +750,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			return whole, err
 		}
 	}
-	var readAt *time.Time
-	switch {
-	case complete && slices.Contains(left, windowLeftCodeOwners):
-	case complete:
-		readAt = &queue.started
-	case !r.caughtUp(ctx, through):
-		left = append(left, windowLeftEvents)
-	case len(left) == 0:
-		readAt = &through.at
-	}
-	forced := 0
-	if !slices.Contains(left, windowLeftCodeOwners) && (slices.Contains(left, windowLeftBound) || slices.Contains(left, windowLeftEvents)) {
-		forced = windowColdReadPeriods - 1
-	}
+	eventsCaughtUp := complete || r.caughtUp(ctx, through)
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c
 		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
@@ -790,6 +774,30 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	reviews := rules.reviews
 	stage = "record repository"
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
+		if owners != nil {
+			read, err := writeWindowCodeOwners(writeCtx, tx, full, queue.branch, queue.base, prior, priorMovedAt, lagging, *owners)
+			if err != nil {
+				return false, err
+			}
+			codeOwnersRead = read
+		}
+		if (complete || codeOwnersOwed) && !codeOwnersRead {
+			left = append(left, windowLeftCodeOwners)
+		}
+		var readAt *time.Time
+		switch {
+		case complete && slices.Contains(left, windowLeftCodeOwners):
+		case complete:
+			readAt = &queue.started
+		case !eventsCaughtUp:
+			left = append(left, windowLeftEvents)
+		case len(left) == 0:
+			readAt = &through.at
+		}
+		forced := 0
+		if !slices.Contains(left, windowLeftCodeOwners) && (slices.Contains(left, windowLeftBound) || slices.Contains(left, windowLeftEvents)) {
+			forced = windowColdReadPeriods - 1
+		}
 		var changed bool
 		err := tx.QueryRow(writeCtx, `
 		with prior as (
@@ -799,7 +807,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
-		values ($1, $2, $3, $4, coalesce($5, $16::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $18, case when $15 then $16::timestamptz end, not $14)
+		values ($1, $2, $3, $4, coalesce($5, (select p.watched_at from merge_window_passes p where p.repo = $1), $16::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $18,
+			case when $15 then $16::timestamptz end, not $14)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when not $20 and (merge_window_repositories.base_sha = $6 and merge_window_repositories.base_moved_at is not distinct from $21::timestamptz
 					or merge_window_repositories.default_branch <> excluded.default_branch)
@@ -818,15 +827,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 				when merge_window_repositories.mergeable_unknown_base is not distinct from $3 then merge_window_repositories.mergeable_unknown_reads + 1
 				else 1 end,
 			mergeable_unknown_base = case when not $15 then merge_window_repositories.mergeable_unknown_base when $17 then $3 end,
-			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 and merge_window_repositories.base_moved_at is not distinct from $21::timestamptz
-				then false else merge_window_repositories.code_owners_owed end
+			code_owners_owed = case when $22 then true
+				when $14 and merge_window_repositories.base_sha = $6 and merge_window_repositories.base_moved_at is not distinct from $21::timestamptz then false
+				else merge_window_repositories.code_owners_owed end
 		returning repo, default_branch, read_at
 		)
 		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
 		from prior cross join written r left join repository_default_branches b using (repo)`,
 			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
-			complete, queue.started, unknown, queue.private, forced, lagging, priorMovedAt).Scan(&changed)
+			complete, queue.started, unknown, queue.private, forced, lagging, priorMovedAt, slices.Contains(left, windowLeftCodeOwners)).Scan(&changed)
 		return changed, err
 	})
 	return whole, err

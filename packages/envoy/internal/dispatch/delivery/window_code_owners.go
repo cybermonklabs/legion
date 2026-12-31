@@ -51,29 +51,43 @@ type WindowCodeOwners struct {
 	Path, Content, Unread string
 }
 
-func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, readFile bool, cost *windowPassCost) (fileRead bool, err error) {
+func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, readFile bool, cost *windowPassCost) (owners *WindowCodeOwners, fileRead bool, err error) {
 	if !rules.reviews.CodeOwners || r.approvalCheck.CheckMode(rules.required) || !readFile {
-		return readFile, nil
+		return nil, readFile, nil
 	}
-	owners, err := r.readCodeOwnersFile(ctx, repo, base, cost)
+	read, err := r.readCodeOwnersFile(ctx, repo, base, cost)
 	if windowReadEnds(ctx, err) {
-		return false, err
+		return nil, false, err
 	}
 	if err != nil {
 		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
-		owners = WindowCodeOwners{Unread: err.Error()}
+		read = WindowCodeOwners{Unread: err.Error()}
 	}
-	tag, err := duty.ExecFenced(ctx, r.pool, `
+	return &read, false, nil
+}
+
+func writeWindowCodeOwners(ctx context.Context, tx pgx.Tx, repo, branch, base, prior string, priorMovedAt *time.Time, lagging bool, owners WindowCodeOwners) (bool, error) {
+	var stored, storedBranch string
+	var movedAt *time.Time
+	switch err := tx.QueryRow(ctx, `select base_sha, default_branch, base_moved_at from merge_window_repositories where repo = $1 for update`, repo).
+		Scan(&stored, &storedBranch, &movedAt); {
+	case errors.Is(err, pgx.ErrNoRows), stored == base && err == nil:
+	case err != nil:
+		return false, err
+	default:
+		unmoved := stored == prior && (movedAt == nil) == (priorMovedAt == nil) && (movedAt == nil || movedAt.Equal(*priorMovedAt))
+		if lagging || storedBranch == branch && !unmoved {
+			return false, nil
+		}
+	}
+	tag, err := tx.Exec(ctx, `
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
 			unread = excluded.unread, read_at = excluded.read_at
 		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
-		repo.full, base, owners.Path, owners.Content, owners.Unread)
-	if err != nil {
-		return false, err
-	}
-	return owners.Unread == "" || tag.RowsAffected() == 0, nil
+		repo, base, owners.Path, owners.Content, owners.Unread)
+	return err == nil && (owners.Unread == "" || tag.RowsAffected() == 0), err
 }
 
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
