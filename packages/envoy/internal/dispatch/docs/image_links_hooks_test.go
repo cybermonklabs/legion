@@ -86,13 +86,13 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 		{name: "a replace within a line", before: "Before PICTURE after.\n", after: "Before PICTURE later.\n", loads: true, write: replaceLine("Before " + linked + " later.")},
 		{name: "a replace within a line that refers to a footnote", before: "Before PICTURE after.[^a]\n\n[^a]: Note.\n", after: "Before PICTURE later[^a].[^a]\n\n[^a]: Note.\n", loads: true,
 			write: replaceLine("Before " + linked + " later[^a].")},
-		{name: "an accepted suggestion", before: "Before PICTURE after.\n", after: "Before PICTURE later.\n", loads: true,
+		{name: "an accepted suggestion", before: "Before PICTURE after.\n", after: "Before PICTURE PICTURE later.\n", loads: true,
 			write: func(t *testing.T, service *Service, artifactID string) {
-				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "Before  after.", nil); err != nil {
-					t.Fatalf("suggest another line: %v", err)
+				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "after.", nil); err != nil {
+					t.Fatalf("suggest another word: %v", err)
 				}
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					return service.AcceptSuggestion(ctx, artifactID, "", "s1", "Before "+linked+" later.", alice)
+					return service.AcceptSuggestion(ctx, artifactID, "", "s1", linked+" later.", alice)
 				}); err != nil {
 					t.Fatalf("accept the suggestion: %v", err)
 				}
