@@ -651,7 +651,7 @@ func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, version
 	eventIDs, seqs, specVersions := make([]int64, n), make([]int32, n), make([]*int32, n)
 	startedAts := make([]time.Time, n)
 	for index, v := range versions {
-		row := n - 1 - index
+		row := index
 		kinds[row], ids[row], issueKeys[row], projects[row] = v.Kind, v.ID, v.IssueKey, v.ProjectKey
 		eventIDs[row], seqs[row], startedAts[row] = v.EventID, v.EventSeq, v.StartedAt
 		bodies[row], bodyFroms[row] = v.Body, v.BodyFrom
