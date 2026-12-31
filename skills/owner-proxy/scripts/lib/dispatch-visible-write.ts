@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { type GitHubVisibleWrite, githubVisibleWrite } from "./github-visible-write.ts";
 import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
 import { claimReportPost } from "./report-post-budget.ts";
 import { appendRunReport } from "./run-report-file.ts";
@@ -86,6 +87,17 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
   );
 }
 
+type VisibleWrite = { source: "dispatch"; destination: string } | GitHubVisibleWrite;
+
+export function visibleCommandWrite(
+  cmd: readonly string[],
+  env: Environment
+): VisibleWrite | undefined {
+  if (basename(cmd[0] ?? "") === "gh") return githubVisibleWrite(cmd, env.GH_HOST);
+  const destination = dispatchVisibleDestination(cmd);
+  if (destination) return { source: "dispatch", destination };
+}
+
 export class DispatchDestinationRefused extends Error {
   constructor(readonly refusal: DispatchRefusal) {
     super(refusal.reason);
@@ -106,13 +118,20 @@ export async function refuseDispatchDestination(
   throw new DispatchDestinationRefused({ destination, reason });
 }
 
-export async function withVisibleDispatchWrite<T>(
-  destination: string,
+async function withVisibleWrite<T>(
+  write: VisibleWrite,
   run: () => Promise<T>,
-  env: Environment = process.env
+  env: Environment
 ): Promise<T> {
+  const { destination } = write;
   try {
-    assertReportDestination({ report_to: destination }, env);
+    if (write.source === "github") {
+      const isolated = isolatedReportOrigin(env);
+      if (!isolated || write.hostname !== new URL(isolated).host)
+        throw new Error(`GitHub write to ${destination} requires the attested loopback hostname`);
+    } else {
+      assertReportDestination({ report_to: destination }, env);
+    }
   } catch (error) {
     return refuseDispatchDestination(
       destination,
@@ -129,8 +148,19 @@ export function withDispatchPostBudget<T>(
   post: () => Promise<T>,
   summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>
 ): Promise<T | undefined> {
-  return withVisibleDispatchWrite(
-    destination,
+  return withVisiblePostBudget({ source: "dispatch", destination }, env, body, post, summarize);
+}
+
+export function withVisiblePostBudget<T>(
+  write: VisibleWrite,
+  env: Environment,
+  body: string | undefined,
+  post: () => Promise<T>,
+  summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>
+): Promise<T | undefined> {
+  const { destination } = write;
+  return withVisibleWrite(
+    write,
     async () => {
       const origin = isolatedReportOrigin(env);
       const issue = /^(?:dispatch:\/\/|\/api\/v[12]\/issues\/)?([A-Z][A-Z0-9]*-\d+)(?:\/|$)/.exec(
@@ -141,8 +171,8 @@ export function withDispatchPostBudget<T>(
         issue && origin ? { issue, origin } : undefined
       );
       if (!sent) return undefined;
-      return withVisibleDispatchWrite(
-        destination,
+      return withVisibleWrite(
+        write,
         async () => {
           const result = post();
           if (settled?.target && settled.target.origin === isolatedReportOrigin(env)) {

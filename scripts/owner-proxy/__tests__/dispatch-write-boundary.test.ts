@@ -7,7 +7,13 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 const commands = new URL("../../../skills/owner-proxy/scripts/lib/commands.ts", import.meta.url)
   .pathname;
 
-async function fixture(isolated: boolean, capped = false, updateOrigin = false, wrapped = false) {
+async function fixture(
+  isolated: boolean,
+  capped = false,
+  updateOrigin = false,
+  wrapped = false,
+  subprocesses?: { argv: string[][]; githubHost?: string }
+) {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-boundary-"));
   try {
     const log = join(dir, "dispatch.log");
@@ -17,6 +23,11 @@ async function fixture(isolated: boolean, capped = false, updateOrigin = false, 
     writeFileSync(
       join(dir, "dispatch"),
       '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FIXTURE_LOG"\nprintf "%s\\n" "$DISPATCH_URL" >> "$FIXTURE_ORIGINS"\nprintf "{}\\n"\n',
+      { mode: 0o700 }
+    );
+    writeFileSync(
+      join(dir, "gh"),
+      '#!/bin/sh\nprintf "gh %s\\n" "$*" >> "$FIXTURE_LOG"\nprintf "%s\\n" "$DISPATCH_URL" >> "$FIXTURE_ORIGINS"\nprintf "{}\\n"\n',
       { mode: 0o700 }
     );
     writeFileSync(
@@ -32,7 +43,7 @@ ${updateOrigin ? 'process.env.DISPATCH_URL = "http://127.0.0.1:32111";' : ""}
 const execute = (cmd) => captureCommand(cmd, {timeoutMs: 1000});
 const run = async () => {
 const results = [];
-for (const command of [
+for (const command of ${JSON.stringify(subprocesses?.argv ?? null)} ?? [
   ["dispatch", "api", "--path", "/api/v1/issues/PROBE-1"],
   ["dispatch", "doc-edit", "--ref", "dispatch://PROBE/artifact/plain-md"],
   ["dispatch", "comment", "--ref", "dispatch://PROBE-1"],
@@ -55,6 +66,7 @@ console.log(JSON.stringify(await run()));
         XDG_STATE_HOME: state,
         FIXTURE_LOG: log,
         FIXTURE_ORIGINS: originsPath,
+        GH_HOST: subprocesses?.githubHost ?? "github.com",
         ...attestation,
         DISPATCH_URL: updateOrigin ? "https://dispatch.example.invalid" : origin,
       },
@@ -126,4 +138,130 @@ test("an unsupported wrapper cannot start a visible write directly or through th
   const { calls, codes } = await fixture(false, false, false, true);
   expect(codes).toEqual([0, 0, 77, 77, 77, 77, 77]);
   expect(calls).toHaveLength(2);
+});
+
+const comments = "repos/example/project/issues/2/comments";
+const rerun = "repos/example/project/actions/jobs/55/rerun";
+const loopback = "127.0.0.1:32111";
+
+test("the GitHub command boundary blocks live comments and job reruns before spawn", async () => {
+  const { calls, codes, refusals } = await fixture(true, false, false, false, {
+    githubHost: "github.example.invalid",
+    argv: [
+      ["gh", "api", "--include", comments],
+      ["gh", "api", "--hostname", "github.com", "--method", "POST", comments, "-f", "body=hello"],
+      ["gh", "api", "--hostname=github.com", "--method=POST", rerun],
+      ["gh", "api", "-XPOST", rerun],
+      ["gh", "api", "--hostname", loopback, "--hostname=github.com", "-X", "POST", rerun],
+    ],
+  });
+  expect(calls).toEqual(["gh api --include repos/example/project/issues/2/comments"]);
+  expect(codes).toEqual([0, 77, 77, 77, 77]);
+  expect(refusals.map((row) => row.type)).toEqual(Array(4).fill("destination_refused"));
+});
+
+test("the GitHub command boundary blocks implicit writes to an unattested destination", async () => {
+  const { calls, codes } = await fixture(false, false, false, false, {
+    argv: [
+      ["gh", "api", "--include", comments],
+      ["gh", "api", comments, "-fbody=hello"],
+      ["gh", "api", comments, "--raw-field=body=hello"],
+      ["gh", "api", comments, "-F", "body=hello"],
+      ["gh", "api", comments, "--field", "body=hello"],
+      ["gh", "api", comments, "--input", "-"],
+      ["gh", "api", comments, "--input=payload.json"],
+      [
+        "gh",
+        "api",
+        "graphql",
+        "-f",
+        'query=query Read{viewer{login}} mutation Write{addComment(input:{subjectId:"id",body:"hello"}){clientMutationId}}',
+        "-f",
+        "operationName=Write",
+      ],
+      [
+        "gh",
+        "api",
+        "graphql?query=mutation%7BaddComment%7BclientMutationId%7D%7D",
+        "-f",
+        "query=query{viewer{login}}",
+      ],
+    ],
+  });
+  expect(calls).toEqual(["gh api --include repos/example/project/issues/2/comments"]);
+  expect(codes).toEqual([0, 77, 77, 77, 77, 77, 77, 77, 77]);
+});
+
+test("the GitHub command boundary refuses unclassified commands even with an attestation", async () => {
+  const { calls, codes } = await fixture(true, false, false, false, {
+    argv: [
+      ["gh", "api", "--include", comments],
+      ["gh", "api", "--hostname", loopback, "--method=PURGE", comments],
+      ["gh", "api", "--hostname", loopback, "-XPOST", `https://api.github.com/${comments}`],
+      ["gh", "issue", "comment", "2", "--body", "hello"],
+    ],
+  });
+  expect(calls).toEqual(["gh api --include repos/example/project/issues/2/comments"]);
+  expect(codes).toEqual([0, 77, 77, 77]);
+});
+
+test("the GitHub command boundary permits REST and GraphQL reads without an attestation", async () => {
+  const { calls, codes } = await fixture(false, false, false, false, {
+    argv: [
+      ["gh", "api", "--include", comments],
+      [
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "GET",
+        "--paginate",
+        "--slurp",
+        "orgs/example/audit-log?per_page=100",
+      ],
+      ["gh", "api", "repos/example/project/issues", "-XGET", "-F", "per_page=1"],
+      ["gh", "api", "--method=HEAD", comments],
+      [
+        "gh",
+        "api",
+        "graphql",
+        "--hostname",
+        "github.com",
+        "-f",
+        "query=query{viewer{login}}",
+        "-F",
+        "number=2",
+      ],
+    ],
+  });
+  expect(codes).toEqual([0, 0, 0, 0, 0]);
+  expect(calls).toEqual([
+    "gh api --include repos/example/project/issues/2/comments",
+    "gh api --hostname github.com --method GET --paginate --slurp orgs/example/audit-log?per_page=100",
+    "gh api repos/example/project/issues -XGET -F per_page=1",
+    "gh api --method=HEAD repos/example/project/issues/2/comments",
+    "gh api graphql --hostname github.com -f query=query{viewer{login}} -F number=2",
+  ]);
+});
+
+test("isolated GitHub writes use the same attempted-post cap as Dispatch", async () => {
+  const { calls, codes, refusals } = await fixture(true, false, false, false, {
+    githubHost: "github.example.invalid",
+    argv: [
+      ["dispatch", "comment", "--ref", "dispatch://PROBE-1"],
+      ["gh", "api", "--hostname", loopback, "--method=POST", comments, "-f", "body=hello"],
+      ["gh", "api", `--hostname=${loopback}`, "-XPOST", rerun],
+      ["dispatch", "comment", "--ref", "dispatch://PROBE-2"],
+    ],
+  });
+  expect(codes).toEqual([0, 0, 0, 78]);
+  expect(calls).toEqual([
+    "comment --ref dispatch://PROBE-1",
+    "gh api --hostname 127.0.0.1:32111 --method=POST repos/example/project/issues/2/comments -f body=hello",
+    "gh api --hostname=127.0.0.1:32111 -XPOST repos/example/project/actions/jobs/55/rerun",
+  ]);
+  expect(refusals).toMatchObject([
+    { type: "report_post_refused", destination: "dispatch://PROBE-2" },
+  ]);
 });

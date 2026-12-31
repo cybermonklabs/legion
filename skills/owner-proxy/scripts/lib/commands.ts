@@ -1,29 +1,17 @@
 import { createHash } from "node:crypto";
+import { type CommandResult, collectProcess, type ProcessOptions } from "./command-process.ts";
 import {
   checkProcessCommand,
   DispatchDestinationRefused,
-  type DispatchRefusal,
-  dispatchVisibleDestination,
-  withDispatchPostBudget,
+  visibleCommandWrite,
+  withVisiblePostBudget,
 } from "./dispatch-visible-write.ts";
 import { field } from "./json.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
 
-export interface CommandResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-  dispatchPostOmitted?: boolean;
-  dispatchRefusal?: DispatchRefusal;
-}
+export type { CommandResult } from "./command-process.ts";
 
-interface CaptureOptions {
-  timeoutMs: number;
-  cwd?: string;
-  env?: Record<string, string | undefined>;
-  stdin?: string;
-}
+type CaptureOptions = ProcessOptions;
 
 export function captureCommand(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
   return captureProcess(cmd, options);
@@ -37,7 +25,7 @@ export function captureKeyedDispatchCreate(
   path: string,
   key: string,
   body: Record<string, unknown>,
-  options: Omit<CaptureOptions, "stdin">
+  { keyedOutcome, ...options }: Omit<CaptureOptions, "stdin"> & { keyedOutcome?: boolean }
 ): Promise<CommandResult> {
   return captureCommand(
     [
@@ -49,6 +37,7 @@ export function captureKeyedDispatchCreate(
       "POST",
       "--idempotency-key",
       key,
+      ...(keyedOutcome === true ? ["--keyed-outcome"] : []),
       "--body-file",
       "-",
     ],
@@ -66,10 +55,10 @@ async function captureProcess(
   const spawn = () => collectProcess(cmd, { ...options, env });
   try {
     checkProcessCommand(cmd);
-    const destination = dispatchVisibleDestination(cmd);
-    if (!destination || ledger) return await spawn();
-    const result = await withDispatchPostBudget(
-      destination,
+    const write = visibleCommandWrite(cmd, env);
+    if (!write || ledger) return await spawn();
+    const result = await withVisiblePostBudget(
+      write,
       env,
       options.stdin,
       spawn,
@@ -87,7 +76,10 @@ async function captureProcess(
       result ?? {
         code: 78,
         stdout: "",
-        stderr: "Dispatch post omitted by the shared report budget",
+        stderr:
+          write.source === "github"
+            ? "GitHub write omitted by the shared report budget"
+            : "Dispatch post omitted by the shared report budget",
         timedOut: false,
         dispatchPostOmitted: true,
       }
@@ -110,58 +102,6 @@ export function captureDispatchLedgerCommand(
   if (cmd[0] !== "dispatch" || (cmd[1] !== "artifact" && cmd[1] !== "doc-edit"))
     throw new Error("Unknown Dispatch ledger operation");
   return captureProcess(cmd, options, true);
-}
-
-async function collectProcess(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
-  const spawn = () =>
-    Bun.spawn({
-      cmd,
-      cwd: options.cwd,
-      env: options.env,
-      stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  let child: ReturnType<typeof spawn>;
-  try {
-    child = spawn();
-  } catch (error) {
-    const why = error instanceof Error ? error.message : String(error);
-    return { code: 127, stdout: "", stderr: `${cmd[0]} could not start: ${why}`, timedOut: false };
-  }
-  const stdoutReader = child.stdout.getReader();
-  const stderrReader = child.stderr.getReader();
-  const stdout: Uint8Array[] = [];
-  const stderr: Uint8Array[] = [];
-  const drain = async (reader: ReadableStreamDefaultReader<Uint8Array>, chunks: Uint8Array[]) => {
-    while (true) {
-      const part = await reader.read();
-      if (part.done) return;
-      chunks.push(part.value);
-    }
-  };
-  const finished = Promise.all([
-    drain(stdoutReader, stdout),
-    drain(stderrReader, stderr),
-    child.exited,
-  ]);
-  const limit = Promise.withResolvers<null>();
-  const timer = setTimeout(() => limit.resolve(null), options.timeoutMs);
-  try {
-    const done = await Promise.race([finished, limit.promise]);
-    if (done === null) {
-      child.kill("SIGKILL");
-      await Promise.all([stdoutReader.cancel(), stderrReader.cancel(), child.exited]);
-    }
-    return {
-      code: done === null ? null : done[2],
-      stdout: Buffer.concat(stdout).toString("utf8"),
-      stderr: Buffer.concat(stderr).toString("utf8"),
-      timedOut: done === null,
-    };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export async function captureText(
