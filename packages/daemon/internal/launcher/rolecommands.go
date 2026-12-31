@@ -184,7 +184,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		}
 		return fmt.Errorf("%w: %s for role %s", errCommandUnreported, command.Argv[0], m.role)
 	}
-	return cmp.Or(unheld, awaitRoleCommand(ctx, command, wait, func() {
+	return cmp.Or(unheld, m.awaitRoleCommand(ctx, command, wait, func() {
 		_ = process.cmd.Process.Kill()
 		_ = m.endSpaces(space)
 	}))
@@ -209,7 +209,7 @@ func (m *manager) runInGroup(ctx context.Context, command roleCommand) error {
 	}
 	defer started()
 	group := cmd.Process.Pid
-	return awaitRoleCommand(ctx, command, func() error {
+	return m.awaitRoleCommand(ctx, command, func() error {
 		waitErr := waitForGroup(cmd)
 		if waitErr == nil {
 			return nil
@@ -276,7 +276,9 @@ func (m *manager) startInSpace(ctx context.Context, cmd *exec.Cmd) (started func
 	return started, space, unheld, err
 }
 
-func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() error, end func()) error {
+// awaitRoleCommand waits for a command, and ends it with ctx. One that outlives its end counts as left
+// until it is gone.
+func (m *manager) awaitRoleCommand(ctx context.Context, command roleCommand, wait func() error, end func()) error {
 	done := make(chan error, 1)
 	go func() { done <- wait() }()
 	select {
@@ -289,6 +291,11 @@ func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() erro
 	case <-done:
 		return ctx.Err()
 	case <-time.After(roleCommandDrain + time.Second):
+		m.commandsLeft.Add(1)
+		go func() {
+			<-done
+			m.commandsLeft.Add(-1)
+		}()
 		return fmt.Errorf("%w: %s", errCommandLeft, command.Argv[0])
 	}
 }

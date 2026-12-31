@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -557,9 +558,7 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 		":::ask{#store}\nWhich store?\n:::\n\n:::ask{#name}\nWhich name?\n:::\n\n:::ask{#port}\nWhich port?\n:::\n")
 	whole, _ := waitForOpenQuestions(t, handler, issue.Key, 3)
 	first, broken, last := whole.OpenQuestions[0].ID, whole.OpenQuestions[1].ID, whole.OpenQuestions[2].ID
-	if tag, err := database.Pool.Exec(context.Background(), `update asks set author = '"alice"'::jsonb where id = $1::uuid`, broken); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("write an author that is no actor on the row of ask %s: %v", broken, err)
-	}
+	facts.SetAuthor(t, database.Pool, "ask", broken, `"alice"`)
 
 	said := ""
 	for _, read := range []struct{ name, target string }{
