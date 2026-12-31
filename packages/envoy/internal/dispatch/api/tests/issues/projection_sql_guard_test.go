@@ -11,10 +11,14 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,24 +45,21 @@ type sqlProjectionReport struct {
 	unresolved      []string
 }
 
-func inspectProjectionSQL(sql string, walk func(string, eventidtest.Visitor) error) (sqlProjectionReport, error) {
+func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
-	err := walk(sql, eventidtest.Visitor{
-		SQLNodes: map[string]func(json.RawMessage) error{
-			"InsertStmt": func(body json.RawMessage) error {
+	err := eventidtest.Walk(sql, eventidtest.Visitor{
+		SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
+			switch kind {
+			case "InsertStmt":
 				if table, ok := projectedTargetRelation(body, "relation", columns); ok {
 					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "insert into " + table, held: true})
 				}
-				return nil
-			},
-			"DeleteStmt": func(body json.RawMessage) error {
+			case "DeleteStmt":
 				if table, ok := projectedTargetRelation(body, "relation", columns); ok {
 					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "delete from " + table, held: true})
 				}
-				return nil
-			},
-			"TruncateStmt": func(body json.RawMessage) error {
+			case "TruncateStmt":
 				fields, ok := eventidtest.ObjectFields(body)
 				if !ok {
 					return nil
@@ -69,9 +70,7 @@ func inspectProjectionSQL(sql string, walk func(string, eventidtest.Visitor) err
 						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "truncate " + table, held: true})
 					}
 				}
-				return nil
-			},
-			"CopyStmt": func(body json.RawMessage) error {
+			case "CopyStmt":
 				fields, ok := eventidtest.ObjectFields(body)
 				if !ok || string(fields["is_from"]) != "true" {
 					return nil
@@ -79,9 +78,7 @@ func inspectProjectionSQL(sql string, walk func(string, eventidtest.Visitor) err
 				if table, ok := projectedRangeVar(fields["relation"], columns); ok {
 					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "copy " + table + " from", held: true})
 				}
-				return nil
-			},
-			"UpdateStmt": func(body json.RawMessage) error {
+			case "UpdateStmt":
 				fields, ok := eventidtest.ObjectFields(body)
 				if !ok {
 					return nil
@@ -90,9 +87,7 @@ func inspectProjectionSQL(sql string, walk func(string, eventidtest.Visitor) err
 					clause, held := classifyUpdateTargets(table, fields["relation"], fields["targetList"], columns)
 					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: clause, held: held})
 				}
-				return nil
-			},
-			"MergeStmt": func(body json.RawMessage) error {
+			case "MergeStmt":
 				fields, ok := eventidtest.ObjectFields(body)
 				if !ok {
 					return nil
@@ -130,8 +125,8 @@ func inspectProjectionSQL(sql string, walk func(string, eventidtest.Visitor) err
 						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge into " + table + " with unrecognized action", held: true})
 					}
 				}
-				return nil
-			},
+			}
+			return nil
 		},
 		DynamicSQL: func(event eventidtest.DynamicEvent) error {
 			if account, ok := matchVerifiedTextTreeDDL(event); ok {
@@ -652,12 +647,16 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	t.Helper()
 	distinct := slices.Compact(slices.Sorted(slices.Values(texts)))
 	inspections := make([]sqlInspection, len(distinct))
-	testwait.Returns(t, "PostgreSQL's parser to read each SQL text", func() {
-		var parses eventidtest.ParseCache
-		for i, sql := range distinct {
-			inspections[i].report, inspections[i].err = inspectProjectionSQL(sql, parses.Walk)
-		}
-	})
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), apitest.ApiTestParallelism, len(distinct)) {
+		workers.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(distinct); i = int(next.Add(1)) - 1 {
+				inspections[i].report, inspections[i].err = inspectSQLForProjectionWrites(distinct[i])
+			}
+		})
+	}
+	testwait.Returns(t, "PostgreSQL's parser to read each SQL text", workers.Wait)
 	return func(sql string) (sqlProjectionReport, error) {
 		i, found := slices.BinarySearch(distinct, sql)
 		if !found {

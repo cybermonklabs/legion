@@ -18,16 +18,13 @@ type DynamicEvent struct {
 	Location    int
 }
 
-// Visitor observes PostgreSQL nodes and accounts for unresolved SQL. SQLNode observes every
-// node. SQLNodes registers additional observers by kind and is read-only during a walk.
-// An error from a node observer or DynamicSQL stops the traversal and is returned unchanged
-// by Walk. NestedSQL, where it is set, stands around the walk of each SQL text that a routine
-// or a statement holds, and returns that walk's error unchanged. The walk visits the same
-// nodes for the same text wherever the text stands, so a visitor that keeps what it read
-// from a text needs no second walk of it.
+// Visitor observes PostgreSQL nodes and accounts for unresolved SQL. An error from SQLNode or
+// DynamicSQL stops the traversal and is returned unchanged by Walk. NestedSQL, where it is set,
+// stands around the walk of each SQL text that a routine or a statement holds, and returns that
+// walk's error unchanged. The walk visits the same nodes for the same text wherever the text
+// stands, so a visitor that keeps what it read from a text needs no second walk of it.
 type Visitor struct {
 	SQLNode    func(kind string, body json.RawMessage, statement string, location int) error
-	SQLNodes   map[string]func(body json.RawMessage) error
 	DynamicSQL func(event DynamicEvent) error
 	NestedSQL  func(sql string, walk func() error) error
 }
@@ -38,19 +35,7 @@ type Visitor struct {
 // and constant ts_stat and ts_rewrite queries it holds. Missing dynamic-SQL handling is an error,
 // not evidence that an unread body is clear.
 func Walk(sql string, visitor Visitor) error {
-	return (*ParseCache)(nil).Walk(sql, visitor)
-}
-
-// ParseCache keeps successful parses of nested SQL and PL/pgSQL for a series of walks.
-// Each walk still reads its own statements and calls its visitor at each occurrence.
-// A zero ParseCache is ready to use. Use the cache from one goroutine at a time.
-type ParseCache struct {
-	sql, routines parsedTrees
-}
-
-// Walk reads sql as Walk does, reusing immutable parse trees for nested text.
-func (p *ParseCache) Walk(sql string, visitor Visitor) error {
-	err := p.walkSQL(sql, &visitor, parseSQLJSON)
+	err := walkSQL(sql, &visitor)
 	var callback *visitorError
 	if errors.As(err, &callback) {
 		return callback.err
@@ -88,42 +73,25 @@ func (w *sqlWalker) visitNode(kind string, body json.RawMessage) error {
 			return &visitorError{err}
 		}
 	}
-	if visit := w.visitor.SQLNodes[kind]; visit != nil {
-		if err := visit(body); err != nil {
-			return &visitorError{err}
-		}
-	}
-	if read := w.sqlNodeReader(kind); read != nil {
-		return read(body)
-	}
-	return nil
-}
-
-func (w *sqlWalker) sqlNodeReader(kind string) func(json.RawMessage) error {
 	switch kind {
 	case "DoStmt":
-		return func(body json.RawMessage) error { return w.readRoutine(body, true) }
+		return w.readRoutine(body, true)
 	case "CreateFunctionStmt":
-		return func(body json.RawMessage) error { return w.readRoutine(body, false) }
+		return w.readRoutine(body, false)
 	case "FuncCall":
-		return w.readSQLFunction
-	}
-	return nil
-}
-
-func (w *sqlWalker) readSQLFunction(body json.RawMessage) error {
-	fields, _ := objectFields(body)
-	name := functionName(fields["funcname"])
-	switch name {
-	case "ts_stat":
-		return w.readQueryArgument(fields, 0, name)
-	case "ts_rewrite":
-		if args, _ := rawList(fields["args"]); len(args) != 3 {
-			return w.readQueryArgument(fields, 1, name)
+		fields, _ := objectFields(body)
+		name := functionName(fields["funcname"])
+		switch name {
+		case "ts_stat":
+			return w.readQueryArgument(fields, 0, name)
+		case "ts_rewrite":
+			if args, _ := rawList(fields["args"]); len(args) != 3 {
+				return w.readQueryArgument(fields, 1, name)
+			}
+		case "dblink", "dblink_exec", "dblink_send_query", "dblink_open",
+			"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema":
+			return w.unreadable(name, "", nil, false)
 		}
-	case "dblink", "dblink_exec", "dblink_send_query", "dblink_open",
-		"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema":
-		return w.unreadable(name, "", nil, false)
 	}
 	return nil
 }
