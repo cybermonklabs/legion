@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -43,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -100,12 +102,13 @@ type e2eRig struct {
 	issuer                string
 	atServed, atCanonical e2eClient
 	agent                 *ciphertokentest.Caller
+	brokerTokenGiveUp     string
 	binary                string
 }
 
 func newE2ERig(t *testing.T) *e2eRig {
 	t.Helper()
-	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t)}
+	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t), brokerTokenGiveUp: clock.DeadlineAt(testwait.GiveUpAt(t)).String()}
 	rig.pool, rig.caPEM, rig.serving = e2eCertificates(t)
 	rig.holds("served-agents", e2eBrokerToken, rig.agent)
 	rig.atServed = e2eClient{id: "dispatch-at-b", secret: e2eRandom(t), callback: e2eServed + "/auth/callback"}
@@ -179,6 +182,7 @@ func (r *e2eRig) settings(client e2eClient) map[string]string {
 		"DISPATCH_SIGNIN_GROUP":                     e2eGroup,
 		"DISPATCH_AGENT_SECRETS_URL":                r.broker.Server.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": r.accountToken,
+		"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP":        r.brokerTokenGiveUp,
 	}
 }
 
@@ -475,6 +479,23 @@ func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string
 	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
 }
 
+func runtimeSource(t *testing.T) string {
+	t.Helper()
+	dir, err := testcheckout.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(filepath.Join(dir, "../../../.."))
+}
+
+func runtimeFixture(t *testing.T, path string) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return testcheckout.Runfile(path)
+	}
+	return filepath.Join(runtimeSource(t), path)
+}
+
 const dispatchCLIEnv = "DISPATCH_TEST_CLI"
 
 func e2eDispatchCLI(t *testing.T) (bun, cli string) {
@@ -527,7 +548,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
-		if _, listened := listeningAddress(process.Output.String()); listened {
+		if logLine(listeningMessage).in(process.Output.String()) {
 			return true, true
 		}
 		select {
@@ -551,7 +572,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 		}
 	}
 	t.Logf("a start with %s: exit %d; %s", what, code, refusal)
-	if _, listened := listeningAddress(output); code == 0 || !strings.Contains(output, naming) || listened {
+	if code == 0 || !strings.Contains(output, naming) || logLine(listeningMessage).in(output) {
 		t.Errorf("a start with %s exited %d, want a refusal naming %q before it serves:\n%s", what, code, naming, output)
 	}
 }
@@ -569,7 +590,7 @@ func e2eLogFields(line dispatchlog.Line) map[string]string {
 func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
-	for _, line := range dispatchlog.ServerLinesEitherForm(output[min(since, len(output)):]) {
+	for _, line := range s.process.linesOf(output[min(since, len(output)):]) {
 		if line.Message == message {
 			lines = append(lines, e2eLogFields(line))
 		}
@@ -577,21 +598,25 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	return lines
 }
 
-// TestTheServedAddressesLineReaderTakesBothForms reads, from the captured stderr of a start with
-// slog's text handler, as this tree's server writes, and of one with logging.NewCloudHandler's
-// JSON, each the output of a start that served one GET /api/v1/whoami and one on the previous
-// shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token line.
-func TestTheServedAddressesLineReaderTakesBothForms(t *testing.T) {
+// TestTheServedAddressesLineReaderReadsEachBuildsLines reads, from the captured stderr of an earlier
+// build's start with slog's text handler and of a start with logging.NewCloudHandler's JSON, as this
+// tree's server writes, each the output of a start that served one GET /api/v1/whoami and one on the
+// previous shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token
+// line.
+func TestTheServedAddressesLineReaderReadsEachBuildsLines(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ fixture, host string }{
-		{"text.stderr", "127.0.0.1:17431"},
-		{"json.stderr", "127.0.0.1:17491"},
+	for _, row := range []struct {
+		fixture, host string
+		earlierBuild  bool
+	}{
+		{"text.stderr", "127.0.0.1:17431", true},
+		{"json.stderr", "127.0.0.1:17491", false},
 	} {
 		t.Run(row.fixture, func(t *testing.T) {
 			t.Parallel()
 			logged := &cmdtest.LockedBuffer{}
 			_, _ = logged.Write([]byte(serverLinesFixture(t, row.fixture)))
-			server := &e2eServer{process: &dispatchProcess{Process: &cmdtest.Process{Output: logged}}}
+			server := &e2eServer{process: &dispatchProcess{Process: &cmdtest.Process{Output: logged}, earlierBuild: row.earlierBuild}}
 			for _, read := range []struct {
 				message string
 				want    map[string]string

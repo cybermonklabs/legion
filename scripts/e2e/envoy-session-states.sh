@@ -519,9 +519,9 @@ echo "ok prerequisites"
 begin build
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the listener, natsd and fixturebuckets from this checkout"
 if [ -n "$needs_dispatch" ]; then
@@ -693,7 +693,7 @@ dispatch_cli() {
 make_issue() {
   local session=$1 title=$2
   dispatch_person GET /api/v1/whoami || return 1
-  if ! dispatch_api POST /api/v1/projects \
+  if ! dispatch_api POST /api/v2/projects \
     "$(jq -cn --arg k "$dispatch_project" --arg s "$session" --arg a "$dispatch_person_login" \
       '{key:$k,name:$k,default_assignee:$a,actor:{id:$s,kind:"session"}}')"; then
     { [ "$api_status" = 409 ] && jq -e '.code == "PROJECT_EXISTS"' "$answer" >/dev/null; } || return 1

@@ -1,13 +1,18 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
 
 go_library(
     name = "apirefusal",
     srcs = [
+        "agent.go",
         "apirefusal.go",
         "callersite.go",
         "live.go",
         "logfields.go",
+        "nohooks.go",
         "policy.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apirefusal",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -23,10 +28,13 @@ go_test(
     name = "apirefusal_test",
     size = "small",
     srcs = [
+        "agent_test.go",
+        "apirefusal_hooks_test.go",
         "apirefusal_test.go",
         "callersite_test.go",
         "live_test.go",
         "logfields_test.go",
+        "policy_hooks_test.go",
         "policy_test.go",
     ],
     deps = [
@@ -38,5 +46,23 @@ go_test(
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# apirefusal_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "apirefusal_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "apirefusal_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnUndeclaredCodeIsLoggedAndAnsweredUnchanged"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )

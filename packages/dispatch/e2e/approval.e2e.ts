@@ -46,6 +46,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { expectView, viewPanel } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -79,16 +80,17 @@ test("a spec's approval is a human review pinned to its version: requested by th
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    const head = await askControls(page, requested.ask.id);
-    const approve = head.getByRole("button", { exact: true, name: "Approve" });
+    const card = await askControls(page, requested.ask.id);
+    const approve = card.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
-    const requestChanges = head.getByRole("button", { exact: true, name: "Request changes" });
+    const requestChanges = card.getByRole("button", { exact: true, name: "Request changes" });
     await expect(requestChanges).toBeVisible();
     await requestChanges.click();
-    const reason = page.getByRole("dialog", { name: "Request changes" });
-    await expect(reason.getByRole("button", { name: "Request changes" })).toBeDisabled();
-    await reason.getByRole("button", { name: "Cancel" }).click();
-    await expect(reason).toHaveCount(0);
+    await expect(card.getByRole("textbox", { name: "Reason (required)" })).toBeFocused();
+    const send = card.getByRole("button", { exact: true, name: "Send request for changes" });
+    await expect(send).toHaveAttribute("aria-disabled", "true");
+    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(send).toHaveCount(0);
     await approve.click();
     await expect(inboxRow(page, requested.ask.id)).toHaveCount(0);
     await expect
@@ -915,7 +917,7 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
     await expect(owner).toHaveAttribute("href", (await head.getAttribute("href")) ?? "");
     await owner.click();
     await expect(page).toHaveURL(specPath);
-    await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+    await expectView(page, "Spec");
     await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
 
     await navigateInApp(page, "/agents");
@@ -935,13 +937,10 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
 
     await page.goto(`/issues/${issue.key}/asks/${unanchoredAsk.id}`);
     await expect(page).toHaveURL(`/issues/${issue.key}/asks/${unanchoredAsk.id}`);
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-      "aria-selected",
-      "true"
+    await expectView(page, "All");
+    await expect(viewPanel(page, "All").getByTestId(`ask-${unanchoredAsk.id}`)).toContainText(
+      "Ship it?"
     );
-    await expect(
-      page.locator("#issue-conversation-panel").getByTestId(`ask-${unanchoredAsk.id}`)
-    ).toContainText("Ship it?");
   } finally {
     await alice.close();
   }
@@ -971,9 +970,7 @@ test("an open approval ask's document link reaches the issue's Conversation, and
 
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = page
-      .locator("#issue-conversation-panel")
-      .getByTestId(`ask-${requested.ask.id}`);
+    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${requested.ask.id}`);
     const conversationLink = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(conversationLink).toBeVisible();
     await conversationLink.click();
@@ -1028,9 +1025,7 @@ test("an approval ask keeps its document link and the version it asked about onc
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = page
-      .locator("#issue-conversation-panel")
-      .getByTestId(`ask-${requested.ask.id}`);
+    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${requested.ask.id}`);
     await expect(conversationCard).toContainText("Answered by");
     const link = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(link).toBeVisible();
@@ -1047,20 +1042,23 @@ async function openDrawer(page: Page): Promise<void> {
   await expect(drawer(page)).toBeVisible();
 }
 
-function markOf(scope: Page | Locator, rowId: string): Locator {
-  return scope.locator(`[data-inbox-row="${rowId}"] [data-inbox-approval]`);
+const ROW_MARK = "[data-inbox-approval]";
+const CARD_MARK = "[data-inbox-approval-line] [data-inbox-approval-state]";
+
+function markOf(scope: Page | Locator, rowId: string, mark: string = ROW_MARK): Locator {
+  return scope.locator(`[data-inbox-row="${rowId}"] ${mark}`);
 }
 
-function paneHead(page: Page): Locator {
-  return inboxPane(page).locator("header").first();
+function paneCard(page: Page): Locator {
+  return inboxPane(page).locator("article[data-ask-card], article[data-inbox-thread-card]").first();
 }
 
 function paneLines(page: Page): Locator {
-  return paneHead(page).locator("[data-inbox-approval-line]");
+  return paneCard(page).locator("[data-inbox-approval-line]");
 }
 
 function paneLine(page: Page, step: string): Locator {
-  return paneHead(page).locator(`[data-inbox-approval-line="${step}"]`);
+  return paneCard(page).locator(`[data-inbox-approval-line="${step}"]`);
 }
 
 async function expectGateLines(
@@ -1182,15 +1180,21 @@ test("the five approval states of an issue", async ({ browser }) => {
     await expect(head.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(head.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
     await expect(paneLines(page)).toHaveCount(1);
-    await expect(head.getByRole("button", { name: /^Awaiting approval/ })).toHaveCount(1);
-    await expect(head.locator("[data-inbox-approval-state]")).toHaveCount(0);
+    await expect(paneLine(page, "spec").locator("[data-inbox-approval-state]")).toHaveText(
+      "Awaiting approval"
+    );
+    await expect(head.locator("[data-inbox-approval-state]")).toHaveCount(1);
+    await expect(head.locator("[data-ask-more-menu] [data-ask-reviews]")).toHaveCount(1);
 
     await expect(markOf(page, again.row)).toHaveText("Awaiting approval");
     head = await askControls(page, againRequest.ask.id);
     await expect(head.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(head.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
     await expect(paneLines(page)).toHaveCount(1);
-    await expect(head.getByRole("button", { name: /^Awaiting approval/ })).toHaveCount(1);
+    await expect(paneLine(page, "spec").locator("[data-inbox-approval-state]")).toHaveText(
+      "Awaiting approval"
+    );
+    await expect(head.locator("[data-inbox-approval-state]")).toHaveCount(1);
     const card = await approvalCard(page, againRequest.ask.id);
     await page.mouse.move(0, 0);
     await expect(card).toContainText("Approved at version 1");
@@ -1209,7 +1213,7 @@ test("the five approval states of an issue", async ({ browser }) => {
     head = await askControls(page, sharedRequest.ask.id);
     const specLine = paneLine(page, "spec");
     await expect(specLine.getByText("Spec", { exact: true })).toBeVisible();
-    await expect(specLine.getByRole("button", { exact: true, name: "Approved v1" })).toBeVisible();
+    await expect(specLine.locator("[data-inbox-approval-state]")).toHaveText("Approved v1");
     await expect(
       head.getByRole("list", { name: "Documents of this request" }).getByRole("listitem")
     ).toHaveText([
@@ -1219,6 +1223,10 @@ test("the five approval states of an issue", async ({ browser }) => {
     const approveRequest = head.getByRole("button", { exact: true, name: "Approve" });
     await expect(approveRequest).toBeVisible();
     await expect(approveRequest).toBeEnabled();
+    await expect(
+      head.getByRole("button", { exact: true, name: "Request changes" }),
+      "a request with one document still waiting offers Request changes"
+    ).toBeVisible();
 
     await expect(markOf(page, both.row)).toHaveText("Awaiting approval");
     await selectRow(page, both.row);
@@ -1289,9 +1297,9 @@ interface PlacedMark {
   readonly words: string;
 }
 
-async function textUnderMark(page: Page, rowId: string): Promise<string[]> {
-  return inboxRow(page, rowId).evaluate((row) => {
-    const mark = row.querySelector("[data-inbox-approval]");
+async function textUnderMark(page: Page, rowId: string, selector: string): Promise<string[]> {
+  return inboxRow(page, rowId).evaluate((row, selector) => {
+    const mark = row.querySelector(selector);
     if (mark === null) return ["(the row draws no mark)"];
     const box = mark.getBoundingClientRect();
     const covered: string[] = [];
@@ -1311,13 +1319,13 @@ async function textUnderMark(page: Page, rowId: string): Promise<string[]> {
       }
     }
     return covered;
-  });
+  }, selector);
 }
 
 async function expectMarksInOnePlace(page: Page, rows: readonly PlacedMark[]): Promise<void> {
   const placed: (PlacedMark & { x: number })[] = [];
   for (const row of rows) {
-    const box = await markOf(page, row.id).boundingBox();
+    const box = await markOf(page, row.id, markSelector(row.renderer)).boundingBox();
     expect(box, `${row.renderer} ${row.id}: its mark has a box`).not.toBeNull();
     placed.push({ ...row, x: box?.x ?? Number.NaN });
   }
@@ -1340,12 +1348,28 @@ interface Box {
   readonly top: number;
 }
 
+function markSelector(renderer: MarkRenderer): string {
+  return renderer === "ask card" || renderer === "thread card" ? CARD_MARK : ROW_MARK;
+}
+
 const LINE_ITEMS = {
   copy: COPY_REF_SELECTOR,
-  mark: "[data-inbox-approval]",
+  mark: ROW_MARK,
   priority: "[data-inbox-priority]",
   urgency: "[data-inbox-urgency]",
 } as const;
+
+const CARD_LINE_ITEMS = {
+  ...LINE_ITEMS,
+  mark: CARD_MARK,
+  priority: "[data-ask-head-priority]",
+  urgency: "[data-ask-head-urgency]",
+} as const;
+
+const CARD_HEAD_PARTS: Partial<Record<MarkRenderer, readonly string[]>> = {
+  "ask card": ["priority", "urgency"],
+  "thread card": ["priority"],
+};
 
 function boxWords(box: Box): string {
   const at = (n: number) => Math.round(n * 10) / 10;
@@ -1359,7 +1383,7 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
         const { bottom, left, right, top } = part.getBoundingClientRect();
         return { bottom, left, right, top };
       };
-      const keySpan = [...element.querySelectorAll("a > span")].find(
+      const keySpan = [...element.querySelectorAll("a > span, a [data-ask-issue-key]")].find(
         (span) => span.textContent?.trim() === key
       );
       const mark = element.querySelector(selectors.mark);
@@ -1379,7 +1403,10 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
       const text = element instanceof HTMLElement ? element.innerText : element.textContent;
       return { items, row: boxOf(element), text: (text ?? "").replace(/\s+/g, " ") };
     },
-    { key: row.key, selectors: LINE_ITEMS }
+    {
+      key: row.key,
+      selectors: markSelector(row.renderer) === CARD_MARK ? CARD_LINE_ITEMS : LINE_ITEMS,
+    }
   );
   expect(read, `${row.renderer} ${row.id}: the row draws its mark and its key ${row.key}`).not.toBe(
     null
@@ -1389,6 +1416,13 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
     `${row.renderer} ${row.id} "${row.words}" of ${row.key}: row ${boxWords(read.row)}, reading "${read.text}"`,
     ...read.items.map((item) => `  ${item.part}: ${boxWords(item.box)}`),
   ].join("\n");
+  const missing = (CARD_HEAD_PARTS[row.renderer] ?? []).filter(
+    (part) => !read.items.some((item) => item.part === part)
+  );
+  expect(
+    missing,
+    `${row.renderer} ${row.id}: the check reads each part of the card's head that must stand apart from the others:\n${report}`
+  ).toEqual([]);
   const overlaps: string[] = [];
   for (const [index, first] of read.items.entries()) {
     for (const second of read.items.slice(index + 1)) {
@@ -1502,12 +1536,15 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
   const expectMarksInPlace = async (page: Page, rows: readonly PlacedMark[]) => {
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     for (const row of rows) {
-      await expect(markOf(page, row.id), `${row.renderer} ${row.id}`).toHaveText(row.words);
+      await expect(
+        markOf(page, row.id, markSelector(row.renderer)),
+        `${row.renderer} ${row.id}`
+      ).toHaveText(row.words);
     }
     await expectMarksInOnePlace(page, rows);
     for (const row of rows) {
       expect(
-        await textUnderMark(page, row.id),
+        await textUnderMark(page, row.id, markSelector(row.renderer)),
         `${row.renderer} ${row.id}: the text its mark covers`
       ).toEqual([]);
       await expectLineItemsApart(page, row);
@@ -1542,18 +1579,25 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
   }
 });
 
-async function expectMarkAndKeyInCard(scope: Page | Locator, rowId: string): Promise<void> {
-  const boxes = await scope.locator(`[data-inbox-row="${rowId}"]`).evaluate((row) => {
+const ROW_PARTS = { key: "[data-inbox-owner] > span", mark: ROW_MARK };
+const CARD_PARTS = { key: "[data-ask-issue-key]", mark: CARD_MARK };
+
+async function expectMarkAndKeyInCard(
+  scope: Page | Locator,
+  rowId: string,
+  parts: { key: string; mark: string } = ROW_PARTS
+): Promise<void> {
+  const boxes = await scope.locator(`[data-inbox-row="${rowId}"]`).evaluate((row, parts) => {
     const across = (element: Element | null) => {
       const box = element?.getBoundingClientRect();
       return box === undefined ? null : { left: box.left, right: box.right };
     };
     return {
       card: across(row),
-      key: across(row.querySelector("[data-inbox-owner] > span")),
-      mark: across(row.querySelector("[data-inbox-approval]")),
+      key: across(row.querySelector(parts.key)),
+      mark: across(row.querySelector(parts.mark)),
     };
-  });
+  }, parts);
   const { card } = boxes;
   for (const part of ["mark", "key"] as const) {
     const at = boxes[part];
@@ -1627,10 +1671,14 @@ test("the approval mark at phone width @phone @phone-only", async ({ browser }) 
     await expect(
       drawer(page).locator(`[data-inbox-row="${row}"] [data-inbox-thread-card]`)
     ).toBeVisible();
-    await expect(markOf(drawer(page), ask.id)).toHaveText("Approved v1");
-    await expect(markOf(drawer(page), row)).toHaveText("Approved v1");
-    await expect(markOf(drawer(page), wideAsk.id)).toHaveText(longMark);
-    await expectMarkAndKeyInCard(drawer(page), wideAsk.id);
+    await expect(markOf(drawer(page), ask.id, CARD_MARK)).toHaveText("Approved v1");
+    await expect(markOf(drawer(page), row, CARD_MARK)).toHaveText("Approved v1");
+    await expect(
+      drawer(page)
+        .locator(`[data-inbox-row="${wideAsk.id}"] [data-inbox-approval-line]`)
+        .filter({ hasText: "Verification" })
+    ).toHaveText(/^Verification\s*Approved v1 · changed since$/);
+    await expectMarkAndKeyInCard(drawer(page), wideAsk.id, CARD_PARTS);
     await assertPageFits(page);
   } finally {
     await alice.close();

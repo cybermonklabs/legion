@@ -15,7 +15,7 @@ type IssueTextReadOptions struct {
 	Lock  bool
 
 	includeItemMarks bool
-	afterMarks       func(context.Context) error
+	hooks            runnerHooks
 }
 
 type IssueTextState struct {
@@ -110,10 +110,8 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 		if err != nil {
 			return nil, err
 		}
-		if opts.afterMarks != nil {
-			if err := opts.afterMarks(ctx); err != nil {
-				return nil, err
-			}
+		if err := opts.hooks.runAfterIssueMarks(ctx); err != nil {
+			return nil, err
 		}
 	}
 

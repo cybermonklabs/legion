@@ -14,8 +14,8 @@ type WriteBatch struct {
 	builds []func() ([]any, error)
 	last   []*lastStatement
 	run    string
+	locks  queuedLocks
 
-	watched    []Owner
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
 	asOwner    bool
@@ -149,10 +149,7 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
-	if watch := watchedTurns.Load(); watch != nil {
-		watch.locks(tx, b.watched)
-		b.watched = nil
-	}
+	b.locks.sent(tx)
 	last := b.last
 	b.last = nil
 	for _, statement := range last {
@@ -197,7 +194,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 				if len(switches) > 0 {
-					rollbackBounded(ctx, tx)
+					RollbackDetached(ctx, tx)
 				}
 				return err
 			}
@@ -207,7 +204,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		}
 		if buildErr != nil {
 			if leftAsOwner(switches, end) {
-				rollbackBounded(ctx, tx)
+				RollbackDetached(ctx, tx)
 			}
 			return buildErr
 		}

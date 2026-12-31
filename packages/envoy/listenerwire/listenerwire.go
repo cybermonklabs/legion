@@ -10,17 +10,19 @@
 // Legion agent's daemon (LegionHandoff) and the subject it publishes it on (LegionHandoffSubject),
 // the delivery_ready wake report that says a session's deliveries reach it again (DeliveryReady)
 // and its reader (DecodeDeliveryReady), and the envelope and the states they carry. The listener
-// (cmd/listener) writes and reads these types, and so does each of its Go clients: the broker's
-// wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test harness's
-// listener client (loadtest/listenerclient), the refill rig (internal/testnats/cmd/refillrig), the
-// delivery probe (cmd/envoy-probe/probe), and the Legion daemon's publisher, controller probe and
-// agent registry writer, which are another module and so need this package public. LegionHandoff
-// and DeliveryReady are not HTTP bodies: the listener publishes LegionHandoff on the bus for a
-// prospective daemon hand-off reader, and DeliveryReady is a wake report on the wake subject of the
-// session's project (ProjectWakeSubject); no daemon acts on either yet.
+// (cmd/listener) writes and reads these types, and so does each of its Go clients. Two of them call
+// the listener through Client: Dispatch (internal/dispatch/envoy) and the load-test harness
+// (loadtest). The others make requests of their own: the broker's wake (internal/cipher/wake), the
+// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
+// Legion daemon's publisher, controller probe and agent registry writer, which are another module
+// and so need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the
+// listener publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and
+// DeliveryReady is a wake report on the wake subject of the session's project (ProjectWakeSubject);
+// no daemon acts on either yet. The bodies of the listener's endpoints for Dispatch
+// (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
-// standard library alone, so a client links nothing of the server by reading its bodies. No test
+// standard library alone, so a client links nothing of the server by calling it here. No test
 // holds the package to those imports, or a client to encoding and decoding its bodies with these
 // types: a change keeps both by hand.
 //
@@ -40,13 +42,18 @@
 //
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and
-// ParseStoredHeaderBlock, CheckStoredHeaderBlock, CheckOwnerEndKey and CheckOperatorEndKey a block
-// as a stream stores it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder
-// stops at a block's first empty line, past which nats-server appends a direct get's headers.
+// ParseStoredHeaderBlock, CheckStoredHeaderBlock and CheckOperatorEndKey a block as a stream stores
+// it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder stops at a block's
+// first empty line, past which nats-server appends a direct get's headers.
+//
+// It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
+// SessionsQuery.Values and the listener reads with ParseSessionsRawQuery, and reads the total of an
+// answer to a request with a limit from its header (SessionsTotal).
 package listenerwire
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/httpoutage"
@@ -61,6 +68,27 @@ func Outage(status int) bool {
 }
 
 type SessionState string
+
+// The values of SessionState, which the listener computes from a registration record's own age: a
+// session is live inside the live window, unresponsive past it and inside the gone horizon, and gone
+// past the horizon or with no record. A send's recipient_state carries one.
+const (
+	SessionLive         = "live"
+	SessionUnresponsive = "unresponsive"
+	SessionGone         = "gone"
+)
+
+// The values of SendResponse.State. SendConnected: the session's relay subscriber answered the
+// listener's probe or kept silent. SendStopped: no subscriber holds the session, or the listener
+// knows it only by its record, so the message waits for the session's own consumer. SendNoReceiver:
+// the probe passed, but the session advertises no delivery mode and the payload names none; that
+// answer names no recipient_state. SendStopped is also the state a registry read that includes
+// stopped sessions (?include=stopped) gives a session it knows only by its record.
+const (
+	SendConnected  = "connected"
+	SendStopped    = "stopped"
+	SendNoReceiver = "no_receiver"
+)
 
 type RoleState string
 
@@ -85,7 +113,9 @@ type APIError struct {
 
 // ServiceStarting is the error of the 503 APIError a listener pod answers while it starts: every
 // /v1 and webhook route until the pod serves them, and a broker access token's check until the pod
-// can introspect one. A caller sends the request again; a client classes it by its status alone.
+// can introspect one. Its code is CodeServiceStarting, except on POST /v1/roles/set and
+// /v1/roles/set-if-holder, where it is CodeRoleClaimNotWritten; a caller sends the request again.
+// A list read the gate holds answers CodeRefilling instead.
 const ServiceStarting = "service starting"
 
 type SenderRateLimited struct {
@@ -108,7 +138,158 @@ const CodeRoleClaimNotWritten = "role_claim_not_written"
 
 const CodeRoleNotKept = "role_not_kept"
 
+// CodeHolderConditionFailed (409): POST /v1/roles/set-if-holder found the role held by another
+// session the caller may see, which the answer names.
+const CodeHolderConditionFailed = "holder_condition_failed"
+
 const CodeMalformedRecord = "malformed_record"
+
+const CodeRefilling = "refilling"
+
+// The codes of the listener's refusals of a request's broker access token, in the upper-case form
+// the secrets broker writes its own refusals in.
+const (
+	// CodeBrokerTokenNotActive (401): the token is not live; the client trades for a new one.
+	CodeBrokerTokenNotActive = "BROKER_TOKEN_NOT_ACTIVE"
+	// CodeMembershipHeld (401): Dispatch holds the credentials of the token's person until it
+	// confirms them again.
+	CodeMembershipHeld = "MEMBERSHIP_HELD"
+	// CodeBrokerUnavailable (503): whether the token's person may still act could not be read.
+	CodeBrokerUnavailable = "BROKER_UNAVAILABLE"
+)
+
+// Every 503 refusal of the listener's /v1 routes names its cause in its code, so a client tells the
+// causes apart without reading the error, which is written for a person and quotes what failed. A
+// code never changes. The codes above that a 503 can carry are CodeMaybeStored,
+// CodeIdentityUnchecked, CodeHandoverUnrecorded, CodeRoleClaimNotWritten, CodeMalformedRecord,
+// CodeRefilling and CodeBrokerUnavailable; these are the others.
+const (
+	// CodeServiceStarting: the pod serves no route yet, or cannot check a broker access token yet.
+	CodeServiceStarting = "service_starting"
+	// CodeBrokerUnreachable: the secrets broker gave no usable answer to the check of the broker
+	// access token: none, a status other than 200 (its own 503 among them), or a 200 the listener
+	// cannot use.
+	CodeBrokerUnreachable = "broker_unreachable"
+	// CodeTokenUnchecked: the check of the broker access token failed, and neither the token nor
+	// the broker is known to be at fault.
+	CodeTokenUnchecked = "token_unchecked"
+	// CodeBusUnanswered: the message bus, or a bucket on it, did not answer or failed. A message the
+	// stream may hold is CodeMaybeStored instead.
+	CodeBusUnanswered = "bus_unanswered"
+	// CodeRoleViewNotReady: the listener's copy of the role claims cannot be served, since its
+	// watch of the bucket ended or has not filled; the role claims were not read.
+	CodeRoleViewNotReady = "role_view_not_ready"
+	// CodeStoreConflict: a bucket answered that the record changed under the listener's write, or
+	// is gone, or the record changed under every attempt of a write that then gave up.
+	CodeStoreConflict = "store_conflict"
+	// CodeStreamFull: the stream is full and stored nothing.
+	CodeStreamFull = "stream_full"
+	// CodeNotSent: the deployed stream does not capture the subject of the message, so nothing was
+	// sent; the same message may be sent again once the stream captures it.
+	CodeNotSent = "not_sent"
+	// CodeStoredCopyUnread: the stream already knew this message's id, and the listener has no copy
+	// it can answer with: it could not read one, found none at the sequence the stream named, or,
+	// for a kept role publish, found one whose keep had ended and then failed to keep the message
+	// again. It does not say that a deliverable copy exists; the sender sends again under the same
+	// key. CodeMaybeStored is the code instead where an earlier send of the same message went
+	// unanswered, so the copy may be this message's own.
+	CodeStoredCopyUnread = "stored_copy_unread"
+	// CodePrivateProjectsUnknown: the listener has not read the list of private projects, or its
+	// last read is too old, so it acts for no project the access token does not name.
+	CodePrivateProjectsUnknown = "private_projects_unknown"
+	// CodeRepositoriesUnknown: an edge listener could not read the repositories of the session's
+	// projects.
+	CodeRepositoriesUnknown = "repositories_unknown"
+	// CodeRegistrationRepairFailed: the listener could not hold the session's stored topics and its
+	// consumer to the private projects the access token names.
+	CodeRegistrationRepairFailed = "registration_repair_failed"
+	// CodeConsumerError: the session consumer could not be read or created.
+	CodeConsumerError = "consumer_error"
+	// CodeNoGrant: the listener may not manage session consumers.
+	CodeNoGrant = "no_grant"
+	// CodeConsumerLimit: the stream holds as many consumers as its max_consumers allows.
+	CodeConsumerLimit = "consumer_limit"
+	// CodeRegistrationLockHeld: another registration of the same session held the listener's lock
+	// on it until this request's wait ended; the bus was not asked.
+	CodeRegistrationLockHeld = "registration_lock_held"
+	// CodeAnswerUnrecorded: the registration's answer could not be recorded.
+	CodeAnswerUnrecorded = "answer_unrecorded"
+	// CodeKnownRecordUnreadable: the session's known-session record could not be read.
+	CodeKnownRecordUnreadable = "known_record_unreadable"
+	// CodeEdgeReleaseFailed: the bus answered the release of the session's claim of a role the
+	// access token may not hold (another project's at an edge listener, or a private project's the
+	// token does not name) with a failure.
+	CodeEdgeReleaseFailed = "edge_release_failed"
+	// CodeLegionRegistryUnavailable: the listener holds no usable open handle on the Legion agent
+	// registry: it has not opened the bucket, or it opened it and then could not move it to a new
+	// NATS connection.
+	CodeLegionRegistryUnavailable = "legion_registry_unavailable"
+	// CodeListenerStopping: the listener is stopping. A send or publish it refused for that sent
+	// nothing, and the client sends it again; a relay socket it refused the client opens on another
+	// replica.
+	CodeListenerStopping = "listener_stopping"
+	// CodeRolePassBusy: the listener serves as many role sends that the role service handed over as
+	// it takes at once, so it sent nothing of this one.
+	CodeRolePassBusy = "role_pass_busy"
+	// CodeRolePassUnavailable: the listener takes no role send that the role service hands over now,
+	// because the NATS connection that it took this one on has ended or because the NATS server asks
+	// its clients for no credential, so it sent nothing of this one.
+	CodeRolePassUnavailable = "role_pass_unavailable"
+	// CodeRelaySocketsFull: the replica holds the most relay sockets it serves; the client opens its
+	// socket on another replica.
+	CodeRelaySocketsFull = "relay_sockets_full"
+	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
+	// budget within the route's wait for room, so the delivery was not taken and nothing published.
+	CodeBodyBudgetFull = "body_budget_full"
+)
+
+// IsCode reports whether code is one of the codes above, which are every code a listener writes.
+// The listener holds each 503 it answers to such a code, so a code added above belongs in codes
+// too: the listener's tests fail on a 503 whose code this set lacks.
+func IsCode(code string) bool {
+	_, known := codes[code]
+	return known
+}
+
+var codes = map[string]struct{}{
+	CodeMaybeStored:               {},
+	CodeIdentityUnchecked:         {},
+	CodeHandoverUnrecorded:        {},
+	CodeRoleClaimNotWritten:       {},
+	CodeRoleNotKept:               {},
+	CodeHolderConditionFailed:     {},
+	CodeMalformedRecord:           {},
+	CodeRefilling:                 {},
+	CodeBrokerTokenNotActive:      {},
+	CodeMembershipHeld:            {},
+	CodeBrokerUnavailable:         {},
+	CodeDelegationOnlyToken:       {},
+	CodeServiceStarting:           {},
+	CodeBrokerUnreachable:         {},
+	CodeTokenUnchecked:            {},
+	CodeBusUnanswered:             {},
+	CodeRoleViewNotReady:          {},
+	CodeStoreConflict:             {},
+	CodeStreamFull:                {},
+	CodeNotSent:                   {},
+	CodeStoredCopyUnread:          {},
+	CodePrivateProjectsUnknown:    {},
+	CodeRepositoriesUnknown:       {},
+	CodeRegistrationRepairFailed:  {},
+	CodeConsumerError:             {},
+	CodeNoGrant:                   {},
+	CodeConsumerLimit:             {},
+	CodeRegistrationLockHeld:      {},
+	CodeAnswerUnrecorded:          {},
+	CodeKnownRecordUnreadable:     {},
+	CodeEdgeReleaseFailed:         {},
+	CodeLegionRegistryUnavailable: {},
+	CodeListenerStopping:          {},
+	CodeRolePassBusy:              {},
+	CodeRolePassUnavailable:       {},
+	CodeRelaySocketsFull:          {},
+	CodeBodyBudgetFull:            {},
+}
 
 const (
 	ReadsHeader   = "Envoy-Reads"
@@ -116,6 +297,7 @@ const (
 )
 
 type EdgeRefusal struct {
+	Code     string   `json:"code,omitempty"`
 	Error    string   `json:"error"`
 	Reason   string   `json:"reason"`
 	Refused  []string `json:"refused,omitempty"`
@@ -269,6 +451,35 @@ type StoppedMoveOwner struct {
 	Unsupported bool   `json:"unsupported,omitempty"`
 }
 
+const StoppedMoveRegistrationView = "stopped-move-registration"
+
+// StoppedMoveRegistration is visible only to Dispatch. An empty principal or key means the
+// stopped record has none, not that the listener could not read it.
+type StoppedMoveRegistration struct {
+	SessionID     string `json:"session_id"`
+	Principal     string `json:"principal"`
+	KeyThumbprint string `json:"key_thumbprint"`
+}
+
+func (r *StoppedMoveRegistration) UnmarshalJSON(data []byte) error {
+	type record StoppedMoveRegistration
+	var decoded record
+	wire := struct {
+		*record
+		Principal     *string `json:"principal"`
+		KeyThumbprint *string `json:"key_thumbprint"`
+	}{record: &decoded}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.Principal == nil || wire.KeyThumbprint == nil {
+		return errors.New("stopped move registration must report both the principal and the key thumbprint")
+	}
+	decoded.Principal, decoded.KeyThumbprint = *wire.Principal, *wire.KeyThumbprint
+	*r = StoppedMoveRegistration(decoded)
+	return nil
+}
+
 type SessionRegistration struct {
 	SessionID        string       `json:"session_id"`
 	State            SessionState `json:"state"`
@@ -370,6 +581,7 @@ type DeliveryAnswer struct {
 }
 
 type DeliveryRefusal struct {
+	Code   string `json:"code,omitempty"`
 	Error  string `json:"error"`
 	Reason string `json:"reason"`
 }
@@ -552,6 +764,7 @@ type Health struct {
 	ConsumerNames        string   `json:"consumer_names,omitempty"`
 	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
 	Cutover              *string  `json:"cutover,omitempty"`
+	DispatchEndpoints    *bool    `json:"dispatch_endpoints,omitempty"`
 	Error                string   `json:"error,omitempty"`
 	Google               *bool    `json:"google"`
 	Key                  string   `json:"key,omitempty"`

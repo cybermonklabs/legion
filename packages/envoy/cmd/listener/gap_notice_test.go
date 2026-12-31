@@ -582,6 +582,7 @@ func TestTheEdgeRepositoryGapIsAGapNotice(t *testing.T) {
 	edge.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	sent := seriesValue(t, met, outcomeSeries(outcomeSent))
 	edge.storeGithubEvent(t, "acme/two", "pr.1")
+	edge.awaitWithheld(t, "answer_unknown", 1, "the acme/two event withheld while no answer stands")
 	marker := storePRIVEvent(t, edge.relayRig, sessionID, "done-")
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, marker)
@@ -748,9 +749,7 @@ func pausedEdgeRelay(t *testing.T, sessionID string) *probeMarkRig {
 	requireFrames(t, frames, item)
 	requireFrameGap(t, frames[0], false)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	return &probeMarkRig{outcomeRig: rig, sessionID: sessionID, standIn: standIn, frame: frames[0], backoff: backoff}
 }
 

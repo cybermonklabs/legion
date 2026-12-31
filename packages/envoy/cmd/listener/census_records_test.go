@@ -411,7 +411,7 @@ func TestARegistrationRecordNamesTheRefusalItsAnswerWrites(t *testing.T) {
 	}{
 		{"an API error", http.StatusConflict, listenerwire.APIError{Code: "interest_plan_conflict", Error: "the plan moved", Expected: []string{"topics"}}, "interest_plan_conflict", "topics"},
 		{"an edge refusal", http.StatusForbidden, listenerwire.EdgeRefusal{Error: "not in the project", Reason: "not_in_project", Expected: []string{"project", "session_id"}}, "not_in_project", "project,session_id"},
-		{"a delivery refusal", http.StatusServiceUnavailable, listenerwire.DeliveryRefusal{Error: "no session consumer", Reason: string(refusedConsumerError)}, string(refusedConsumerError), nil},
+		{"a delivery refusal", http.StatusServiceUnavailable, listenerwire.DeliveryRefusal{Error: "no session consumer", Reason: string(refusedConsumerError), Code: string(refusedConsumerError)}, string(refusedConsumerError), nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -522,7 +522,7 @@ func TestAWriteAfterTheReadLimitsCloseLeavesTheClosedRecordToTheReader(t *testin
 
 			logs := &cmdtest.LockedBuffer{}
 			socket := &relaySocket{
-				sockets: &relaySockets{records: newTestCensusRecords(t, logs), logger: logging.NewWithWriter("test", io.Discard), writeWait: relaySocketWriteWait, now: time.Now},
+				sockets: &relaySockets{records: newTestCensusRecords(t, logs), logger: logging.NewWithWriter("test", io.Discard), writeWait: relaySocketWriteWait, writeControl: (*websocket.Conn).WriteControl, now: time.Now},
 				conn:    conn, session: "ses_census_limit_write", caller: &relayCaller{},
 				replies: map[string]time.Time{}, done: make(chan struct{}), pumped: make(chan struct{}), wake: make(chan struct{}, 1),
 			}
@@ -581,7 +581,7 @@ func TestTheStoppingRecordFollowsAProcessRecordInProgress(t *testing.T) {
 
 // What a registration queues for the process's Log, and its trimmed session id wherever the
 // listener keeps it, hold none of the memory its body was decoded into: its census record keeps at
-// most censusSuppliedBytes of each string its client supplies, cut at a character boundary, and its
+// most callerTextBytes of each string its client supplies, cut at a character boundary, and its
 // trimmed session id is a string of its own in its session start line and in every registry that
 // holds the session. With the process's Log installed and its output held, so the records and
 // lines wait in its queue, registrations whose session id, plugin and version run to a megabyte
@@ -600,7 +600,7 @@ func TestARegistrationKeepsNoneOfTheMemoryItsBodyWasDecodedInto(t *testing.T) {
 	deps := onStillClock(&listenerDeps{records: c, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	route := c.registrationRoute(subscribeHandler(deps, "census-supplied", logging.NewWithWriter("census-supplied", io.Discard)))
 	const megabyte, queueBytes = 1 << 20, 4 << 20
-	longKept := contracts.TaskSubagentPrefix + strings.Repeat("s", censusSuppliedBytes-len(contracts.TaskSubagentPrefix)-1)
+	longKept := contracts.TaskSubagentPrefix + strings.Repeat("s", callerTextBytes-len(contracts.TaskSubagentPrefix)-1)
 	long := marshalled(t, map[string]string{
 		"session_id": longKept + "é" + strings.Repeat("s", megabyte), "plugin": strings.Repeat("p", megabyte), "plugin_version": strings.Repeat("v", megabyte),
 	})
@@ -657,7 +657,7 @@ func TestARegistrationKeepsNoneOfTheMemoryItsBodyWasDecodedInto(t *testing.T) {
 		t.Fatalf("the registrations wrote %d census records, want %d", len(records), 1+2*each)
 	}
 	for i, record := range records {
-		want := map[string]any{"session_id": longKept, "plugin": strings.Repeat("p", censusSuppliedBytes), "plugin_version": strings.Repeat("v", censusSuppliedBytes)}
+		want := map[string]any{"session_id": longKept, "plugin": strings.Repeat("p", callerTextBytes), "plugin_version": strings.Repeat("v", callerTextBytes)}
 		if i%2 == 1 {
 			want = map[string]any{"session_id": paddedID(i / 2), "plugin": "pi-envoy", "plugin_version": "1.2.3"}
 		}

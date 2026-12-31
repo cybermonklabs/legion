@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/rolerules"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/versioninfo"
 )
@@ -58,9 +59,13 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 		Args:  clicmd.NoArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
+	roleRules := cmd.Flags().Bool("role-rules", false, "print the value of the label org.cybermonklabs.envoy.role-rules that this build's image has to carry")
+	cmd.MarkFlagsMutuallyExclusive("contracts", "role-rules")
 	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if *contracts {
 			versioninfo.Contracts(stdout)
+		} else if *roleRules {
+			fmt.Fprintln(stdout, rolerules.RoleRules)
 		} else {
 			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion)
 		}

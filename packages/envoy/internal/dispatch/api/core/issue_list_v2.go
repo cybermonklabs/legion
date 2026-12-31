@@ -113,19 +113,14 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	if !steps || len(items) == 0 {
 		return nil
 	}
-	viewer, held := ViewerFrom(ctx)
-	if !held {
+	if _, held := ViewerFrom(ctx); !held {
 		return ErrNoRequestViewer
 	}
 	keys := make([]string, len(items))
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	var visibleProjects []string
-	if !access.SeesEveryRow(viewer) {
-		visibleProjects = append([]string{}, viewer.Sees...)
-	}
-	read, err := issuesFirstStepRecords(ctx, tx, keys, MaxListLimitForAPI, visibleProjects)
+	read, err := issuesFirstStepRecords(ctx, tx, keys, MaxListLimitForAPI, SeenProjects(ctx, nil))
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}
@@ -196,22 +191,6 @@ func (f v2IssueFilterSet) hasFilter() bool {
 	return f.Ancestor || f.Key || f.ChangedAfter
 }
 
-func (f v2IssueFilterSet) prefix() string {
-	var parts []string
-	if !f.hasFilter() {
-		parts = append(parts, "plain")
-	}
-	for _, part := range []struct {
-		set  bool
-		name string
-	}{{f.Ancestor, "ancestor"}, {f.Key, "key"}, {f.ChangedAfter, "changed_after"}, {f.ProjectScan, "project"}} {
-		if part.set {
-			parts = append(parts, part.name)
-		}
-	}
-	return strings.Join(parts, "_")
-}
-
 type v2IssueFilterTerms struct {
 	Priority bool
 	Advances bool
@@ -254,10 +233,6 @@ func (o v2Order) terms() string {
 	return IssueListOrder
 }
 
-func (o v2Order) name() string {
-	return [...]string{"", "_status_desc", "_rank", "_rank_desc"}[o]
-}
-
 type v2IssueListTextKey struct {
 	filters      v2IssueFilterSet
 	order        v2Order
@@ -275,61 +250,6 @@ type v2IssueListTextKey struct {
 	continued    bool
 	terms        v2IssueFilterTerms
 	keptKeys     bool
-}
-
-func (k v2IssueListTextKey) Name() string {
-	if k.keptKeys {
-		return "route_status_continued"
-	}
-	name := k.filters.prefix()
-	if k.examined {
-		return name + "_examined"
-	}
-	if k.everyProject {
-		name += "_every_project"
-	}
-	if k.pinned {
-		name += "_pinned"
-	}
-	if k.index {
-		name += "_index"
-	}
-	if k.board {
-		name += "_board"
-	}
-	if k.stored {
-		name += "_stored"
-	}
-	if k.drops {
-		name += "_drops"
-	}
-	if k.counted {
-		name += "_counted"
-	}
-	if k.routed {
-		name += "_routed"
-	}
-	switch {
-	case k.continued:
-		for _, part := range []struct {
-			set  bool
-			name string
-		}{{k.terms.Priority, "_priority"}, {k.terms.Advances, "_advances"}, {k.routes, "_routes"}} {
-			if part.set {
-				name += part.name
-			}
-		}
-		name += "_continued"
-	case k.routes:
-		name += "_routes"
-	case k.count:
-		name += "_count"
-	case !k.filters.hasFilter():
-		name += "_keys"
-	default:
-		name += "_paged"
-	}
-	return name + k.order.name()
 }
 
 var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
@@ -1577,9 +1497,7 @@ func (s *Server) readRouteStatusSummaries(ctx context.Context, tx pgx.Tx, listed
 	for index, candidate := range listed {
 		keys[index] = candidate.key
 	}
-	if s.RouteStatusBeforeSummaries != nil {
-		s.RouteStatusBeforeSummaries()
-	}
+	s.Hooks.beforeRouteStatusSummaries()
 	return readPageSummaries(ctx, tx, viewer, moved, keys, order)
 }
 
@@ -1660,7 +1578,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	if read.routeStatus == "" {
 		var items []issueListItemV2
 		var total int
-		err := pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
 			if err != nil {
@@ -1693,7 +1611,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
@@ -1736,7 +1654,7 @@ const plainReadWorkMem = "32MB"
 const PlainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
 
 func (s *Server) InPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+	return s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlainReadSettings); err != nil {
 			return err
 		}
@@ -1964,7 +1882,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var items []issueListItemV2
 		var through int64
 		var complete bool
-		err := pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			text, err := read.text(false)
 			if err != nil {
 				return err
@@ -1991,7 +1909,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {

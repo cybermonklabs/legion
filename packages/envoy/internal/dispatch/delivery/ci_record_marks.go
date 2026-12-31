@@ -103,9 +103,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	if err != nil {
 		return err
 	}
-	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
-		(*hook)()
-	}
+	w.tuning.runAfterRecordWatchAttach()
 	if err := markOpenHeads(ctx, w.pool); err != nil {
 		return err
 	}

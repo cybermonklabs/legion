@@ -14,10 +14,26 @@ ci_bazel_prepare() {
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
   ci_bazel_expired='' ci_bazel_outside=''
   # The build service's options when this job may sign in to it, else none (build-service.sh).
-  local remote
-  remote=$(bash "$script_dir/build-service.sh" sign-in) || return
-  ci_bazel_remote=()
-  if [[ -n $remote ]]; then mapfile -t ci_bazel_remote <<< "$remote"; fi
+  local remote status=0
+  remote=$(bash "$script_dir/build-service.sh" sign-in) || status=$?
+  # Bazel writes its client's whole environment into each event file as --client_env options, and CI
+  # uploads those files as public artifacts, so they must hold no credential and no private value. Only
+  # the sign-in reads the OIDC request and BUILD_SERVICE, and no command of this step reads BUILD_SERVICE_TAILNET,
+  # so no later command of this step gets them.
+  unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE BUILD_SERVICE_TAILNET
+  ((status == 0)) || return "$status"
+  ci_bazel_remote=() ci_bazel_startup=()
+  if [[ -n $remote ]]; then
+    mapfile -t ci_bazel_remote <<< "$remote"
+    # At the build service's jobs, this step's Bazel server needs an 8 GiB heap. It goes on each command line
+    # of this step, not in the home rc: the inventory check beside this step reads the home rc too, and each
+    # of its Bazel servers that started after such a line would get the same ceiling, on a runner with 16 GiB.
+    # A startup option on the command line outranks every rc file's. The Bazel commands before this step that
+    # use this checkout's server (on a push, setup-bazel's host-go.sh and the test inventory; ci-required.py,
+    # select-affected-targets.sh and the workflows' "Locate Bazel test reports" step) give the same option under
+    # the same switch, so this step keeps their server; a different option here would make Bazel restart it.
+    ci_bazel_startup=(--host_jvm_args=-Xmx8g)
+  fi
 }
 
 ci_bazel_said() {
@@ -107,7 +123,8 @@ ci_bazel_run() {
         LC_ALL=C timeout --verbose --kill-after="${grace}s" "${remaining}s" \
           bash -c 'python3 -I "$1" "$$" "$2" >&3 3>&2 2>&1 < /dev/null & shift 2; exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
           "$script_dir/ci-disk-floor.py" "$command" \
-          "${bazel_locale[@]}" "$ci_bazel_binary" "${argv[@]}" 3>&2 2>&"$said" >&4 4>&- {said}>&- &
+          "${bazel_locale[@]}" "$ci_bazel_binary" ${ci_bazel_startup[@]+"${ci_bazel_startup[@]}"} "${argv[@]}" \
+          3>&2 2>&"$said" >&4 4>&- {said}>&- &
         pid=$!
       } 4>&1 || :
       exec {said}>&-
@@ -152,9 +169,13 @@ ci_bazel_run() {
   fi
   if [[ -n $expired ]]; then ci_bazel_expired=1; fi
   case $status in 3[2346789] | 45) ci_bazel_outside=1 ;; esac
-  if [[ -n $expired && $command != test ]]; then
+  if [[ -n $expired ]]; then
     judged='with no tests judged'
-    if [[ -e "$state/test.exit" ]]; then judged='after the tests had ended'; fi
+    if [[ $command == test ]] && (( remaining > 0 )); then
+      judged='while the tests ran'
+    elif [[ -e "$state/test.exit" ]]; then
+      judged='after the tests had ended'
+    fi
     printf '::error::Bazel build budget expired %s (budget: %s s, elapsed: %s s).\n' \
       "$judged" "$((ci_bazel_deadline - ci_bazel_started))" "$((SECONDS - ci_bazel_started))" >&2 || :
   fi

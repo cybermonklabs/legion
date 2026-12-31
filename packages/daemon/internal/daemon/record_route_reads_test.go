@@ -187,7 +187,7 @@ func (r *observedRig) recordReads(t *testing.T, keys ...string) routeReads {
 					return fmt.Errorf("explain %s: %w", statement.SQL, err)
 				}
 				of := reads.issue
-				if slices.ContainsFunc(statement.Callers, func(frame string) bool { return strings.HasSuffix(frame, "/blockers.JudgeAdmissionUnder") }) {
+				if slices.ContainsFunc(statement.Callers, func(frame string) bool { return strings.HasSuffix(frame, "/projection.(*stateRows).judge") }) {
 					of = reads.admission
 				}
 				of[key+": "+strings.Join(strings.Fields(statement.SQL), " ")] += rowsScanned(t, pgplan.OnePlan(t, raw))
@@ -253,6 +253,10 @@ func TestOnlyTheAdmissionOfTheRecordRouteReadsMoreInALargerProject(t *testing.T)
 	before := r.recordReads(t, keys...)
 	r.addTrees(t, 41, 65, true)
 	r.addTrees(t, 66, 90, false)
+	if _, err := r.pool.Exec(context.Background(), `insert into slots (issue, index, admitted_at)
+		select 'LEGION-' || 1000 + n || '0', 1000 + n, $1 from generate_series(66, 90) n`, observedAt); err != nil {
+		t.Fatalf("give each live tree that was added a slot: %v", err)
+	}
 	after := r.recordReads(t, keys...)
 	for _, statement := range slices.Sorted(maps.Keys(after.issue)) {
 		if rows, sent := before.issue[statement]; !sent || after.issue[statement] > rows {

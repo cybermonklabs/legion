@@ -109,7 +109,7 @@ func generateReplacement(t *testing.T, seed uint64) (replacement generatedReplac
 	if err != nil {
 		t.Fatalf("seed %d: %v", seed, err)
 	}
-	fragment, err := ParseFragment(write(blocksOfAReplacement, 1+random.IntN(3)), false, NewWriteBudget())
+	fragment, err := ParseFragment(write(blocksOfAReplacement, 1+random.IntN(3)), NewWriteBudget())
 	if err != nil {
 		t.Fatalf("seed %d: %v", seed, err)
 	}
@@ -202,7 +202,7 @@ func TestListSpreadsSettleAsByTheWholeReadBack(t *testing.T) {
 			keptWrong++
 		}
 		got := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil)
-		if !got.Equal(want) {
+		if !got.EqualWithBlockIDs(want) {
 			gotJSON, _ := got.JSON()
 			wantJSON, _ := want.JSON()
 			t.Fatalf("seed %d: %v settles as\n%s\nwant, by the read-back of the whole document,\n%s", seed, edit, gotJSON, wantJSON)
@@ -260,7 +260,7 @@ func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
 		cases++
 		var kept WrittenReadBack
 		settled := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, &kept)
-		if want := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil); !settled.Equal(want) {
+		if want := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil); !settled.EqualWithBlockIDs(want) {
 			gotJSON, _ := settled.JSON()
 			wantJSON, _ := want.JSON()
 			t.Fatalf("seed %d: %v settles with a kept read-back as\n%s\nwant, with none,\n%s", seed, edit, gotJSON, wantJSON)

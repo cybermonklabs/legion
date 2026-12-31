@@ -15,7 +15,7 @@ test("a lapsed tab's sign-in page says which writes leaving it drops, beside the
       dispatch_sign_in: false,
       machine_code_page: true,
     }),
-    spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] }),
+    spyOn(api, "getMachineLogins").mockResolvedValue([]),
   ];
   const lookup = spyOn(api, "lookupMachineCredential").mockImplementation(
     () => Promise.withResolvers<never>().promise

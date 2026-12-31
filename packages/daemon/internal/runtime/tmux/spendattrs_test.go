@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -113,4 +115,53 @@ func TestAPanesChildProcessReadsTheComposedSpendAttributes(t *testing.T) {
 		t.Errorf("a pane's child read %s=%q, want the operator's own %q first and the daemon's pairs after it: the detector assigns last-wins",
 			runtime.SpendAttributesVariable, read, operatorSpendAttributes)
 	}
+}
+
+func TestAPanesChildProcessReadsTheRepositoryItsIssueWorksIn(t *testing.T) {
+	t.Parallel()
+	spec := testSpec()
+	spec.Repository = ghrepo.MustParse("acme/widgets")
+	in := PaneInputs{
+		StateDir: t.TempDir(), Workspace: "/state/workspaces/acme/widgets/legion-43", DaemonURL: "http://127.0.0.1:13370",
+		EnvoyURL:    "http://127.0.0.1:9020",
+		OperatorEnv: map[string]string{runtime.SpendAttributesVariable: operatorSpendAttributes},
+	}
+	variables, err := PaneVariables(spec, in, secretFiles(in.StateDir, spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command("/bin/sh", "-c", `printf '%s' "${`+runtime.SpendAttributesVariable+`-unset}"`)
+	child.Env = variables
+	read, err := child.Output()
+	if err != nil {
+		t.Fatalf("the child of a pane's variables: %v", err)
+	}
+	t.Logf("a pane's child process read %s=%s", runtime.SpendAttributesVariable, read)
+	want := operatorSpendAttributes + ",legion.issue=LEGION-43,legion.role=tester,legion.repository=acme%2Fwidgets"
+	if string(read) != want {
+		t.Errorf("a pane's child read %s=%q, want %q", runtime.SpendAttributesVariable, read, want)
+	}
+	if got := detectedAttributes(t, string(read))["legion.repository"]; got != "acme/widgets" {
+		t.Errorf("the detector reads legion.repository=%q out of %q, want %q", got, read, "acme/widgets")
+	}
+}
+
+func detectedAttributes(t *testing.T, value string) map[string]string {
+	t.Helper()
+	attrs := map[string]string{}
+	for _, member := range strings.Split(value, ",") {
+		if strings.TrimSpace(member) == "" {
+			continue
+		}
+		key, encoded, found := strings.Cut(member, "=")
+		if !found || strings.Contains(encoded, "=") {
+			t.Fatalf("the detector throws on member %q of %q: it does not split on = into exactly two parts", member, value)
+		}
+		decoded, err := url.PathUnescape(strings.TrimSpace(encoded))
+		if err != nil {
+			t.Fatalf("the detector throws on the value of member %q of %q: %v", member, value, err)
+		}
+		attrs[strings.TrimSpace(key)] = decoded
+	}
+	return attrs
 }

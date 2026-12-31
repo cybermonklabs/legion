@@ -13,8 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type requestOutcome string
@@ -58,6 +60,7 @@ type requestRecord struct {
 	logger *logging.Logger
 
 	line, route, requestID      string
+	publicationID               string
 	peer, credential, principal string
 	laneKey, lane, role         string
 	source, sourceSession       string
@@ -68,6 +71,7 @@ type requestRecord struct {
 	charge                      *senderCharge
 	refused                     *senderRefusal
 	legionKey                   legionKeyDecision
+	finishedBodyRefused         *metrics.Counter
 	roleSend                    eventline.RoleSend
 	roleSendOwed                bool
 }
@@ -90,6 +94,9 @@ func roleSendCaller(r *http.Request, dispatchPrincipal, sourceSession string) (e
 			return eventline.CallerDaemon, caller.Session
 		}
 		return eventline.CallerSession, caller.Session
+	}
+	if r.Context().Value(passedKindKey{}) == native.RoleCallerDispatch {
+		return eventline.CallerDispatch, string(eventline.CallerDispatch)
 	}
 	if principal := verifiedPrincipal(r); principal != "" {
 		if principal == dispatchPrincipal {
@@ -208,6 +215,10 @@ func (rec *requestRecord) refuseWith(w http.ResponseWriter, status int, outcome 
 }
 
 func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error) {
+	var finished *finishedBodyLimitError
+	if !rec.logged && errors.As(err, &finished) {
+		rec.finishedBodyRefused.Inc()
+	}
 	status := writeBusUnavailable(w, err)
 	outcome := outcomeBusUnavailable
 	switch {
@@ -237,8 +248,8 @@ func (rec *requestRecord) refuseRoleClaimUnreadable(w http.ResponseWriter, role 
 	rec.write(writeRoleClaimUnreadable(w, role, err), outcomeRoleClaimUnreadable)
 }
 
-func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, result roles.Resolution) {
-	writeRoleHolderError(w, role, result)
+func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
+	writeRoleHolderError(w, role, result, held)
 	outcome := outcomeRoleUnclaimed
 	if result.State == roles.Lapsed {
 		outcome = outcomeRoleLapsed
@@ -247,16 +258,20 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 	rec.write(http.StatusNotFound, outcome)
 }
 
-func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, "")
+func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
+	code := ""
+	if rec.handedOver() {
+		code = listenerwire.CodeRoleNotKept
+	}
+	rec.refuseNothingKept(w, role, result, held, noSourceSessionNotKept, code)
 }
 
 func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, noSourceSessionSendNotKept, listenerwire.CodeRoleNotKept)
+	rec.refuseNothingKept(w, role, result, nil, noSourceSessionSendNotKept, listenerwire.CodeRoleNotKept)
 }
 
-func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, why, code string) {
-	refusal := roleHolderRefusal(role, result)
+func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, held []string, why, code string) {
+	refusal := roleHolderRefusal(role, result, held)
 	refusal.Error += why
 	refusal.Code = code
 	writeJSON(w, http.StatusNotFound, refusal)
@@ -269,6 +284,8 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 	w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfterSeconds))
 	rec.refuseWith(w, http.StatusTooManyRequests, outcomeSenderRateLimited, refusal.answer())
 }
+
+func (rec *requestRecord) handedOver() bool { return rec.credential == credentialRolePass }
 
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	rec.writeRoleSend()
@@ -295,6 +312,9 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	}
 	if rec.legionKey.verdict != "" {
 		attrs = append(attrs, slog.String("legion_key_policy", string(rec.legionKey.policy)), slog.String("legion_key_verdict", rec.legionKey.verdict))
+	}
+	if rec.publicationID != "" {
+		attrs = append(attrs, slog.String("publication_id", rec.publicationID))
 	}
 	if rec.holder != "" {
 		attrs = append(attrs, slog.String("holder", rec.holder))

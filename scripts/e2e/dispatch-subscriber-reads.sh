@@ -102,7 +102,7 @@ if [ -z "$dispatch_bin" ]; then
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets >>"$evidence/logs/build-go.log" 2>&1 ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets >>"$evidence/logs/build-go.log" 2>&1 ||
   fail "./internal/testnats/cmd/fixturebuckets did not build; see $evidence/logs/build-go.log"
 
 check=services
@@ -170,7 +170,7 @@ dispatch() {
 
 check=records
 echo "== $check"
-dispatch POST /api/v1/projects '{"key":"SUBS","name":"Subscriber reads"}'
+dispatch POST /api/v2/projects '{"key":"SUBS","name":"Subscriber reads"}'
 [ "$status" = 201 ] || fail "creating project SUBS answered $status: $(head -c 300 "$work/answer.json")"
 dispatch POST /api/v1/issues '{"project":"SUBS","title":"An issue a session follows"}'
 [ "$status" = 201 ] || fail "creating an issue answered $status: $(head -c 300 "$work/answer.json")"

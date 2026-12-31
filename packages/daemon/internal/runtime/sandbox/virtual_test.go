@@ -211,8 +211,8 @@ func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 		v.GitCache = base
 		pod := podOf(t, sandboxRuntime(t, virtualSandbox(v)), rootSpec(t))
 		argv := pod.InitContainers[0].Command
-		if len(argv) < 2 || argv[0] != vwsdBinary || argv[1] != "pod" || len(argv)%2 != 0 {
-			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, vwsdBinary)
+		if len(argv) < 2 || argv[0] != VWSDBinary || argv[1] != "pod" || len(argv)%2 != 0 {
+			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, VWSDBinary)
 		}
 		flags := map[string]string{}
 		for i := 2; i < len(argv); i += 2 {

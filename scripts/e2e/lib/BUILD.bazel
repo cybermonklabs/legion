@@ -20,6 +20,26 @@ filegroup(
 )
 
 bun_test(
+    name = "staging_stop_resume_check_test",
+    size = "small",
+    srcs = [
+        "staging-stop-resume-check.test.ts",
+        "staging-stop-resume-evidence.test.ts",
+    ],
+    bun_args = [
+        "scripts/e2e/lib/staging-stop-resume-check.test.ts",
+        "scripts/e2e/lib/staging-stop-resume-evidence.test.ts",
+    ],
+    data = [
+        "staging-stop-resume-check.ts",
+        "staging-stop-resume-evidence.ts",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_module_reader_overlays",
     size = "small",
     srcs = ["module-reader-overlays.test.ts"],
@@ -30,6 +50,7 @@ bun_test(
         "broker-boot-recovery-preflight.go.txt",
         "live-daemon-proof.sh",
         "module-reader-fixture.ts",
+        "nats-server.sh",
         "script-functions.ts",
         "two-tree-completion.sh",
         ":target_go",
@@ -141,7 +162,10 @@ bun_test(
     size = "small",
     srcs = ["dispatch-request-line.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-request-line.test.ts"],
-    data = ["dispatch-request-line.ts"],
+    data = [
+        "dispatch-log-line.ts",
+        "dispatch-request-line.ts",
+    ],
     directory = "",
     install = False,
     script = None,
@@ -153,6 +177,7 @@ bun_test(
     srcs = ["dispatch-access-consumers.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-access-consumers.test.ts"],
     data = glob(["live-conversation*.ts"]) + [
+        "delivery-mode.ts",
         "dispatch-log-line.ts",
         "dispatch-request-line.ts",
         "live-socket.ts",
@@ -621,6 +646,15 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_composed_upgrade",
+    srcs = glob(["two-tree-seed*.go.txt"]) + [
+        "two-tree-completion.sh",
+        ":target_go",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_live_daemon_proof",
     srcs = [
         "go-tests-passed.sh",
@@ -726,11 +760,20 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
 exports_files(
     ["dispatch-time.ts"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    [
+        "kind-broker.sh",
+        "kind-sandbox.sh",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -750,7 +793,10 @@ exports_files(
 # keep
 exports_files(
     ["dispatch-log-line.ts"],
-    visibility = ["//packages/envoy-client:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # keep

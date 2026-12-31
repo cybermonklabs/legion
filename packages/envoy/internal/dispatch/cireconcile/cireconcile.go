@@ -214,8 +214,7 @@ type Reconciler struct {
 	PassDeadline clock.Deadline
 	// Instance answers this process's row in the registry of live server processes, the id
 	// processes.Register gave it, and "" while the process holds none yet. It is what each pass
-	// records its row under (beginPass), and the registry row it names is what says later
-	// whether a pass with no end time is still running (RecentPasses).
+	// records its row under (beginPass).
 	//
 	// It is a function rather than the id itself because cmd/dispatch starts the loops before it
 	// registers the process: registration waits out a live peer whose signing keys do not match
@@ -238,9 +237,7 @@ type Reconciler struct {
 	verifyPaceMu    sync.Mutex
 	verifySlotAt    time.Time
 	verifyStartedAt time.Time
-	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
-	// Reconciler but a test's.
-	hooks *passHooks
+	hooks           passHooks
 	// headWriteLimit replaces headWriteTimeout in a test's Reconciler. Zero keeps headWriteTimeout.
 	headWriteLimit time.Duration
 	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
@@ -309,8 +306,8 @@ func (s *stop) ended(where string) error {
 
 // endedThe is the failure of what this limit ended: the limit's scope and end, and what.
 func (s *stop) endedThe(what string) error {
-	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
-		s.scope, s.until.UTC().Format(time.RFC3339), what)
+	return githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
+		s.scope, s.until.UTC().Format(time.RFC3339), what))
 }
 
 // limited reads the shared GitHub rate limits and reports the limit in force on the scopes it is

@@ -67,11 +67,9 @@ func (s *Server) storeTreesDetached(ctx context.Context, write func(context.Cont
 		return
 	}
 	storing := poolguard.ForConcurrentWorker(DetachedFrom(ctx))
-	table, hold := texttrees.For(s.Deps.Store), s.BeforeTreeStore
+	table, hold := texttrees.For(s.Deps.Store), s.Hooks.beforeTreeStore()
 	s.Detached.Go(func() {
-		if hold != nil {
-			hold()
-		}
+		hold()
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
 		if err := write(ctx, table); err != nil {
@@ -83,27 +81,31 @@ func (s *Server) storeTreesDetached(ctx context.Context, write func(context.Cont
 const storeTreesTimeout = 30 * time.Second
 
 func (s *Server) StoreEventDisplayTrees(ctx context.Context, events []model.Event) {
-	var texts []texttrees.ModeText
-	var subject string
-	for _, event := range events {
-		texts = eventDisplayTexts(texts, event)
-		if subject == "" && len(texts) > 0 {
-			subject = event.Type + " " + strconv.FormatInt(event.ID, 10)
-		}
-	}
+	texts, first := eventDisplayTexts(events)
 	if len(texts) == 0 {
 		return
 	}
+	subject := events[first].Type + " " + strconv.FormatInt(events[first].ID, 10)
 	s.storeTreesDetached(ctx, func(ctx context.Context, table texttrees.Table) error {
 		return table.StoreModes(ctx, texts)
 	}, "subject", subject)
 }
 
-func eventDisplayTexts(texts []texttrees.ModeText, events ...model.Event) []texttrees.ModeText {
-	for _, event := range events {
+func eventDisplayTexts(events []model.Event) (texts []texttrees.ModeText, first int) {
+	var seen map[texttrees.ModeText]struct{}
+	for index, event := range events {
 		eventPayloadTexts(event, func(_, text string, mode pmdoc.DisplayMode) {
-			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
+			entry := texttrees.ModeText{Mode: mode, Text: text}
+			if _, repeated := seen[entry]; repeated {
+				return
+			}
+			if seen == nil {
+				seen = make(map[texttrees.ModeText]struct{}, 4)
+				first = index
+			}
+			seen[entry] = struct{}{}
+			texts = append(texts, entry)
 		})
 	}
-	return texts
+	return texts, first
 }

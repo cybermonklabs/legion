@@ -318,7 +318,7 @@ func keepPodUpdateCodexAdmission(t *testing.T, s *supervision, issue string) {
 	t.Helper()
 	ctx := t.Context()
 	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().MarkProcessed(ctx, tx, codexAdmissionSource(s.cfg.Project), issue)
+		_, err := record.NewStore().MarkProcessed(ctx, tx, CodexAdmissionSource(s.cfg.Project), issue)
 		return err
 	}); err != nil {
 		t.Fatalf("record scoped Codex admission for %s: %v", issue, err)

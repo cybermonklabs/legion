@@ -52,6 +52,8 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"push_subscriptions.endpoint",
 	"push_subscriptions.p256dh",
 	"qualified_need_activation.fence",
+	"search_records.acting_session",
+	"session_moves.prior_registration_key_thumbprint",
 	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
 	"workflow_run_report_acceptances.original_reply",
@@ -92,7 +94,12 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+
+// readerSessionMoveLegacyColumns are the columns of 20261224082125_session_move_legacy_receipt that
+// only 20261230035003_dispatch_reader_session_move_legacy_columns grants, so fresh version order
+// leaves them unread before readerTaskRunStartsGrantVersion.
+var readerSessionMoveLegacyColumns = []string{"session_moves.legacy_source_sandbox_uid", "session_moves.prior_registration_principal"}
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 
@@ -146,6 +153,28 @@ var readerRunReportColumns = []string{
 }
 
 var readerSearchColumns = []string{
+	"meaning_vectors.comment_bits",
+	"meaning_vectors.document_bits",
+	"meaning_vectors.text_repeat",
+	"meaning_vectors_repeat_queue.id",
+	"meaning_vectors_repeat_queue.kind",
+	"meaning_vectors_repeat_queue.owner_id",
+	"meaning_vectors_repeat_queue.project_key",
+	"meaning_vectors_repeat_queue.queued_at",
+	"meaning_vectors_residency.epoch",
+	"meaning_vectors_residency.graph_filenode",
+	"meaning_vectors_residency.graph_oid",
+	"meaning_vectors_residency.partition_filenode",
+	"meaning_vectors_residency.partition_oid",
+	"meaning_vectors_residency.read_at",
+	"meaning_vectors_residency_epochs.epoch",
+	"meaning_vectors_residency_epochs.server_started",
+	"meaning_vectors_residency_epochs.singleton",
+	"meaning_vectors_stale_sweep.after_kind",
+	"meaning_vectors_stale_sweep.after_owner",
+	"meaning_vectors_stale_sweep.done",
+	"meaning_vectors_stale_sweep.done_at",
+	"meaning_vectors_stale_sweep.singleton",
 	"related_checks.cross_project_drop_reason",
 	"related_checks.cross_project_dropped",
 	"related_checks.cross_project_ms",
@@ -457,7 +486,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
-	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants)
+	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, []string{"search_records.acting_session"})
 	expectFormerReplayGrants := func(t *testing.T, tx pgx.Tx, role string, columns map[string]bool) {
 		t.Helper()
 		if got := readableCredentials(columns); !slices.Equal(got, readerFormerReplayGrants) {
@@ -496,7 +525,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := slices.Concat(readerRunReportColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, []string{
+			wantUnread := slices.Concat(readerRunReportColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, readerSessionMoveLegacyColumns, []string{
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
@@ -724,6 +753,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"select historical_body, protected_test_evidence, task_decision from public.workflow_run_reports limit 1",
 				"select answer, request_body from public.workflow_plan_cancellation_answers limit 1",
 				"select id, issue_key, seq, stops_work from public.workflow_task_issue_lifecycle limit 1",
+				"select caller_id, caller_kind, words from public.search_records limit 1",
 			} {
 				if err := readAs(t, tx, role, query); err != nil {
 					t.Errorf("%s as a member of dispatch_reader: %v", query, err)

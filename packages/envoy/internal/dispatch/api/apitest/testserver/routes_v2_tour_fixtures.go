@@ -27,11 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -54,6 +57,7 @@ type RouteTour struct {
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+	Note                        func(state sidebyside.State)
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -84,6 +88,20 @@ func (tour *RouteTour) BrokerAnswer(token string) (ciphertoken.Introspection, bo
 	return answer, told
 }
 
+// WriterSession is the session that request acts as: the one its token proves, else the one its body names.
+func (tour *RouteTour) WriterSession(request TourRequest) string {
+	if answer, told := tour.BrokerAnswer(request.As.Token); told && answer.Session != "" {
+		return answer.Session
+	}
+	var named struct {
+		Actor model.Actor `json:"actor"`
+	}
+	if encoded, err := json.Marshal(request.Body); err != nil || json.Unmarshal(encoded, &named) != nil || named.Actor.Kind != "session" {
+		return ""
+	}
+	return named.Actor.ID
+}
+
 func (tour *RouteTour) ExpectedTie(token string) string {
 	answer, told := tour.BrokerAnswer(token)
 	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
@@ -105,6 +123,13 @@ func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
 	return newRouteTourOn(t, nil, queryTracer)
+}
+
+// NewRouteTourTimed is NewRouteTourServing with gates, which sees each request's access reads and
+// the timer that is open on them.
+func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, register, gates)
 }
 
 func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
@@ -159,9 +184,11 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
 		Tracer:                   tracer,
+		Metrics:                  metrics.New(),
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
+		Files:                    filestest.NewMemory(),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
@@ -215,7 +242,7 @@ func (tour *RouteTour) Project(t *testing.T) string {
 
 func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": tour.Project(t), "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
 	}, "alice")
 	if created.Code != http.StatusCreated {

@@ -4,6 +4,7 @@ go_library(
     name = "advisorystore",
     srcs = [
         "batch.go",
+        "lifted_prepare_testhooks.go",
         "lockwait.go",
         "order.go",
         "recorder.go",
@@ -11,6 +12,7 @@ go_library(
         "take.go",
         "timers.go",
         "writeclock.go",
+        "writeclock_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/advisorystore",
     visibility = ["//packages/envoy:__subpackages__"],

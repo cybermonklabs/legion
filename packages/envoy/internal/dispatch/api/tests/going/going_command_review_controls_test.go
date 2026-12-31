@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -73,7 +77,7 @@ func TestCommandReviewAndReversalAreOwnerScopedAndReplaySafe(t *testing.T) {
 	}
 	req.Call++
 	_, err = client.Call(t.Context(), req)
-	apitest.RequireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+	apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 	w.Unchanged(t, after)
 	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
 		t.Fatal(err)
@@ -232,7 +236,7 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 				run := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 				apitest.RequireCommandStatus(t, "the same cookie still reads its own run", run, http.StatusOK)
 				checkNoPrivateData(t, run)
-				owned := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, run)
+				owned := apitest.DecodeBody[going.GoingRunWithPlanForTest](t, run)
 				if owned.Run.ID != plan.Run || owned.Plan != nil {
 					t.Fatalf("the signed-in owner must still see the run without its private plan: %s", run.Body)
 				}
@@ -281,6 +285,90 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 			if after := snapshot(t); after != before {
 				t.Errorf("replays changed the issue, plan, effects or events:\nbefore %s\nafter  %s", before, after)
 			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAKeyedCommandProblemReplaysWithoutReadingItAsAReceipt(t *testing.T) {
+	logged := apitest.CaptureLog(t)
+	for _, route := range []string{"plan-review", "reversal"} {
+		t.Run(route, func(t *testing.T) {
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Before command")
+			path, client := w.Propose(t, "Rename the issue", apitest.E4Rename(t, issue, "After command"))
+			plan := w.ReadPlan(t, path)
+			var body any = map[string]any{
+				"decision": "approve", "plan": plan.Number, "version": plan.Version,
+				"rows": []apitest.CommandTick{{Row: 0, Tick: true}},
+			}
+			if route == "reversal" {
+				apitest.RequireCommandStatus(t, "approve the edit", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+				apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+				body = nil
+			}
+			const key = "command-problem"
+			send := func() *httptest.ResponseRecorder {
+				req := apitest.JsonRequest(t, http.MethodPut, path+"/"+route, body, nil)
+				if body == nil {
+					req = httptest.NewRequest(http.MethodPut, path+"/"+route, nil)
+				}
+				req.Header.Set(contracts.IdempotencyKeyHeader, key)
+				res := httptest.NewRecorder()
+				w.Alice.ServeHTTP(res, req)
+				return res
+			}
+			beforeFirst := len(apitest.AccessLines(t, logged))
+			first := send()
+			apitest.RequireCommandStatus(t, "run the keyed command", first, http.StatusOK)
+			firstLines := apitest.AccessLines(t, logged)[beforeFirst:]
+			wantFirstLines := 1
+			if route == "reversal" {
+				wantFirstLines = 2
+			}
+			if len(firstLines) != wantFirstLines {
+				t.Fatalf("the first command request wrote %d access-log lines, want %d:\n%s", len(firstLines), wantFirstLines, strings.Join(firstLines, "\n"))
+			}
+			for _, line := range firstLines {
+				if strings.Contains(line, " code=") {
+					t.Fatalf("the successful command's access-log line names a refusal code: %s", line)
+				}
+			}
+			before := w.Issues(t)
+			beforeSuccessReplay := len(apitest.AccessLines(t, logged))
+			successReplay := send()
+			if successReplay.Code != http.StatusOK || !apitest.Replayed(successReplay) ||
+				!bytes.Equal(successReplay.Body.Bytes(), first.Body.Bytes()) {
+				t.Fatalf("the successful command did not replay unchanged: HTTP %d %s (replayed=%t)",
+					successReplay.Code, successReplay.Body, apitest.Replayed(successReplay))
+			}
+			if line := apitest.OneAccessLogLine(t, logged, beforeSuccessReplay); strings.Contains(line, " code=") {
+				t.Fatalf("the successful command replay's access-log line names a refusal code: %s", line)
+			}
+			if tag, err := w.Db.Pool.Exec(t.Context(), `
+				update request_keys set status = null, headers = null, response = null
+				where login = $1 and idempotency_key = $2`, apitest.CommandWitnessAlice, key); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("replace the one kept command answer: %s (%v)", tag, err)
+			}
+			req := httptest.NewRequest(http.MethodPut, path+"/"+route, nil)
+			marked := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: httptest.NewRecorder(), Request: req})
+			apirefusal.WriteAt(marked, req, apirefusal.V2Problem, apicode.AnswerNotKept,
+				http.StatusOK, "the original command answer is not kept")
+			api.ServerSettleRequestKeyForTest(w.Server, t.Context(), req,
+				testserver.ReadSeededRequestKeyClaim(t, w.Db, apitest.CommandWitnessAlice, key, 1), marked, api.KeySettlementForTest{KeepsAnswer: true})
+			beforeProblemReplay := len(apitest.AccessLines(t, logged))
+			repeat := send()
+			if repeat.Code != http.StatusOK || !apitest.Replayed(repeat) ||
+				repeat.Header().Get("Content-Type") != apirefusal.ProblemContentType ||
+				!bytes.Equal(repeat.Body.Bytes(), core.KeyedAnswerBodyForTest(marked).Bytes()) {
+				t.Fatalf("the stored command problem was read as a resource receipt: HTTP %d %s (replayed=%t)",
+					repeat.Code, repeat.Body, apitest.Replayed(repeat))
+			}
+			line := apitest.OneAccessLogLine(t, logged, beforeProblemReplay)
+			if found := regexp.MustCompile(` code=(\S+)(?: |$)`).FindAllStringSubmatch(line, -1); len(found) != 1 || found[0][1] != apicode.AnswerNotKept.Name() {
+				t.Errorf("the stored command problem's access-log line does not name its refusal code once: %s", line)
+			}
+			w.Unchanged(t, before)
 		})
 	}
 }
@@ -577,36 +665,139 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	}
 }
 
-func TestAKeyedReversalWhoseWriteAnswersNothingLandsThroughARetry(t *testing.T) {
+func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
-	path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"))
-	plan := w.ReadPlan(t, path)
-	apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
-	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	refusing := func(code apicode.Code) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			core.WriteError(w, r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil)), code, "another write was first")
+		}
+	}
+	for name, failure := range map[string]struct {
+		write          http.HandlerFunc
+		reversed       int64
+		status         int
+		code, waitsFor string
+	}{
+		"answers nothing":                        {func(http.ResponseWriter, *http.Request) {}, 0, http.StatusInternalServerError, "INTERNAL", ""},
+		"lost to another write":                  {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to another write after one landed": {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to a change of the issue's checks": {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "First chart")
+			second := w.NewChild(t, "Second chart", first)
+			path, client := w.Propose(t, "Publish the chart titles",
+				apitest.E4Rename(t, first, "First public chart"), apitest.E4Rename(t, second, "Second public chart"))
+			plan := w.ReadPlan(t, path)
+			apitest.RequireCommandStatus(t, "approve both rows",
+				w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+			reversed := func() int64 {
+				t.Helper()
+				return apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
+			}
 
-	canonical := (*api.ServerGoingWritesForTest(w.Server))
-	silent := http.NewServeMux()
-	silent.HandleFunc("/", func(http.ResponseWriter, *http.Request) {})
-	send := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
-		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-no-answer")
-		res := httptest.NewRecorder()
-		w.Alice.ServeHTTP(res, req)
-		return res
+			canonical := (*api.ServerGoingWritesForTest(w.Server))
+			failing := http.NewServeMux()
+			failing.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+				if reversed() < failure.reversed {
+					canonical.ServeHTTP(rw, r)
+					return
+				}
+				failure.write(rw, r)
+			})
+			send := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-a-failure")
+				res := httptest.NewRecorder()
+				w.Alice.ServeHTTP(res, req)
+				return res
+			}
+			(*api.ServerGoingWritesForTest(w.Server)) = failing
+			broken, repeated := send(), send()
+			(*api.ServerGoingWritesForTest(w.Server)) = canonical
+			if broken.Code != failure.status || broken.Header().Get("Retry-After") != failure.waitsFor {
+				t.Errorf("the reversal whose write %s: HTTP %d, Retry-After %q, %s, want %d and %q",
+					name, broken.Code, broken.Header().Get("Retry-After"), broken.Body, failure.status, failure.waitsFor)
+			}
+			apitest.WantCode(t, broken, failure.code)
+			if got := reversed(); got != failure.reversed {
+				t.Errorf("the reversal whose write %s left %d rows reversed, want %d", name, got, failure.reversed)
+			}
+			if failure.reversed != 0 {
+				for _, refusal := range []string{broken.Body.String(), repeated.Body.String()} {
+					if strings.Contains(refusal, "nothing was applied") || !strings.Contains(refusal, second) || strings.Contains(refusal, first) {
+						t.Errorf("the refusal has to name %s, which stays reversed, and not %s: %s", second, first, refusal)
+					}
+				}
+			}
+			again := send()
+			if again.Code != http.StatusOK || apitest.Replayed(again) {
+				t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
+			}
+			apitest.E4IssueTitle(t, w.Alice, first, "", "First chart")
+			apitest.E4IssueTitle(t, w.Alice, second, "", "Second chart")
+		})
 	}
-	(*api.ServerGoingWritesForTest(w.Server)) = silent
-	broken := send()
-	(*api.ServerGoingWritesForTest(w.Server)) = canonical
-	if broken.Code != http.StatusInternalServerError {
-		t.Errorf("the reversal whose write answered nothing: HTTP %d %s, want 500", broken.Code, broken.Body)
+}
+
+func TestAReversalThatLostToAnotherWriteShowsNoRowThatItLeftAloneOrHides(t *testing.T) {
+	t.Parallel()
+	loses := func(landed int64, before, meanwhile string) string {
+		t.Helper()
+		const project = "VAULT"
+		w := testserver.NewCommandWitness(t)
+		first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "First chart")
+		second := testserver.CreateTestIssue(t, w.Bob, project, "Second chart")
+		apitest.SeedExec(t, w.Db, "make the second project private", `update projects set owner = $1, visibility = 'private' where key = $2`, apitest.CommandWitnessBob, project)
+		testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessAlice, "full", project)
+		path, client := w.Propose(t, "Publish the chart titles",
+			apitest.E4Rename(t, first, "First public chart"), apitest.E4Rename(t, second, "Second public chart"))
+		plan := w.ReadPlan(t, path)
+		apitest.RequireCommandStatus(t, "approve both rows",
+			w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+		apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+		reversed := func() int64 {
+			t.Helper()
+			return apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
+		}
+		if before != "" {
+			apitest.SeedExec(t, w.Db, "before the reversal", before, second)
+		}
+
+		canonical := (*api.ServerGoingWritesForTest(w.Server))
+		losing := http.NewServeMux()
+		losing.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+			if reversed() < landed {
+				canonical.ServeHTTP(rw, r)
+				return
+			}
+			if meanwhile != "" {
+				apitest.SeedExec(t, w.Db, "after the first row", meanwhile, second)
+			}
+			core.WriteError(rw, r, apicode.WriteConflict, "the graph changed")
+		})
+		(*api.ServerGoingWritesForTest(w.Server)) = losing
+		refusal := apitest.ReverseCommand(w.Alice, path)
+		apitest.RequireCommandStatus(t, "the reversal that lost to another write", refusal, http.StatusServiceUnavailable)
+		code, message := testserver.RefusalOf(t, refusal)
+		if code != apicode.WriteConflict.Name() || message == "" || strings.Contains(message, "nothing was applied") {
+			t.Errorf("the reversal that lost to another write is refused as %s %q", code, message)
+		}
+		if got := reversed(); got != landed {
+			t.Errorf("the reversal went over %d rows before it lost, want %d", got, landed)
+		}
+		return message
 	}
-	again := send()
-	if again.Code != http.StatusOK || apitest.Replayed(again) {
-		t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
+	plain := loses(0, "", "")
+	if got := loses(1, `update issues set title = 'Third chart' where key = $1`, ""); got != plain {
+		t.Errorf("a reversal that left a changed title alone says %q, want what one says that reached no row: %q", got, plain)
 	}
-	apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
+	if got := loses(1, "", `delete from project_access where project_key = split_part($1, '-', 1) and principal = '`+apitest.CommandWitnessAlice+`'`); got != plain {
+		t.Errorf("a reversal that put back an issue out of its caller's sight says %q, want what one says that reached no row: %q", got, plain)
+	}
 }
 
 func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
@@ -783,7 +974,7 @@ func TestApprovedCommandChecksTheIssueAgainAfterReview(t *testing.T) {
 	row := run.Rows[0]
 	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-	apitest.RequireAgentCode(t, err, agentwire.CodeRowWaits)
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
 	w.Unchanged(t, before)
 	fresh := w.ReadPlan(t, path)
 	if fresh.Run != run.ID || fresh.Number != plan.Number || fresh.State != "waiting" ||
@@ -806,7 +997,7 @@ func TestApprovedCommandChecksTheIssueAgainAfterReview(t *testing.T) {
 		t.Fatalf("worker claimed the run before its fresh review: %+v (%v)", claim, err)
 	}
 	err = client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone})
-	apitest.RequireAgentCode(t, err, agentwire.CodeStaleLease)
+	apitest.RequireAgentCode(t, err, apicode.AgentStaleLease.FrameName())
 	w.Unchanged(t, before)
 
 	tick := apitest.CommandTick{Row: 0, Tick: true}
@@ -886,7 +1077,7 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 			_, err = client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 				Step: step + 1, Call: 1, Kind: agentwire.KindRoute,
 				Row: &agentwire.PlanRow{Plan: plan.Number, Row: 1}, Tool: change1.Tool, Arguments: change1.Arguments})
-			apitest.RequireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+			apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 			apitest.E4IssueTitle(t, w.Alice, second, "", "Second chart")
 			apitest.E4IssueTitle(t, w.Alice, third, "", "Third chart")
 			w.Unchanged(t, afterFirst)
