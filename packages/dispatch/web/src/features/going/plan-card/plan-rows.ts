@@ -201,6 +201,16 @@ export function planCount(rows: readonly PlanRow[]): string {
     : `${changes} on ${plural(new Set(targets).size, "issue")}`;
 }
 
+function inheritedLevel(
+  before: Values
+): { readonly from: string; readonly level: 0 | 1 | 2 | 3 } | undefined {
+  const level = before.resolved_priority;
+  const from = before.priority_from;
+  if (before.priority !== null && before.priority !== undefined) return undefined;
+  if (level !== 0 && level !== 1 && level !== 2 && level !== 3) return undefined;
+  return typeof from === "string" ? { from, level } : undefined;
+}
+
 class RowReader {
   constructor(
     private readonly plan: Pick<ChangePlan, "rows" | "titles">,
@@ -258,18 +268,19 @@ class RowReader {
   }
 
   valueBefore(field: string, before: Values): readonly Part[] {
-    const level = before.resolved_priority;
-    const from = before.priority_from;
-    if (
-      field === "priority" &&
-      (before.priority === null || before.priority === undefined) &&
-      typeof level === "number" &&
-      [0, 1, 2, 3].includes(level) &&
-      typeof from === "string"
-    ) {
-      return [{ kind: "text", text: inheritedPriorityWords(level as 0 | 1 | 2 | 3, from) }];
+    const inherited = field === "priority" ? inheritedLevel(before) : undefined;
+    if (inherited !== undefined) {
+      return [{ kind: "text", text: inheritedPriorityWords(inherited.level, inherited.from) }];
     }
     return this.value(field, before[field]);
+  }
+
+  valueAfter(field: string, before: Values | null, after: Values): readonly Part[] {
+    const inherited = field === "priority" && before !== null ? inheritedLevel(before) : undefined;
+    if (inherited !== undefined && after.priority === inherited.level) {
+      return [{ kind: "text", text: `${laneLabel(inherited.level)}, set here` }];
+    }
+    return this.value(field, after[field]);
   }
 
   listParts(field: string, items: readonly string[]): readonly Part[] {
@@ -297,7 +308,7 @@ class RowReader {
         label,
       };
     }
-    const shownAfter = this.value(field, after[field]);
+    const shownAfter = this.valueAfter(field, before, after);
     if (shownAfter.length === 0) return undefined;
     return {
       after: shownAfter,
