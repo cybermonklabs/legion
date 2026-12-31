@@ -319,10 +319,10 @@ func refusedAt(err error) (int, bool) {
 }
 
 type shellWalk struct {
-	r     *reader
-	t     span
-	p     place
-	depth int
+	r          *reader
+	t          span
+	p          place
+	depth, end int
 }
 
 func (r *reader) shell(t span, p place, depth int) {
@@ -337,6 +337,7 @@ func (sw *shellWalk) read(from, to int) {
 	for from < to {
 		f, err := parseShell(sw.t.s[from:to])
 		if err == nil {
+			sw.end = to
 			sw.file(f, from)
 			return
 		}
@@ -438,6 +439,9 @@ func (sw *shellWalk) quoted(sb *spanBuilder, q *syntax.SglQuoted, base int) {
 		from++
 	}
 	v := q.Value
+	if q.Right.IsRecovered() && from < sw.end {
+		v = sw.t.s[from:sw.end]
+	}
 	pos := align(sw.t.s, v, from)
 	for k := 0; k < len(v); {
 		if q.Dollar && v[k] == '\\' && k+1 < len(v) {
