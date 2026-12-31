@@ -755,13 +755,13 @@ test("P0 draws the bars where its page names them, and no chevron where the cont
   }
 });
 
-test("no priority reads No priority in the muted grey, hidden at every width in a compact head, its chevron below 768 px", () => {
+test("no priority in a compact head draws its bars in the muted grey under the name No priority, with no words at any width, its chevron below 768 px", () => {
   const view = renderDesign(null, { compact: true });
   try {
     const control = trigger();
-    expect(control.textContent).toBe("No priority");
-    const words = within(control).getByText("No priority");
-    expect(words.className.split(" ")).toContain("hidden");
+    expect(control).toHaveAccessibleName(`${PRIORITY} No priority`);
+    expect(control.textContent).toBe("");
+    expect(within(control).getByRole("img", { name: "No priority" })).toBeTruthy();
     const chevron = control.querySelectorAll("svg")[1];
     expect(chevron?.getAttribute("class")).toContain("max-md:hidden");
     expect(view.container.querySelector('[data-priority-control="none"]')).not.toBeNull();
