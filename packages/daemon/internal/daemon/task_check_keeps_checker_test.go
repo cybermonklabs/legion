@@ -414,8 +414,20 @@ func TestTheChecksCloseWakesTheReleaseOfItsCheckerTask(t *testing.T) {
 		t.Fatalf("the issue_close of the check's worker %s woke no task reconcile of %s within 30s: nothing else wakes a done "+
 			"issue's reconcile once its check closes, so Dispatch keeps the checker's task held", worker, custodyTestIssue)
 	}
+	// The issue_close itself ended the worker's process, so the woken reconcile stops nothing; it closes the
+	// checker's task in Dispatch and records the launch's end.
 	rig.reconcile()
-	rig.requireReleased(checkerTask.key, "the reconcile the check's close woke")
+	launched := rig.launched[checkerTask.key]
+	if closes := rig.client.closes(checkerTask.key); closes != 1 {
+		t.Errorf("the reconcile the check's close woke asked Dispatch %d times to close task %s, want once", closes, checkerTask.key)
+	}
+	saved, err := rig.st.ReadTaskLaunch(t.Context(), launched.launch.TaskLaunch, launched.launch.TeamRun)
+	if err != nil || saved.EndedAt == nil {
+		t.Errorf("after the reconcile the check's close woke, task %s's launch is %+v, %v; want its end recorded", checkerTask.key, saved, err)
+	}
+	if o, err := rig.r.rt.Probe(t.Context(), *launched.launch.ProcessLocator); err == nil && o.Kind == runtime.Alive {
+		t.Errorf("after the check's close, task %s's worker process still probes alive", checkerTask.key)
+	}
 }
 
 // checkerWakeClient answers the task queue's read of a woken issue as missing, so its reconcile ends at once.
