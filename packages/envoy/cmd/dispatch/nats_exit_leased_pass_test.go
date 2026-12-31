@@ -72,14 +72,14 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		})
 	}()
 	pass := testwait.Receive(t, "the delivery reconcile pass to start under its lease", passes)
-	trace := testwait.UntilPolling(t, 100*time.Millisecond, "the repair step to wait in its stream info read behind the stalled publisher", func() (string, bool) {
+	trace := testwait.UntilPolling(t, 100*time.Millisecond, "the repair step to wait in its first read of NATS behind the stalled publisher", func() (string, bool) {
 		select {
 		case <-passed:
 			t.Fatal("the delivery reconcile pass returned with the publisher's write still stalled")
 		default:
 		}
 		waiting := traceOf(goroutinetest.Traces(), pass)
-		return waiting, strings.Contains(waiting, "bus.(*Client).CIStreamInfo")
+		return waiting, strings.Contains(waiting, "bus.(*Client).CIConsumerInfoOn")
 	})
 	testnats.RequireLockHeld(t, publisher.Connection())
 	if held, err := duty.LeaseHeld(t.Context(), database.Pool, deliveryReconcileLeaseName); err != nil || !held {

@@ -364,6 +364,7 @@ _MERGE_BOT_RUNTIME = dict(
 
 # keep
 _LIVE_TESTS = {
+    "ci_results_run_test": ["TestACompletedCIResultsRunCostsGitHubNoRequest"],
     "deploys_test": ["TestDeploysByGeneration"],
     "github_counts_test": [
         "TestGitHubCountsServerCountsResultsAndProxyCallsApart",
