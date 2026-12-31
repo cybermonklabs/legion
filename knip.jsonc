@@ -127,6 +127,7 @@
       "entry": [
         "hooks/session-hook.ts",
         "hooks/session-title-hook.ts",
+        "hooks/lattice-save-hook.ts",
         "hooks/codex-hook.ts",
         "hooks/codex-prompt-hook.ts",
         "hooks/codex-tool-hook.ts",

@@ -49,6 +49,7 @@ export const BUNDLE_ENTRYPOINTS = {
   "fallback-server": "bin/fallback-server.ts",
   "session-hook": "hooks/session-hook.ts",
   "session-title-hook": "hooks/session-title-hook.ts",
+  "lattice-save-hook": "hooks/lattice-save-hook.ts",
   "codex-hook": "hooks/codex-hook.ts",
   "codex-prompt-hook": "hooks/codex-prompt-hook.ts",
   "codex-tool-hook": "hooks/codex-tool-hook.ts",
