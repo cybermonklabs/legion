@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -46,12 +47,15 @@ func TestStoreContract(t *testing.T) {
 	})
 	t.Run("presence", func(t *testing.T) {
 		storetest.TestPresence(t, func(t *testing.T) storetest.PresenceRig {
+			stores := open(t, presenceStream)
+			back := func(ago time.Duration) { rolestoretest.WriterBack(t, r.conn, ago) }
+			back(time.Hour)
 			return storetest.PresenceRig{
-				Store: open(t, presenceStream).Presence,
+				Store: stores.Presence, Back: back,
 				Seen:  func(session, process string) { r.seen(t, session, process) },
 				Takes: func(session, process string, modes ...string) { r.takes(t, session, process, modes...) },
 				Gone:  func(session, process string) { r.drop(t, native.PresenceBucket, presenceKey(t, session, process)) },
-				Lose:  func() { r.lose(t, presenceStream) },
+				Lose:  func() { r.lose(t, presenceStream); back(time.Hour) },
 			}
 		})
 	})

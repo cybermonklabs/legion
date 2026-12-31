@@ -15,12 +15,15 @@ const (
 // Presence is what the store of presences says about one process of a session. If Read is false, the store
 // gave no answer, and the other fields count for nothing. Seen is zero if there is no record. Since is when
 // the store was made: every session writes its record again within one live window after it, so until then a
-// missing record is unknown. Takes is what the record says of the delivery modes, and is unknown without one.
+// missing record is unknown. WriterAway says that the read service, which writes the presences of the native
+// sessions, is away, or not back for one live window: an old or missing record of such a session is unknown
+// then, too. A holder is native if its lease has a context. Takes is what the record says of the delivery modes, and is unknown without one.
 type Presence struct {
-	Read  bool
-	Seen  time.Time
-	Since time.Time
-	Takes Modes
+	Read       bool
+	Seen       time.Time
+	Since      time.Time
+	WriterAway bool
+	Takes      Modes
 }
 
 // Modes is the delivery modes that a process takes, where Known, and unknown otherwise. A process with none takes
@@ -48,10 +51,10 @@ type Held struct {
 	State  native.HolderState
 }
 
-// State is how the process counts at this time, empty if nobody can say.
+// State is how the process of a native session counts at this time, empty if nobody can say.
 func (p Presence) State(now time.Time) native.HolderState {
 	switch age := now.Sub(p.Seen); {
-	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow:
+	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow, p.WriterAway && age > sessiontiming.LiveWindow:
 		return ""
 	case p.Seen.IsZero(), age > goneAfter:
 		return native.HolderGone
@@ -61,8 +64,14 @@ func (p Presence) State(now time.Time) native.HolderState {
 	return native.HolderLive
 }
 
+func (f Facts) seenAs() native.HolderState {
+	p, holder := f.Presence, f.Lease.Holder
+	p.WriterAway = p.WriterAway && holder != nil && holder.Context != ""
+	return p.State(f.Now)
+}
+
 func (f Facts) state() native.HolderState {
-	state, holder := f.Presence.State(f.Now), f.Lease.Holder
+	state, holder := f.seenAs(), f.Lease.Holder
 	if state != native.HolderLive && holder != nil && f.Presence.Seen.Before(holder.ClaimedAt) && f.Now.Sub(holder.ClaimedAt) < firstBeat {
 		return ""
 	}
