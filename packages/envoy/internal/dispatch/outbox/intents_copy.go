@@ -242,8 +242,7 @@ func (d Deps) earlierAttempts(ctx context.Context, commentID string, eventID int
 	}
 	return queryCopyAttempts(ctx, d, ofEventSQL("$2")+copyAttemptRowsSQL+`
 			  and d.comment_id = $1 and coalesce(i.event_id <= $2, true)
-			  and (`+model.MentionSessionSQL("d")+` = $3
-			       or (d.session_id is null and d.target like 'role:%' and d.state = 'pending'))`,
+			  and `+model.MentionSessionSQL("d")+` = $3`,
 		commentID, eventID, sessionID)
 }
 
