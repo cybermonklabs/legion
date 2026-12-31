@@ -650,6 +650,7 @@ func TestStepFUnprovablePrefixReportsUnknown(t *testing.T) {
 }
 
 func TestStepFReceiptCoverageLostWhileWaitingPagesOnce(t *testing.T) {
+	t.Parallel()
 	r := newStepFRig(t, stepFExpiredTTL)
 	tail := r.receipt(r.missedRun(73002, "step-f-coverage-lost-while-waiting"))
 	state := r.expire(true)

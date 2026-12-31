@@ -63,7 +63,7 @@ func TestTheControllersPodIsNotLeftBehindByAConfigurationItCannotCarry(t *testin
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(controllerToken, loc.Sandbox.Generation)
 			g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			held := r2.driftedInPod(g.pod(loc.Sandbox.Name), claim.RoleController)
@@ -106,7 +106,7 @@ func TestAControllerPodWhoseGhVolumeLacksAServedOwnerIsReplacedByItsNextLaunch(t
 	r2 := secondRuntime(t, g, servingAddedOwner)()
 	g.connectRunning(controllerToken, loc.Sandbox.Generation)
 	g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	want := (movedAddress{ghVolumeName, ghDirsName(staticDirs), ghDirsName(servedDirs)}).String()
@@ -158,7 +158,7 @@ func TestAnOwnerlessControllerPodIsReplacedOnceItsProjectGainsAnOwner(t *testing
 	})()
 	g.connectRunning(controllerToken, loc.Sandbox.Generation)
 	g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	want := (movedAddress{ghVolumeName, ghDirsName(nil), ghDirsName(staticDirs)}).String()
@@ -202,7 +202,7 @@ func TestAnOwnerlessControllerIsKeptWhileItsProjectStaysOwnerless(t *testing.T) 
 	r2 := secondRuntime(t, g, ownerless)()
 	g.connectRunning(controllerToken, loc.Sandbox.Generation)
 	g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	if held := r2.driftedInPod(g.pod(loc.Sandbox.Name), claim.RoleController); len(held) > 0 {
