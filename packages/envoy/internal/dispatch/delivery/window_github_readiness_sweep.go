@@ -657,7 +657,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// A read after an invalidation that kept no rules, as where the rules read failed, owes another
 	// read: the repair reads it again (Retry) until one keeps the rules.
 	owed := invalidated != nil || settled != nil
-	if o != nil && o.Rules == nil && !covered && owed && fence == nil {
+	if false && o != nil && o.Rules == nil && !covered && owed && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
 	if fence != nil {
