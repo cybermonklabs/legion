@@ -2485,7 +2485,7 @@ export class DispatchClient {
       WRITE_ROWS.deliveryReply,
       input,
       {
-        key: options.key === undefined ? undefined : `${options.key}:v2`,
+        key: options.key === undefined ? undefined : options.key,
         query: options.direct === true ? query : undefined,
       }
     );
