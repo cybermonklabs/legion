@@ -60,7 +60,8 @@ import (
 // every two-parent merge counts as a forward merge of main (cases 11 and 12 fail); rc7 the read
 // against a recorded base behind the branch is trusted (case 9b fails); rc9 a held return leaves
 // no retry mark (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
-// fail).
+// fail); rc13 a pass at another commit stands at the subject commit (SubjectState's atCommit
+// dropped), so the gate after join's new report does not name proof (cases 1, 7 and 10 fail).
 func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T) {
 	t.Parallel()
 	type event func(t *testing.T, r *approvalCommitRig) string
@@ -513,8 +514,11 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 //
 // Negative controls: the gate counting an earlier pass at a merge of main by itself (the setting
 // off, carryManualChecks) passes the gate at the merge before any decision, the premature
-// readiness each row refuses; a merge whose tree is not git's merge of its parents taken as no
-// merge of main ends the passes (join's receipt goes stale) in every row.
+// readiness each row refuses; the conflict worker taking no merge as adding main's ancestry
+// (addsBaseAncestry's answer dropped) ends the passes in every row (join's receipt goes stale);
+// the gate not admitting the merger at a merge that waits for manual results
+// (awaitsManualResults) leaves the merger rows no task to decide in, and the implementer row
+// no merger.
 func TestAMergeOfMainKeepsThePassesAndHoldsTheMergeForEachManualDecision(t *testing.T) {
 	t.Parallel()
 	const mainGo = "package c\n\nconst Main = true\n"
