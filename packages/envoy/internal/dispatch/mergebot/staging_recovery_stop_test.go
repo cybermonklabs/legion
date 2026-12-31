@@ -287,6 +287,10 @@ func TestMergeBotStagingAStaleUnknownVerdictWaitsForAStoredRecovery(t *testing.T
 	requireAStaleVerdictWaits(t, r, other)
 }
 
+// earlierBuildLostWork is the insert with which a pod of the release before this one stores a
+// push's lost work.
+const earlierBuildLostWork = `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`
+
 // A pod of the release before this one stores lost work with its own insert, which takes no
 // reason and no names, so it can store a work beside the recovery a pod of this release stored for
 // the same push. The bot resumes that recovery from both rows, as the staging read gives them, and
