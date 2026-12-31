@@ -133,8 +133,8 @@ func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, opened 
 }
 
 // mayRepeat is whether the caller of a repeat may write as sent, the actor that the first request
-// named, as open decides it with Writer, which charges nothing: the key charges the repeat. It
-// refuses another caller as open does, not as a replay. sent comes from the kept answer, since a
+// named, as newAsk decides it with Writer, which charges nothing: the key charges the repeat. It
+// refuses another caller as newAsk does, not as a replay. sent comes from the kept answer, since a
 // repeat that waited for the first request has no body left to read.
 func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, sent *model.Actor) bool {
 	_, _, err := h.Kit.Writer(r, sent)
