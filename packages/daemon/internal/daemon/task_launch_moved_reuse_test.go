@@ -54,7 +54,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker, the child moved before the launch", kept: true, before: true, launch: 1},
 		{name: "a kept worker, the child moved during the confirmation", kept: true, moveAt: 1, launch: 2},
 		{name: "a kept worker, the move's end tried before the confirmation returns", kept: true, moveAt: 1, stopWithin: true, launch: 2},
-		{name: "a kept worker, the child back before the move's end has stopped it", kept: true, moveAt: 1, stopWithin: true, back: true, launch: 2},
+		{name: "old stop reaches a replacement in the tree the child returned to", kept: true, replaced: true, moveAt: 1, stopWithin: true, back: true, launch: 1},
 		{name: "a kept worker the launch replaces, the move's end before the launch has stopped it", kept: true, replaced: true, moveAt: 1, stopWithin: true, launch: 1},
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
@@ -68,6 +68,10 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model, otherModel}}}
 			var beforeEnd atomic.Pointer[func()]
+			atEnd, releaseEnd := make(chan struct{}), make(chan struct{})
+			letEndRun := sync.OnceFunc(func() { close(releaseEnd) })
+			t.Cleanup(letEndRun)
+			endDone := make(chan error, 1)
 			r.sup.deps.BeforeStartCut = func(context.Context, supervise.RequestEnd) {
 				if act := beforeEnd.Load(); act != nil {
 					(*act)()
@@ -149,13 +153,25 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 								t.Error(err)
 							}
 						})
-						beforeEnd.Store(&comeBack)
+						atCut := func() {
+							comeBack()
+							close(atEnd)
+							<-releaseEnd
+						}
+						beforeEnd.Store(&atCut)
 						stop := mustOutboxRow(t, custodyTestIssue, record.SuperviseRequest{Op: "end_session", Tree: custodyTestIssue,
 							Role: claim.RoleImplementer, Claim: worker, Generation: 1, Reason: "the child moved"}, time.Now())
-						within.err = ob.execute(ctx, stop)
-						comeBack()
-						if errors.Is(within.err, wait.ErrWaiting) {
-							within.err = ob.execute(ctx, stop)
+						go func() { endDone <- ob.execute(ctx, stop) }()
+						select {
+						case <-atEnd:
+						case err := <-endDone:
+							if !errors.Is(err, wait.ErrWaiting) {
+								t.Errorf("the stop did not get to its fence: %v", err)
+							}
+							comeBack()
+							endDone <- nil
+						case <-time.After(4 * time.Second):
+							t.Error("the stop neither deferred nor reached its fence")
 						}
 					} else {
 						within.err = ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
@@ -173,6 +189,22 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			prompts, earlier := len(conn.Prompts()), movedTaskMark(r.rt)
 
 			err = w.launchSelectedTask(ctx, snapshot, slot)
+			if row.back {
+				if got := movedTaskTrees(movedTaskStarts(r.rt, earlier)); err != nil || len(got) != 1 || got[0] != home || m.Claim().Generation != 2 {
+					t.Fatalf("replacement never reached generation 2 in %s: starts %v, generation %d, error %v", home, got, m.Claim().Generation, err)
+				}
+				before := len(r.rt.CallsOf("Stop"))
+				letEndRun()
+				select {
+				case err := <-endDone:
+					if n, c := len(r.rt.CallsOf("Stop")) - before, m.Claim(); err != nil || n != 0 || c.State != supervise.StateLaunching {
+						t.Fatalf("stale move stop after generation 2 started: err %v, %d extra stops, generation %d, state %s", err, n, c.Generation, c.State)
+					}
+				case <-time.After(4 * time.Second):
+					t.Fatal("old stop did not return")
+				}
+				return
+			}
 			testwait.Returns(t, "the first launch to settle", m.Wait)
 			first := movedTaskStarts(r.rt, earlier)
 			t.Logf("the first launch answered %v after %d confirmations, started workers in trees %v and gave the worker %d prompts",
