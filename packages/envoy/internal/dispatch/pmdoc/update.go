@@ -43,9 +43,10 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 
 // UpdateEditedDocument writes what UpdateDocument writes, for an edit that made want of before, and
 // does not compare the top-level blocks and the table rows that the edit left alone. before is what
-// ReadUnshared or FillFrom read from frag, and neither may have changed since. runs is what
-// RenderedDocument.RunsTo answered for this edit: of other runs only a wrong number of blocks is
-// noticed. Then, and where before was made another way, the whole document is compared.
+// ReadUnshared or FillFrom read from frag, and neither may have changed since. runs leads from the
+// top-level blocks of before to those of want, as Layout.Splice takes them: of wrong runs only a
+// wrong number of blocks is noticed. Then, and where before was made another way, the whole
+// document is compared.
 func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before *SparseDocument, runs []BlockRun, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err

@@ -257,11 +257,6 @@ func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node)
 	return doc, err
 }
 
-func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
-	doc, _, _, err := parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget, nil)
-	return doc, err
-}
-
 func parseWrite(markdown string, leading leadingMark, readFrontmatter bool, within string, budget *WriteBudget) (doc *Node, definitions linkDefinitions, err error) {
 	reader := writtenReader
 	reader.definitions = &definitions
