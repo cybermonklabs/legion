@@ -27,7 +27,7 @@ BUN_REPORT = ('<testsuites name="bun test"><testsuite name="a.test.ts" time="61"
 
 
 def command_report(took, deadline=None, failed=False):
-    """A report as bazel/sh/command-result.sh writes it, with the legion.command-deadline property where
+    """A report as a command-result writer writes it, with the legion.command-deadline property where
     deadline.sh gave the command a deadline."""
     limit = f'<properties><property name="legion.command-deadline" value="{deadline}"/></properties>' if deadline is not None else ""
     failure = '<failure message="command exited 124"/>' if failed else ""
@@ -366,7 +366,8 @@ class CaseTimes(unittest.TestCase):
         duplicate = command_report(101.8, 800).replace("</properties>", '<property name="legion.command-deadline" '
                                                          'value="900"/></properties>')
         reports = {value: command_report(101.8, value)
-                   for value in ("0", "-1", "8.5", "", "800s", " 800", "\u0668\u0660\u0660", "8\u0660\u0660")}
+                   for value in ("0", "-1", "8.5", "", "800s", " 800", "\u0668\u0660\u0660", "8\u0660\u0660", "86401",
+                                 "1" + "0" * 309, "9" * 5000)}
         reports["no value"] = command_report(101.8, 800).replace(' value="800"', "")
         for value, report in (*reports.items(), ("twice", duplicate)):
             with self.subTest(value=value):
@@ -380,6 +381,51 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 1, output)
         self.assertIn("//docs/site:build took 101.8 s in one attempt (<testcase name='command'> has "
                       "legion.command-deadline '8.5'", output)
+        for value in ("1" + "0" * 309, "9" * 5000):  # past a float's range, and past int()'s 4300 digits
+            with self.subTest(digits=len(value)):
+                status, output = self.judge({COMMAND_XML: reports[value]})
+                self.assertEqual(status, 2, output[:2000])
+                self.assertIn(f"legion.command-deadline {value[:40]!r}... ({len(value)} characters), no whole number "
+                              "of seconds above 0 and up to 86400", output)
+                self.assertNotIn(value[:100], output)
+                self.assertNotIn("Exceeds the limit", output)
+        status, output = self.judge({COMMAND_XML: command_report(101.8, 86400)})
+        self.assertEqual(status, 0, output)
+        self.assertIn("command > command took 101.8 s, within the 86400 s deadline its command report records", output)
+
+    def test_a_row_over_a_day_is_malformed_with_the_readers_own_message(self):
+        for seconds, shown in (("86401", "'86401'"), ("1" + "0" * 400, f"{'1' + '0' * 39!r}... (401 characters)"),
+                               ("9" * 5000, f"{'9' * 40!r}... (5000 characters)")):
+            with self.subTest(digits=len(seconds)), tempfile.TemporaryDirectory() as top:
+                Path(top, "logs/pkg/go_test").mkdir(parents=True)
+                Path(top, "logs/pkg/go_test/test.xml").write_text(go_report(75, ("TestSlow", 75)))
+                Path(top, "rows.tsv").write_text(f"//pkg:go_test\tTestSlow\t{seconds}\tINFRA-0 cuts it\n")
+                argv = ["slow_tests.py", "cases", "--exceptions", f"{top}/rows.tsv", f"{top}/logs"]
+                output = io.StringIO()
+                with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                    status = slow_tests.main()
+                self.assertEqual(status, 2, output.getvalue()[:2000])
+                self.assertIn(f"slow tests UNREADABLE: {top}/rows.tsv:1: {shown} is no whole number of seconds above 0 "
+                              "and up to 86400", output.getvalue())
+                self.assertNotIn("Exceeds the limit", output.getvalue())
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(75, ("TestSlow", 75))},
+                                    "//pkg:go_test\tTestSlow\t86400\tINFRA-0 cuts it\n")
+        self.assertEqual(status, 0, output)
+
+    def test_only_the_cases_own_deadline_property_raises_its_limit(self):
+        deadline = '<properties><property name="legion.command-deadline" value="800"/></properties>'
+        on_suite = command_report(70).replace('<testcase name="command"', f'{deadline}<testcase name="command"')
+        renamed = command_report(70, 800).replace('name="legion.command-deadline"', 'name="legion.command-timeout"')
+        deeper = command_report(70).replace('time="70"></testcase>', f'time="70"><system-out>{deadline}</system-out></testcase>')
+        for place, report in (("on the testsuite", on_suite), ("another name", renamed), ("below the case's properties", deeper)):
+            with self.subTest(place=place):
+                self.assertIn("800", report)
+                status, output = self.judge({COMMAND_XML: report})
+                self.assertEqual(status, 1, output)
+                self.assertIn("//docs/site:build command > command took 70.0 s, over 60 s, and bazel/slow-tests.tsv "
+                              "does not name it", output)
+                self.assertNotIn("deadline its command report records", output)
+                self.assertIn(COMMAND_COUNTS, output)
 
     def test_a_row_decides_a_command_case_whose_report_also_records_a_deadline(self):
         for row, took, deadline, expected, message in (
@@ -409,6 +455,8 @@ class CaseTimes(unittest.TestCase):
         sibling = command_report(70, 800).replace("</testsuites>", '<testsuite name="command"/></testsuites>')
         suite_named = command_report(70, 800).replace('<testsuite name="command"', '<testsuite name="x"')
         case_named = command_report(70, 800).replace('<testcase name="command"', '<testcase name="y"')
+        root_tag = command_report(70, 800).replace('<testsuites name="command"', '<report name="command"')
+        root_tag = root_tag.replace("</testsuites>", "</report>")
         over = "took 70.0 s, over 60 s, and bazel/slow-tests.tsv does not name it"
         for shape, report, expected, message in (("two cases", two_cases, 1, over), ("nested suite", nested, 1, over),
                                                  ("another root name", renamed, 1, over),
@@ -416,7 +464,8 @@ class CaseTimes(unittest.TestCase):
                                                  ("suite under another element", wrapped, 2, "test.xml holds no case"),
                                                  ("a second, empty suite", sibling, 1, f"command > command {over}"),
                                                  ("another suite name", suite_named, 1, f"x > command {over}"),
-                                                 ("another case name", case_named, 1, f"command > y {over}")):
+                                                 ("another case name", case_named, 1, f"command > y {over}"),
+                                                 ("another root tag", root_tag, 1, f"command > command {over}")):
             with self.subTest(shape=shape):
                 status, output = self.judge({COMMAND_XML: report})
                 self.assertEqual(status, expected, output)

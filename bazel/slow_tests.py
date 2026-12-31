@@ -4,8 +4,8 @@
 `slow_tests.py cases [--bep FILE] [--exceptions FILE] DIR...` reads every test.xml under each DIR
 (a bazel-testlogs tree, or ci's collected test-reports and failed-tests) and refuses each Go or Bun
 case that took more than 60 s and that the exceptions file does not name, and each listed case that
-took more than the seconds its row gives. A command case, the one case of the report that
-bazel/sh/command-result.sh writes (suite `command`, case `command`), that the exceptions file does
+took more than the seconds its row gives. A command case, the one case of the report a
+command-result writer writes (suite `command`, case `command`), that the exceptions file does
 not name may take up to the deadline its legion.command-deadline property records, where that is
 over 60 s: the seconds at which deadline.sh sends the command TERM. The deadline only raises the
 60 s limit: a command still running at its deadline is stopped and fails, so a lower limit would
@@ -74,8 +74,14 @@ REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
 MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
 SHARD_PART = r"_shard_\d+$"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
-COMMAND = "command"  # the suite and case name of bazel/sh/command-result.sh's report
+COMMAND = "command"  # the suite and case name of a command-result writer's report
 COMMAND_DEADLINE = "legion.command-deadline"  # its case's property: deadline.sh's deadline, in whole seconds
+MOST_SECONDS = 86400  # a day, longer than any CI job runs: a row or deadline above it is malformed (and stays a float)
+
+
+def shown(text, most=40):
+    """repr(text), cut to its first `most` characters, so a huge value prints short."""
+    return repr(text) if text is None or len(text) <= most else f"{text[:most]!r}... ({len(text)} characters)"
 
 
 def read_rows(text, source):
@@ -90,8 +96,9 @@ def read_rows(text, source):
             raise ValueError(f"{source}:{number}: expected label, case, seconds and note, separated by tabs")
         if fields[1] == TARGET and fields[2] != TARGET:
             raise ValueError(f"{source}:{number}: a row that moves a target's limit gives - for its seconds")
-        if fields[1] != TARGET and not re.fullmatch(r"[1-9]\d*", fields[2]):
-            raise ValueError(f"{source}:{number}: {fields[2]!r} is no whole number of seconds")
+        if fields[1] != TARGET and not (re.fullmatch(r"[1-9]\d{0,4}", fields[2]) and int(fields[2]) <= MOST_SECONDS):
+            raise ValueError(f"{source}:{number}: {shown(fields[2])} is no whole number of seconds above 0 and up to "
+                             f"{MOST_SECONDS}")
         if fields[1] != TARGET and re.search(SHARD_PART, fields[0]):
             raise ValueError(f"{source}:{number}: {fields[0]} names one part of a split target; a row names "
                              "the target itself, and covers each of its _shard_<n> parts")
@@ -195,13 +202,14 @@ def bun_times(element, path=()):
 
 def command_deadline(case):
     """The seconds of a command case's legion.command-deadline property, None where it has none;
-    ValueError where it gives the property twice, or a value that is no whole number of seconds above 0."""
+    ValueError where it gives the property twice, or a value that is no whole number of seconds above 0
+    and up to MOST_SECONDS."""
     values = [found.get("value") for found in case.findall("properties/property") if found.get("name") == COMMAND_DEADLINE]
     if len(values) > 1:
         raise ValueError(f"<testcase name={COMMAND!r}> has {len(values)} {COMMAND_DEADLINE} properties, not one")
-    if values and not re.fullmatch(r"[1-9][0-9]*", values[0] or ""):
-        raise ValueError(f"<testcase name={COMMAND!r}> has {COMMAND_DEADLINE} {values[0]!r}, no whole number of "
-                         "seconds above 0")
+    if values and not (re.fullmatch(r"[1-9][0-9]{0,4}", values[0] or "") and int(values[0]) <= MOST_SECONDS):
+        raise ValueError(f"<testcase name={COMMAND!r}> has {COMMAND_DEADLINE} {shown(values[0])}, no whole number of "
+                         f"seconds above 0 and up to {MOST_SECONDS}")
     return int(values[0]) if values else None
 
 
@@ -212,7 +220,7 @@ def case_times(xml, threshold=LIMIT):
     testcase's time. A command report's one case is so named and timed too; deadline is the seconds
     its legion.command-deadline property records, None where it has no such property and for every
     other report, and the ValueError where it gives the property twice or a value that is no whole
-    number of seconds above 0 (unreadable only where no row decides the case)."""
+    number of seconds above 0 and up to MOST_SECONDS (unreadable only where no row decides the case)."""
     try:
         root = ElementTree.parse(xml).getroot()
     except (ElementTree.ParseError, OSError, LookupError, UnicodeError) as error:
@@ -226,7 +234,7 @@ def case_times(xml, threshold=LIMIT):
     if (root.tag == "testsuites" and root.get("name") == COMMAND and len(cases) == len(suites) == 1
             and root.findall("testsuite") == suites and suites[0].findall("testcase") == cases
             and suites[0].get("name") == cases[0].get("name") == COMMAND):
-        try:  # bazel/sh/command-result.sh's report: its one case, timed as another runner's, and its deadline
+        try:  # a command-result writer's report: its one case, timed as another runner's, and its deadline
             deadline = command_deadline(cases[0])
         except ValueError as error:
             deadline = error
