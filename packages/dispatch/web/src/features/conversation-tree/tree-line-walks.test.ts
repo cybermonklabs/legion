@@ -495,6 +495,14 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     if (line !== undefined && line.text.trim() !== "" && unsaved(line) && isMute) {
       faults.push("words stand unsaved and the row does not say so");
     }
+    const row = isNode ? rowOf(line?.stored) : undefined;
+    if (
+      line?.failed === TREE_WORDS.notes.textChanged &&
+      row !== undefined &&
+      FIELDS.every((field) => row[field].trim() === (line[field] ?? "").trim())
+    ) {
+      faults.push("a note says that words are not saved, and the row holds them");
+    }
     return { fault: faults[0], said: said.join("\n"), sent: sentBySteps, ...stands };
   } finally {
     detach();
@@ -793,6 +801,88 @@ const CASES: readonly {
     sent: [{ ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] }],
     steps: ["type:T1", "leave", "reopen", "type:", "remount", "leave", "forget", "read"],
     what: "a row emptied while its edit is out shows its saved words after the page was opened again",
+  },
+  {
+    kind: "check",
+    row: { negative: "N2", text: "T2" },
+    sent: [
+      {
+        ops: [
+          { node: "dispatch://check/n0", op: "text", revision: "1", text: "T1" },
+          {
+            fields: { negative_control: "N1" },
+            node: "dispatch://check/n0",
+            op: "set",
+            revision: "1",
+          },
+        ],
+      },
+      setText("T2", "2"),
+      setNegative("N2", "3"),
+    ],
+    steps: [
+      "type:T1",
+      "negative:N1",
+      "leave",
+      "others",
+      "answer",
+      "reopen",
+      "type:T2",
+      "leave",
+      "lose",
+      "remount",
+      "read",
+      "reopen",
+      "negative:N2",
+      "leave",
+      "answer",
+      "read",
+    ],
+    what: "a changed field whose answer was lost counts as saved while the other field still stands refused, and the note leaves once that one is saved too",
+  },
+  {
+    kind: "check",
+    row: { negative: "N2", text: "T0" },
+    sent: [
+      {
+        ops: [
+          { node: "dispatch://check/n0", op: "text", revision: "1", text: "T1" },
+          {
+            fields: { negative_control: "N1" },
+            node: "dispatch://check/n0",
+            op: "set",
+            revision: "1",
+          },
+        ],
+      },
+      setText("T2", "2"),
+      setNegative("N2", "3"),
+      setText("T0", "4"),
+    ],
+    steps: [
+      "type:T1",
+      "negative:N1",
+      "leave",
+      "others",
+      "answer",
+      "reopen",
+      "type:T2",
+      "leave",
+      "lose",
+      "remount",
+      "read",
+      "reopen",
+      "negative:N2",
+      "leave",
+      "answer",
+      "read",
+      "reopen",
+      "type:T0",
+      "leave",
+      "answer",
+      "read",
+    ],
+    what: "after that, a field put back to the words it had at first is saved too",
   },
   {
     kind: "post",

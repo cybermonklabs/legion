@@ -26,6 +26,7 @@ import {
   isLineKey,
   type Line,
   type LineKind,
+  type LineWords,
   linesOfKept,
   needsFailsWhen,
   onlyAKind,
@@ -407,10 +408,12 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const stillOver = (line: Line, edit: FrozenEdit): boolean => {
     const row = line.stored === undefined ? undefined : treeOf().rows.get(storedRowId(line.stored));
-    if (row === undefined || edit.over.some((words) => rowHolds(row, words))) return true;
+    if (row === undefined) return true;
+    const holds = (words: LineWords) => rowHolds(row, words, line.clashed);
+    if (edit.over.some(holds)) return true;
     const base = line.stored?.revision;
     if (base !== undefined && row.node.revision === base) return true;
-    if (rowHolds(row, edit)) {
+    if (holds(edit)) {
       tookAsStored(line.key);
       patch(line.key, (now) => ({
         ...storedWith(now, edit),
@@ -624,6 +627,20 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line !== undefined && unread(line)) continue;
       leaving.delete(key);
       if (line !== undefined && stillAtRest(line, liveThen)) dropNow([key]);
+    }
+    for (const line of lines()) {
+      if (line.clashed === undefined || line.stored === undefined || line.edit !== undefined) {
+        continue;
+      }
+      const row = treeOf().rows.get(storedRowId(line.stored));
+      if (row === undefined || !rowHolds(row, line)) continue;
+      patch(line.key, {
+        clashed: undefined,
+        failed: undefined,
+        savedNegative: line.negative,
+        savedText: line.text,
+        stored: { id: line.stored.id, kind: line.stored.kind },
+      });
     }
     for (const [key, wait] of waits) {
       if (wait.readAt === readAt) continue;
