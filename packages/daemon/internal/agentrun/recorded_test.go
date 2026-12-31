@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 // A recorded line is one that passed between a launcher, the adapter and the program around a person's stop, or around a
@@ -57,7 +60,7 @@ func readRecorded(t *testing.T, name string) (lines []recorded) {
 // play lets the launcher send and stop where the recorded one did, and gives it each line of the adapter and of Claude
 // Code at its time, with this launcher's IDs. It returns the viewer that sent the messages.
 // The stand-in answers a turn that the launcher starts by itself at once.
-func (r *rig) play(lines []recorded, cancel func(r *rig, turn string)) *viewer {
+func (r *rig) play(lines []recorded, cancel func(r *rig, turn string), after ...func(r *rig, line int)) *viewer {
 	t := r.t
 	t.Helper()
 	r.agent.Steering, r.agent.Commands = true, []string{"compact"}
@@ -74,7 +77,7 @@ func (r *rig) play(lines []recorded, cancel func(r *rig, turn string)) *viewer {
 		ids[asked], answers[asked] = id, answer
 	}
 	v, start := r.view("write"), time.Now()
-	for _, line := range lines {
+	for at, line := range lines {
 		pass(time.Until(start.Add(time.Duration(line.At * float64(time.Millisecond)))))
 		switch {
 		case line.Launcher == "cancel":
@@ -123,6 +126,9 @@ func (r *rig) play(lines []recorded, cancel func(r *rig, turn string)) *viewer {
 			r.agent.Raw(said)
 			synctest.Wait()
 		}
+		for _, look := range after {
+			look(r, at+1)
+		}
 	}
 	r.agent.Aside = nil
 	return v
@@ -143,6 +149,44 @@ func (r *rig) worksOn() {
 	if got := r.prompts(); len(got) != before+1 || !strings.Contains(got[before], "Go on.") {
 		r.t.Fatalf("after the stop the next message gave the prompts %q", got[before:])
 	}
+}
+
+// left is what a launcher that dies leaves: its journal, the conversation, and the ends that the daemon has.
+type left struct {
+	line       int
+	dir, files string
+	ends       []journal.End
+}
+
+func (r *rig) leaves(line int) left {
+	r.t.Helper()
+	now := left{line: line, dir: r.t.TempDir(), ends: r.daemon.ends()}
+	err := errors.Join(os.CopyFS(filepath.Join(now.dir, "journal"), os.DirFS(r.settings.Journal)), os.CopyFS(filepath.Join(now.dir, "config"), os.DirFS(r.agent.ConfigDir)))
+	files := os.DirFS(now.dir)
+	err = errors.Join(err, fs.WalkDir(files, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(files, path)
+		now.files += path + string(data)
+		return err
+	}))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	now.files += fmt.Sprint(len(now.ends))
+	return now
+}
+
+func (r *rig) comesBack(from left) {
+	r.t.Helper()
+	err := errors.Join(r.end(), os.RemoveAll(r.settings.Journal), os.RemoveAll(r.agent.ConfigDir))
+	err = errors.Join(err, os.CopyFS(r.settings.Journal, os.DirFS(filepath.Join(from.dir, "journal"))), os.CopyFS(r.agent.ConfigDir, os.DirFS(filepath.Join(from.dir, "config"))))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.daemon.set(func(d *daemon) { d.got = from.ends })
+	r.launch()
 }
 
 // running gives the background jobs that the last list in these lines names.
@@ -237,7 +281,7 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 }
 
 // The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing. The next
-// message brings the word about a job that ran at the death.
+// message brings the word about a job that ran at the death. Two deaths that leave the same files are one.
 func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 	t.Parallel()
 	directory := filepath.Join("testdata", "claude-code-stops")
@@ -248,30 +292,45 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 	}
 	for _, file := range append(seen, unseen...) {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, directory+string(filepath.Separator)), ".jsonl")
-		lines := readRecorded(t, filepath.Join("claude-code-stops", name))
-		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
-		for at := stop; at >= 0 && at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
-			said, err := json.Marshal(lines[at])
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Run(fmt.Sprintf("%s after %d", name, at+1), func(t *testing.T) {
-				t.Parallel()
-				t.Logf("the launcher dies after %s", said)
-				synctest.Test(t, func(t *testing.T) {
-					r := newRig(t)
-					r.play(lines[:at+1], byAPerson)
-					sent := len(r.prompts())
-					r.dies()
-					pass(time.Minute) // A new try comes at once after a restart, and 5 seconds after an error.
-					if got := r.prompts()[sent:]; len(got) != 0 {
-						t.Fatalf("after its restart the launcher sent %q", got)
-					}
-					r.worksOn()
-				})
-			})
-		}
+		diesAfterTheStop(t, name, readRecorded(t, filepath.Join("claude-code-stops", name)), newRig)
 	}
+}
+
+func diesAfterTheStop(t *testing.T, name string, lines []recorded, launcher func(*testing.T) *rig) {
+	t.Helper()
+	stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
+	if stop < 0 {
+		return
+	}
+	next := stop + 1
+	for next < len(lines) && lines[next].Launcher == "" {
+		next++
+	}
+	t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var deaths []left
+			r := launcher(t)
+			r.play(lines[:next], byAPerson, func(r *rig, line int) {
+				if line <= stop {
+					return
+				}
+				if now := r.leaves(line); len(deaths) == 0 || now.files != deaths[len(deaths)-1].files {
+					deaths = append(deaths, now)
+				}
+			})
+			for _, death := range deaths {
+				sent := len(r.prompts())
+				r.comesBack(death)
+				pass(time.Minute) // A new try comes at once after a restart, and 5 seconds after an error.
+				if got := r.prompts()[sent:]; len(got) != 0 {
+					t.Fatalf("the launcher died after line %d, and after its restart it sent %q", death.line, got)
+				}
+				r.worksOn()
+			}
+			t.Logf("%d deaths after %d lines", len(deaths), next-stop)
+		})
+	})
 }
 
 // A compaction after a stop, of a person or of the daemon, is no reason to start what was stopped, or to give a result that

@@ -3,7 +3,6 @@ package agentrun_test
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -251,22 +250,6 @@ func codexStops(t *testing.T) map[string][]recorded {
 func TestWhatAStopEndsStaysEndedAfterADeathOnCodex(t *testing.T) {
 	t.Parallel()
 	for name, lines := range codexStops(t) {
-		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
-		for at := stop; at >= 0 && at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
-			t.Run(fmt.Sprintf("%s after %d", name, at+1), func(t *testing.T) {
-				t.Parallel()
-				synctest.Test(t, func(t *testing.T) {
-					r := onCodex(t)
-					r.play(lines[:at+1], byAPerson)
-					sent := len(r.prompts())
-					r.dies()
-					pass(time.Minute)
-					if got := r.prompts()[sent:]; len(got) != 0 {
-						t.Fatalf("after its restart the launcher sent %q", got)
-					}
-					r.worksOn()
-				})
-			})
-		}
+		diesAfterTheStop(t, name, lines, onCodex)
 	}
 }
