@@ -128,11 +128,10 @@ import (
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
-// DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
-// //packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
-// the URL its service gives of a Postgres of its own that preloads pg_stat_statements. Where the
-// variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
-// DatabaseURLEnv still chooses the server.
+// DatabaseURLEnv, for a test binary whose tests need a server of their own. One such variable is
+// DISPATCH_PG_STAT_DATABASE_URL, which the test service postgres_pg_stat sets to the URL of a
+// Postgres that preloads pg_stat_statements. Where the variable it names is unset or empty, the
+// server is DatabaseURLEnv's, so a run that sets only DatabaseURLEnv still chooses the server.
 const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
 // WithoutOwableIndexes reports whether store.WithoutOwableIndexesEnv is 1 in this process, for a harness
