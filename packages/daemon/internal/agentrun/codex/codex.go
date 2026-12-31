@@ -80,7 +80,7 @@ func Prepare(settings Settings) (*Codex, error) {
 		return nil, fmt.Errorf("bring the conversation %s from %s: %w", settings.Conversation, settings.ConversationFile, err)
 	}
 	c := &Codex{settings: settings, roleText: string(text)}
-	c.jobs.knows = c.knows
+	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }
 
@@ -251,11 +251,12 @@ func (c *Codex) Takes(block acp.ContentBlock) bool {
 	}
 }
 
-// Update gives the result of a background job that ended after the turn that started it, and says that Codex
-// died. No turn begins or ends with an update.
+// Update gives the result of a background job that the model does not get from Codex, and says that Codex died.
+// No turn begins or ends with an update.
 func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
-	signal := agentrun.Signal{Ended: c.jobs.read(update), Died: c.jobs.died, Lost: c.jobs.lost}
-	c.jobs.died, c.jobs.lost = false, nil
+	ended := c.jobs.read(update)
+	signal := agentrun.Signal{Ended: append(c.jobs.ended, ended...), Died: c.jobs.died, Lost: c.jobs.lost}
+	c.jobs.ended, c.jobs.died, c.jobs.lost = nil, false, nil
 	return signal
 }
 
