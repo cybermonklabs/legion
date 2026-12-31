@@ -888,7 +888,7 @@ func (suite replaySuite) validate(schema string) error {
 			problems = append(problems, fmt.Errorf("UNKNOWN: %s failed outside a named test on the %s schema", pkg, schema))
 		}
 	}
-	return errors.Join(append(problems, suite.unnamed(schema)...)...)
+	return errors.Join(problems...)
 }
 
 func (suite replaySuite) drawn(schema string) string {
