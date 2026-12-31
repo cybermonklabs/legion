@@ -327,6 +327,7 @@ var keptRoleMessageRows = []keptRoleMessageRow{
 		To: "awaiting_children", Reason: "the admission pass stopped the tester's testing phase"}},
 	{kind: "the review round cap's prompt", role: claim.RoleImplementer, carries: claim.Agent(claim.RolePlanner),
 		payload: record.CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-planner", Body: "Agree on one list."}},
+	{kind: "the words of a start", role: claim.RoleImplementer, payload: record.AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Your wait ended by answer."}},
 }
 
 func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) {

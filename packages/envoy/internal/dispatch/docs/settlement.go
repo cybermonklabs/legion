@@ -190,7 +190,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(ctx)
-	if err := s.hooks.nameSettlement(ctx, tx); err != nil {
+	if err := s.hooks.nameSettlement(ctx, s.store.Pool, tx); err != nil {
 		return settleDone, st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 	}
 	ledger.openQueue(tx)
