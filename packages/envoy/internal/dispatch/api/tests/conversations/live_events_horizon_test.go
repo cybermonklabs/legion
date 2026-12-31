@@ -497,43 +497,33 @@ func unspared(holders, spared map[string]bool) []string {
 	return others
 }
 
-func fillEventLog(t *testing.T, database *store.Store, size int) {
+const logSize = 200_000
+
+func fillEventLog(t *testing.T, pool *store.Pool) {
 	t.Helper()
-	ctx := t.Context()
-	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		var filler int64
-		if err := tx.QueryRow(ctx, `
+	if err := storetest.WithoutStatementTimeout(t.Context(), pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `
 			insert into events (seq, type, actor, payload, notify, published_at)
-			values (0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now())
-			returning id
-		`).Scan(&filler); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `
-			insert into events
-			select copied.* from events filler, generate_series(2, $2::int) as n,
-				lateral (select n, nextval('events_id_seq') as id) drawn,
-				jsonb_populate_record(filler, jsonb_build_object('id', drawn.id)) copied
-			where filler.id = $1
-		`, filler, size)
+			select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
+			from generate_series(1, $1)
+		`, logSize)
 		return err
 	}); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 }
 
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	t.Parallel()
-	const logSize = 200_000
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: countedStore(t), LiveSocketClock: clocktest.Held()}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
-	fillEventLog(t, rig.Database, logSize)
+	fillEventLog(t, rig.Database.Pool)
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(rig.Served))
 	readSince := countEventsRead(t, rig.Database)
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
@@ -549,7 +539,6 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
-	const logSize = 200_000
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		Store:           countedStore(t),
 		LiveSocketClock: clocktest.Held(),
@@ -560,7 +549,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	}, nil)
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(rig.Served))
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
-	fillEventLog(t, rig.Database, logSize)
+	fillEventLog(t, rig.Database.Pool)
 	readSince := countEventsRead(t, rig.Database)
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
 	testserver.SubscribeEvents(t, client, "events", nil)
@@ -641,10 +630,9 @@ func TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon(t *testing.T) {
 
 func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
-	const logSize = 200_000
 	first, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: countedStore(t)})
 	issue := testserver.CreatePlainIssue(t, first, "TEST")
-	fillEventLog(t, database, logSize)
+	fillEventLog(t, database.Pool)
 	before := events.NewHorizon(database.Pool)
 	before.PersistProven()
 	horizontest.AwaitPersisted(t, before, apitest.EventHead(t, database), database)

@@ -386,7 +386,7 @@ func TestASessionABrokerTokenProvedIsStoredWithAKeyOnlyWhereTheRequestNamesIt(t 
 			t.Parallel()
 			var got string
 			handler := Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				NoteBrokerToken(r.Context(), "alice@d.example", proved)
+				NoteBrokerToken(r.Context(), "alice@d.example", proved, proved)
 				tc.note(r.Context())
 				got = ActingSession(r.Context())
 			}), nil)
@@ -410,9 +410,9 @@ func TestTheChargedSessionIsTheOneTheLineNames(t *testing.T) {
 		note func(ctx context.Context)
 		want string
 	}{
-		{"a broker token that names no session", func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", proved) }, proved},
+		{"a broker token that names no session", func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", proved, proved) }, proved},
 		{"a broker token that names another session", func(ctx context.Context) {
-			NoteBrokerToken(ctx, "alice@d.example", proved)
+			NoteBrokerToken(ctx, "alice@d.example", proved, proved)
 			NoteActingSession(ctx, named)
 		}, proved},
 		{"a personal token that acts for a session", func(ctx context.Context) {
