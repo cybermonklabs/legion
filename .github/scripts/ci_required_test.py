@@ -19,16 +19,19 @@ WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
 
 
+def assigned(text, name, value):
+    nodes = [node for node in ast.parse(text).body if isinstance(node, ast.Assign) and
+             [getattr(target, 'id', None) for target in node.targets] == [name]]
+    if len(nodes) != 1:
+        raise AssertionError(f'{SCRIPT} assigns {name} {len(nodes)} times')
+    lines = text.splitlines(keepends=True)
+    return ''.join(lines[:nodes[0].lineno - 1]) + f'{name} = {value}\n' + ''.join(lines[nodes[0].end_lineno:])
+
+
 def selector_text(*failures, always_required=False):
-    text, count = re.subn(r"(?m)^(KNOWN_FAILURES = \{\n)(?:    '//.*',\n)*(?=^})",
-                          lambda match: match[1] + ''.join(f'    {label!r},\n' for label in failures), SCRIPT.read_text())
-    if count != 1:
-        raise AssertionError(f'{SCRIPT} holds {count} KNOWN_FAILURES sets')
-    if not always_required:
-        text, count = re.subn(r'(?m)^ALWAYS_REQUIRED = .*\n', 'ALWAYS_REQUIRED = set()\n', text)
-        if count != 1:
-            raise AssertionError(f'{SCRIPT} holds {count} one-line ALWAYS_REQUIRED sets')
-    return text
+    text = assigned(SCRIPT.read_text(), 'KNOWN_FAILURES', '{\n' + ''.join(f'    {label!r},\n' for label in failures) + '}')
+    text = assigned(text, 'DEMOTION_EXCEPTIONS', 'set()')
+    return text if always_required else assigned(text, 'ALWAYS_REQUIRED', 'set()')
 
 
 def load_tests(loader, tests, pattern):
@@ -157,7 +160,8 @@ class RequiredFixture(unittest.TestCase):
         self.root = Path(work.name)
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                         BAZEL=str(self.root / 'bazel'))
-        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD'):
+        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD',
+                     'LEGION_BUILD_SERVICE', 'ACTIONS_ID_TOKEN_REQUEST_URL'):
             self.env.pop(name, None)
         self.git('init', '-q')
         self.git('config', 'user.email', 'test@example.com')
@@ -879,52 +883,6 @@ service_test rule {target}
                 rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
                 self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
 
-    def test_a_change_cannot_drop_a_broker_check_that_the_selector_names(self):
-        site, config = 'docs/site', 'packages/envoy/internal/cipher/config'
-        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
-        for package in (site, config):
-            self.write(package + '/BUILD.bazel')
-        self.base = self.commit()
-        self.write(site + '/BUILD.bazel', 'renamed')
-        renamed = self.commit()
-        site_build = f'source file //{site}:BUILD.bazel\n'
-        tests = ''.join(f'sh_test rule {label}\n' for label in checks)
-        workspace = self.comparison(site_build + tests)
-        survivors = site_build + f'sh_test rule //{site}:renamed_test\nsh_test rule {checks[1]}\n'
-        self.results(survivors, path='present')
-        rejected = self.select(renamed, survivors, fails=True)
-        self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
-        self.assertNotIn(f'Removed or renamed required test: {checks[0]}', rejected.stderr)
-        self.assertIn('BROKER_LABELS', rejected.stderr)
-        self.git('worktree', 'remove', '--force', str(workspace))
-
-        self.write(config + '/config.go')
-        (self.root / site / 'BUILD.bazel').unlink()
-        deleted = self.commit()
-        builds = f'source file //:BUILD.bazel\nsource file //{config}:BUILD.bazel\n'
-        self.comparison(builds + site_build + tests)
-        rejected = self.select(deleted, builds, fails=True)
-        for label in checks:
-            self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
-
-    def test_an_exception_on_the_base_lets_a_change_drop_a_broker_check(self):
-        site = 'docs/site'
-        check = f'//{site}:broker_reference_test'
-        exception = f"DEMOTION_EXCEPTIONS = {{'{check}'}} | "
-        self.write('.github/scripts/ci-required.py', selector_text().replace('DEMOTION_EXCEPTIONS = ', exception))
-        self.write(site + '/BUILD.bazel')
-        self.base = self.commit()
-        self.write(site + '/BUILD.bazel', 'renamed')
-        head = self.commit()
-        site_build = f'source file //{site}:BUILD.bazel\n'
-        self.comparison(site_build + f'sh_test rule {check}\n')
-        survivors = site_build + f'sh_test rule //{site}:renamed_test\n'
-        self.results(survivors, path='present')
-        result = self.select(head, survivors)
-        self.assertEqual(f'//{site}:renamed_test\n', result.stdout)
-        self.assertIn(f'Approved change to required test: {check}\n', result.stderr)
-        self.assertNotIn('selector names', result.stderr)
-
     def test_a_deleted_envoy_package_selects_the_broker_checks(self):
         site, gone = 'docs/site', 'packages/envoy/internal/cipher/gone'
         checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
@@ -1516,6 +1474,99 @@ sh_test rule //pkg/new:moved
         self.assertIn('//:unit_extra', result.stderr)
         self.assertNotIn('no longer small and nonmanual: //:unit\n', result.stderr)
 
+    def test_a_change_cannot_drop_a_broker_check_that_the_selector_names(self):
+        site, config = 'docs/site', 'packages/envoy/internal/cipher/config'
+        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
+        for package in (site, config):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(site + '/BUILD.bazel', 'renamed')
+        renamed = self.commit()
+        site_build = f'source file //{site}:BUILD.bazel\n'
+        tests = ''.join(f'sh_test rule {label}\n' for label in checks)
+        workspace = self.comparison(site_build + tests)
+        survivors = site_build + f'sh_test rule //{site}:renamed_test\nsh_test rule {checks[1]}\n'
+        self.results(survivors, path='present')
+        rejected = self.select(renamed, survivors, fails=True)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
+        self.assertNotIn(f'Removed or renamed required test: {checks[0]}', rejected.stderr)
+        self.assertIn('RELATED_TESTS', rejected.stderr)
+        self.git('worktree', 'remove', '--force', str(workspace))
+
+        self.write(config + '/config.go')
+        (self.root / site / 'BUILD.bazel').unlink()
+        deleted = self.commit()
+        builds = f'source file //:BUILD.bazel\nsource file //{config}:BUILD.bazel\n'
+        self.comparison(builds + site_build + tests)
+        rejected = self.select(deleted, builds, fails=True)
+        for label in checks:
+            self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
+
+    def test_an_exception_on_the_base_lets_a_change_drop_a_broker_check(self):
+        site = 'docs/site'
+        check = f'//{site}:broker_reference_test'
+        exception = f"DEMOTION_EXCEPTIONS = {{'{check}'}} | "
+        self.write('.github/scripts/ci-required.py', selector_text().replace('DEMOTION_EXCEPTIONS = ', exception))
+        self.write(site + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(site + '/BUILD.bazel', 'renamed')
+        head = self.commit()
+        site_build = f'source file //{site}:BUILD.bazel\n'
+        self.comparison(site_build + f'sh_test rule {check}\n')
+        survivors = site_build + f'sh_test rule //{site}:renamed_test\n'
+        self.results(survivors, path='present')
+        result = self.select(head, survivors)
+        self.assertEqual(f'//{site}:renamed_test\n', result.stdout)
+        self.assertIn(f'Approved change to required test: {check}\n', result.stderr)
+        self.assertNotIn('selector names', result.stderr)
+
+    def test_a_change_cannot_drop_a_model_render_pin_or_script_test_that_the_selector_names(self):
+        dispatch = 'packages/envoy/internal/dispatch'
+        for build, name in ((dispatch + '/legion/fencemodel/BUILD.bazel', 'formal_model_dispatch_fence'),
+                            (dispatch + '/outbox/BUILD.bazel', 'outbox_publish_order_model_test'),
+                            ('packages/envoy/infra/gcp/BUILD.bazel', 'gcp_test_shard_3'),
+                            ('packages/daemon/BUILD.bazel', 'worker_omp_pin_test'),
+                            ('scripts/BUILD', 'check_biome_design')):
+            package = build.rpartition('/')[0]
+            label = f'//{package}:{name}'
+            with self.subTest(label=label):
+                self.write(build, 'before')
+                self.base = self.commit()
+                self.write(build, 'renamed')
+                head = self.commit()
+                rows = f'source file //{package}:{build.rpartition("/")[2]}\n'
+                workspace = self.comparison(rows + f'sh_test rule {label}\n')
+                survivors = rows + f'sh_test rule //{package}:renamed_test\n'
+                self.results(survivors, path='present')
+                rejected = self.select(head, survivors, fails=True)
+                self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
+                self.git('worktree', 'remove', '--force', str(workspace))
+
+    def test_known_failures_cannot_hide_a_dropped_test_that_the_selector_names(self):
+        site = 'docs/site'
+        checks = [f'//{site}:broker_reference_test', f'//{site}:broker_refusals_test']
+        self.write('.github/scripts/ci-required.py', selector_text(checks[0]))
+        self.write(site + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(site + '/BUILD.bazel', 'renamed')
+        head = self.commit()
+        site_build = f'source file //{site}:BUILD.bazel\n'
+        rows = site_build + ''.join(f'sh_test rule {label}\n' for label in checks)
+        self.comparison(rows)
+        kept = self.select(head, rows)
+        self.assertEqual(f'{checks[1]}\n', kept.stdout)
+        self.assertIn(f'Omitted from required check (fails on main): {checks[0]}\n', kept.stderr)
+        survivors = site_build + f'sh_test rule //{site}:renamed_test\nsh_test rule {checks[1]}\n'
+        self.results(survivors, path='present')
+        rejected = self.select(head, survivors, fails=True)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
+
+    def test_the_selector_protects_each_script_test_that_it_adds(self):
+        added = {node.args[0].value for node in ast.walk(ast.parse(SCRIPT.read_text()))
+                 if isinstance(node, ast.Call) and ast.unparse(node.func) == 'script_tests.add'}
+        self.assertIn('dispatch_broker_role_test', added)
+        self.assertEqual(added, runpy.run_path(str(SCRIPT))['RELATED_TESTS']['scripts'])
+
     def test_bad_base_or_incomplete_query_cannot_pass(self):
         self.write('pkg/new')
         head = self.commit()
@@ -1786,7 +1837,7 @@ sh_test rule //pkg/new:moved
         self.assertFalse(github_if('!cancelled()', {}, cancelled=True))
 
     MIGRATION_CHECKS = ('//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations')
-    DOCS_SITE_CHECKS = ('//docs/site:typecheck', '//docs/site:build', '//docs/site:build_keeps_no_remote_test')
+    DOCS_SITE_CHECKS = ('//docs/site:typecheck', '//docs/site:build')
     STORE_TEST = '//packages/envoy/internal/cipher/store:store_test'
 
     def test_migration_only_change_requires_both_migration_checks(self):
@@ -1812,16 +1863,15 @@ sh_test rule //pkg/new:moved
     def test_a_known_failure_on_main_omits_a_check_that_every_pull_request_runs(self):
         listed = ('//docs/site:build', '//packages/envoy:squawk_migrations')
         labels, stderr = self.select_in_workflow(secret='a secret value', token=True, base_failures=listed)
-        self.assert_runs(labels, ('//packages/envoy:edited_migrations', '//docs/site:typecheck',
-                                  '//docs/site:build_keeps_no_remote_test', self.STORE_TEST), skips=listed)
+        self.assert_runs(labels, ('//packages/envoy:edited_migrations', '//docs/site:typecheck', self.STORE_TEST),
+                         skips=listed)
         for label in listed:
             self.assertIn(f'Omitted from required check (fails on main): {label}\n', stderr)
 
     def test_a_change_that_only_adds_such_a_check_to_known_failures_omits_it(self):
         labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
                                                  head_failures=('//docs/site:build',))
-        self.assert_runs(labels, (*self.MIGRATION_CHECKS, '//docs/site:typecheck',
-                                  '//docs/site:build_keeps_no_remote_test'), skips=('//docs/site:build',))
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, '//docs/site:typecheck'), skips=('//docs/site:build',))
         self.assertIn('Omitted from required check (this change only adds it to KNOWN_FAILURES): //docs/site:build\n',
                       stderr)
 
