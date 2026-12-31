@@ -69,6 +69,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { AskCard } from "../inbox/AskCard";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -232,6 +233,7 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  hostedBlockId?: string;
   insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
@@ -240,6 +242,7 @@ export interface ProofDocumentProps {
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
+  onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
@@ -323,6 +326,7 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
+  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
@@ -330,6 +334,7 @@ export function ProofDocument({
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
+  onUnavailable,
   onVersionChange,
   requirementCoverage,
   showDiff,
@@ -431,6 +436,8 @@ export function ProofDocument({
     }
     live.readmit();
   }, []);
+  const onUnavailableRef = useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
   const page = surface === "page";
   const leaveTheCursor = useCallback(() => {
     const construction = constructionRef.current;
@@ -444,6 +451,12 @@ export function ProofDocument({
         : editorAccess(page, closed, schemaReadOnlyRef.current),
     [page]
   );
+  useEffect(() => {
+    if (page || admission === undefined) {
+      return;
+    }
+    onUnavailableRef.current?.(admission.message);
+  }, [admission, page]);
   const repairError = page && admission?.kind === "repair" ? admission : undefined;
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
   const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
@@ -628,6 +641,20 @@ export function ProofDocument({
       onAskAnswered?.(askId);
     },
     [queryClient, artifact.id, onAskAnswered]
+  );
+  const hostedBlockCard = useCallback(
+    (ask: Ask): ReactNode => (
+      <AskCard
+        ask={ask}
+        frame="block"
+        markRead
+        onAnswered={blockAnswered}
+        owner={blockOwner}
+        thread="collapsed"
+        variant="compact"
+      />
+    ),
+    [blockAnswered, blockOwner]
   );
   const openBlockAsks = useMemo(
     () =>
@@ -1555,13 +1582,14 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
+            if (blockId === hostedBlockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
+                hostedCard={hostedBlockCard}
                 inBody={false}
                 key={host.key}
-                onAnswered={blockAnswered}
                 owner={blockOwner}
                 readOnly={blocksReadOnly}
                 rowResolution={isClosed}
