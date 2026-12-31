@@ -37,5 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
 			core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })
