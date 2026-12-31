@@ -966,8 +966,9 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
     }
   });
   const origin = await page.evaluate(() => performance.timeOrigin);
+  const searched = `${threadsAt(seeded.key, seeded.ids.checkpoint)}&q=checkpoints`;
   await page.keyboard.press("o");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.checkpoint));
+  await expectAt(page, searched);
   await expect(threadsPane(page).getByText(WORDS.checkpoint).first()).toBeVisible();
   await expect(
     threadsRow(page, seeded.rows.checkpoint),
@@ -977,7 +978,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await page.keyboard.press("o");
   await nextFrames(page);
   await sleep(300);
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.checkpoint));
+  await expectAt(page, searched);
   expect(await page.evaluate(() => history.length), "o on the open thread navigated").toBe(steps);
   await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
   expect(loads, "o loaded a page").toEqual([]);
@@ -986,6 +987,9 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await expect(search, "f put no caret in the search box").toBeFocused();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Backspace");
+  await expect
+    .poll(() => firstRows(page, THREADS, 4), "the cleared search brought the list back")
+    .toEqual(seeded.first);
   await page.keyboard.press("Escape");
   await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
   await page.keyboard.press("k");
