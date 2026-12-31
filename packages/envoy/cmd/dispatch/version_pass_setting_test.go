@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,10 +29,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
-const (
-	versionPassDeferral = `msg="dispatch: version pass deferred" setting=DISPATCH_VERSION_PASS value=off`
-	versionPassCall     = `msg="dispatch: version pass" `
-	versionPassWaiting  = `msg="dispatch: version pass waits for every live process to read delta rows"`
+var (
+	versionPassDeferral = logLine(versionPassDeferredLine, "setting", "DISPATCH_VERSION_PASS", "value", "off")
+	versionPassCall     = logLine("dispatch: version pass")
+	versionPassWaiting  = logLine("dispatch: version pass waits for every live process to read delta rows")
 )
 
 const versionPassInterval = 200 * time.Millisecond
@@ -151,10 +151,10 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 			t.Errorf("with the pass off the database holds delta rows of versions %v, want none", deltas)
 		}
 		process.awaitLinesQueuedSoFar(t)
-		if lines := process.logLines(versionPassDeferral); len(lines) != 1 {
+		if lines := process.linesMatching(versionPassDeferral); len(lines) != 1 {
 			t.Errorf("the process logged the deferral %d times, want once:\n%s", len(lines), process.Output.String())
 		}
-		if process.logged(versionPassCall) {
+		if process.loggedLine(versionPassCall) {
 			t.Errorf("the process logged a call of the pass with DISPATCH_VERSION_PASS=off:\n%s", process.Output.String())
 		}
 	})
@@ -165,9 +165,9 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env("on")})
 		process.waitHealthy(t)
 		testwait.Until(t, "the version pass to make version 1 a delta row and log its call", func() (fmt.Stringer, bool) {
-			return process.Output, slices.Equal(deltaVersions(t, database), []int{1}) && process.logged(versionPassCall, "changed=1")
+			return process.Output, slices.Equal(deltaVersions(t, database), []int{1}) && process.loggedLine(versionPassCall.with("changed", "1"))
 		})
-		if process.logged(versionPassDeferral) {
+		if process.loggedLine(versionPassDeferral) {
 			t.Errorf("the process logged the deferral with DISPATCH_VERSION_PASS=on:\n%s", process.Output.String())
 		}
 	})
@@ -180,7 +180,7 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		earlier := heartbeatEarlierProcess(t, database)
 		seedVersionPassDocument(t, database, "WAIT")
 		testwait.Until(t, "the version pass to log that it waits for the process of the earlier build", func() (fmt.Stringer, bool) {
-			return process.Output, process.logged(versionPassWaiting, "instance "+earlier)
+			return process.Output, process.loggedLine(versionPassWaiting.holding("waiting", "instance "+earlier))
 		})
 		testwait.Span(t, quiet, "No test state can show that the pass keeps waiting: a waiting pass "+
 			"writes nothing a later action could read. A pass that wrote past the gate makes the delta at "+
@@ -190,7 +190,7 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 				deltas, process.Output.String())
 		}
 		process.awaitLinesQueuedSoFar(t)
-		if lines := process.logLines(versionPassWaiting); len(lines) != 1 || !strings.Contains(lines[0], "commit c0") {
+		if lines := process.linesMatching(versionPassWaiting); len(lines) != 1 || !versionPassWaiting.holding("waiting", "commit c0 instance "+earlier).holds(lines[0]) {
 			t.Errorf("the process logged %d lines that it waits, want one naming the earlier build's commit c0:\n%s",
 				len(lines), process.Output.String())
 		}
@@ -217,14 +217,14 @@ func TestAServersVersionPassWaitsForASlotPastTheRolesDefault(t *testing.T) {
 		ended := make(chan struct{})
 		go func() {
 			defer close(ended)
-			runVersionPass(passing, one.Pool, versionPassWaits{first: time.Millisecond, busy: time.Hour, idle: time.Hour}, slog.New(slog.NewTextHandler(&logged, nil)))
+			runVersionPass(passing, one.Pool, versionPassWaits{first: time.Millisecond, busy: time.Hour, idle: time.Hour}, slog.New(logging.NewCloudHandler(&logged)))
 		}()
 		defer func() { stop(); <-ended }()
 		during(ended)
 		testwait.Until(t, "the version pass to log its call", func() (string, bool) {
-			return logged.String(), strings.Contains(logged.String(), versionPassCall)
+			return logged.String(), versionPassCall.in(logged.String())
 		})
-		if line := logged.String(); !strings.Contains(line, " changed=1 ") || !strings.Contains(line, " failed=0 ") {
+		if line := logged.String(); !versionPassCall.with("changed", "1", "failed", "0").in(line) {
 			t.Fatalf("the version pass logged %s, want one version changed and no document failed", line)
 		}
 	}
