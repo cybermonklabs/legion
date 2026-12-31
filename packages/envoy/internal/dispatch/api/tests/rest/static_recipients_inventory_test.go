@@ -203,11 +203,14 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 		},
 		"project controller controller.feed": func(t *testing.T) testserver.AtCommitCase {
 			w := newAtCommitWorld(t, testserver.TestServerOptions{})
-			event := w.BrokerAppend(t, model.Event{
-				ProjectKey: new("INV"), Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
-				Payload: model.ControllerFeedEventPayload{Project: "INV", Text: "Created INV-1: Where the copies go"},
-			})
-			return w.Of(event, map[apitest.AtCommitAddressee]string{roleAddressee("legion-inv-controller"): "controller"})
+			if _, err := w.Database.Pool.Exec(context.Background(), `
+				insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+				values ('INV', null, now(), 1, null)`); err != nil {
+				t.Fatalf("publish INV's controller record: %v", err)
+			}
+			since := w.Since(t)
+			w.Issue(t)
+			return w.Single(t, model.ControllerFeedEventType, since, map[apitest.AtCommitAddressee]string{roleAddressee("legion-inv-controller"): "controller"})
 		},
 
 		"a reply mentions a session that left the thread":                                     atCommitLeaverMentioned(false),
