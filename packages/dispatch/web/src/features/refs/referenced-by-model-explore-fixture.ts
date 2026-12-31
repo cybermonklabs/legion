@@ -409,13 +409,14 @@ export function testRandomWalks(
   const seed = Number(RUN.seed ?? 7284);
   const total = Number(RUN.walks ?? walks);
   for (let start = 0; start < total; start += perTest) {
-    test(`${perTest} random walks of ${length} events through ${maker.name} (seed ${seed + start}) hold the model's invariants after each event`, async () => {
-      const { events, failures } = await randomWalks(maker, seed + start, perTest, length);
+    const count = Math.min(perTest, total - start);
+    test(`${count} random walks of ${length} events through ${maker.name} (seed ${seed + start}) hold the model's invariants after each event`, async () => {
+      const { events, failures } = await randomWalks(maker, seed + start, count, length);
       if (RUN.report) {
-        console.info(`${maker.name}: seed ${seed + start}: ${perTest} walks, ${events} events`);
+        console.info(`${maker.name}: seed ${seed + start}: ${count} walks, ${events} events`);
       }
       expect(described(failures)).toBe("");
-      expect(events).toBe(perTest * length);
+      expect(events).toBe(count * length);
     });
   }
 }

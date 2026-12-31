@@ -503,7 +503,7 @@ export function ListDrawing({
   );
 }
 
-export function BlockReferences({ reference }: { reference: string }): ReactNode {
+export function BlockReferences({ reference }: { reference: ItemReference }): ReactNode {
   const panelId = useId();
   const [open, setOpen] = useState(false);
 
@@ -514,9 +514,7 @@ export function BlockReferences({ reference }: { reference: string }): ReactNode
         expanded={open}
         onToggle={() => setOpen((shown) => !shown)}
       />
-      {open ? (
-        <ReferencedBy reference={reference as ItemReference} toggle={{ id: panelId }} />
-      ) : null}
+      {open ? <ReferencedBy reference={reference} toggle={{ id: panelId }} /> : null}
     </div>
   );
 }

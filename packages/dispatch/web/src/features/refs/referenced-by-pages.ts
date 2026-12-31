@@ -674,12 +674,14 @@ export class ReferencedByReads implements ReferencedByRead {
   }
 }
 
+const ownersByQuery = new WeakMap<QueryClient, Map<string, ReferencedByReads>>();
+
 function ownerOf(
   client: QueryClient,
   reference: string,
   surface: ReferencedBySurface
 ): ReferencedByReads {
-  let byQuery = referencedByOwners.get(client);
+  let byQuery = ownersByQuery.get(client);
   if (byQuery === undefined) {
     const made = new Map<string, ReferencedByReads>();
     client.getQueryCache().subscribe((event) => {
@@ -689,6 +691,7 @@ function ownerOf(
         for (const hash of owner.hashes) made.delete(hash);
       }
     });
+    ownersByQuery.set(client, made);
     referencedByOwners.set(client, made);
     byQuery = made;
   }
