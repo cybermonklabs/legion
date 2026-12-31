@@ -111,8 +111,8 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 		return err
 	}
 	var counts []accesscount.Name
-	var ids, persons, projects, limited []string
-	var limitedAt []time.Time
+	var ids, persons, projects, limited, held []string
+	var limitedAt, heldAt []time.Time
 	for _, loss := range losses {
 		ids, persons, projects = append(ids, loss.ID), append(persons, loss.Person), append(projects, loss.Project)
 		if loss.Person == "" {
@@ -122,6 +122,9 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 		}
 		if loss.Limited {
 			limited, limitedAt = append(limited, loss.Person), append(limitedAt, loss.RecordedAt)
+		}
+		if loss.Held {
+			held, heldAt = append(held, loss.Person), append(heldAt, loss.RecordedAt)
 		}
 	}
 	if err := accesscount.Raise(ctx, tx, counts); err != nil {
@@ -133,6 +136,9 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	batch.Queue(lossPlans)
 	if len(limited) > 0 {
 		batch.Queue(limitMembers, limited, limitedAt)
+	}
+	if len(held) > 0 {
+		batch.Queue(holdMembers, held, heldAt)
 	}
 	for _, statement := range endLost {
 		batch.Queue(statement, ids, persons, projects)
@@ -157,8 +163,8 @@ func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
 		person := fold.Login(loss.Person)
 		switch {
 		case err != nil, strings.ContainsRune(person+loss.Project, 0):
-		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited):
-		case loss.Limited && loss.Project != "":
+		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited || loss.Held):
+		case (loss.Limited || loss.Held) && loss.Project != "":
 		case len(person) > maxLostName, len(loss.Project) > maxLostName:
 		default:
 			loss.ID, loss.Person = id.String(), person
@@ -199,6 +205,15 @@ const lossPlans = `select set_config('plan_cache_mode', 'force_custom_plan', tru
 const limitMembers = `insert into person_member_kind (person, member_kind, as_of)
 	select person, 'restricted', max(recorded_at) from unnest($1::text[], $2::timestamptz[]) as limited (person, recorded_at) group by person
 	on conflict (person) do update set member_kind = excluded.member_kind, as_of = excluded.as_of`
+
+// holdMembers replaces a saved not-held answer even if it was read after Dispatch recorded the
+// loss and before the note reached the broker. Keep the later timestamp so an older read cannot
+// clear the hold afterward.
+const holdMembers = `insert into person_standing (person, held, answered_at, not_held_until)
+	select person, true, max(recorded_at), null
+	from unnest($1::text[], $2::timestamptz[]) as held (person, recorded_at) group by person order by person
+	on conflict (person) do update set held = true, not_held_until = null,
+		answered_at = greatest(person_standing.answered_at, excluded.answered_at)`
 
 // hideLostProjects turns each kept answer that shows a lost project into one that hides it. Without the
 // row, an older answer that it outdates would count again (store.KeptProjectStanding): that the project
