@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +79,11 @@ func querySources(ctx context.Context, q core.Queryer, tail string, args ...any)
 type putArchitectureSourceInput struct {
 	Branch string       `json:"branch" required:"true"`
 	Actor  *model.Actor `json:"actor"`
+}
+
+func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
+	return stored.Enabled &&
+		apiform.ChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
 }
 
 func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Request, input putArchitectureSourceInput) {

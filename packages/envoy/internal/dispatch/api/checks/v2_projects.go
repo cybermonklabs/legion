@@ -70,11 +70,6 @@ func (s *Server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request)
 	s.putArchitectureSourceFrom(w, r, core.V2Body[putArchitectureSourceInput](r))
 }
 
-func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
-	return stored.Enabled &&
-		apiform.ChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
-}
-
 type specSourcesV2Query struct {
 	core.PageQuery `dispatch:"private"`
 }

@@ -3,7 +3,6 @@ package checks
 import (
 	"net/http"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -17,7 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).putSpecSource(arg0, arg1)
 	},
-	GoingExempt: apiaccess.GoingWriteSpecSources,
+	GoingExempt: goingWriteSpecSources,
 	WriteClass:  core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.SpecSource{}, Request: putSpecSourceInput{},

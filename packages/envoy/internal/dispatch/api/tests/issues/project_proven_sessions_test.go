@@ -21,10 +21,11 @@ import (
 )
 
 // TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings: a new project answers
-// proven_sessions false on its create and on GET /api/v2/projects. Turning the setting on and
-// turning it off are both writes of a setting, so each needs the settings scope: the shared token,
-// a personal token holding person alone, and broker tokens scoped to the project or to another,
-// none of which holds it, are 403 OAUTH_SCOPE_REQUIRED naming settings and change nothing. A
+// proven_sessions false on its create, on GET /api/v2/projects and on GET /api/v1/projects, and both
+// lists follow each write. Turning the setting on and turning it off are both writes of a setting,
+// so each needs the settings scope: the shared token, a personal token holding person alone, and
+// broker tokens scoped to the project or to another, none of which holds it, are 403
+// OAUTH_SCOPE_REQUIRED naming settings and change nothing. A
 // personal token holding settings alone turns the setting on and its event names the session it
 // acts as; a second such patch changes nothing and appends nothing. A personal token holding person
 // and settings turns it off, and its event names the person.
@@ -41,6 +42,9 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 		t.Helper()
 		if listed := string(testserver.V2ProjectMembers(t, rig.Handler, project)["proven_sessions"]); listed != strconv.FormatBool(want) {
 			t.Errorf("%s: GET /api/v2/projects lists %s with proven_sessions %s, want %t", what, project, listed, want)
+		}
+		if listed := apitest.ListedProvenSessions(t, rig.Handler, project); listed != want {
+			t.Errorf("%s: GET /api/v1/projects lists %s with proven_sessions %t, want %t", what, project, listed, want)
 		}
 		if count := apitest.ProjectUpdates(t, rig.Database, project); count != updates {
 			t.Errorf("%s: %s holds %d project.updated events, want %d", what, project, count, updates)
@@ -79,6 +83,9 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 	for what, send := range map[string]func(t *testing.T) *httptest.ResponseRecorder{
 		"the shared token's turn-on": func(t *testing.T) *httptest.ResponseRecorder {
 			return rig.Serve(apitest.BrokerRequest(t, http.MethodPatch, path, onAsWriter, "Bearer agent-token", ""))
+		},
+		"the shared token's turn-off of a setting that is off": func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.Serve(apitest.BrokerRequest(t, http.MethodPatch, path, off, "Bearer agent-token", ""))
 		},
 		"the person-scoped token's turn-on": func(t *testing.T) *httptest.ResponseRecorder {
 			return rig.Serve(apitest.BrokerRequest(t, http.MethodPatch, path, on, "Bearer "+personOnly, ""))
