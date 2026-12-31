@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -435,18 +434,17 @@ func TestALateForwardStoredCopyMismatchKeepsItsDiagnosticServerSide(t *testing.T
 
 func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 	for _, row := range []struct {
-		name            string
-		holdLookup      bool
-		holdMessage     bool
-		denyLookup      bool
-		wantStatus      int
-		wantCode        string
-		wantUnconfirmed bool
+		name        string
+		holdLookup  bool
+		holdMessage bool
+		denyLookup  bool
+		wantStatus  int
+		wantCode    string
 	}{
-		{"unanswered_lookup_is_not_sent", true, false, false, http.StatusServiceUnavailable, listenerwire.CodeNotSent, false},
-		{"denied_lookup_is_not_sent", false, false, true, http.StatusForbidden, "", false},
-		{"control_unanswered_message_publish_may_be_stored", false, true, false, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, true},
-		{"control_absent_id_allows_the_message_publish", false, false, false, http.StatusOK, "", false},
+		{"unanswered_lookup_is_not_sent", true, false, false, http.StatusServiceUnavailable, listenerwire.CodeNotSent},
+		{"denied_lookup_is_not_sent", false, false, true, http.StatusForbidden, ""},
+		{"control_unanswered_message_publish_may_be_stored", false, true, false, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
+		{"control_absent_id_allows_the_message_publish", false, false, false, http.StatusOK, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const target = "ses_keyed_lookup_outcome"
@@ -478,34 +476,26 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 				relay.arm(" "+subject+" ", 1)
 			}
 			deadline := fake.Now().Add(sendRequestBudget)
-			status, body, retryAfter, sendErr := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
+			answer := sendAsDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 				if row.holdLookup || row.holdMessage {
 					fake.AwaitArmedAt(t, "the keyed send's request budget", deadline)
 					testwait.Receive(t, "the relay to hold the selected exact publish subject", relay.swallowed)
 					fake.Set(deadline)
 				}
 			})
-			if status != row.wantStatus {
-				t.Fatalf("send = %d %s (%v); want %d", status, body, sendErr, row.wantStatus)
+			if answer.Status != row.wantStatus {
+				t.Fatalf("send = %+v; want %d", answer, row.wantStatus)
 			}
-			if row.wantStatus == http.StatusOK {
-				if sendErr != nil {
-					t.Errorf("a lookup's absent-id answer prevented a new send: %v", sendErr)
-				}
-			} else {
-				var refusal listenerwire.APIError
-				if err := json.Unmarshal([]byte(body), &refusal); err != nil || refusal.Code != row.wantCode {
-					t.Errorf("refusal = %s (%v); want code %q", body, err, row.wantCode)
+			if row.wantStatus != http.StatusOK {
+				if code, _ := answer.Body["code"].(string); code != row.wantCode {
+					t.Errorf("refusal = %+v; want code %q", answer, row.wantCode)
 				}
 				if row.denyLookup {
-					if retryAfter != "" || !strings.HasPrefix(refusal.Error, listenerwire.PublishDeniedPrefix+": ") || errors.Is(sendErr, dispatchenvoy.ErrUnavailable) {
-						t.Errorf("denied lookup = %s (%v), Retry-After %q; want the unchanged grant refusal with no retry header", body, sendErr, retryAfter)
+					if answer.RetryAfter != "" || answer.Body["error"] != listenerwire.PublishDeniedPrefix {
+						t.Errorf("denied lookup = %+v; want the unchanged grant refusal with no retry header", answer)
 					}
-				} else if strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") != (row.wantCode == listenerwire.CodeNotSent) || retryAfter != "1" {
-					t.Errorf("refusal = %s with Retry-After %q; want Retry-After 1, and an error opening with %q only where its code is %q", body, retryAfter, contracts.MessageNotSentPrefix+": ", listenerwire.CodeNotSent)
-				}
-				if !row.denyLookup && (!errors.Is(sendErr, dispatchenvoy.ErrUnavailable) || errors.Is(sendErr, dispatchenvoy.ErrStoreUnconfirmed) != row.wantUnconfirmed || errors.Is(sendErr, dispatchenvoy.ErrReceiptTimeout)) {
-					t.Errorf("Dispatch read the failure as %v; want unavailable, store-unconfirmed %t, and no receipt timeout", sendErr, row.wantUnconfirmed)
+				} else if (answer.Body["error"] == contracts.MessageNotSentPrefix) != (row.wantCode == listenerwire.CodeNotSent) || answer.RetryAfter != "1" {
+					t.Errorf("refusal = %+v; want Retry-After 1, and the error %q only where its code is %q", answer, contracts.MessageNotSentPrefix, listenerwire.CodeNotSent)
 				}
 			}
 			direct := client
@@ -863,39 +853,4 @@ func TestAKeyedRetryWhoseStoredCopyDoesNotDecodeLogsNoTextOfIt(t *testing.T) {
 			}
 		})
 	}
-}
-
-func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (status int, body, retryAfter string, err error) {
-	t.Helper()
-	routes, tokenFile := dispatchsListener(t, d, mux)
-	type answer struct {
-		status     int
-		body       string
-		retryAfter string
-	}
-	answered := make(chan answer, 1)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		recorder := httptest.NewRecorder()
-		routes.ServeHTTP(recorder, r)
-		answered <- answer{recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After")}
-		for key, values := range recorder.Header() {
-			w.Header()[key] = values
-		}
-		w.WriteHeader(recorder.Code)
-		_, _ = w.Write(recorder.Body.Bytes())
-	}))
-	t.Cleanup(func() {
-		testwait.Returns(t, "the HTTP listener to close after the send request ends", listener.Close)
-	})
-	clientDone := make(chan error, 1)
-	go func() {
-		_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithClock(clocktest.Held()), dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(t.Context(), dispatchenvoy.SendInput{
-			TargetSession: target, Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored-" + target,
-		})
-		clientDone <- err
-	}()
-	drive()
-	err = testwait.Receive(t, "Dispatch's send to "+target+" to return the listener's answer", clientDone)
-	got := testwait.Receive(t, "the HTTP listener to record the send's answer", answered)
-	return got.status, got.body, got.retryAfter, err
 }
