@@ -132,6 +132,7 @@ export const AskCard = memo(function AskCard({
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
     takeInitialChangeFocus,
+    versionHeld: approvalFoot !== undefined && approvalHold !== null,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);

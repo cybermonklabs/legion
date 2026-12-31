@@ -21,6 +21,15 @@ const PUT_IN_WITHOUT_A_KEY: ReadonlySet<string> = new Set([
 
 type PressAction = "answer" | "approve" | "ask back" | "decline" | "reply" | "retry";
 
+const NAMES_THE_VERSION: Record<PressAction, boolean> = {
+  answer: true,
+  approve: true,
+  "ask back": false,
+  decline: false,
+  reply: false,
+  retry: false,
+};
+
 type Act =
   | { readonly ctrl: boolean; readonly key: string }
   | { readonly touch: boolean; readonly x: number; readonly y: number };
@@ -43,6 +52,7 @@ interface Presses {
         heldFrom?: Act | undefined;
         readonly item: string;
         left?: Act | undefined;
+        readonly version?: string | null | undefined;
       }
     | undefined;
 }
@@ -115,10 +125,13 @@ export function useNotedPresses(): void {
   }, [queryClient]);
 }
 
-function useItemPresses(item: string, held = false) {
+function useItemPresses(item: string, held = false, version?: string | null) {
   const queryClient = useQueryClient();
   const came = useRef<Seen>({ at: 0, by: undefined });
   const freed = useRef<Seen>({ at: 0, by: undefined });
+  const moved = useRef<Seen>({ at: 0, by: undefined });
+  const named = useRef(version);
+  const lastNamed = useRef(version);
   const heldFrom = useRef<Act | undefined>(undefined);
   const heldBefore = useRef(false);
   const press = useMemo(() => {
@@ -128,13 +141,23 @@ function useItemPresses(item: string, held = false) {
     const start = (action?: PressAction): void => {
       const { run } = presses;
       if (run !== undefined) run.acts = [run.acts[0]];
-      presses.sent = { action, at: performance.now(), item };
+      presses.sent = { action, at: performance.now(), item, version: named.current };
     };
     const isSecond = (action?: PressAction): boolean => {
       const { run, sent } = presses;
-      if (action !== undefined && sent?.action === action && sent.item === item) return false;
+      const namesIt = action !== undefined && NAMES_THE_VERSION[action];
+      if (
+        action !== undefined &&
+        sent?.action === action &&
+        sent.item === item &&
+        (!namesIt || sent.version === named.current)
+      ) {
+        return false;
+      }
       const now = performance.now();
-      const since = [came.current, freed.current];
+      const since = namesIt
+        ? [came.current, freed.current, moved.current]
+        : [came.current, freed.current];
       if (
         since.some(({ at, by }) => run !== undefined && run === by && now - at < SECOND_PRESS_MS)
       ) {
@@ -178,6 +201,9 @@ function useItemPresses(item: string, held = false) {
         sent.left = run?.acts[0];
         if (heldBefore.current) sent.heldFrom = heldFrom.current;
       },
+      moved: () => {
+        moved.current = seen(undefined);
+      },
       press: (action: PressAction, fn: () => void) => {
         if (isSecond(action)) return;
         start(action);
@@ -201,6 +227,12 @@ function useItemPresses(item: string, held = false) {
     if (heldBefore.current && !held) press.freed();
     heldBefore.current = held;
   }, [held, press]);
+  useLayoutEffect(() => {
+    named.current = version;
+    if (version === undefined || version === lastNamed.current) return;
+    lastNamed.current = version;
+    press.moved();
+  }, [press, version]);
   return press;
 }
 
@@ -220,9 +252,13 @@ export interface AskSubmitGuard extends Omit<SubmitGuard, "guard" | "retryLast">
   retryLast: (action: PressAction, mutation: RetryableMutation) => boolean;
 }
 
-export function useAskSubmitGuard(askId: string, held = false): AskSubmitGuard {
+export function useAskSubmitGuard(
+  askId: string,
+  held = false,
+  version?: string | null
+): AskSubmitGuard {
   const submitGuard = useSubmitGuard();
-  const press = useItemPresses(askId, held);
+  const press = useItemPresses(askId, held, version);
   return useMemo(() => {
     const guard = (action: PressAction, fn: () => void) =>
       !press.isSecond(action) && submitGuard.guard(() => press.send(action, fn));

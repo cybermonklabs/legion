@@ -1889,7 +1889,13 @@ test("an answer refused because the question changed keeps the pick the edit sti
     expect(await card.findByRole("radio", { name: /^Later/ })).not.toBeChecked();
     expect(card.getByRole("radio", { name: "Ship" })).toBeChecked();
     answerAsk.mockImplementation(() => new Promise<never>(() => {}));
-    await userEvent.setup().click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await userEvent.setup().pointer([
+      {
+        coords: { clientX: 400, clientY: 300 },
+        keys: "[MouseLeft]",
+        target: card.getByRole("button", { name: ASK_FORM_WORDS.answer }),
+      },
+    ]);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[1]).toEqual(
       expect.objectContaining({ selected: ["Ship"], text: "Ship it today." })

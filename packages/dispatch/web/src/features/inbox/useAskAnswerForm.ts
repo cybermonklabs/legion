@@ -109,6 +109,7 @@ interface UseAskAnswerFormOptions {
   takeInitialChangeFocus?: () => boolean;
   onChangeEnd?: () => void;
   readThread?: boolean;
+  versionHeld?: boolean;
 }
 
 interface AnswerPress extends AskPress {
@@ -245,6 +246,7 @@ export function useAskAnswerForm({
   onChangeEnd,
   readThread = true,
   takeInitialChangeFocus,
+  versionHeld = false,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
@@ -314,7 +316,6 @@ export function useAskAnswerForm({
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);
-  const submitGuard = useAskSubmitGuard(ask.id);
   const threadQuery = useAskThreadRead({
     ask,
     enabled: readThread,
@@ -322,6 +323,15 @@ export function useAskAnswerForm({
     initialThread,
     initialThreadUpdatedAt,
   });
+  const threadAsk = threadQuery.data?.ask;
+  const readsThread = askChanged && !drawsRequest;
+  const displayedAsk =
+    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
+  const submitGuard = useAskSubmitGuard(
+    ask.id,
+    false,
+    versionHeld ? undefined : displayedAsk.edited_at
+  );
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];
   const drawnFor = (press: AskPress) => press.ask.id === ask.id;
@@ -578,10 +588,6 @@ export function useAskAnswerForm({
     subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
   });
 
-  const threadAsk = threadQuery.data?.ask;
-  const readsThread = askChanged && !drawsRequest;
-  const displayedAsk =
-    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
   const pickedFor = useRef<ApiError | undefined>(undefined);
   useLayoutEffect(() => {

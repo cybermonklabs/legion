@@ -1,5 +1,5 @@
 kind: Fixed
-body: In the Inbox, a quick click like the one that approved a request no longer approves the next request when its documents load late, nor a request drawn back as its question back lands, and a quick tap on Approve just after Reply no longer approves the request the reader has just asked back on. A tap on Answer just after the reader pastes, drops or dictates text into the next question is no longer dropped.
+body: In the Inbox, a quick click like the one that approved a request no longer approves the next request when its documents load late, nor a request drawn back as its question back lands, and a quick tap on Approve just after Reply no longer approves the request the reader has just asked back on. A tap on Answer just after the reader pastes, drops or dictates text into the next question is no longer dropped. A quick second press on Approve, Answer or Send request for changes after Dispatch refused the first because a new version was saved no longer sends the reader's words for the new version; it waits a second after the new version is drawn.
 time: 2026-12-31T15:36:33Z
 custom:
   Issue: INFRA-6758

@@ -256,6 +256,7 @@ export function ApprovalRequestReview({
   onAnswered,
   onRefusedPress,
   refusalShownBy,
+  versionHeld = false,
 }: {
   artifact: Artifact | undefined;
   ask: InboxRow;
@@ -266,10 +267,15 @@ export function ApprovalRequestReview({
   onAnswered: (askId: string) => void;
   onRefusedPress?: () => void;
   refusalShownBy?: string | undefined;
+  versionHeld?: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
   const reading = documents.some(({ state }) => state === "pending");
-  const submitGuard = useAskSubmitGuard(ask.id, held || reading);
+  const submitGuard = useAskSubmitGuard(
+    ask.id,
+    held || reading,
+    versionHeld ? undefined : ask.edited_at
+  );
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
