@@ -51,8 +51,10 @@ import {
   DECISION_STATE_WORDS,
 } from "./decision-card-words";
 import {
+  type ChangeCancel,
   type ChangeSend,
   fieldAfterChangeError,
+  useChangeCancel,
   useChangeField,
   writeKeptWords,
 } from "./useChangeSend";
@@ -402,12 +404,13 @@ function DecisionActs({
     field.write("");
     setChanging(false);
   };
+  const { acts, cancel, formLeft } = useChangeCancel<HTMLDivElement>(close);
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" ref={acts}>
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <button
@@ -514,9 +517,10 @@ function DecisionActs({
           marks={marks}
           name={name}
           onBody={field.write}
-          onDone={close}
+          onDone={cancel}
           onSend={() => change.change(field.words, close, { refused })}
           palette={palette}
+          ref={formLeft}
         />
       ) : null}
     </div>
@@ -533,6 +537,7 @@ function ChangeForm({
   onDone,
   onSend,
   palette,
+  ref,
 }: {
   body: string;
   change: CardChangeAct;
@@ -543,6 +548,7 @@ function ChangeForm({
   onDone: () => void;
   onSend: () => void;
   palette: CardPalette;
+  ref: ChangeCancel<HTMLDivElement>["formLeft"];
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
@@ -558,6 +564,7 @@ function ChangeForm({
       aria-label={`${DECISION_ACT_WORDS.change} ${name}`}
       className="space-y-2"
       onSubmit={submit}
+      ref={ref}
       {...marks?.authorText}
     >
       <blockquote className={`border-l-2 pl-2 text-sm ${tones.quote}`} data-testid="decision-quote">
