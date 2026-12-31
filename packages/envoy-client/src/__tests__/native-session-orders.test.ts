@@ -11,7 +11,8 @@ import { compareTwins } from "../../test/native/session-orders/twins";
 import { REACHES } from "../../test/native/session-orders/world";
 
 const DEPTH = Number(process.env.LEGION_TEST_SESSION_DEPTH ?? 1);
-const PARTS = DEPTH === 1 ? 1 : 6;
+const PARTS = DEPTH === 1 ? 1 : 12;
+const TWIN_PARTS = 5;
 const [share = 0, shares = 0] = (process.env.LEGION_TEST_SESSION_SHARE ?? "1/1")
   .split("/")
   .map(Number);
@@ -37,14 +38,19 @@ const ORDERS: readonly Row[] = STARTS.flatMap((start) =>
   }))
 );
 
-const TWINS: readonly Row[] = STARTS.map((start) => ({
-  name: `from ${start}: two states that the search takes for one go on alike`,
-  plays: () => {
-    const { pairs, different } = compareTwins(start, 2, PAIR_STARTS.has(start) ? 80 : 40);
-    expect(different).toEqual([]);
-    expect(pairs).toBeGreaterThan(0);
-  },
-}));
+const TWINS: readonly Row[] = STARTS.flatMap((start) =>
+  Array.from({ length: TWIN_PARTS }, (_, at) => ({
+    name: `from ${start}, part ${at + 1} of ${TWIN_PARTS}: two states that the search takes for one go on alike`,
+    plays: () => {
+      const { pairs, different } = compareTwins(start, 2, PAIR_STARTS.has(start) ? 80 : 40, {
+        part: at + 1,
+        of: TWIN_PARTS,
+      });
+      expect(different).toEqual([]);
+      expect(pairs).toBeGreaterThan(0);
+    },
+  }))
+);
 
 const REACHED: readonly Row[] = [
   {
