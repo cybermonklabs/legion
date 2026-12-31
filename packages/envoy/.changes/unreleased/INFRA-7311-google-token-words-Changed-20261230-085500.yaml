@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  When Dispatch cannot read its Google identity token for the Envoy listener, its 503 answer and its log say `brokertoken: read this machine's Google identity token for <audience>`, where they said `mint a Google identity token for <audience>`. The status and the code are the same.
+time: 2026-12-30T08:55:00Z
+custom:
+  Issue: INFRA-7311

@@ -16,18 +16,10 @@ import { heldPress } from "../../components/held-press";
 import { focusGoesTo } from "../../components/press-focus";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import {
-  focusBorder,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  pageWordsText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { pageFailedText, pageWordsText, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  pageInkText,
   pageLineBorder,
   pageMutedText,
   textSecondaryOnCanvas,
@@ -81,14 +73,12 @@ const DECISION_BUTTON =
 const TONES = {
   main: {
     failed: dangerText,
-    field: undefined,
     muted: textMutedOnCanvas,
     rule: borderDefault,
     words: textSecondaryOnCanvas,
   },
   page: {
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     muted: pageMutedText,
     rule: pageLineBorder,
     words: pageWordsText,
@@ -397,15 +387,13 @@ function ChangeComposer({
       </blockquote>
       <MentionField
         body={body}
-        className="text-sm"
-        fieldClassName={tones.field}
         fieldRef={field}
         issueKey={issueKey}
         label={CONTROL_LABELS.your_change}
         labelClassName={`block text-xs ${tones.muted}`}
         onChange={(change) => onBody(change.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {error === null ? null : (

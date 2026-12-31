@@ -64,6 +64,8 @@ def plan(packages):
             return ['tools', 'other']
         if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'api', 'other']
+        if dispatch and {PROGRAMS + '/listener', ENVOY + '/loadtest'} <= packages:
+            return ['programs', 'vets', 'other']
         if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'other']
         if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
@@ -113,7 +115,7 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
-    if 'vets' in parts and label.startswith(('//packages/envoy:go_vet_', '//packages/envoy:code_rules_vet')):
+    if 'vets' in parts and label.startswith('//packages/envoy:go_vet_'):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'
@@ -147,6 +149,9 @@ def divide(labels, parts):
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     rest = [name for name in parts if name != 'controls']
+    share_api = (separate_listener and set(rest) == {'tools', 'programs', 'vets', 'other'} and
+                 {ENVOY + '/loadtest', ENVOY + '/internal/dispatch/store'} <=
+                 {label[2:].partition(':')[0] for label in labels})
     listener_on_tools = (set(rest) == {'tools', 'other'} and
                          {CLIENT, BUS, API} <= {label[2:].partition(':')[0] for label in labels})
     buckets = {name: [] for name in parts}
@@ -159,6 +164,8 @@ def divide(labels, parts):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
         if 'controls' in parts and label.startswith(CONTROLS):
             part = 'controls'
+        elif share_api and inside(match[1], API):
+            part = 'programs'
         else:
             part = assign(label, rest, separate_listener=separate_listener, listener_on_tools=listener_on_tools,
                           share_tools=share_tools)
