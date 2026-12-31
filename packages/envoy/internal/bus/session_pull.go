@@ -353,7 +353,8 @@ func (p *SessionPull) seed(msgs []*nats.Msg, held uint64, read int, through uint
 // on that request's own reply subject: each request names a byte limit that no sessionPullBatch
 // messages reach, so the server answers a filled request with 409 Batch Completed, and one that ran
 // out with 408 at its expiry, 409 Leadership Change or 409 Message Size Exceeds MaxBytes. Where the
-// server ends a request with no answer, Next fails with ErrSessionPullStalled two heartbeats on.
+// server ends a request with no answer, Next fails with ErrSessionPullStalled once it has heard
+// nothing for its stall bound: two heartbeats, unless SetPullStall sets another.
 // After StopPulls, and until AllowPulls, it fails with ErrSessionPullStopped.
 func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, options ...PullOption) (*SessionPull, error) {
 	if !consumerNameToken(name) {
