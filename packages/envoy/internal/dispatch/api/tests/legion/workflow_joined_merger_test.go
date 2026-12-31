@@ -96,7 +96,13 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		wantCarries      int
 		intermediate     bool
 		reuse            bool
+		land             string
 	}{
+		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
+		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", wantCarries: 5},
+		{name: "land_after_carry", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry", wantCarries: 5},
+		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after switch on", wantCarries: 5},
+		{name: "land_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry retracted", wantCarries: 5},
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
@@ -1434,6 +1440,70 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Helper()
 						apitest.WantStatus(t, "retract the exact Verification result", apitest.RetractAsPerson(t, f.Handler, id, "Withdraw this Verification result."), http.StatusCreated)
 					}
+					land := func(gate *api.GateReader) {
+						t.Helper()
+						current, err := gate.ResultsAt(ctx, f.Issue.Key, next, repo, currentBase, joinPull)
+						if err != nil {
+							t.Fatal(err)
+						}
+						readiness := checkReadiness(current)
+						t.Logf("%s, before the merge: failing %v, waived %v, bot %+v, joined approvals %d of which live %d", tc.land,
+							current.Failing, current.NoBranchNoResult, readiness, joinedApprovals(next), liveApprovals(next))
+						merge := git("commit-tree", git("rev-parse", next+"^{tree}"), "-p", currentBase, "-m", "Squash the joined pull request")
+						push("main", merge)
+						var at time.Time
+						if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+							t.Fatal(err)
+						}
+						h.PushMain(currentBase, merge)
+						repositoryID, pullID := apitest.TestPullIDs(repo, joinPull)
+						if err := delivery.UpsertPullRequestHead(ctx, pool, api.ServerDepsForTest(f.Served).Events, delivery.PullRequestHead{
+							Repo: repo, Number: joinPull, HeadSHA: next, HeadRef: sinkBranch, BaseRef: "main",
+							IssueKey: &f.Issue.Key, AttributionSource: "title", AttributionComplete: true, VerifiedHeadRepository: repo,
+							PullRepositoryID: repositoryID, PullRequestID: pullID,
+							State: "merged", MergeCommitSHA: merge, MergedAt: &at, EventAt: &at, CheckedAt: &at,
+						}); err != nil {
+							t.Fatalf("record the protected merge: %v", err)
+						}
+						settleMerges := func(stage string) bool {
+							t.Helper()
+							if err := api.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
+								t.Fatalf("%s: %v", stage, err)
+							}
+							w := f.Workflow(t)
+							pull := w.Pull(repo, joinPull)
+							got := apitest.TaskAttemptIn(t, w, join.Run)
+							var rows string
+							if err := pool.QueryRow(ctx, `select coalesce(string_agg(format('withdrawn %s kept %s scopes %s landed %s approvals %s',
+								joined_withdrawn, carry_kept, joined_scopes is not null, coalesce(landed_sha, 'none'), joined_approvals), E'\n'), 'no row')
+								from workflow_task_carried_heads where issue_key = $1 and receipt_id = $2::uuid and head_sha = $3`,
+								f.Issue.Key, join.ID, next).Scan(&rows); err != nil {
+								t.Fatal(err)
+							}
+							t.Logf("%s, %s: pull state %s merge %s protected %t, delivered %t, join's carry at the merged head: %s", tc.land, stage,
+								pull.State, pull.Merge, pull.Protected, got.Delivered, rows)
+							return got.Delivered
+						}
+						if settleMerges("after the merge") {
+							return
+						}
+						recordJoinedVerification(t, f, forwardManual, next, "pass", "The check passed after the merge.")
+						if settleMerges("after a new pass at the merged head") {
+							t.Errorf("%s: the merge delivers the joined work only after a new pass at the merged head", tc.land)
+							return
+						}
+						t.Errorf("%s: the merge at %s never delivers the joined work", tc.land, next)
+					}
+					if tc.land == "after reuse" || tc.land == "waiting" {
+						land(gate)
+						return
+					}
+					if tc.land == "after switch on" {
+						on := deps
+						on.ForwardMergeManualResults = true
+						land(api.NewGateReader(on, on.ConflictWorker))
+						return
+					}
 					secondMergeOfMain := func(currentFailure string) string {
 						t.Helper()
 						intermediate := next
@@ -1580,6 +1650,13 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if n := joinedApprovals(next); n != 1 {
 						t.Fatalf("after the carry at %s the settler recorded %d joined approvals, want 1", next, n)
 					}
+					if tc.land != "" {
+						if tc.land == "after carry retracted" {
+							retract(carried)
+						}
+						land(gate)
+						return
+					}
 					assertVerification("after the merger's carry", nil, forwardedReceipts, 1, true)
 					currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
 					assertVerification("with a failure at the current head after the carry", []string{forwardManual}, nil, 0, false)
@@ -1592,10 +1669,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if n := liveApprovals(next); n != 0 {
 						t.Fatalf("after retracting the carry at %s, %d joined approvals stand, want none", next, n)
 					}
-					// A failure withdraws the kept carry too; its retraction leaves the check without a
-					// result again, and the carry is kept again.
 					laterFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure after the carry was retracted.")
-					assertVerification("with a failure after the carry was retracted", []string{forwardManual}, nil, 0, false)
+					assertVerification("with a failure after the carry was retracted", []string{forwardManual}, forwardedReceipts, 0, false)
 					retract(laterFailure)
 					assertVerification("after retracting that failure", []string{forwardManual}, forwardedReceipts, 1, false)
 					carryJoinedVerification(t, f, forwardManual, joinHead, next)
