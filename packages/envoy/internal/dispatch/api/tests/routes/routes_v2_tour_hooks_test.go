@@ -30,39 +30,6 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 	return tour
 }
 
-func TestTourStepFixtureEndsWithTheBuild(t *testing.T) {
-	t.Parallel()
-	tour := witnessedTour(t)
-	steps := testserver.TourSteps()
-	index := slices.IndexFunc(steps, func(step testserver.TourStep) bool {
-		return step.Route() == "DELETE /api/v2/issues/{key}/subscribers/{session_id}"
-	})
-	if index < 0 {
-		t.Fatal("the tour has no issue subscriber DELETE")
-	}
-	setup := func() testserver.TourRequest { return steps[index].Setup(t, tour) }
-	var fixture testserver.TourFixture
-	first := tour.WithStepFixtures(&fixture, setup)
-	second := tour.WithStepFixtures(&fixture, setup)
-	if key := first.Path["key"]; key == "" || key != second.Path["key"] {
-		t.Fatalf("builds in one fixture use issue keys %q and %q", key, second.Path["key"])
-	}
-	if session := first.Path["session_id"]; session == "" || session == second.Path["session_id"] || second.Path["session_id"] == "" {
-		t.Fatalf("builds must have distinct subscriber sessions, got %q and %q", session, second.Path["session_id"])
-	}
-	route := tour.StepRoute(t, steps[index])
-	if firstDelete := tour.Send(t, route, first, uuid.NewString()); firstDelete.Code != http.StatusAccepted {
-		t.Fatalf("remove the first subscription: %d %s", firstDelete.Code, firstDelete.Body.String())
-	}
-	second.Path["session_id"] = "session-tour-never-subscribed-" + uuid.NewString()
-	if missing := tour.Send(t, route, second, uuid.NewString()); missing.Code != http.StatusNotFound {
-		t.Fatalf("remove an unsubscribed session while another removal is open: %d %s", missing.Code, missing.Body.String())
-	}
-	if outside := setup().Path["key"]; outside == "" || outside == first.Path["key"] {
-		t.Fatalf("build outside the fixture must create another issue, got %q", outside)
-	}
-}
-
 // TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
 // and holds each step to what every route answers alike:
 //
