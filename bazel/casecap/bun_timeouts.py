@@ -1,7 +1,6 @@
 """Compare native Bun timeouts with the trusted change base and the case cap list."""
 
 import ast
-import fnmatch
 import hashlib
 import json
 import os
@@ -25,7 +24,9 @@ BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
-VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
+# Bun's flags that take the next word as their value where no `=` gives one. Bun 1.4.4 takes the
+# value of `--parallel` only after `=`, so the word after a bare `--parallel` is a path or a filter.
+VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
 _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
@@ -417,7 +418,61 @@ def applies(path, directory, words):
     includes, excludes, preloads = track_words(words)
     discovered = re.search(r"[._](?:test|spec)\.[cm]?[jt]sx?$", rel)
     picked = any(include in rel for include in includes) if includes else discovered
-    return (picked or rel in preloads) and not any(fnmatch.fnmatch(rel, pattern) for pattern in excludes)
+    return preloaded(rel, preloads) or picked and not ignored(rel, excludes)
+
+
+def preloaded(rel, preloads):
+    """Whether the file at rel (from Bun's working directory) is one of the --preload values,
+    which Bun loads, from `./setup.ts` as from `setup.ts`, whatever the ignore patterns say."""
+    return rel in {posixpath.normpath(preload) for preload in preloads}
+
+
+def _glob(pattern):
+    """(negated, expression) of a Bun glob: `*` and `?` stop at `/`; `**` as a whole segment
+    matches any number of directories; `[...]` is one character of a set; `{a,b}` is either text;
+    each leading `!` turns the pattern round."""
+    negated = False
+    while pattern.startswith("!"):
+        negated, pattern = not negated, pattern[1:]
+    out, depth, at = [], 0, 0
+    while at < len(pattern):
+        char = pattern[at]
+        if pattern.startswith("**", at) and pattern[at - 1:at] in ("", "/") and pattern[at + 2:at + 3] in ("", "/"):
+            out.append(".*" if at + 2 == len(pattern) else "(?:.*/)?")
+            at += 3
+            continue
+        if char == "[" and "]" in pattern[at + 2:]:
+            end = pattern.index("]", at + 2)
+            body = pattern[at + 1:end]
+            out.append(f"[^/{body[1:]}]" if body[0] in "!^" else f"[{body}]")
+            at = end + 1
+            continue
+        if char == "\\" and at + 1 < len(pattern):
+            at += 1
+            out.append(re.escape(pattern[at]))
+        elif char == "{":
+            out.append("(?:")
+            depth += 1
+        elif char in "}," and depth:
+            out.append(")" if char == "}" else "|")
+            depth -= char == "}"
+        else:
+            out.append({"*": "[^/]*", "?": "[^/]"}.get(char) or re.escape(char))
+        at += 1
+    return negated, re.compile("".join(out) + ")" * depth)
+
+
+def ignored(rel, patterns):
+    """Whether Bun skips the file at rel (from its working directory) for its
+    --path-ignore-patterns: where a pattern, read as a glob (_glob), matches rel or a directory
+    above it, as Bun drops a directory it matches with all it holds."""
+    parts = rel.split("/")
+    heads = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+    for pattern in patterns:
+        negated, expression = _glob(pattern)
+        if any(bool(expression.fullmatch(head)) != negated for head in heads):
+            return True
+    return False
 
 
 _BUN_BINARY = "$(rlocationpath @bun//:bun)"
@@ -425,20 +480,25 @@ _TEST_NAME = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
 
 
 def path_words(words):
-    """The words of a Bun command that Bun reads as paths (a first `./`, `../` or `/`, or `.` or
-    `..` alone), and its other words. Bun runs the one file such a word names, or the test files
-    under the directory it names; it reads another word as a filter that a path holds."""
-    paths, rest = [], []
+    """(paths, filters, other words) of a Bun command, as Bun 1.4.4 reads its positional words
+    (those that are no flag and no flag's value). Where one of them starts with `./`, `../` or
+    `/`, Bun reads each of them as a path: it runs the one file a path names, whatever its name,
+    or the test files under the directory it names, and skips a path that names nothing. Where
+    none does, it reads each as a filter and runs the test files whose path from its working
+    directory holds one; `.` and `..` alone are filters."""
+    positional, rest = [], []
     args = iter(words)
     for word in args:
         flag, equals, _ = word.partition("=")
         if flag in VALUE_FLAGS and not equals:
             rest += [word, *islice(args, 1)]
-        elif not word.startswith("-") and (word.startswith(("./", "../", "/")) or word in (".", "..")):
-            paths.append(word)
-        else:
+        elif word.startswith("-"):
             rest.append(word)
-    return paths, rest
+        else:
+            positional.append(word)
+    if any(word.startswith(("./", "../", "/")) for word in positional):
+        return positional, [], rest
+    return [], positional, rest
 
 
 def bun_command(graph, name, wrappers=()):
@@ -457,15 +517,15 @@ def bun_command(graph, name, wrappers=()):
 
 
 def files_run(graph, name, manifest_text, tracked, wrappers=()):
-    """The tracked files the Bun runner `name` runs, read from its command as this check reads a
-    capped command (command_words, then path_words and applies), or None where the test files of
-    its data count as run (bazel/test-inventory.sh).
+    """The tracked files the Bun runner `name` runs, read from its command as Bun 1.4.4 reads it
+    (command_words, then path_words), or None where the test files of its data count as run
+    (bazel/test-inventory.sh).
 
     A `bun test` command, or `bun run` of a script that is one literal `bun test`, runs the files
-    of its srcs and data that its words pick, less its ignore patterns: the file, or the test files
-    under the directory, that a path word names; the files whose path holds a filter word, as
-    applies reads it; or Bun's test file names under its directory where it names neither. A file
-    it names that the target does not declare is not in its sandbox, so this target does not run
+    of its srcs and data that its words pick: its preloads; less its ignore patterns (ignored),
+    the file, or the test files under the directory, that a path names, or the test files under
+    its directory whose path holds a filter, or all of them where it names neither. A file it
+    names that the target does not declare is not in its sandbox, so this target does not run
     it. Another command whose first word is `bun` (a type check, a lint) is no test run: it reads
     only the declared files it names. A command whose first word is another program, such as a
     shell script, may run the test files of its data, as codegraph-text-test.sh does, so it gives
@@ -486,20 +546,23 @@ def files_run(graph, name, manifest_text, tracked, wrappers=()):
         if graph.listed(name, "tags", r"\bbun-case-cap\b"):
             return None
         return {posixpath.normpath(posixpath.join(directory, word)) for word in command} & declared
-    paths, rest = path_words(words)
-    if not paths:
-        return {path for path in declared if applies(path, directory, words)}
-    filters, excludes, preloads = track_words(rest)
+    paths, filters, rest = path_words(words)
+    _, excludes, preloads = track_words(rest)
     targets = [posixpath.normpath(posixpath.join(directory, path)) for path in paths]
 
-    def named(path):
+    def picked(path):
         rel = posixpath.relpath(path, directory or ".")
-        if any(fnmatch.fnmatch(rel, pattern) for pattern in excludes):
+        if preloaded(rel, preloads):
+            return True
+        if ignored(rel, excludes):
             return False
-        return rel in preloads or any(path == target or _TEST_NAME.search(path) and (
-            target == "." or path.startswith(target + "/")) for target in targets)
+        if targets:
+            return any(path == target or _TEST_NAME.search(path) and (
+                target == "." or path.startswith(target + "/")) for target in targets)
+        return bool(_TEST_NAME.search(rel)) and not rel.startswith("../") and (
+            not filters or any(word in rel for word in filters))
 
-    return {path for path in declared if named(path) or filters and applies(path, directory, rest)}
+    return {path for path in declared if picked(path)}
 
 
 def effective(calls, command_default, target, *, previous):
