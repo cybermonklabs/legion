@@ -338,7 +338,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
 	statements := &windowStatements{}
-	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	probe := newVerdictProbe(t, statements, open == verdictTimePRCount)
+	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), probe))
+	probe.mark("fixture")
 	view := r.h.Evaluator.Bot.(mergebot.View)
 	view.Takes = new(mergebot.TakeCache)
 	r.h.Evaluator.Bot = view
@@ -358,6 +360,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
 	began := time.Now()
+	probe.mark("intake_and_seed_fill")
 	heads := make([]string, open)
 	for i, n := range numbers {
 		heads[i] = fmt.Sprintf("%040x", n)
@@ -398,19 +401,23 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	if seed != nil {
 		seed.fill(t, numbers)
+		probe.mark("seed_equality")
 		seed.requireEqual(t, numbers)
 	}
+	probe.mark("reconcile")
 	opened := time.Now()
 	r.h.Reconcile()
 	if seed != nil {
 		seed.requireReconciled(t, numbers)
 	}
 	read := time.Now()
+	probe.mark("answers_join_analyze_seed")
 	building.Wait()
 	if !cold {
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
 	}
+	probe.mark("listener")
 	t.Logf("opened, settled and read %d pull requests in %s (opened in %s, read in %s, then %s)",
 		open, time.Since(began), opened.Sub(began), read.Sub(opened), time.Since(read))
 
@@ -448,6 +455,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	testcleanup.Add(t, func() { cancel(); <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
 	began = time.Now()
+	probe.mark("first_verdict")
 	go func() {
 		defer close(runDone)
 		mergewindow.Run(context.WithValue(ctx, windowRun{}, true), r.h.Evaluator, leases, wake)
@@ -473,6 +481,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
 	requireVerdictTimeStats(t, r, !cold)
+	probe.mark("push_wait")
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
@@ -489,9 +498,11 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	event, eventAt := requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
+	probe.mark("push_replay")
 	mostForPush := most
 	mostForPush.passes = max(most.passes, inputsOfAPush)
 	requireDecidingWork(t, r, statements, "the push of #350", event, mostForPush)
+	probe.mark("result_wait")
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}
@@ -515,7 +526,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	event, eventAt = requireDecidedWithin(t, r, worker, windowClock, resultAt, journalChanged, "the failed result of #1's issue", "result", strconv.FormatInt(resultEvent, 10), since, bound)
 	requireEventAt(t, "the failed result of #1's issue", eventAt, resultRecorded)
+	probe.mark("result_replay")
 	requireDecidingWork(t, r, statements, "the failed result of #1's issue", event, most)
+	probe.mark("final")
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
 	}
