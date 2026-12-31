@@ -232,7 +232,7 @@ func eventKeyExceptions() []indexException {
 var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts": {"artifacts", "projects", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/core.scanIssuePageV2":            {"workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/asks.(*Reads).SaidByUnchecked":       {"artifacts", "asks", "issues", "projects"},
+	"internal/dispatch/asks.(*Reads).SaidBy":                {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                 {"artifacts", "events"},
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":   {"workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/deliveryrank.readClosure":            {"workflow_run_launches", "workflow_run_reports"},

@@ -14,7 +14,7 @@ import (
 
 // CopyKeys updates the live parent and target keys of rows below one row of parent, and the rows
 // below each row it changes, in q's transaction. RowSecurityClasses defines those relationships.
-// Copied words retain the keys stored with them. row names each identifying column and its value.
+// Copied words retain the keys stored with them. row names each identifying column and its value as text.
 // Where parent holds no such row, as for a repository that no project owns, the rows below take
 // what they hold without it. The caller writes the parent's own key first.
 //
