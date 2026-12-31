@@ -634,8 +634,9 @@ no other role for a result. CI supplies the other checks' results. The daemon as
 reads find the head conflicting, and asks
 no new review of the head the merge leaves. The merger merges that head as its own merge of the
 base above says: once the checks the repository requires pass, after a passing review of a
-conflict it resolved by hand, and after a new approval where the base's rules require one. For a
-pull request in the merge queue, neither that
+conflict it resolved by hand, and after the ordinary review where the base's rules require a new
+approval or the earlier approval does not cover the pull request's changes. For a pull request in
+the merge queue, neither that
 ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
 can lag behind the base: the merger first tests the head on the tip of the base with
 `git merge-tree`. A clean merge keeps the entry in the queue, and the merger pushes nothing.

@@ -123,7 +123,7 @@ func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T)
 		comment                               bool
 		want, forbidden                       string
 	}{
-		{name: "default approval", role: "reviewer", pull: 17, revision: head, repositoryID: 100, pullID: 200, want: "`APPROVE`", forbidden: "Set `event` to `COMMENT`."},
+		{name: "default approval", role: "reviewer", pull: 17, revision: head, repositoryID: 100, pullID: 200, want: "`APPROVE`"},
 		{name: "custom review comment", role: "critic", roleType: "review", pull: 17, revision: head, repositoryID: 100, pullID: 200, comment: true, want: "`COMMENT`", forbidden: "`APPROVE`"},
 		{name: "standalone review", role: "reviewer", revision: head},
 		{name: "test with a pull request", role: "tester", pull: 17, revision: head, repositoryID: 100, pullID: 200},
@@ -152,12 +152,8 @@ func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T)
 					t.Errorf("the review brief omits %q:\n%s", want, brief)
 				}
 			}
-			if strings.Contains(brief, tc.forbidden) || strings.Contains(brief, "`REQUEST_CHANGES`") == tc.comment {
+			if (tc.forbidden != "" && strings.Contains(brief, tc.forbidden)) || strings.Contains(brief, "`REQUEST_CHANGES`") == tc.comment {
 				t.Fatalf("the review brief admits the wrong GitHub event: %s", brief)
-			}
-			const baseMerge = "If this head only adds a merge of the base branch, GitHub's `reviewDecision` is already `APPROVED`, and that approval covers all of the pull request's own changes, set `event` to `COMMENT` for a correct merge or `REQUEST_CHANGES` for a faulty one. A merge whose hand-resolved conflicts only combine the two sides counts as such a merge; any other edit in it is a change to the pull request."
-			if got := strings.Contains(brief, baseMerge); got == tc.comment {
-				t.Fatalf("the review brief gives the event for a merge of the base under a standing approval: %t, want %t (only where the brief offers `APPROVE`): %s", got, !tc.comment, brief)
 			}
 		})
 	}
