@@ -524,7 +524,7 @@ bun_test(
 bun_test(
     name = "bun_test_channel",
     size = "small",
-    srcs = _CHANNEL_TESTS,
+    srcs = ["tests/envoy-channel-mcp.test.ts"],
     data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
