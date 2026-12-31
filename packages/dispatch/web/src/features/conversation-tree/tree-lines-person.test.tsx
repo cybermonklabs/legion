@@ -1661,6 +1661,110 @@ for (const landing of ["KEY_COMMITTED", "its answer"] as const) {
   });
 }
 
+const changedSince = async () => {
+  throw new ApiError(409, {
+    code: "NODE_CHANGED",
+    error: "The node changed.",
+    ...({ current_revision: "88", node: "dispatch://check/k1" } as object),
+  });
+};
+
+const WRITTEN_WHILE_OUT = [
+  ["its words emptied", { text: "" }, { negative: "Alice's way to fail.", text: "The check." }],
+  [
+    "newer words",
+    { text: "Alice's newer words." },
+    { negative: "Alice's way to fail.", text: "Alice's newer words." },
+  ],
+  [
+    "newer Fails-when words",
+    { negative: "Alice's newer way to fail." },
+    { negative: "Alice's newer way to fail.", text: "Alice's words." },
+  ],
+] as const;
+
+for (const [what, written, kept] of WRITTEN_WHILE_OUT) {
+  for (const left of ["before", "after"] as const) {
+    test(`a check left with ${what} ${left} its edit is refused because somebody else changed it sends nothing more, and the next words go out at the newer revision`, async () => {
+      const out = Promise.withResolvers<void>();
+      const { ops, restore } = nodeServer([
+        async () => undefined,
+        async () => {
+          await out.promise;
+          await changedSince();
+        },
+      ]);
+      try {
+        const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+        const key = writeCheck(alice.view);
+        const live = () => alice.view.result.current;
+        await waitFor(() => expect(live().lines[0]?.stored?.id).toBe("k1"));
+        act(() => live().reopen(key));
+        act(() => live().setNegative(key, "Alice's way to fail."));
+        rewrite(alice.view, key, "Alice's words.");
+        await waitFor(() => expect(ops).toHaveLength(2));
+
+        act(() => live().reopen(key));
+        if ("text" in written) act(() => live().type(key, written.text));
+        if ("negative" in written) act(() => live().setNegative(key, written.negative));
+        if (left === "before") act(() => live().leave(key));
+        await act(async () => out.resolve());
+        await rest(50);
+        if (left === "after") act(() => live().leave(key));
+        await rest(50);
+        expect(ops, "a write went over somebody else's words").toHaveLength(2);
+        expect(live().lines[0]?.failed).toBe(TREE_WORDS.notes.textChanged);
+        expect(live().lines[0]).toMatchObject(kept);
+
+        rewrite(alice.view, key, "Alice's last words.");
+        await waitFor(() => expect(ops).toHaveLength(3));
+        expect(ops[2]?.[0]).toEqual({
+          node: "dispatch://check/k1",
+          op: "text",
+          revision: "88",
+          text: "Alice's last words.",
+        });
+        alice.view.unmount();
+      } finally {
+        restore();
+      }
+    });
+  }
+}
+
+test("a check left with its words emptied while an edit of it is out does not send the Fails-when words again that the server then refuses", async () => {
+  const out = Promise.withResolvers<void>();
+  const { ops, restore } = nodeServer([
+    async () => undefined,
+    async () => {
+      await out.promise;
+      await refused(403, "FORBIDDEN")();
+    },
+  ]);
+  try {
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const key = writeCheck(alice.view);
+    const live = () => alice.view.result.current;
+    await waitFor(() => expect(live().lines[0]?.stored?.id).toBe("k1"));
+    act(() => live().reopen(key));
+    act(() => live().setNegative(key, "Alice's way to fail."));
+    rewrite(alice.view, key, "Alice's words.");
+    await waitFor(() => expect(ops).toHaveLength(2));
+    act(() => live().reopen(key));
+    rewrite(alice.view, key, "");
+    await act(async () => out.resolve());
+    await rest(50);
+    expect(ops, "the refused Fails-when words went out again").toHaveLength(2);
+    expect(live().lines[0]?.failed).toBeDefined();
+    act(() => live().reopen(key));
+    rewrite(alice.view, key, "Alice's other words.");
+    await waitFor(() => expect(ops).toHaveLength(3));
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
 test("leaving a stored check with its words emptied puts them back and saves the Fails-when words written with it", async () => {
   const { ops, restore } = nodeServer([]);
   try {

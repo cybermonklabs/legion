@@ -38,7 +38,7 @@ export interface Line {
   readonly edit?: FrozenEdit;
   readonly savedText?: string;
   readonly savedNegative?: string;
-  readonly refused?: string;
+  readonly refused?: LineWords;
   readonly failed?: string;
   readonly tried?: boolean;
   readonly respondsTo?: string;
@@ -123,6 +123,18 @@ export function saysMore(line: LineWords, written: LineWords): boolean {
   const otherNegative = negative.trim() !== (written.negative ?? "").trim();
   if (text.trim() === "") return otherNegative && negative.trim() !== "";
   return otherNegative || text.trim() !== written.text.trim();
+}
+
+export function wordsOf(line: LineWords): LineWords {
+  return { negative: line.negative, text: line.text };
+}
+
+export function wordsPastBoth(line: Line, sent: LineWords): boolean {
+  const past = (now = "", was = "", saved = "") => now !== was && now !== saved;
+  return (
+    past(line.text, sent.text, line.savedText) ||
+    past(line.negative, sent.negative, line.savedNegative)
+  );
 }
 
 export function holdsNoWords(line: Line): boolean {
