@@ -383,7 +383,8 @@ type BlockIndexing struct {
 	rehomed []indexedLink
 	// copied is each surviving null-stamped link that took its newest tuple's positive
 	// publication position, which queueCopied writes into its row.
-	copied []indexedLink
+	copied  []indexedLink
+	dropped []blockPair
 	// planned is each pair's link as planBlockRefs leaves it, in the order of pairs: the
 	// created_at and source_seq queueBlockRefs writes for each row it inserts.
 	planned []indexedLink
@@ -932,9 +933,12 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
+			with r as materialized (
+				select $1::uuid as artifact_id, named.*
+				from unnest($2::text[], $3::text[], $4::text[]) as named (id, sum, excerpt)
+			)
 			update document_blocks d set text_sha256 = r.sum, excerpt = r.excerpt
-			from unnest($2::text[], $3::text[], $4::text[]) as r (id, sum, excerpt)
-			where d.artifact_id = $1 and d.block_id = r.id
+			from r where d.artifact_id = r.artifact_id and d.block_id = r.id
 		`, artifactID, b.respelledIDs, b.respelledSums, b.respelledExcerpts)
 	}
 	if len(b.deleted) > 0 {
