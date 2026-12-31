@@ -338,6 +338,8 @@ func TestTheReconcileDoesNotWaitForAnIssueThatItsSecondPassHasDone(t *testing.T)
 	if waited {
 		t.Fatalf("the reconcile waited for %s, which its second pass had done", key)
 	}
+	must(t, testwait.Receive(t, "the next save to take the issue's owner", took))
+	must(t, next.Rollback(ctx))
 	requireQueue(t, f, key, currentText(t, f, key))
 }
 
