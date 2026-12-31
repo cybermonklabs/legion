@@ -4,7 +4,6 @@ package testserver
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -117,13 +116,8 @@ func (r *EventReads) ReadAtTheCut(t *testing.T, handler http.Handler, database *
 			t.Fatalf("explain %s: %v", statement.Sql, err)
 		}
 		plan := explaintest.OnePlan(t, explained)
-		var whole struct {
-			TempWrittenBlocks float64 `json:"Temp Written Blocks"`
-		}
-		if err := json.Unmarshal(plan, &whole); err != nil {
-			t.Fatalf("read the plan of %s: %v", statement.Sql, err)
-		}
-		took.Temporary += whole.TempWrittenBlocks
+		temporary, _ := apitest.PlanSpills(t, plan)
+		took.Temporary += temporary
 		for _, scan := range explaintest.ScanReads(t, plan) {
 			if (len(tables) == 0 || slices.Contains(tables, scan.Relation)) && scan.RowsRead > 0 {
 				took.Rows += scan.RowsRead
