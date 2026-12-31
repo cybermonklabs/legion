@@ -1,0 +1,337 @@
+//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
+
+package cipherclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Not parallel: captures the process's standard error.
+func TestSessionCacheLogsRenameFailure(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		t.Run(fmt.Sprintf("custom_logger=%t", custom), func(t *testing.T) {
+			broker, trades := cacheAuditBroker(t, nil)
+			cfg := cacheAuditConfig(t, sessionPodEnv(t, broker))
+			cacheAuditRequest(t, cfg)
+			path := onlySessionEntry(t, cfg.Getenv("XDG_RUNTIME_DIR"))
+			if err := os.Remove(path); err != nil {
+				t.Fatal("remove seeded entry")
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal("place directory at the cache entry path")
+			}
+			probe := filepath.Join(filepath.Dir(path), "rename-probe")
+			writeTradeFixture(t, probe, []byte("probe"))
+			var errno syscall.Errno
+			if err := os.Rename(probe, path); !errors.As(err, &errno) {
+				t.Fatal("the filesystem did not refuse renaming a file onto the seeded directory")
+			}
+			if err := os.Remove(probe); err != nil {
+				t.Fatal("remove rename probe")
+			}
+
+			var logged bytes.Buffer
+			if custom {
+				cfg.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+			}
+			stderr := sessionCacheStderr(t)
+			token := cacheAuditRequest(t, cfg)
+			if len(trades) != 2 {
+				t.Fatal("cache rename failure prevented the second broker trade")
+			}
+			if info, err := os.Stat(path); err != nil || !info.IsDir() {
+				t.Fatal("trade did not encounter the seeded rename destination")
+			}
+			var output string
+			if custom {
+				if stderr() != "" {
+					t.Error("a configured logger also wrote to standard error")
+				}
+				output = logged.String()
+			} else {
+				output = stderr()
+			}
+			if strings.Count(output, "\n") != 1 || !strings.Contains(output, "rename") ||
+				!strings.Contains(output, errno.Error()) && !strings.Contains(output, deviceLoginErrno(errno)) {
+				t.Error("the chosen output did not receive one line with the operation and the system's rename error class")
+			}
+			for _, private := range []string{filepath.Dir(path), filepath.Base(path), strings.TrimPrefix(token, "DPoP ")} {
+				if strings.Contains(output, private) {
+					t.Error("the cache failure disclosed private data")
+				}
+			}
+		})
+	}
+}
+
+// Not parallel: captures the process's standard error.
+func TestSessionCacheLogsInvalidationLockTimeout(t *testing.T) {
+	lookup := sessionReclaimLookup(privateRuntimeFixture(t), "held")
+	holder := lockedCacheFixture(t, lookup)
+	defer holder.close()
+	stderr := sessionCacheStderr(t)
+	started := time.Now()
+	(&SessionCredential{}).drop(t.Context(), &sessionAccess{cache: lookup, token: &Token{AccessToken: "fixture-inactive"}})
+	if elapsed := time.Since(started); elapsed < time.Second || elapsed > 4*time.Second {
+		t.Fatalf("invalidation waited %s while the other holder kept the cache lock", elapsed)
+	}
+	output := stderr()
+	if strings.Count(output, "\n") != 1 || !strings.Contains(output, "lock") || !strings.Contains(output, context.DeadlineExceeded.Error()) {
+		t.Error("invalidation did not report the cache lock deadline once")
+	}
+}
+
+func sessionCacheStderr(t *testing.T) func() string {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal("open capture for standard error")
+	}
+	original := os.Stderr
+	os.Stderr = file
+	t.Cleanup(func() {
+		os.Stderr = original
+		_ = file.Close()
+	})
+	return func() string { return string(readCredentialFixture(t, file.Name())) }
+}
+
+func TestSessionCacheReclaimsCurrentKeyFiles(t *testing.T) {
+	for _, name := range []string{"expired without lock", "expired with lock", "interrupted with lock", "undecodable with lock", "lock alone"} {
+		t.Run(name, func(t *testing.T) {
+			dir := privateRuntimeFixture(t)
+			lookup := sessionReclaimLookup(dir, "sweep")
+			cache := lockedCacheFixture(t, lookup)
+			defer cache.close()
+			other := sessionReclaimLookup(dir, "another session").key
+			entry := filepath.Join(dir, "legion", "tokens", other.name())
+			if name != "expired without lock" {
+				writeTradeFixture(t, entry+".lock", nil)
+			}
+			now := time.Now()
+			switch name {
+			case "expired without lock", "expired with lock":
+				stale := now.Add(-time.Hour)
+				writeCacheAuditEntry(t, entry, sessionCacheEntry{sessionCacheKey: other, Token: sessionCacheToken{Expiry: stale, RenewsAt: stale}})
+			case "interrupted with lock":
+				writeTradeFixture(t, entry+".tmp", []byte("partial write"))
+			case "undecodable with lock":
+				writeTradeFixture(t, entry, []byte("{"))
+			}
+			cache.reclaim(now)
+			for _, suffix := range []string{"", ".tmp", ".lock"} {
+				if _, err := os.Lstat(entry + suffix); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("reclamation left the other key's file with suffix %q", suffix)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionCacheReclaimsAcrossProcesses(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("synchronizing with the child uses /proc")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	dir := privateRuntimeFixture(t)
+	lookup := sessionReclaimLookup(dir, "contended")
+	first := lockedCacheFixture(t, lookup)
+	t.Cleanup(func() {
+		if first != nil {
+			first.close()
+		}
+	})
+	lock := filepath.Join(dir, "legion", "tokens", lookup.key.name()+".lock")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal("locate the test executable")
+	}
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestSessionCacheReclaimChild$")
+	cmd.Env = append(os.Environ(), "SESSION_CACHE_RECLAIM_CHILD="+dir)
+	if err := cmd.Start(); err != nil {
+		t.Fatal("start the second cache process")
+	}
+	done := make(chan struct{})
+	var childErr error
+	go func() {
+		childErr = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-done
+	})
+	proc := fmt.Sprintf("/proc/%d", cmd.Process.Pid)
+	opened := func() bool {
+		fds, _ := os.ReadDir(filepath.Join(proc, "fd"))
+		for _, fd := range fds {
+			if path, err := os.Readlink(filepath.Join(proc, "fd", fd.Name())); err == nil && path == lock {
+				return true
+			}
+		}
+		return false
+	}
+	waitForCacheChild(t, ctx, done, opened, "open the original lock")
+	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal("suspend the child with its original descriptor open")
+	}
+	waitForCacheChild(t, ctx, done, func() bool {
+		status, _ := os.ReadFile(filepath.Join(proc, "status"))
+		return bytes.Contains(status, []byte("\nState:\tT"))
+	}, "stop before releasing the original lock")
+	first.close()
+	first = nil
+
+	reclaimer := lockedCacheFixture(t, sessionReclaimLookup(dir, "sweeper"))
+	reclaimer.reclaim(time.Now())
+	reclaimer.close()
+	if _, err := os.Lstat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("reclamation left the lock that the suspended process had opened")
+	}
+	replacement := lockedCacheFixture(t, lookup)
+	defer func() {
+		if replacement != nil {
+			replacement.close()
+		}
+	}()
+	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal("resume the second cache process")
+	}
+	waitForCacheChild(t, ctx, done, opened, "reopen the replacement lock while it is held")
+	replacement.close()
+	replacement = nil
+	select {
+	case <-done:
+		if childErr != nil {
+			t.Fatal("the second cache process failed after the replacement lock was released")
+		}
+	case <-ctx.Done():
+		t.Fatal("the second process never acquired the replacement lock")
+	}
+}
+
+func TestSessionCacheReclaimChild(t *testing.T) {
+	dir := os.Getenv("SESSION_CACHE_RECLAIM_CHILD")
+	if dir == "" {
+		return
+	}
+	cache := lockedCacheFixture(t, sessionReclaimLookup(dir, "contended"))
+	cache.close()
+}
+
+func waitForCacheChild(t *testing.T, ctx context.Context, done <-chan struct{}, ready func() bool, action string) {
+	t.Helper()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for !ready() {
+		select {
+		case <-done:
+			t.Fatalf("second process exited before it could %s", action)
+		case <-ctx.Done():
+			t.Fatalf("second process timed out trying to %s", action)
+		case <-tick.C:
+		}
+	}
+}
+
+func sessionReclaimLookup(dir, session string) sessionCacheLookup {
+	return sessionCacheLookup{dir: dir, key: sessionCacheKey{Version: sessionCacheVersion, Session: session}}
+}
+
+func lockedCacheFixture(t *testing.T, lookup sessionCacheLookup) *lockedSessionCache {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cache, err := lockSessionCache(ctx, lookup, true)
+	if err != nil || cache == nil {
+		t.Fatal("could not lock the cache fixture")
+	}
+	return cache
+}
+
+func TestSessionCacheRejectsSyntheticForeignOwner(t *testing.T) {
+	t.Parallel()
+	info, err := os.Lstat(privateRuntimeFixture(t))
+	if err != nil || !sessionDirectoryPrivate(info) {
+		t.Fatal("the cache directory check rejected a private directory owned by this process")
+	}
+	stat := *info.Sys().(*syscall.Stat_t)
+	stat.Uid = uint32(os.Geteuid()) + 1
+	if sessionDirectoryPrivate(sessionCacheForeignInfo{info, stat}) {
+		t.Error("the cache directory check accepted another owner's private directory")
+	}
+	t.Logf("ran the owner check as uid %d", os.Geteuid())
+}
+
+type sessionCacheForeignInfo struct {
+	os.FileInfo
+	stat syscall.Stat_t
+}
+
+func (f sessionCacheForeignInfo) Sys() any { return &f.stat }
+
+// Not parallel: sets the process-wide device trade attempt budget.
+func TestSessionCredentialDeviceLockAttempt(t *testing.T) {
+	const budget = 100 * time.Millisecond
+	previous := deviceLoginAttempt
+	deviceLoginAttempt = budget
+	t.Cleanup(func() { deviceLoginAttempt = previous })
+	broker, trades := cacheAuditBroker(t, nil)
+	path := filepath.Join(t.TempDir(), "device-login.json")
+	now := time.Now()
+	writeDeviceLoginSpendFile(t, path, testKey(t), deviceLoginCorpusFields{
+		CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker,
+		ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
+	})
+	cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: path})
+	c, err := NewSessionCredential(cfg)
+	if err != nil {
+		t.Fatal("construct session credential")
+	}
+	lock := path + ".lock"
+	lockInfo := []byte("1 01234567-89ab-4cde-8fab-0123456789ab\n")
+	writeTradeFixture(t, lock, lockInfo)
+	fresh := now.Add(time.Minute)
+	if err := os.Chtimes(lock, fresh, fresh); err != nil {
+		t.Fatal("keep the other holder's device lock fresh through the watchdog")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	watchdog := time.AfterFunc(12*budget, cancel)
+	defer watchdog.Stop()
+	started := time.Now()
+	status, err := credentialCall(ctx, c.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("the service saw a request while the device lock was held")
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})), cfg.Origin+"/service")
+	elapsed := time.Since(started)
+	t.Logf("the request returned after %s on a %s device attempt", elapsed, budget)
+	if status != 0 || !errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed > 8*budget {
+		t.Errorf("public request returned status %d after %s, device deadline: %t", status, elapsed, errors.Is(err, context.DeadlineExceeded))
+	}
+	if len(trades) != 0 || !bytes.Equal(readCredentialFixture(t, lock), lockInfo) {
+		t.Error("the request traded or changed the other holder's lock")
+	}
+	cacheFiles := directoryNames(t, filepath.Join(cfg.Getenv("XDG_RUNTIME_DIR"), "legion", "tokens"))
+	for _, name := range cacheFiles {
+		stem := strings.TrimSuffix(name, ".lock")
+		if len(stem) == 64 && stem != name {
+			return
+		}
+	}
+	t.Error("the public request did not take a lock in an enabled session cache")
+}
