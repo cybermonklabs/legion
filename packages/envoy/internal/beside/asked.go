@@ -284,13 +284,8 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 	switch {
 	case err == nil && own.Session == l.session && own.Lost == "":
 		return nil
-	case err == nil && own.Lost != "" && !back:
-		return l.lose(func(a *asked) { a.Session, a.Lost = l.session, "" }, "This session has the role "+role+" again, and the role's mail comes here.")
 	case err == nil:
-		return l.change(func(a *asked) {
-			a.Session, a.Lost = l.session, ""
-			a.News = slices.DeleteFunc(a.News, func(each news) bool { return each.ID == own.Lost })
-		})
+		return l.has(role, own.Lost, back, func(*asked) {})
 	case !errors.As(err, &lost) || lost.Code != "role_held" && lost.Code != "refused":
 		return err
 	}
@@ -304,6 +299,22 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 		return err
 	}
 	return l.lose(func(a *asked) { a.Lost = a.News[len(a.News)-1].ID }, news+" It comes back when nobody else has it.")
+}
+
+// has saves that the session has its role. back: the news lost was taken back, and the agent never reads it. Else
+// the agent reads after it that the role is here again.
+func (l *link) has(role, lost string, back bool, edit func(*asked)) error {
+	text := ""
+	if lost != "" && !back {
+		text = "This session has the role " + role + " again, and the role's mail comes here."
+	}
+	return l.lose(func(a *asked) {
+		a.Session, a.Lost = l.session, ""
+		if back {
+			a.News = slices.DeleteFunc(a.News, func(each news) bool { return each.ID == lost })
+		}
+		edit(a)
+	}, text)
 }
 
 // holder is empty for a role that nobody has.

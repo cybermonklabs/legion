@@ -356,8 +356,8 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	}
 	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance})
 	if err == nil {
-		err = l.change(func(a *asked) {
-			a.Role, a.Session, a.Lost, a.Leaving = role, l.session, "", without(a.Leaving, topic)
+		err = l.has(role, was.Lost, was.Lost != "" && l.takeBack(was.Lost), func(a *asked) {
+			a.Role, a.Leaving = role, without(a.Leaving, topic)
 			if was.Role != "" && was.Role != role {
 				a.Leaving = append(a.Leaving, contracts.RoleTopicPrefix+was.Role)
 			}

@@ -337,7 +337,8 @@ func (c *Conversation) joined(session string) bool {
 	return true
 }
 
-// next is the first message to send, or what to wait for.
+// next is the first message to send, or what to wait for. One that the launcher refused holds up no other, but the
+// quiet ones keep their order: a later one can say that an earlier one is over.
 func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -345,14 +346,16 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 		return nil, c.changed, closed
 	}
 	var wait time.Duration
+	waits := false // an earlier quiet message waits for its time
 	for _, e := range c.open {
-		if e.state != toSend {
+		if e.state != toSend || e.Quiet && waits {
 			continue
 		}
 		left := time.Until(e.after)
 		if left <= 0 {
 			return e, nil, 0
 		}
+		waits = waits || e.Quiet
 		if wait == 0 || left < wait {
 			wait = left
 		}
