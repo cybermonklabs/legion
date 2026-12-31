@@ -387,11 +387,17 @@ func (f *fixture) countedWrites(t *testing.T, reimport func()) model.Issue {
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/implement", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": "fixture-worker"}, "body": `{"what":"A complete handoff"}`,
 	}, http.StatusCreated)
-	source := "/api/v1/projects/UP/architecture-sources/example/repo"
-	f.request(t, http.MethodPut, source, map[string]string{"branch": "main"}, http.StatusOK)
-	f.request(t, http.MethodPost, source+"/sync", nil, http.StatusOK)
+	f.request(t, http.MethodPut, "/api/v2/projects/UP/architecture-sources/example/repo", map[string]string{"branch": "main"}, http.StatusOK)
+	sync := func() {
+		t.Helper()
+		f.request(t, http.MethodPost, "/api/v2/projects/UP/architecture-syncs", map[string]any{"repos": []string{"example/repo"}}, http.StatusOK)
+	}
+	sync()
+	if n := number(t, f, `select count(*) from components where project_key = 'UP' and title = 'Initial'`); n != 1 {
+		t.Fatal("the first architecture sync did not project its component")
+	}
 	reimport()
-	f.request(t, http.MethodPost, source+"/sync", nil, http.StatusOK)
+	sync()
 	if n := number(t, f, `select count(*) from components where project_key = 'UP' and title = 'Reimported'`); n != 1 {
 		t.Fatal("the architecture reimport did not project its new component")
 	}

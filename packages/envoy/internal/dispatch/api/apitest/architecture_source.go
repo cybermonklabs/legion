@@ -321,7 +321,11 @@ func SourceStrings(sources []ArchitectureSourceResponse) []string {
 }
 
 func SourcePath(project, repo string) string {
-	return "/api/v1/projects/" + project + "/architecture-sources/" + repo
+	return "/api/v2/projects/" + project + "/architecture-sources/" + repo
+}
+
+func SourceSyncPath(project, repo string) string {
+	return "/api/v1/projects/" + project + "/architecture-sources/" + repo + "/sync"
 }
 
 func ListSources(t *testing.T, handler http.Handler, project string) []ArchitectureSourceResponse {
