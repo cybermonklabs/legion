@@ -50,13 +50,14 @@ func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context,
 }
 
 type listenerSendBody struct {
-	TargetSession  string          `json:"target_session"`
-	Source         string          `json:"source"`
-	Message        string          `json:"message"`
-	Payload        *string         `json:"payload"`
-	IdempotencyKey string          `json:"idempotency_key"`
-	Urgency        string          `json:"urgency"`
-	ExpectsReply   json.RawMessage `json:"expects_reply"`
+	TargetSession      string          `json:"target_session"`
+	Source             string          `json:"source"`
+	Message            string          `json:"message"`
+	Payload            *string         `json:"payload"`
+	IdempotencyKey     string          `json:"idempotency_key"`
+	Urgency            string          `json:"urgency"`
+	ExpectsReply       json.RawMessage `json:"expects_reply"`
+	ControllerDelivery string          `json:"controller_delivery"`
 }
 
 func (body listenerSendBody) envelope() (contracts.Envelope, error) {
@@ -64,9 +65,11 @@ func (body listenerSendBody) envelope() (contracts.Envelope, error) {
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("the send's expects_reply %s: %w", body.ExpectsReply, err)
 	}
-	return contracts.AgentSendEnvelope(body.TargetSession, body.IdempotencyKey, contracts.Message{
+	item := contracts.AgentSendEnvelope(body.TargetSession, body.IdempotencyKey, contracts.Message{
 		Source: body.Source, Text: body.Message, Payload: body.Payload, Urgency: body.Urgency, ExpectsReply: expectsReply,
-	}), nil
+	})
+	item.ControllerDelivery = body.ControllerDelivery
+	return item, nil
 }
 
 func (body listenerSendBody) storedBy(t *testing.T, got contracts.Envelope) contracts.Envelope {
