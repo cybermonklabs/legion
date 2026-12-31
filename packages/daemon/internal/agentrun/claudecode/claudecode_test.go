@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -179,14 +180,38 @@ func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 		raw(claude, `{"type":"system","subtype":"background_tasks_changed","tasks":[`+tasks+`]}`)
 		return claude.Background()
 	}
-	want := []agentrun.Job{{ID: "job:btcmzsq2v", Name: "Sleep (btcmzsq2v)"}}
 	ofASubagent := `{"task_id":"b2","task_type":"local_bash","description":"Other","parent_task_id":"acca1d51b32894221"}`
-	if got := list(command + "," + ofASubagent); !reflect.DeepEqual(got, want) {
-		t.Errorf("the jobs are %+v, want %+v", got, want)
+	if got := list(command + "," + ofASubagent); len(got) != 1 || got[0].Name != "Sleep (btcmzsq2v)" {
+		t.Errorf("the jobs are %+v, want the command", got)
 	}
 	if got := list(""); len(got) != 0 {
 		t.Errorf("after the end of the last job, the jobs are %+v", got)
 	}
+}
+
+// Claude Code gives a subagent the same task ID again when the agent sends it a further task.
+func TestEachRunOfASubagentIsAJobOfItsOwn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		claude, _ := prepare(t)
+		const subagent = `{"task_id":"aa89f045239e935d6","task_type":"local_agent","description":"Read"}`
+		list := func(tasks string) string {
+			time.Sleep(time.Second)
+			raw(claude, `{"type":"system","subtype":"background_tasks_changed","tasks":[`+tasks+`]}`)
+			if jobs := claude.Background(); len(jobs) > 0 {
+				return jobs[0].ID
+			}
+			return ""
+		}
+		first := list(subagent)
+		if got := list(subagent + `,{"task_id":"b3","task_type":"local_bash","description":"Other"}`); got != first {
+			t.Errorf("while the subagent runs, its job changed from %q to %q", first, got)
+		}
+		list("")
+		if got := list(subagent); got == first {
+			t.Errorf("a further task of the subagent is the job %q again", got)
+		}
+	})
 }
 
 func TestMessagesOfClaudeCode(t *testing.T) {

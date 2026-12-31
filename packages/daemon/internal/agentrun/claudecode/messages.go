@@ -140,11 +140,19 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
 	case message.Subtype == "background_tasks_changed":
+		before := c.jobs
 		c.jobs = nil
 		for _, task := range message.Tasks {
-			if task.Parent == "" && !task.Ambient { // A subagent's own jobs are not the agent's.
-				c.jobs = append(c.jobs, agentrun.Job{ID: "job:" + task.ID, Name: task.Description + " (" + task.ID + ")"})
+			if task.Parent != "" || task.Ambient { // A subagent's own jobs are not the agent's.
+				continue
 			}
+			// A subagent that gets a further task runs under the same task ID again.
+			run := "job:" + task.ID + "#"
+			job := agentrun.Job{ID: run + strconv.FormatInt(time.Now().UnixMilli(), 10), Name: task.Description + " (" + task.ID + ")"}
+			if at := slices.IndexFunc(before, func(known agentrun.Job) bool { return strings.HasPrefix(known.ID, run) }); at >= 0 {
+				job.ID = before[at].ID
+			}
+			c.jobs = append(c.jobs, job)
 		}
 	case message.Type == "result":
 		var ended result
