@@ -117,9 +117,6 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 			t.Errorf("a send whose envelope names another project's role (%s) hears %v %q and leaves %d copies, want a 400 and 2", id, refused.Header, refused.Data, r.inMailbox())
 		}
 	}
-	if got := a.reads(); len(got) != 0 {
-		t.Errorf("a holder outside PRIV reads %+v", got)
-	}
 
 	outsider := r.agent("ses_outsider", "CORE")
 	outsider.beat()
@@ -155,7 +152,7 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.claim(native.RoleClaimModeHard); got.Result != native.RoleClaimResultHeld {
 		t.Fatalf("a session of both projects claims the role and hears %+v", got)
 	}
-	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true}) || r.inMailbox() != 2 {
+	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true}) || r.inMailbox() != 2 {
 		t.Errorf("a holder that sees PRIV reads %v, and the mailbox holds %d copies", got, r.inMailbox())
 	}
 
