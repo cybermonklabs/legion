@@ -30,7 +30,7 @@ A file that `main` holds stays as it is: the changed function goes into a new mi
 **A row whose source nobody stores is closed, and its save is never refused.**
 An entry says in `Required` when a row names a source. Where no such row is stored, the trigger writes the closed mark `!` (`NobodyTarget`), which no reader has among their projects.
 It writes the same mark into a row of `issue_facts` or `issue_filings` whose root or filer is no issue (`NobodyWhen`).
-Once something is private, nobody reads such a row, and it is missing from the numbers of its project for everybody until it is written again with the issue there.
+Under the row policies nobody reads such a row once something is private, and it is missing from the numbers of its project for everybody until it is written again with the issue there.
 The closed mark `!` stands in a row's home key or among its target projects, and nowhere else: a row with `!` as its home has no owner and no parties, and neither `owner`, `parties` nor `target_parties` ever holds it.
 `copied_project_keys` holds it only where the server wrote it, into a copy that nothing can work out again, as that of a Going run, request or plan. No trigger removes such a mark.
 A trigger never copies the mark from a source, because the copy would keep it after the source has come. The copy stays unfinished instead, and the next trigger that runs for the row reads the source again.
@@ -751,6 +751,7 @@ A repeatable-read transaction resolves its viewer inside its own snapshot (`With
 In a policy or an owner-run function, read the viewer's projects as `project_key in (select unnest((select dispatch_viewer_projects())))`, which PostgreSQL runs once for each place in a statement that reads the table, and keeps as a hash table.
 Without the inner `select`, the planner also runs the function while it plans, and `= any((select dispatch_viewer_projects())::text[])` compares each row with each project in turn.
 `dispatch_viewer_projects()` and `dispatch_privacy_active()` read `projects` as their owner, so that a policy on `projects` can call them and cannot hide from them the private project that they look for.
+Never let `dispatch_privacy_active()` ask the row security switch: the server's own access checks ask it too, and they alone hide a private project while the switch is off.
 
 Each table that requests use also has the policy `dispatch_open_role`, which admits `dispatch_open` to every row.
 PostgreSQL drops a condition that is always true before it plans, so a request that works as `dispatch_open` keeps every index that the tables' owner has.
@@ -788,7 +789,7 @@ In a migration that makes a `security definer` function, revoke `EXECUTE` from `
 Read a delivery-rank revision with `IssueRankRevisionOf` or `ProjectRankRevisionOf` (`rank_revisions.go`): the two tables hold no project, so no policy can judge their rows, and these answer a request only for what its viewer sees, and null otherwise.
 A list that is read only at a past time takes the stored number, `StoredIssueRankRevision`, because the shadow of the table answers there.
 Record in an event the stored number, `StoredIssueRankRevision` or `StoredProjectRankRevision`, because a null there makes the whole payload null.
-While a project is private, the one who creates another project does not see the new one yet, so the event of its creation would fail.
+Under the policies, while a project is private, the one who creates another project does not see the new one yet, so the event of its creation would fail.
 
 A release that replaces `dispatch_role_for_build` then waits for each transaction of the server's login that began before (`20261229080404_role_for_build_wait`), because it keeps the role of a request that it began with.
 It waits for 10 minutes, as long as a write may run, and then fails with the process, the start and the application of each such transaction.
@@ -854,20 +855,25 @@ Where that test and `ClassOf` disagree, change the reader and not the record.
 ## Row security switch
 
 `row_security_switch` holds one row, which says whether requests run under the row policies.
-While it is off, no policy judges a request, unless something is hidden from somebody already.
-A build of step 1 then runs its requests as the tables' owner, and one of step 2 as `dispatch_open` (`buildStep` in `viewer.go`).
+While it is off and nobody is limited, no policy judges a request: a build of step 1 runs its requests as the tables' owner, and one of step 2 as `dispatch_open` (`buildStep` in `viewer.go`).
+In every other state each request runs as `dispatch_app`, under the policies.
 Only `envoy-dispatch row-security` writes the row, on an operator's word: no server, no request and no later release changes it.
 
-Nothing is hidden from anybody before the switch is on: `access.SetVisibility` refuses to make a project private, and `access.SetMemberKind` to limit a person (`store.RequireRowSecurity`).
-They also refuse while a transaction is open that began before the switch was seen to be on, since that one can still read without the policies.
-A write by plain SQL gets past this refusal. The next transaction then runs under the policies, because something is hidden, but one that is open already does not.
+A project can turn private before the switch is on, and the switch goes on and off while one is private.
+While it is off, the server's own access checks alone hide such a project.
+
+Nobody is limited before the switch is on: `access.SetMemberKind` refuses to limit a person (`store.RequireRowSecurity`).
+It also refuses while a transaction is open that began before the switch was seen to be on, since that one can still read without the policies.
+A write by plain SQL gets past this refusal.
+The next transaction then runs under the policies, because somebody is limited, but one that is open already does not.
 
 Run each command where the server's `DATABASE_URL` is set, with the release that serves:
 
 1. Read how it stands with `envoy-dispatch row-security status`.
-   It says since when row security is on, or that it is off, names each point in the way of the first private project that Dispatch can find by itself, and lists the rest for a person to check.
+   It says since when row security is on, or that it is off, and names each point in the way of the first limited person that Dispatch can find by itself.
+   It also lists what a person has to check before row security is turned on, and what before the first private project.
 
-2. Make sure of what must be live before you turn it on, since no command can see it:
+2. Check what it lists for turning row security on, and make sure of what must be live by then, since no command can see it:
 
    - Every server runs a release that notes which item each kept answer for an idempotency key came from, and which items a kept refusal names.
      A refusal without that note counts as readable for 24 hours, and the 24 hours of step 4 cover it only if every server noted the items by the time row security was turned on.
@@ -903,11 +909,12 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
-4. Read the status until Dispatch finds nothing open: it also waits for 24 hours with row security on.
-   Then check what it lists for a person to check.
-   An older transaction that it names has to end first. End one that does not end by itself with `select pg_terminate_backend(<process>);`.
+4. Before the first limited person, read the status until Dispatch finds nothing open: it also waits for 24 hours with row security on.
+   Every route has to meet its time limits for these 24 hours, which no command checks.
+   An older transaction that it names has to end first.
+   End one that does not end by itself with `select pg_terminate_backend(<process>);`.
 
-5. Before the first private project or limited person, make sure of what must be live by then:
+5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
    - Every server has run for 7 days a release that notes which projects a run of the command bar read.
      An older run names only the projects of its own issues, and its author can read it for 7 days, also after losing a project that it read.
@@ -915,7 +922,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
 
-6. Before that too, say from when every use of a session is known, whichever credential brought it:
+6. Before the first limited person, say from when every use of a session is known, whichever credential brought it:
    `insert into session_history_complete (complete_from) values (now() + interval '1 minute')`.
    Without this row a new session does not count its person among its readers, so a limited person could not read their own agent.
    Inserted too early, it makes the one person that Dispatch knows of a reader of a session that somebody else used as well.
@@ -932,17 +939,16 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Dispatch reads the broker's record before it shows a session.
 
    A time still to come leaves out no session that begins before the row is there.
-   Make no project private and limit nobody before that time has passed: until then `envoy-dispatch row-security status` names it.
+   Limit nobody before that time has passed: until then `envoy-dispatch row-security status` names it.
 
 7. To turn it off, run `envoy-dispatch row-security off`.
-   It refuses, changes nothing and exits 1 while a project is private or is being made private, or a person is limited, and names each.
+   It refuses, changes nothing and exits 1 while a person is limited, and names each.
 
-Once something is hidden, no rollback goes back past the last release that protects rows.
-An older server can name a hidden project in an event, keeps copies in the command bar without their sources, and answers 500 for the lists of agents.
+Once a project is private, a person is limited or row security is on, no rollback goes back past the last release that protects rows.
+An older server can name a hidden project in an event and keeps copies in the command bar without their sources, and under the policies it answers 500 for the lists of agents.
 
-Turning it on or off and a write that hides something wait for each other at the switch's row, so none of them passes another that has not committed.
+Turning it on or off and a write that limits a person wait for each other at the switch's row, so none of them passes another that has not committed.
 The write shares the row until it commits (`store.RequireRowSecurity`), and turning it on or off changes the row before it asks whether it may; where it may not, it rolls that back.
-Before the row, such a write takes `store.LockRestriction`, the first lock of its transaction, before the lock of any project; turning it on or off does not take that one.
 
 ## Statement bounds
 
@@ -1178,7 +1184,7 @@ That count is a statement of its own, because the check of a batch lets the batc
 An answer of the command bar about an issue that an agent held waits for good where no source names that agent, and the expected keys of its row do not know that rule.
 So the fill, which walks a table until no row differs from its expected keys, gives the row its project, then passes over it and counts it (`unnamedHolderWaits`).
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
-The pause, the watch and the pace also hold the worker of the session tuple marks, below, while everything is public; a direct call of `Store.FillKeys` reads none of them.
+The pause, the watch and the pace also hold the worker of the session tuple marks, below, while row security is off and nobody is limited; a direct call of `Store.FillKeys` reads none of them.
 A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
 
 The fill changes nothing but keys, and it checks that in each of its transactions before it commits (`key_fill_guard.go`).
@@ -1198,7 +1204,8 @@ The runner itself never queues for its key: it tries, and sleeps up to a second 
 So the fill and the workers of the session tuple marks share one turn in the whole cluster, and nobody begins a batch until the rest has passed that the pace asks for after the last one (`rest_until`, `rest_by`).
 Whoever wrote the batch pauses at least as long too, so a `duty` above 0.5 has no further effect.
 During the fill the runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
-While anything is private, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
+Once row security is on or a person is limited, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
+A private project alone changes nothing here, because the server's own checks hide it and no answer reads these keys while row security is off.
 
 A transaction that fails the check of its rows is rolled back, and the whole fill stops: the server sets `paused` and writes the reason, with the table, into `stopped_because` and the log, and `store.KeyFillsDone` answers false.
 A step whose statement fails at three tries stops the fill in the same way, with the step and its SQLSTATE as the reason, unless the error can pass: a lock, a deadlock, a limit of time, memory or disk, a server that stops, or a broken connection.
@@ -1242,7 +1249,7 @@ No comment list shows the author, so this leaves a list's mark and its ETag as t
 
 Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
-With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, the worker takes turns with the key fill.
+While row security is off and nobody is limited, the worker takes turns with the key fill.
 It begins once the fill has reached `graph_tuples`, its last table, and goes on after the fill has ended.
 It reads `key_fill_control` before each step, so a pause stops it after the step that runs, and it keeps to the `duty` and the `wal_bytes_per_second` there.
 A `watched_until` that has passed stops it too while a fill is left to do; once every fill is done, it works off marks whatever `watched_until` says.
@@ -1250,7 +1257,7 @@ The fill writes no batch of `graph_tuples` while a mark is left, also one that i
 A step writes every tuple of its session again, and the fill then passes over a tuple that has its key, so together they write each tuple once.
 While it waits, the fill logs `dispatch: the key fill waits until no session tuple mark is left` each minute, with the number of marks and the session of the oldest.
 A mark whose step fails each time holds the fill there; the worker logs `dispatch: session tuple step failed` with the session and the error.
-In every other state the worker goes at once and without the pace, also while the key fill is paused.
+Once row security is on or a person is limited, the worker goes at once and without the pace, also while the key fill is paused.
 `KeyFillsDone` also answers false while any mark exists, so its answer can go from true back to false: a session that names more than 200 tuples gets a mark each time its keys change, also long after the fill.
 
 A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
@@ -1315,9 +1322,11 @@ A request records its session's use before it writes anything, because a row tha
 A session that the caller's token proves is recorded before the route's own checks.
 A session that the body names is recorded only where the request goes on as that session, so a check that still refuses it records none.
 A name longer than 1,024 bytes is no session that Dispatch records.
-While everything is public, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
+While row security is off and nobody is limited, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
 What that request writes can keep the session alone as its owner, so each case is a warning, `dispatch: a session's use was not recorded, so the request goes on without the record`, with its `reason` (`lock`, `time` or `error`) and the `count` of such cases with that reason since the server started.
-Once a project is private or a person is a limited member, such a request is refused instead.
+Once row security is on or a person is limited, such a request is refused instead.
+It is refused too while the token lists a project that is not public and the session's record lacks that project, because the record alone places an agent in a project, and without it the agent shows to a reader who may not see that project.
+Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
 After the fill has ended the row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would begin the new step at once, with nobody watching it.

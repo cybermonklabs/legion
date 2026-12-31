@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type PrivateProjectRig struct {
@@ -26,7 +25,6 @@ type PrivateProjectRig struct {
 func NewPrivateProjectRig(t *testing.T, serving TestServerOptions, options ...func(*ciphertoken.Options)) *PrivateProjectRig {
 	t.Helper()
 	rig := &PrivateProjectRig{BrokerTokenRig: NewBrokerTokenRigOn(t, serving, options...), Caller: NewBrokerCaller(t)}
-	storetest.TurnRowSecurityOn(t, rig.Database)
 	for token, project := range map[string]string{apitest.ScopedToken: apitest.BrokerTestProject, apitest.NamingToken: apitest.PrivateTestProject} {
 		answer := apitest.LiveNamedToken(rig.Caller.Jkt)
 		answer.Projects = []string{project}

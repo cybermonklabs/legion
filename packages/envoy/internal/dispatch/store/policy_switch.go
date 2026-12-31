@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrRowSecurityNotReady refuses a write that would hide rows from somebody while a request can still run without the
-// row policies. The text around it names database logins, so an answer to a caller needs words of its own.
-var ErrRowSecurityNotReady = errors.New("nothing can be hidden yet")
+// ErrRowSecurityNotReady refuses a write that would limit a person while a request can still run without the row
+// policies. The text around it names database logins, so an answer to a caller needs words of its own.
+var ErrRowSecurityNotReady = errors.New("nobody can be limited yet")
 
 type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
@@ -22,35 +22,21 @@ func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
 }
 
-// LockRestriction takes the lock that a write which hides rows from somebody holds until it commits. It has to be the
-// first lock of its transaction: access.SetMemberKind takes the locks of projects after it, so a write that takes them in
-// the other order can deadlock with that one.
-func LockRestriction(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-privacy-answer'), 0)`); err != nil {
-		return fmt.Errorf("take the lock of a write that hides rows: %w", err)
-	}
-	return nil
-}
-
-// RequireRowSecurity takes LockRestriction for tx and answers ErrRowSecurityNotReady while a request can still run
-// without the row policies: row security is off, turning it on is not finished, or a transaction is open that began
-// before it was seen to be on. tx itself counts as such a transaction, and so does one whose start PostgreSQL does not
-// show this login or does not keep (track_activities). A connection that opened later holds none from before.
+// RequireRowSecurity answers ErrRowSecurityNotReady while a request can still run without the row policies: row security
+// is off, turning it on is not finished, or a transaction is open that began before it was seen to be on. tx itself
+// counts as such a transaction, and so does one whose start PostgreSQL does not show this login or does not keep
+// (track_activities). A connection that opened later holds none from before.
 //
-// tx then shares the row of the switch until it ends. Turning row security off writes that row before it asks what is
-// hidden, so it waits for each write that shares it, whether or not that one holds LockRestriction too, and sees what it
-// hid. The row needs no place in the order of the locks: such writes share it, and turning row security on or off takes
-// no other lock.
+// tx then shares the row of the switch until it ends. Turning row security off writes that row before it asks who is
+// limited, so it waits for each write that shares it, and sees whom that one limited. The row needs no place in the order
+// of the locks: such writes share it, and turning row security on or off takes no other lock.
 func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
 	var isolation string
 	if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation')`).Scan(&isolation); err != nil {
-		return fmt.Errorf("read the isolation of a write that hides rows: %w", err)
+		return fmt.Errorf("read the isolation of a write that limits a person: %w", err)
 	}
 	if isolation != "read committed" {
 		return fmt.Errorf("%w: a %s transaction reads the switch as it was before the lock", ErrRowSecurityNotReady, isolation)
-	}
-	if err := LockRestriction(ctx, tx); err != nil {
-		return err
 	}
 	return AsOwner(ctx, tx, OwnerReadsAccess, func(tx pgx.Tx) error {
 		if err := ExecLockWait(ctx, tx, `select from public.row_security_switch for share`); err != nil {
@@ -68,8 +54,8 @@ func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
 }
 
 // RowSecurityGaps answers since when row security is on, null while it is off, and all that Dispatch finds in the way of
-// the first private project or limited person, in words for the operator. RequireRowSecurity asks for less: it holds back
-// what would show a hidden row, and the rest is for the operator to wait for.
+// the first limited person, in words for the operator. RequireRowSecurity asks for less: it holds back what would show a
+// hidden row, and the rest is for the operator to wait for. A private project waits for none of it.
 func (s *Store) RowSecurityGaps(ctx context.Context) (since *time.Time, gaps []string, err error) {
 	return s.rowSecurityGaps(ctx, rowSecurityConditions)
 }
@@ -93,7 +79,7 @@ func (s *Store) rowSecurityGaps(ctx context.Context, conditions []rowSecurityCon
 		}
 		var beside []string
 		if err := tx.QueryRow(ctx, gapsBesideConditionsSQL).Scan(&beside); err != nil {
-			return fmt.Errorf("read what the first hidden row waits for: %w", err)
+			return fmt.Errorf("read what the first limited person waits for: %w", err)
 		}
 		gaps = slices.Concat(gaps, missing, beside)
 		return nil
@@ -217,10 +203,10 @@ func (s *Store) noteRowSecuritySeen(ctx context.Context, since time.Time) error 
 	return err
 }
 
-// TurnRowSecurityOff lets the requests of each later transaction run without the row policies. Where a project is
-// private or being made so, or a person is limited, it changes nothing and answers which.
-func (s *Store) TurnRowSecurityOff(ctx context.Context) (hidden []string, err error) {
-	return s.changeRowSecurity(ctx, func(tx pgx.Tx) (hidden []string, err error) {
+// TurnRowSecurityOff lets the requests of each later transaction run without the row policies. Where a person is limited,
+// it changes nothing and answers who. A private project does not hold it back: the server's own checks hide that one.
+func (s *Store) TurnRowSecurityOff(ctx context.Context) (limited []string, err error) {
+	return s.changeRowSecurity(ctx, func(tx pgx.Tx) (limited []string, err error) {
 		written, err := ExecLockWaitTag(ctx, tx, `update public.row_security_switch set turned_on_at = null, seen_at = null`)
 		if err != nil {
 			return nil, fmt.Errorf("turn row security off: %w", err)
@@ -228,19 +214,12 @@ func (s *Store) TurnRowSecurityOff(ctx context.Context) (hidden []string, err er
 		if written.RowsAffected() == 0 {
 			return nil, errors.New("public.row_security_switch holds no row, so row security stays on")
 		}
-		if err := tx.QueryRow(ctx, `select
-			array(select 'the project ' || key || ' is private' from public.projects where visibility is distinct from 'public' order by key collate "C")
-			|| array(select 'the project ' || newest.project_key || ' is being made private' from (
-					select distinct on (project_key) project_key, state from public.project_privacy_preparations
-					order by project_key, revision desc) newest
-				where newest.state is distinct from 'cancelled'
-					and not exists (select from public.projects p where p.key = newest.project_key and p.visibility is distinct from 'public')
-				order by newest.project_key collate "C")
-			|| array(select 'the person ' || email || ' is limited' from public.people where member_kind is distinct from 'full' order by email collate "C")`,
-		).Scan(&hidden); err != nil {
-			return nil, fmt.Errorf("read what is hidden from somebody: %w", err)
+		if err := tx.QueryRow(ctx, `select array(
+			select 'the person ' || email || ' is limited' from public.people where member_kind is distinct from 'full' order by email collate "C")`,
+		).Scan(&limited); err != nil {
+			return nil, fmt.Errorf("read who is limited: %w", err)
 		}
-		return hidden, nil
+		return limited, nil
 	})
 }
 

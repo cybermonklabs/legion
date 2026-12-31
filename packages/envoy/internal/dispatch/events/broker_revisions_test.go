@@ -129,6 +129,7 @@ func TestAnEventRecordsTheRankRevisionOfAProjectThatItsWriterDoesNotSee(t *testi
 		('PUB', 'Public', 'alice', 'public'), ('PRIV', 'Private', 'alice', 'private')`); err != nil {
 		t.Fatal(err)
 	}
+	storetest.TurnRowSecurityOn(t, db)
 	requests, err := store.OpenRequestPoolForTest(t.Context(), db.Pool)
 	if err != nil {
 		t.Fatal(err)

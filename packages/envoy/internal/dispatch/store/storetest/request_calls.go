@@ -689,18 +689,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_search_coverage('cat-model')`),
 	},
 	"dispatch_role_for_build": {
-		Rows: []string{catalogueProject},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_role_for_build(2)`},
-			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(2)`},
-		},
+		Calls: ownerCalls(`select public.dispatch_role_for_build(2)`),
 	},
 	"dispatch_may_hide": {
-		Rows: []string{catalogueProject},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_may_hide()`},
-			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_may_hide()`},
-		},
+		Calls: ownerCalls(`select public.dispatch_may_hide()`),
 	},
 	"dispatch_search_coverage_facts": {
 		Rows:  []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueRoster},

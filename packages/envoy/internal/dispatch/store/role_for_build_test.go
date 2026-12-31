@@ -253,11 +253,11 @@ func TestTheReleaseWaitsForNothingThatServesNoRequest(t *testing.T) {
 	}
 }
 
-// TestARequestOfThisBuildWorksAsTheOwnerWhileNothingIsHidden holds the step that this build sends: 1. The open role has no
+// TestARequestOfThisBuildWorksAsTheOwnerWhileRowSecurityIsOff holds the step that this build sends: 1. The open role has no
 // right on a table that is closed to requests, and handlers still read such tables. So the step goes up once, in a change
 // of its own that does nothing else, after the last release whose handlers read one has left production. That change turns
 // this test around.
-func TestARequestOfThisBuildWorksAsTheOwnerWhileNothingIsHidden(t *testing.T) {
+func TestARequestOfThisBuildWorksAsTheOwnerWhileRowSecurityIsOff(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openTestStore(t)
@@ -288,7 +288,7 @@ func TestARequestOfThisBuildWorksAsTheOwnerWhileNothingIsHidden(t *testing.T) {
 		}
 		contentWant(t, database, `select coalesce(string_agg(step || ' ' || answer, ', '), 'nothing') from public.step_asked`, asked)
 	}
-	works("while nothing is hidden", "1 none", database.Pool.Config().ConnConfig.User)
+	works("with row security off", "1 none", database.Pool.Config().ConnConfig.User)
 	turnRowSecurityOnForTest(t, database)
 	works("with row security on", "1 dispatch_app", RequestRole)
 }

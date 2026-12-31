@@ -225,7 +225,7 @@ grant execute on function public.dispatch_search_sees_every_project() to dispatc
 func (v RowSecurityViewer) readsUnfinished() string { return cmp.Or(v.Unfinished, v.Open) }
 
 // ReadsUnfinished is RowSecurityViewer.Unfinished for a reader of a request: a full member, as the SQL in open says,
-// while nothing can be hidden, and otherwise one whose projects, the array in projects, are all there are.
+// while nothing is private, and otherwise one whose projects, the array in projects, are all there are.
 func ReadsUnfinished(open, projects string) string {
 	return "(select " + open + " and (not coalesce(public.dispatch_privacy_active(), true)" +
 		" or public.dispatch_projects_cover_all(" + projects + ")))"

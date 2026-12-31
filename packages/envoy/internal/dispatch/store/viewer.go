@@ -15,9 +15,9 @@ import (
 // RequestRole owns no relation and cannot bypass row security.
 const RequestRole = "dispatch_app"
 
-// OpenRole has the rights of RequestRole, and no policy hides a row from it. A request works as it only while the database
-// holds nothing that a reader may not see (public.dispatch_role_for_build), and only for a build of step 2 or later: it
-// has no right on a table that is closed to requests, and a handler of a build of step 1 may still read one.
+// OpenRole has the rights of RequestRole, and no policy hides a row from it. A request works as it only while row security
+// is off and nobody is limited (public.dispatch_role_for_build), and only for a build of step 2 or later: it has no right
+// on a table that is closed to requests, and a handler of a build of step 1 may still read one.
 const OpenRole = "dispatch_open"
 
 var requestRoles = []string{RequestRole, OpenRole}
@@ -184,8 +184,9 @@ const buildStep = "1"
 const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', ` +
 	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
 
-// MayHideSQL says whether anything may be hidden from somebody, for the server's own work, which has no viewer and no step
-// of a build to ask for a role with. In doubt it says yes.
+// MayHideSQL says whether the row policies may hide something from somebody: row security is on, or a person is limited. It
+// is for the server's own work, which has no viewer and no step of a build to ask for a role with. In doubt it says yes. It
+// says nothing of a private project, which the server's own checks hide while row security is off.
 const MayHideSQL = `public.dispatch_may_hide()`
 
 const keptRoleSQL = `set_config('role', case current_setting('dispatch.request_role', true) ` +

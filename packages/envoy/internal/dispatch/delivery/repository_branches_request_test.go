@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestABranchThatARequestRecordsMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
@@ -45,6 +46,7 @@ func TestABranchThatARequestRecordsMovesTheOrderOfAProjectItDoesNotSee(t *testin
 		return read
 	}
 	before := readHidden()
+	storetest.TurnRowSecurityOn(t, &store.Store{Pool: pool})
 	requests, err := store.OpenRequestPoolForTest(ctx, pool)
 	if err != nil {
 		t.Fatal(err)

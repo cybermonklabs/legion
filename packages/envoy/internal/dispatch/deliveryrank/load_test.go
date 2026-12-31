@@ -614,6 +614,7 @@ func TestAProjectThatTheTransactionsReaderDoesNotSeeIsNotFound(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee, visibility) values
 		('PUB', 'Public', 'alice', 'public'), ('PRIV', 'Private', 'alice', 'private')`)
+	storetest.TurnRowSecurityOn(t, db)
 	requests, err := store.OpenRequestPoolForTest(t.Context(), db.Pool)
 	if err != nil {
 		t.Fatal(err)

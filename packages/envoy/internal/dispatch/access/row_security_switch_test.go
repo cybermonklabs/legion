@@ -5,70 +5,17 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd: each write takes the locks that its route takes. The control
-// takes the project's lock before the lock of a restriction, and PostgreSQL ends one of the two writes.
-func TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd(t *testing.T) {
-	for name, restrictionFirst := range map[string]bool{"in the order of the routes": true, "control: the project's lock first": false} {
-		t.Run(name, func(t *testing.T) {
-			ctx := testwait.Context(t)
-			database := seedAccess(t)
-			project, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer project.Rollback(context.Background())
-			if _, err := LockForAccessWrite(ctx, project, "PUB", "", "", restrictionFirst); err != nil {
-				t.Fatal(err)
-			}
-			limited := make(chan error, 1)
-			go func() {
-				limited <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					_, err := SetMemberKind(ctx, tx, "dave@example.com", model.MemberRestricted)
-					return err
-				})
-			}()
-			testwait.UntilBeforeAnswer(t, "the member's write to wait for the project's", "the member's write", limited, func() (bool, bool) {
-				var waits bool
-				if err := project.QueryRow(ctx, `select exists (select from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waits); err != nil {
-					t.Fatal(err)
-				}
-				return waits, waits
-			})
-			_, _, err = SetVisibility(ctx, project, events.NewBroker(), "PUB", model.ProjectPrivate, model.Actor{Kind: "user", ID: olga})
-			if err == nil {
-				err = project.Commit(ctx)
-			} else if err := project.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
-			other := testwait.Receive(t, "the member's write", limited)
-			deadlocked := 0
-			for _, ended := range []error{err, other} {
-				if store.ReadSQLState(ended).Is(pgerrcode.DeadlockDetected) {
-					deadlocked++
-				} else if ended != nil {
-					t.Errorf("a write ends with %v, want none but a deadlock in the control", ended)
-				}
-			}
-			if want := map[bool]int{true: 0, false: 1}[restrictionFirst]; deadlocked != want {
-				t.Errorf("PostgreSQL ended %d of the two writes for a deadlock, want %d (the project's: %v, the member's: %v)", deadlocked, want, err, other)
-			}
-		})
-	}
-}
-
-// TestNothingIsHiddenBeforeRowSecurityIsOn: the controls are the writes that hide nothing, which go on while it is off,
-// and the same writes once it is on.
-func TestNothingIsHiddenBeforeRowSecurityIsOn(t *testing.T) {
+// TestNobodyIsLimitedBeforeRowSecurityIsOn: the controls are the writes that limit nobody, which go on while it is off, one
+// that makes a project private among them, and the same write once it is on.
+func TestNobodyIsLimitedBeforeRowSecurityIsOn(t *testing.T) {
 	database := seedAccess(t)
 	broker := events.NewBroker()
 	by := model.Actor{Kind: "user", ID: olga}
@@ -94,39 +41,36 @@ func TestNothingIsHiddenBeforeRowSecurityIsOn(t *testing.T) {
 		}
 		return held
 	}
-	hiding := []struct {
-		name  string
-		write func(pgx.Tx) error
-	}{
-		{"make PUB private", visibility("PUB", model.ProjectPrivate)},
-		{"limit dave", kind("dave@example.com", model.MemberRestricted)},
-	}
+	limitDave := kind("dave@example.com", model.MemberRestricted)
 
 	if _, err := database.Pool.Exec(context.Background(), `update row_security_switch set turned_on_at = null, seen_at = null`); err != nil {
 		t.Fatal(err)
 	}
 	before := held()
-	for _, row := range hiding {
-		if err := inTx(t, database, row.write); !errors.Is(err, store.ErrRowSecurityNotReady) {
-			t.Errorf("%s while row security is off is answered %v, want %v", row.name, err, store.ErrRowSecurityNotReady)
-		}
+	if err := inTx(t, database, limitDave); !errors.Is(err, store.ErrRowSecurityNotReady) {
+		t.Errorf("limit dave while row security is off is answered %v, want %v", err, store.ErrRowSecurityNotReady)
 	}
 	if after := held(); after != before {
-		t.Errorf("the refused writes left %q, want %q", after, before)
+		t.Errorf("the refused write left %q, want %q", after, before)
 	}
-	for name, write := range map[string]func(pgx.Tx) error{
-		"make PRIV public": visibility("PRIV", model.ProjectPublic),
-		"free bob":         kind("bob@other.example", model.MemberFull),
+	for _, row := range []struct {
+		name  string
+		write func(pgx.Tx) error
+	}{
+		{"make PUB private", visibility("PUB", model.ProjectPrivate)},
+		{"make PRIV public", visibility("PRIV", model.ProjectPublic)},
+		{"free bob", kind("bob@other.example", model.MemberFull)},
 	} {
-		if err := inTx(t, database, write); err != nil {
-			t.Errorf("%s while row security is off: %v", name, err)
+		if err := inTx(t, database, row.write); err != nil {
+			t.Errorf("%s while row security is off: %v", row.name, err)
 		}
+	}
+	if err := inTx(t, database, limitDave); !errors.Is(err, store.ErrRowSecurityNotReady) {
+		t.Errorf("limit dave beside a private project while row security is off is answered %v, want %v", err, store.ErrRowSecurityNotReady)
 	}
 
 	storetest.TurnRowSecurityOn(t, database)
-	for _, row := range hiding {
-		if err := inTx(t, database, row.write); err != nil {
-			t.Errorf("%s once row security is on: %v", row.name, err)
-		}
+	if err := inTx(t, database, limitDave); err != nil {
+		t.Errorf("limit dave once row security is on: %v", err)
 	}
 }

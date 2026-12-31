@@ -14,13 +14,14 @@ import (
 )
 
 const (
-	switchIsOff = `(select count(*) = 1 and bool_and(turned_on_at is null) from public.row_security_switch)`
-	nonePrivate = `not exists (select from public.projects where visibility is distinct from 'public')`
-	noneToBe    = `newest.state is distinct from 'cancelled'`
-	noneLimited = `not exists (select from public.people where member_kind is distinct from 'full')`
-	hasReader   = `current_setting('dispatch.viewer_open', true) = 'true'`
-	ownStep     = `when build_step = 2 and`
-	itsEnd      = "\n  end);\nend\n"
+	switchIsOff  = `(select count(*) = 1 and bool_and(turned_on_at is null) from public.row_security_switch)`
+	noneLimited  = `not exists (select from public.people where member_kind is distinct from 'full')`
+	nonePrivate  = `not exists (select from public.projects where visibility is distinct from 'public')`
+	nonePrepared = `not exists (select from (select distinct on (project_key) state from public.project_privacy_preparations
+		order by project_key, revision desc) newest where newest.state is distinct from 'cancelled')`
+	hasReader = `current_setting('dispatch.viewer_open', true) = 'true'`
+	ownStep   = `when build_step = 2 and`
+	itsEnd    = "\n  end);\nend\n"
 )
 
 const itsText = `select pg_get_functiondef('public.dispatch_role_for_step(integer)'::regprocedure)`
@@ -82,6 +83,14 @@ func (p *roleProof) requireMayHide(t *testing.T, when string, want bool) {
 
 const roleAndRows = `select current_user::text, (select coalesce(array_agg(id order by id), '{}') from rls_probe)`
 
+func (p *roleProof) requirePrivacyActive(t *testing.T, when string, want bool) {
+	t.Helper()
+	var got bool
+	if err := p.system.Pool.QueryRow(context.Background(), `select public.dispatch_privacy_active()`).Scan(&got); err != nil || got != want {
+		t.Errorf("%s, the server's own checks are told that a project is private or being made so: %t (%v), want %t", when, got, err, want)
+	}
+}
+
 func (p *roleProof) require(t *testing.T, when, role string, hidden ...int) {
 	t.Helper()
 	ctx := context.Background()
@@ -103,71 +112,49 @@ func (p *roleProof) require(t *testing.T, when, role string, hidden ...int) {
 	}
 	p.exec(t, `update projects set visibility = 'private' where key = 'PRIV'`)
 	defer p.exec(t, `update projects set visibility = '`+visibility+`' where key = 'PRIV'`)
-	if err := tx.QueryRow(p.outsider, probeRows).Scan(&ids); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range hidden {
-		if shown := slices.Contains(ids, id); shown != (role == OpenRole) {
-			t.Errorf("%s, the outsider of a project that is private by now reads %v, want row %d among them: %t", when, ids, id, role == OpenRole)
+	reads := func(q Queryer, in string) {
+		t.Helper()
+		if err := q.QueryRow(p.outsider, probeRows).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range hidden {
+			if shown := slices.Contains(ids, id); shown != (role == OpenRole) {
+				t.Errorf("%s, the outsider of a project that is private by now reads %v in %s, want row %d among them: %t", when, ids, in, id, role == OpenRole)
+			}
 		}
 	}
-	if err := p.request.QueryRow(p.outsider, probeRows).Scan(&ids); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range hidden {
-		if role == RequestRole && slices.Contains(ids, id) {
-			t.Errorf("%s, the outsider of a project that is private by now reads %v in a new transaction, want row %d not among them", when, ids, id)
-		}
-	}
+	reads(tx, "the same transaction")
+	reads(p.request, "a new transaction")
 }
 
-// TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething is the proof of the function that chooses the role: a
-// mistake in it shows private rows. Each case starts where a request works as dispatch_open, enters one state, and must
+// TestARequestGetsTheRoleThatHidesOnceTheSwitchIsOnOrAPersonIsLimited is the proof of the function that chooses the role: a
+// mistake in it shows hidden rows. Each case starts where a request works as dispatch_open, enters one state, and must
 // get dispatch_app from the next transaction on. Its control takes from the function what the case is about, and gets
 // dispatch_open in the same state. MayHideSQL holds the same condition for the server's own work, and answers alike.
-func TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething(t *testing.T) {
+func TestARequestGetsTheRoleThatHidesOnceTheSwitchIsOnOrAPersonIsLimited(t *testing.T) {
 	t.Parallel()
-	const makePrivate = `update projects set visibility = 'private' where key = 'PRIV'`
-	for _, c := range []struct {
-		state, enter  string
-		restore       func(t *testing.T, p *roleProof)
-		opensFrom, to string
-		hidden        []int
-	}{
-		{state: "the switch is on", enter: `update row_security_switch set turned_on_at = now()`, opensFrom: switchIsOff, to: `true`},
-		{state: "a project is private by plain SQL, with the switch off", enter: makePrivate, opensFrom: nonePrivate, to: `true`},
-		{state: "a project is being prepared", enter: `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-			values ('PRIV', 1, 'cancelled', 'owner@example.com', now()), ('PRIV', 2, 'preparing', 'owner@example.com', now())`, opensFrom: noneToBe, to: `false`},
-		{state: "a project's preparation is committed", enter: `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-			values ('PRIV', 1, 'committed', 'owner@example.com', now())`, opensFrom: noneToBe, to: `false`},
-		{state: "a person is limited", enter: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`, opensFrom: noneLimited, to: `true`},
-		{state: "a restored database holds a private project, with the switch off", restore: func(t *testing.T, p *roleProof) {
-			plant(t, p.system, "projects", map[string]any{"key": "RESTORED", "visibility": "private", "owner": "owner@example.com"})
-			p.exec(t, `insert into rls_probe values (4, 'RESTORED')`)
-		}, opensFrom: nonePrivate, to: `true`, hidden: []int{4}},
-		{state: "the row of the switch is gone", enter: `alter table row_security_switch disable trigger user; delete from row_security_switch`,
-			opensFrom: switchIsOff, to: `not exists (select from public.row_security_switch where turned_on_at is not null)`},
-		{state: "the switch has two answers", enter: `alter table row_security_switch drop constraint row_security_switch_pkey;
+	const limitSomebody = `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`
+	for _, c := range []struct{ state, enter, opensFrom, to string }{
+		{"the switch is on", `update row_security_switch set turned_on_at = now()`, switchIsOff, `true`},
+		{"a person is limited by plain SQL, with the switch off", limitSomebody, noneLimited, `true`},
+		{"the row of the switch is gone", `alter table row_security_switch disable trigger user; delete from row_security_switch`,
+			switchIsOff, `not exists (select from public.row_security_switch where turned_on_at is not null)`},
+		{"the switch has two answers", `alter table row_security_switch drop constraint row_security_switch_pkey;
 			insert into row_security_switch (turned_on_at) values (now())`,
-			opensFrom: switchIsOff, to: `(select turned_on_at is null from public.row_security_switch order by turned_on_at nulls first limit 1)`},
+			switchIsOff, `(select turned_on_at is null from public.row_security_switch order by turned_on_at nulls first limit 1)`},
 	} {
 		t.Run(c.state, func(t *testing.T) {
 			t.Parallel()
 			p := newRoleProof(t)
-			hidden := append([]int{2}, c.hidden...)
-			p.require(t, "while nothing is hidden", OpenRole, 2)
-			p.requireEarlier(t, "while nothing is hidden", "none")
-			p.requireMayHide(t, "while nothing is hidden", false)
-			if c.restore != nil {
-				c.restore(t, p)
-			} else {
-				p.exec(t, c.enter)
-			}
-			p.require(t, "where "+c.state, RequestRole, hidden...)
+			p.require(t, "with the switch off and nobody limited", OpenRole, 2)
+			p.requireEarlier(t, "with the switch off and nobody limited", "none")
+			p.requireMayHide(t, "with the switch off and nobody limited", false)
+			p.exec(t, c.enter)
+			p.require(t, "where "+c.state, RequestRole, 2)
 			p.requireEarlier(t, "where "+c.state, RequestRole)
 			p.requireMayHide(t, "where "+c.state, true)
 			p.choose(t, c.opensFrom, c.to)
-			p.require(t, "control: with the condition changed, where "+c.state, OpenRole, hidden...)
+			p.require(t, "control: with the condition changed, where "+c.state, OpenRole, 2)
 			p.requireEarlier(t, "control: with the condition changed, where "+c.state, "none")
 		})
 	}
@@ -188,19 +175,9 @@ func TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething(t *testin
 		t.Parallel()
 		p := newRoleProof(t)
 		nameRequestRole(t, p.system, `raise exception 'this build may not work here'`)
-		p.requireMayHide(t, "while nothing is hidden", false)
-		p.exec(t, makePrivate)
-		p.requireMayHide(t, "with a private project", true)
-	})
-
-	t.Run("a preparation that was cancelled hides nothing", func(t *testing.T) {
-		t.Parallel()
-		p := newRoleProof(t)
-		p.exec(t, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-			values ('PRIV', 1, 'preparing', 'owner@example.com', now()), ('PRIV', 2, 'cancelled', 'owner@example.com', now())`)
-		p.require(t, "after it", OpenRole, 2)
-		p.requireEarlier(t, "after it", "none")
-		p.requireMayHide(t, "after it", false)
+		p.requireMayHide(t, "with the switch off and nobody limited", false)
+		p.exec(t, limitSomebody)
+		p.requireMayHide(t, "with a limited person", true)
 	})
 
 	t.Run("no reader is set", func(t *testing.T) {
@@ -265,6 +242,45 @@ func TestARequestGetsTheRoleThatHidesInEachStateThatCouldHideSomething(t *testin
 	})
 }
 
+// TestAPrivateProjectAloneLeavesARequestWithTheRoleOfTheSwitch: the server's own checks hide a private project while the
+// switch is off, so they are told of it in each state. The control gives the function a condition about projects, and the
+// policies then judge in the same state.
+func TestAPrivateProjectAloneLeavesARequestWithTheRoleOfTheSwitch(t *testing.T) {
+	t.Parallel()
+	enter := func(statement string) func(*testing.T, *roleProof) {
+		return func(t *testing.T, p *roleProof) { p.exec(t, statement) }
+	}
+	for _, c := range []struct {
+		state     string
+		enter     func(*testing.T, *roleProof)
+		condition string
+		hidden    []int
+	}{
+		{"a project is private", enter(`update projects set visibility = 'private' where key = 'PRIV'`), nonePrivate, []int{2}},
+		{"a project is being prepared", enter(`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('PRIV', 1, 'cancelled', 'owner@example.com', now()), ('PRIV', 2, 'preparing', 'owner@example.com', now())`), nonePrepared, []int{2}},
+		{"a project's preparation is committed", enter(`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('PRIV', 1, 'committed', 'owner@example.com', now())`), nonePrepared, []int{2}},
+		{"a restored database holds a private project", func(t *testing.T, p *roleProof) {
+			plant(t, p.system, "projects", map[string]any{"key": "RESTORED", "visibility": "private", "owner": "owner@example.com"})
+			p.exec(t, `insert into rls_probe values (4, 'RESTORED')`)
+		}, nonePrivate, []int{2, 4}},
+	} {
+		t.Run(c.state, func(t *testing.T) {
+			t.Parallel()
+			p := newRoleProof(t)
+			c.enter(t, p)
+			p.require(t, "where "+c.state, OpenRole, c.hidden...)
+			p.requireEarlier(t, "where "+c.state, "none")
+			p.requireMayHide(t, "where "+c.state, false)
+			p.requirePrivacyActive(t, "where "+c.state, true)
+			p.choose(t, switchIsOff, switchIsOff+" and "+c.condition)
+			p.require(t, "control: with a condition about projects, where "+c.state, RequestRole, c.hidden...)
+			p.requireEarlier(t, "control: with a condition about projects, where "+c.state, RequestRole)
+		})
+	}
+}
+
 type connecting interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
@@ -289,15 +305,14 @@ func (p *roleProof) roleOn(t *testing.T, on connecting, first, last string, argu
 	return role
 }
 
-// TestTheNextTransactionAsksAgainWhateverAConnectionKept: an answer from before the switch, or from before something was
-// restricted, must not live on in a pooled connection, in a prepared statement with a generic plan or in the plan that the
+// TestTheNextTransactionAsksAgainWhateverAConnectionKept: an answer from before the switch, or from before a person was
+// limited, must not live on in a pooled connection, in a prepared statement with a generic plan or in the plan that the
 // function keeps after a few calls. Each control keeps the answer in that place. The server drops every plan of a connection
 // that falls behind the other sessions' changes of the catalogue, so a control may need more than one connection.
 func TestTheNextTransactionAsksAgainWhateverAConnectionKept(t *testing.T) {
 	t.Parallel()
 	for _, change := range []struct{ name, statement string }{
 		{"the switch is turned on", `update row_security_switch set turned_on_at = now()`},
-		{"a project is made private", `update projects set visibility = 'private' where key = 'PRIV'`},
 		{"a person is limited", `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
 	} {
 		for _, kept := range []struct{ name, prepare, ask, keeps, keptAsk string }{
@@ -357,7 +372,7 @@ func TestEachWayOfARequestWorksAsTheRoleOfItsOwnTime(t *testing.T) {
 	const current = `select current_user::text`
 	for _, change := range []struct{ name, begin, end string }{
 		{"the switch is turned on", `update row_security_switch set turned_on_at = now()`, `update row_security_switch set turned_on_at = null`},
-		{"a project is made private", `update projects set visibility = 'private' where key = 'PRIV'`, `update projects set visibility = 'public' where key = 'PRIV'`},
+		{"a person is limited", `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`, `update people set member_kind = 'full'`},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
@@ -397,7 +412,7 @@ func TestEachWayOfARequestWorksAsTheRoleOfItsOwnTime(t *testing.T) {
 					}
 				}
 			}
-			works("while nothing is hidden", OpenRole)
+			works("with the switch off and nobody limited", OpenRole)
 			p.exec(t, change.begin)
 			works("once "+change.name, RequestRole)
 			p.exec(t, change.end)
@@ -423,10 +438,10 @@ func (p *roleProof) requestConnection(t *testing.T) *pgxpool.Conn {
 	return conn
 }
 
-// TestASnapshotFromBeforeARestrictionReadsNothingWrittenAfterIt: a transaction keeps the role that it got, so one that
-// reads one snapshot goes on as dispatch_open. It reads what everybody saw when it began, and no row from after that. The
+// TestASnapshotFromBeforeTheSwitchReadsNothingWrittenAfterIt: a transaction keeps the role that it got, so one that
+// reads one snapshot goes on as dispatch_open. It reads what no policy hid when it began, and no row from after that. The
 // next transaction works as dispatch_app.
-func TestASnapshotFromBeforeARestrictionReadsNothingWrittenAfterIt(t *testing.T) {
+func TestASnapshotFromBeforeTheSwitchReadsNothingWrittenAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := newRoleProof(t)
@@ -448,16 +463,17 @@ func TestASnapshotFromBeforeARestrictionReadsNothingWrittenAfterIt(t *testing.T)
 	}
 	snapshot, latest := begin(pgx.RepeatableRead), begin(pgx.ReadCommitted)
 	if role, ids := read(snapshot); role != OpenRole || !slices.Equal(ids, []int{1, 2, 3}) {
-		t.Fatalf("before the restriction the snapshot works as %s and reads %v", role, ids)
+		t.Fatalf("before the switch the snapshot works as %s and reads %v", role, ids)
 	}
 	p.exec(t, `update projects set visibility = 'private' where key = 'PRIV'`)
+	p.exec(t, `update row_security_switch set turned_on_at = now()`)
 	p.exec(t, `insert into rls_probe values (5, 'PRIV')`)
 	if role, ids := read(snapshot); role != OpenRole || !slices.Equal(ids, []int{1, 2, 3}) {
-		t.Errorf("after the restriction the snapshot works as %s and reads %v, want %s and [1 2 3], as before", role, ids, OpenRole)
+		t.Errorf("after the switch the snapshot works as %s and reads %v, want %s and [1 2 3], as before", role, ids, OpenRole)
 	}
-	p.require(t, "after the restriction", RequestRole, 2, 5)
+	p.require(t, "after the switch", RequestRole, 2, 5)
 	if _, ids := read(latest); !slices.Contains(ids, 5) {
-		t.Errorf("control: an open transaction that reads the latest rows reads %v, want row 5 among them: no write that restricts would then have to wait for it", ids)
+		t.Errorf("control: an open transaction that reads the latest rows reads %v, want row 5 among them: no write that limits a person would then have to wait for it", ids)
 	}
 }
 

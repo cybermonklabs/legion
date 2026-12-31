@@ -35,6 +35,7 @@ func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 		}
 		editStoredFunction(t, database, "-message-recipient-control="+*messageRecipientControl, edit)
 	}
+	turnRowSecurityOnForTest(t, database)
 	beginKeyFills(t, database)
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {

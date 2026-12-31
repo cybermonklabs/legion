@@ -31,11 +31,11 @@ func TurnRowSecurityOn(t testing.TB, database *store.Store) {
 	}
 }
 
-// WriteAccess commits write in a transaction of its own. A write that hides rows is refused while row security is off,
-// as released, so WriteAccess turns it on, as an operator does before the first of them, and writes again until the
-// transactions from before the switch have ended: a server under test can have one open at any moment. A test that holds
-// one open calls TurnRowSecurityOn before it begins it, or fails with the refusal, which names it. Such writes share one
-// lock until they commit, so a second one waits for good while the test holds the first open.
+// WriteAccess commits write in a transaction of its own, with row security as it stands. Only a write that limits a person
+// is refused while row security is off, as released, so WriteAccess then turns it on, as an operator does before the first
+// of them, and writes again until the transactions from before the switch have ended: a server under test can have one open
+// at any moment. A test that holds one open calls TurnRowSecurityOn before it begins it, or fails with the refusal, which
+// names it.
 func WriteAccess(t testing.TB, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
