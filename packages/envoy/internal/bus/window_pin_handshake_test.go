@@ -199,6 +199,7 @@ func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 	item := contracts.Envelope{
 		EventID: fmt.Sprintf("held-write-%d", time.Now().UnixNano()), Source: "dispatch",
 		Topic: "notifications.agent.held-write", DedupeKey: fmt.Sprintf("held.write.%d", time.Now().UnixNano()),
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}
 	sent := make(chan error, 1)
 	go func() { sent <- <-w.PublishAsync(item) }()

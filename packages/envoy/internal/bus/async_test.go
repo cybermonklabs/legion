@@ -302,7 +302,9 @@ func TestAWindowRequestAnotherStreamWouldStoreAnswersAnError(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.agent.other-stream"
 	client, js := windowWithAnotherStream(t, subject)
-	answer := client.WindowUntil(nil).Request(subject, numberedEnvelope(subject, 0), bus.RequestOptions{
+	item := numberedEnvelope(subject, 0)
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	answer := client.WindowUntil(nil).Request(subject, item, bus.RequestOptions{
 		MsgID: "window-request-to-another-stream",
 	})
 	err := testwait.Receive(t, "the request to another stream to be answered", answer)

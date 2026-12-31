@@ -574,6 +574,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	if err := client.Publish(contracts.Envelope{
 		EventID: "event-stopped", Source: "dispatch",
 		Topic: "notifications.agent.ses_stopped", DedupeKey: "dispatch.event.stopped",
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}); err != nil {
 		t.Fatalf("publish with one server stopped: %v", err)
 	}

@@ -263,6 +263,7 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	if err := client.Publish(contracts.Envelope{
 		EventID: "event-found-raised", Source: "dispatch",
 		Topic: "notifications.agent.ses_found_raised", DedupeKey: "dispatch.event.found_raised",
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}); err != nil {
 		t.Fatalf("the first publish after the start: %v", err)
 	}

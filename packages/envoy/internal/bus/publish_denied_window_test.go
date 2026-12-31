@@ -37,9 +37,11 @@ func windowAnswer(t *testing.T, topic string, outcome <-chan error) error {
 
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
 func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
+	mention := streamEnvelope(deniedSessionTopic)
+	mention.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	window := jetStreamGrantedClient(t).WindowUntil(nil)
 	issue := window.PublishAsync(streamEnvelope(deniedIssueTopic))
-	session := window.PublishAsync(streamEnvelope(deniedSessionTopic))
+	session := window.PublishAsync(mention)
 
 	for _, send := range []struct {
 		topic   string
@@ -68,7 +70,7 @@ func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
 
 	granted := jetStreamGrantedClient(t, "notifications.dispatch.>", "notifications.agent.>").WindowUntil(nil)
 	issue = granted.PublishAsync(streamEnvelope(deniedIssueTopic))
-	session = granted.PublishAsync(streamEnvelope(deniedSessionTopic))
+	session = granted.PublishAsync(mention)
 	for _, send := range []struct {
 		topic   string
 		outcome <-chan error

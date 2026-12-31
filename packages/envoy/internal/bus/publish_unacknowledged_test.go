@@ -20,14 +20,15 @@ import (
 func unacknowledgedEnvelope(topic string) contracts.Envelope {
 	key := "dispatch-" + id.New()
 	return contracts.Envelope{
-		EventID:        "evt-" + id.New(),
-		Source:         "dispatch",
-		SourceEventID:  key,
-		Topic:          topic,
-		DedupeKey:      key,
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "a publish whose answer may not come",
-		TraceID:        "trace-" + id.New(),
+		EventID:            "evt-" + id.New(),
+		Source:             "dispatch",
+		SourceEventID:      key,
+		Topic:              topic,
+		DedupeKey:          key,
+		IssuedAt:           contracts.NowMillis(),
+		PayloadSummary:     "a publish whose answer may not come",
+		TraceID:            "trace-" + id.New(),
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}
 }
 

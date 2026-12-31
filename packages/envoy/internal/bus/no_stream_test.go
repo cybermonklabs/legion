@@ -475,7 +475,8 @@ func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
 var offSubjectEnvelope = contracts.Envelope{
 	EventID: "event-off-subject", Source: "dispatch",
 	Topic: "notifications.agent.ses_off_subject", DedupeKey: "dispatch.event.off_subject",
-}
+	ControllerDelivery: contracts.ControllerDeliveryDeliberate,
+}.ForBroker()
 
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	t.Parallel()
