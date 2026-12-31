@@ -321,10 +321,13 @@ export const isRecoveryOpen = (state: Follows): boolean => state.listAsk !== und
 export const isListWanted = (state: Follows): boolean =>
   nextList(retryList(state), Infinity) !== undefined;
 
+/** No list can go before the host has given its whole list, or has written what comes before that. */
+export const isListWithHost = (state: Follows): boolean =>
+  state.hostQuestion !== undefined || state.news.some(({ holds }) => holds === "list");
+
 /** What a list has to say waits for a save or for the host's whole list. */
 export const isListHeldBack = (state: Follows): boolean =>
-  state.hostQuestion !== undefined ||
-  state.news.some(({ holds }) => holds === "list") ||
+  isListWithHost(state) ||
   [...state.changes.values()].some((word) => isHeldByRemoval(state, word)) ||
   [...state.saved.keys()].some((topic) => isRemovalBeingSaved(state, topic));
 
@@ -341,8 +344,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   if (
     state.endIsOut ||
     state.open !== undefined ||
-    state.hostQuestion !== undefined ||
-    state.news.some(({ holds }) => holds === "list") ||
+    isListWithHost(state) ||
     now < passiveListAt(state, now)
   )
     return undefined;
