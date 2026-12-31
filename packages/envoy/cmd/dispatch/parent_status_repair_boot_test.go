@@ -73,7 +73,7 @@ func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 	}
 	requireRepairBootIssues(t, database, repairBootRepaired())
 	requireRepairBootComments(t, database, "ACME-1")
-	process.awaitLoggedLine(t, logLine("dispatch: parent status repair finished", "reopened", "1"))
+	process.awaitLoggedLine(t, parentStatusRepairFinished.with("reopened", "1"))
 	requireRepairRule(t, process, true)
 	stopRepairBoot(t, process)
 
