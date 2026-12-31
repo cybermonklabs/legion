@@ -264,6 +264,20 @@ func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMes
 	return request(ctx, c, func(ctx context.Context) (json.RawMessage, error) { return c.csc.CallExtension(ctx, method, params) })
 }
 
+// Attach joins a session that another client opened, on this same connection. What the session says
+// after that reaches the handler.
+func (c *Conn) Attach(ctx context.Context, p legionacp.AttachParams) (legionacp.AttachResult, error) {
+	var joined legionacp.AttachResult
+	answer, err := c.Call(ctx, attachCall, p)
+	if err != nil {
+		return joined, err
+	}
+	if err := json.Unmarshal(answer, &joined); err != nil {
+		return joined, fmt.Errorf("acpclient: the answer to %s does not decode: %w", legionacp.MethodAttach, err)
+	}
+	return joined, nil
+}
+
 // Notify sends an extension notification on this same connection.
 func (c *Conn) Notify(ctx context.Context, method string, params any) error {
 	return c.tell(ctx, func(ctx context.Context) error { return c.csc.NotifyExtension(ctx, method, params) })
@@ -542,15 +556,22 @@ func (c *Conn) end(cause error) {
 // errClosedByCaller is Err's answer after Close.
 var errClosedByCaller = errors.New("acpclient: the caller closed the connection")
 
-// agentInput is what the SDK writes to. A failed write ends the connection with its own cause.
+// attachCall stands for session/attach until the bytes leave. ACP has that method in a draft only, and
+// the SDK sends no method that it does not list and that does not begin with "_".
+const attachCall = "_" + legionacp.MethodAttach
+
+// agentInput is what the SDK writes to, one whole message in each call. A failed write ends the
+// connection with its own cause.
 type agentInput struct{ c *Conn }
 
 func (w agentInput) Write(p []byte) (int, error) {
-	n, err := w.c.rw.Write(p)
+	sent := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
+	n, err := w.c.rw.Write(sent)
 	if err != nil {
 		w.c.end(fmt.Errorf("acpclient: writing to the agent: %w", err))
+		return n, err
 	}
-	return n, err
+	return len(p), nil
 }
 
 // readCause is why the agent's output ended, and nil for an ordinary end of input, which Close and

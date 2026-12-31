@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
@@ -238,7 +237,6 @@ type taskApprovalFixture struct {
 
 func selectTaskApprovalPlan(t *testing.T, rig testserver.TaskWorkflowRig, fixtures []taskApprovalFixture) map[string]string {
 	t.Helper()
-	t.Cleanup(pmdoc.CreateStagedForTest())
 	var markdown strings.Builder
 	tasks := make([]map[string]any, 0, len(fixtures))
 	for _, fixture := range fixtures {

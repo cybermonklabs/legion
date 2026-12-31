@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -52,7 +52,7 @@ func TestTheV2AcceptRepeatedWhileTheAttemptNamesItsSessionChangesNothing(t *test
 	}
 	accepted := apitest.DecodeBody[apitest.AcceptedAttempt](t, first)
 	if accepted.SessionID != recipient || accepted.State != "pending" ||
-		accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != api.AcceptedAsUserTurnForTest {
+		accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != conversations.AcceptedAsUserTurnForTest {
 		t.Fatalf("the accepted attempt = %+v, want a pending attempt pinned to %s and accepted as its turn", accepted, recipient)
 	}
 	if n := len(apitest.AcceptedEvents(t, database, message.ID)); n != 1 {

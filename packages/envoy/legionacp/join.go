@@ -111,6 +111,10 @@ const (
 // no tool of an agent of Legion leaves it.
 const ReasonPlanMode = "plan_mode"
 
+// ReasonProgramDied is why a message is refused that started turn after turn of its own, and the program
+// ended in each of them.
+const ReasonProgramDied = "program_died"
+
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
 // of the program.
 const (
@@ -124,11 +128,16 @@ const (
 	EndedProgram = "program_ended"
 )
 
-// The error codes of ACP's draft for joining a session.
+// CodeSessionNotFound is of ACP's draft for joining a session. The draft gives CodeNotAuthorized the number
+// -32002, which is "resource not found" in ACP itself, so a client would read it as a session that is gone.
+// ACP and the agents that Legion runs use -32003 and -32004 for other things.
 const (
 	CodeSessionNotFound = -32001
-	CodeNotAuthorized   = -32002
+	CodeNotAuthorized   = -32005
 )
+
+// ReasonWatchOnly is the "reason" in the data of CodeNotAuthorized: the client joined without AccessWrite.
+const ReasonWatchOnly = "watch_only"
 
 // AttachParams is MethodAttach's request. Without a SessionID it is the session that the agent has
 // open.
