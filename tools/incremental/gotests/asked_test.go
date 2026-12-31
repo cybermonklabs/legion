@@ -626,7 +626,7 @@ func TestTheAnalysisRestsOnTheFilesThatItLeftOut(t *testing.T) {
 				h.t.Fatal(err)
 			}
 			if _, err := os.ReadFile(filepath.Join(h.root, "more_test.go")); err == nil {
-				h.t.Skip("this user may read each file")
+				lacks(h.t, "this user may read each file")
 			}
 		}, func(h *host) {
 			if err := os.Chmod(filepath.Join(h.root, "more_test.go"), 0o644); err != nil {

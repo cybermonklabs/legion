@@ -37,7 +37,7 @@ var foreign = map[string]string{
 
 func TestDoubtACodeOfCThatCountsTheProcessors(t *testing.T) {
 	if runtime.NumCPU() < 2 {
-		t.Skip("it needs two processors, to take one away")
+		lacks(t, "it needs two processors, to take one away")
 	}
 	doubt{
 		files: foreign,
