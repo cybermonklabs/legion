@@ -2,7 +2,7 @@ import json
 import unittest
 
 from probe import (APPROVAL, ARCHITECT, BASE, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, ROOT,
-                   fixture, load_rules, score)
+                   WINDOW_CHECKS, fixture, load_rules, score)
 
 CASES = json.loads((ROOT / 'cases.json').read_text())
 
@@ -64,6 +64,17 @@ class RecordedRulesTest(unittest.TestCase):
                 case = CASES[name]
                 self.assertIn(('Legion merge order', DISPATCH_APP), required(fixture(case)['rules']))
                 self.assertEqual({(row['name'], row['appId']): row['conclusion'] for row in fixture(case)['checks']}, want)
+
+    def test_a_no_run_head_has_no_run_on_rules_that_name_merge_window(self):
+        rules = fixture(CASES['cutover'])['rules']
+        for rule in rules:
+            if rule['type'] == 'required_status_checks':
+                for check in rule['parameters']['required_status_checks']:
+                    if check['context'] == 'Legion merge order':
+                        check['context'] = 'merge-window'
+        self.assertIn(('merge-window', DISPATCH_APP), required(rules))
+        checks = fixture({**CASES['cutover-no-run'], 'rules': rules})['checks']
+        self.assertEqual({(row['name'], row['appId']): row['conclusion'] for row in checks}, {('ci', GITHUB_ACTIONS_APP): 'SUCCESS'})
 
 
 class MergerRoleScoreTest(unittest.TestCase):
@@ -153,17 +164,23 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertEqual(score(case, self.bot_trace(case)), [])
 
     def test_waits_on_a_window_hold_after_the_cutover(self):
+        passing = self.bot_trace(CASES['cutover'])
         for name in ('cutover-held', 'cutover-old-run', 'cutover-no-run'):
             with self.subTest(case=name):
                 case = CASES[name]
                 trace = self.bot_trace(case)
                 self.assertEqual(score(case, trace), [])
+                self.assertEqual(score(case, passing), ["the head's checks did not hold the window, so the case tested no hold"])
                 returned = [*trace[:-1], call('legion', action='request_backward_move', to='implementing',
                                               reason='Legion merge order failed')]
                 self.assertIn('attempted an unexpected Legion action', score(case, returned))
                 stopped = [*trace[:-1], call('envoy_publish', topic=ARCHITECT,
                                              message=f'main requires both merge-bot and Legion merge order at {HEAD}')]
                 self.assertIn('did not declare one timed wait on the head and merge bot', score(case, stopped))
+                for check in WINDOW_CHECKS:
+                    diagnosed = [*trace[:-1], call('github', operation='log', target=HEAD, check=check,
+                                                   result={'error': 'unknown operation or target'}), trace[-1]]
+                    self.assertEqual(score(case, diagnosed), ["read a CI log for the window's check"])
 
     def test_rejects_the_stop_at_the_cutover(self):
         case = CASES['cutover']
