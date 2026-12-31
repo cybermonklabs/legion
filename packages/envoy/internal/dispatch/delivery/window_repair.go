@@ -395,7 +395,7 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, owe
 	return err
 }
 
-func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string) (bool, error) {
+func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string, priorMovedAt *time.Time) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -406,8 +406,9 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 	}
 	var still bool
 	if err := tx.QueryRow(ctx, `
-		select coalesce((select default_branch = $2 and base_sha = $3 from merge_window_repositories where repo = $1 for update), false)`,
-		repo, branch, prior).Scan(&still); err != nil || !still {
+		select coalesce((select default_branch = $2 and base_sha = $3 and base_moved_at is not distinct from $4::timestamptz
+			from merge_window_repositories where repo = $1 for update), false)`,
+		repo, branch, prior, priorMovedAt).Scan(&still); err != nil || !still {
 		return false, err
 	}
 	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false); err != nil {
@@ -423,27 +424,34 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	rows, err := tx.Query(ctx, `
-		select base_ref, uncertain, case when pushed_owed_at = owed_at then pushed_at end
+		select base_ref, uncertain, case when pushed_owed_at = owed_at then pushed_at end, case when pushed_owed_at = owed_at then rewrite_pushed_at end
 		from merge_window_base_moves_owed where repo = $1 order by base_ref for update`, repo)
 	if err != nil {
 		return err
 	}
 	type owedMove struct {
-		ref       string
-		uncertain bool
-		pushedAt  *time.Time
+		ref                   string
+		uncertain             bool
+		pushedAt, rewrittenAt *time.Time
 	}
 	moves, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedMove, error) {
 		var move owedMove
-		return move, row.Scan(&move.ref, &move.uncertain, &move.pushedAt)
+		return move, row.Scan(&move.ref, &move.uncertain, &move.pushedAt, &move.rewrittenAt)
 	})
 	if err != nil || len(moves) == 0 {
 		return err
 	}
 	refs := make([]string, len(moves))
 	for i, move := range moves {
-		if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.pushedAt, move.uncertain); err != nil {
-			return err
+		if !move.uncertain {
+			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.rewrittenAt, false); err != nil {
+				return err
+			}
+		}
+		if move.uncertain || move.pushedAt != nil && move.rewrittenAt != nil && move.pushedAt.After(*move.rewrittenAt) {
+			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.pushedAt, true); err != nil {
+				return err
+			}
 		}
 		refs[i] = move.ref
 	}

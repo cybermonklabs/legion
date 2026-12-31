@@ -633,7 +633,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			message = "dispatch: merge window repository read"
 		}
 		attrs := []any{"repo", full, "complete", err == nil, "stage", stage, "error", err, "wall", r.clock.Now().Sub(begin)}
-		if !whole && err == nil {
+		if (!whole || len(left) > 0) && err == nil {
 			attrs = append(attrs, "uncounted", append([]string{}, left...))
 		}
 		r.logger.Info(message, attrs...)
@@ -681,7 +681,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		case lagging:
 			whole, baseMoved = wantWhole, movedBefore
 		case comparison != "behind" && comparison != "identical":
-			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior); err != nil {
+			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior, priorMovedAt); err != nil {
 				return whole, err
 			}
 		}
@@ -711,6 +711,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		}
 	}
 	complete := whole && !lagging
+	whole = complete
 	stage = "code owners"
 	readFile := (complete || codeOwnersOwed) && !lagging
 	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, readFile, cost)
@@ -721,7 +722,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := r.pruneWindowFiles(ctx, repo); err != nil {
 		return whole, err
 	}
-	if !complete && codeOwnersOwed && !codeOwnersRead {
+	if (complete || codeOwnersOwed) && !codeOwnersRead {
 		left = append(left, windowLeftCodeOwners)
 	}
 	stage = "prune checks"
@@ -754,6 +755,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	var readAt *time.Time
 	switch {
+	case complete && slices.Contains(left, windowLeftCodeOwners):
 	case complete:
 		readAt = &queue.started
 	case !r.caughtUp(ctx, through):
@@ -799,7 +801,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
 		values ($1, $2, $3, $4, coalesce($5, $16::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $18, case when $15 then $16::timestamptz end, not $14)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
-			base_sha = case when not $20 and (merge_window_repositories.base_sha = $6 or merge_window_repositories.default_branch <> excluded.default_branch)
+			base_sha = case when not $20 and (merge_window_repositories.base_sha = $6 and merge_window_repositories.base_moved_at is not distinct from $21::timestamptz
+					or merge_window_repositories.default_branch <> excluded.default_branch)
 				then excluded.base_sha else merge_window_repositories.base_sha end,
 			required_checks = excluded.required_checks, read_at = coalesce($5::timestamptz, merge_window_repositories.read_at),
 			required_check_apps = excluded.required_check_apps, merge_queue = excluded.merge_queue,
@@ -815,14 +818,15 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 				when merge_window_repositories.mergeable_unknown_base is not distinct from $3 then merge_window_repositories.mergeable_unknown_reads + 1
 				else 1 end,
 			mergeable_unknown_base = case when not $15 then merge_window_repositories.mergeable_unknown_base when $17 then $3 end,
-			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end
+			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 and merge_window_repositories.base_moved_at is not distinct from $21::timestamptz
+				then false else merge_window_repositories.code_owners_owed end
 		returning repo, default_branch, read_at
 		)
 		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
 		from prior cross join written r left join repository_default_branches b using (repo)`,
 			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
-			complete, queue.started, unknown, queue.private, forced, lagging).Scan(&changed)
+			complete, queue.started, unknown, queue.private, forced, lagging, priorMovedAt).Scan(&changed)
 		return changed, err
 	})
 	return whole, err

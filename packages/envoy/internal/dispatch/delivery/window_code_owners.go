@@ -63,16 +63,17 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
 		owners = WindowCodeOwners{Unread: err.Error()}
 	}
-	if _, err := duty.ExecFenced(ctx, r.pool, `
+	tag, err := duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
 			unread = excluded.unread, read_at = excluded.read_at
 		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
-		repo.full, base, owners.Path, owners.Content, owners.Unread); err != nil {
+		repo.full, base, owners.Path, owners.Content, owners.Unread)
+	if err != nil {
 		return false, err
 	}
-	return owners.Unread == "", nil
+	return owners.Unread == "" || tag.RowsAffected() == 0, nil
 }
 
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
@@ -323,17 +324,21 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	}
 	left := windowFileReads - len(reserved)
 	for i, group := range groups {
-		kept := group[:0]
+		var untried, failed, kept []PullRequestHead
 		for _, h := range group {
-			switch {
+			switch read := reads[windowFileKeyOf(h)]; {
 			case reserved[windowFileKeyOf(h)]:
-				kept = append(kept, h)
-			case left > 0:
+				failed = append(failed, h)
+			case left == 0:
+			case read.readAt.IsZero() && read.failedAt.IsZero():
+				untried = append(untried, h)
+				left--
+			default:
 				kept = append(kept, h)
 				left--
 			}
 		}
-		groups[i] = kept
+		groups[i] = slices.Concat(untried, failed, kept)
 	}
 	waiting := len(groups[ordinaryWaiting]) + len(groups[catchUpWaiting])
 	heads := make([]PullRequestHead, 0, windowFileReads-left)

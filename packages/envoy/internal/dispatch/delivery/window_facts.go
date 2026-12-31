@@ -560,7 +560,7 @@ func windowPushMovesBase(p map[string]string) (branch string, moved, uncertain b
 
 func windowPushTime(value string, received time.Time) *time.Time {
 	at := envelopeTime(value)
-	if at == nil || at.Unix() <= 0 || at.After(received.Add(envelopeClockLead)) {
+	if at == nil || !at.After(time.Unix(0, 0)) || at.After(received.Add(envelopeClockLead)) {
 		return nil
 	}
 	return at

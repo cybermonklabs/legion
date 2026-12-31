@@ -516,7 +516,8 @@ func TestARepairKeepsABaseTipPushedAgainDuringItsComparison(t *testing.T) {
 	}
 }
 
-// The regular file step reads heads with no outstanding failure first, then reads the oldest list first among equal failures.
+// The regular file step sorts the heads of a group with no outstanding failure first, then the oldest list first among equal
+// failures, before it moves the places it keeps for failed heads ahead of the lists read before.
 // A failed read followed by a successful one no longer moves a head back in the order.
 func TestTheFileStepReadsTheListReadLongestAgoFirst(t *testing.T) {
 	t.Parallel()
