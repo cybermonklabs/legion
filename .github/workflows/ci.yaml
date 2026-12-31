@@ -365,6 +365,25 @@ jobs:
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
         run: python3 -I .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
 
+      # Experiment only, do not merge: restore main's newest repository cache before Bazel starts (contents).
+      - name: Restore main's repository cache (experiment)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/repository-cache
+          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-experiment-absent
+          restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Use the restored repository cache (experiment)
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cache=/tmp/legion-bazel/repository-cache
+          du -s -B1 "$cache" "$cache"/* || true
+          :
+          printf 'BAZEL_REPOSITORY_CACHE=%s\n' "$cache" >> "$GITHUB_ENV"
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
