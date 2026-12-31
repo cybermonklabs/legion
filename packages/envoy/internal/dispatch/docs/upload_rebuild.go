@@ -44,7 +44,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	var refusal *liveRebuildError
 	if errors.As(err, &refusal) {
 		s.log().Warn("dispatch: refuse a write's rebuild of the document", "room", artifactID, "error", err)
-		return nil, 0, op.rebuildRefused(refusal.cause)
+		return nil, 0, capRebuildRefused(op.capRebuild, refusal.cause)
 	}
 	if err != nil {
 		return nil, 0, err
