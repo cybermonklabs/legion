@@ -175,6 +175,14 @@ func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { re
 
 const SessionRecordsLimitForTest = sessionRecordsLimit
 
+var SessionRecordsMissForTest = (*sessionRecords).miss
+
+const SessionUseTimeoutForTest = sessionUseTimeout
+
+var MissedRecordReasonForTest = missedRecordReason
+
+var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
+
 func SessionRecordsMuForTest(v *sessionRecords) *sync.Mutex { return &v.mu }
 
 func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order }
