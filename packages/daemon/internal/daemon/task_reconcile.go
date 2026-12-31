@@ -2205,9 +2205,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		if held, paused := w.pauses.service.Paused(); paused {
 			starts = &pausedTaskStarts{}
 			defer func() {
-				if result == nil {
-					result = w.bootStore.ReplacePauseTaskStarts(ctx, held, snapshot.Issue, starts.rows, w.clockNow())
-				}
+				_ = held
 			}()
 		}
 	}
