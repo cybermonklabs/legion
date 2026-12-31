@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -78,7 +79,7 @@ var (
 )
 
 func (s *Service) WriteRecordOn(ctx context.Context, last presence.ServiceRecord) error {
-	_, err := presence.WriteServiceRecord(ctx, s.standing().store.Conn, last)
+	_, err := presence.WriteServiceRecord(ctx, s.standing().store.Conn, native.ReadServiceKey, last)
 	return err
 }
 
