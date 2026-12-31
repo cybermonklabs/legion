@@ -1,6 +1,7 @@
 import type { RoleReleaseMode } from "@legion/contracts/envoy-native";
 import type { NativeClock } from "./clock";
 import type { RoleName } from "./host";
+import { failureText } from "./mail-log";
 import type { NativeMailOptions, RoleHolder } from "./mail-options";
 import type { MailWaiters } from "./mail-waiters";
 import { readRoleCopy, showsDelivery } from "./read-copy";
@@ -107,7 +108,7 @@ export class MailRoles {
       moved: () => this.waiters.look(),
       line: (line) => this.#line(line, name),
       failed: (what, error) =>
-        this.log("error", `${titleOf(name)}: ${what} failed: ${String(error)}`),
+        this.log("error", `${titleOf(name)}: ${what} failed: ${failureText(error, String)}`),
     });
     this.#actors.set(key, actor);
     if (this.#over) actor.end();

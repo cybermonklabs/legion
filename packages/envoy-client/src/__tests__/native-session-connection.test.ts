@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { decodeHeartbeatRequest, decodeSessionListRequest } from "@legion/contracts/envoy-native";
 import { SESSION } from "../../test/native/hub-bench";
 import { Bench } from "../../test/native/mail-bench";
+import { openSessionMail } from "../native/mail-open";
 
 for (const ending of ["close", "end"] as const) {
   test(`start, live copy, gap, receipt, break, rights and ${ending}`, async () => {
@@ -57,8 +58,63 @@ test("an unsaved list retries after five seconds without blocking mail", async (
   b.save = async () => {};
   await b.run(5000);
   expect(b.news.length).toBeGreaterThan(count);
-  expect(b.logs.some((line) => line.includes("disk full"))).toBe(true);
+  expect(b.logs).toEqual(["session mail: save failed: Error (message withheld)"]);
   b.mail.crash();
+});
+
+for (const [failure, kind] of [
+  [new Error("no room for m1"), "Error"],
+  [Object.create(null), "a thrown object"],
+] as const)
+  test(`a give that fails with ${kind} is in the log by that word alone, and the message comes again`, async () => {
+    const b = new Bench();
+    const { host, ...opening } = b.opening();
+    let gives = 0;
+    const mail = openSessionMail({
+      ...opening,
+      host: {
+        ...host,
+        give: async (item) => {
+          gives += 1;
+          if (gives === 1) throw failure;
+          await host.give(item);
+        },
+      },
+    });
+    await b.run(100);
+    b.store(1);
+    await b.run(6_000);
+    expect(b.seen).toEqual(["m1"]);
+    expect(b.logs).toEqual([`session mail: give failed: ${kind} (message withheld)`]);
+    await mail.close(0);
+  });
+
+test("a host that fails with no text on a word or on its presence keeps its heartbeat", async () => {
+  const b = new Bench();
+  const { host, presence, ...opening } = b.opening();
+  let asked = 0;
+  b.service.plan("heartbeat", { answer: "bad_request" });
+  const mail = openSessionMail({
+    ...opening,
+    presence: () => {
+      asked += 1;
+      if (asked === 1) throw Object.create(null);
+      return presence();
+    },
+    host: {
+      ...host,
+      tellSession: () => {
+        throw Object.create(null);
+      },
+    },
+  });
+  await b.run(91_000);
+  expect(b.calls("heartbeat")).toHaveLength(2);
+  expect(b.logs).toEqual([
+    "the session's heartbeat failed: a thrown object (message withheld)",
+    "a word to the host failed: a thrown object (message withheld)",
+  ]);
+  await mail.close(0);
 });
 
 for (const full of ["session", "role"] as const) {

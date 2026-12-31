@@ -1,4 +1,5 @@
 import { type BrokerEnvironment, usesTokenFile } from "@legion/cipher-client/environment";
+import { isOfTradeAfter, lastTradeBegun } from "@legion/cipher-client/token-client";
 import {
   type CanonicalScope,
   decodeRoleRequestAuthority,
@@ -162,6 +163,7 @@ function tokensOfOneRights(
   const areStill = (token: NatsToken | undefined) =>
     token === undefined || first === undefined || rightsOf(token)?.text === first.rights?.text;
   const tradeAnew = async (signal: AbortSignal): Promise<boolean> => {
+    const called = lastTradeBegun();
     if (pending !== undefined) {
       try {
         await pending;
@@ -172,7 +174,11 @@ function tokensOfOneRights(
     signal.throwIfAborted();
     const held = shared.held(session);
     if (held !== undefined) shared.drop(held);
-    const token = await trade(signal, true);
+    let token = await trade(signal, true);
+    if (!isOfTradeAfter(token.token, called)) {
+      shared.drop(token);
+      token = await trade(signal, true);
+    }
     signal.throwIfAborted();
     return areStill(token);
   };

@@ -105,6 +105,43 @@ test("a host that fails on an order has it in the log, and hears the next one", 
   await mail.close(0);
 });
 
+test("a host that fails on an order only after a wait has it in the log too, and hears the next one", async () => {
+  const { bench, mail, ask } = await opened();
+  const heard: string[] = [];
+  const failures = [
+    new Error("no such view"),
+    Object.assign(new Error(), { name: Symbol("unreadable") }),
+  ];
+  mail.onOrder(async (order) => {
+    heard.push(text(order));
+    const failure = failures.shift();
+    if (failure !== undefined) throw failure;
+  });
+  await ask("one", REPLY);
+  await ask("two");
+  await ask("three");
+  expect(heard).toEqual(["one", "two", "three"]);
+  expect(bench.logs).toEqual([
+    "the host failed on an order to the live view: Error (message withheld)",
+    "the host failed on an order to the live view: a failure that cannot be read",
+  ]);
+  await mail.close(0);
+});
+
+test("an order whose reply subject has an empty part comes without a reply", async () => {
+  const { mail, orders, ask } = await opened();
+  for (const reply of [
+    `_INBOX..${SESSION}.token`,
+    `_INBOX.asker.${SESSION}.`,
+    `_INBOX.asker.${SESSION}..token`,
+    `_INBOX.asker.${SESSION}.token.`,
+  ])
+    await ask(reply, reply);
+  expect(orders.filter(({ reply }) => reply !== undefined)).toEqual([]);
+  expect(orders).toHaveLength(4);
+  await mail.close(0);
+});
+
 test("nobody takes an order before the host does, so that who asks hears it", async () => {
   const bench = new Bench();
   const mail = bench.session();

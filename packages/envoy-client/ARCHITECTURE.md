@@ -838,6 +838,7 @@ An answer to a read from before the mailbox was left or the list was lost ends n
 A read from before the host put a message off is no such one: the next read asks the same.
 Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
 A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
+The first heartbeat of a new connection can be the regular one, and then does what any other regular one does, also while the session's rights have ended.
 The session's own heartbeat goes once on each new connection at once, and only its next try waits out what the service named.
 A wait that the service named holds for the service.
 A wait that a page named is that page's mailbox's alone, also where the page itself was dropped: it ends early by a page of another mailbox, or by the answer to a heartbeat, a receipt or a refusal that went out after that page and names another one.
@@ -924,16 +925,20 @@ Calls whose answers settle nothing are bounded, whatever the answers are (`call-
 `list`, `mail`, `receipt` and `refuse` have a bound each: with one for all, a list whose topic has to wait would take every place, and no read or receipt would go.
 The pauses above each hold for one kind of answer, and a wrong service can always find two that send the calls round between them.
 An answer settles something where a wish of the host, a message, a gap or a refusal is through for good, or where a page shows a message or a gap for the first time on this connection; each counts once for each connection.
+So does a page without a copy that says `more` and takes the reading of its mailbox further than every page before it on this connection, and a receipt whose answer names a further place, since the rights can hide thousands of copies in a row.
+A message that is known already does not count under a higher number, or a wrong service could go on with one for ever.
 A follow that the library makes for itself is no wish of the host, since a service can name such topics for ever.
 An `unavailable` sets the pace itself and costs nothing, while a wait in `later` holds its own topic alone and counts as nothing settled.
 A plain number of calls would not do, since a long list that goes out in single follows needs one for each.
 The refusals that leave in one step count as one call, a new connection begins with the full 64, and once the program ends nothing waits.
 So a right service slows only calls to which it names waits under 2.5 seconds again and again, and the log says once for each connection that calls go slower.
 
-The host hears of two silences, each after two minutes and with a pair of words of its own (`session-watch.ts`).
-`mail-silent` says that no mail can come, and `mail-answers` ends it only once a page has come or a heartbeat has shown nothing new, since a new connection alone brings no mail.
+The host hears of three silences, each after two minutes and with a pair of words of its own (`session-watch.ts`).
+`mail-silent` says that no mail can come, and `mail-answers` ends it once a page has come or a heartbeat has shown nothing new, since a new connection alone brings no mail.
+Where only the host's answer to its oldest open message was missing, `mail-answers` comes with that answer.
 `receipts-silent` says that receipts or refusals have no answer while the mail goes on, and `receipts-answered` ends it.
-A stop, and rights that are gone, end both without a word.
+`changes-silent` names topics whose change has no answer, and `changes-answered` names them again once they have one.
+A stop, and rights that are gone, end all three without a word.
 
 While the held list has the program's own rights, another number in a heartbeat is asked about at once.
 A list that states nothing but rights waits ten minutes after the last such list for the same two rights that was stored, and is never dropped.
@@ -1030,9 +1035,11 @@ A receipt moves the session's place before a loss is noted, so a copy that it co
 
 ### The connection of a session
 
-`openSessionMail` (`mail-open.ts`) is what the package exports of all this, with `brokerSignIn` and the types of the host.
+`openSessionMail` (`mail-open.ts`) is what the package exports of all this, with `openRoleMail` for role mail alone, `brokerSignIn` and the types of the host.
 It joins `MailLinks`, which owns the connection, to `NativeMail`, which owns what is said on it, and neither knows the other's inside.
 `SessionActor` (`session-actor.ts`) carries out what the step says and decides nothing about mail.
+`ready` resolves once the first list is stored or the session is over, and never rejects.
+The log names what a host's own code failed with in session mail by its class or code, never by its text, unless it is a `LoggableError`.
 
 A call of session mail carries no NATS reply subject: the service answers the `request_id` on the inbox of the connection's context (`mail-calls.ts`).
 The first answer to a request counts, and a later one to the same request changes nothing, for a heartbeat as for every other call.
@@ -1041,6 +1048,8 @@ A token that names no move leaves the field out, since a 0 says that the session
 A live copy counts by the stored subject in its header, so one that another session's mailbox holds is dropped, and one that cannot be read still tells its number (`mail-live.ts`).
 
 `signInAgain` asks for a token after the call, whatever token is on its way already, and several callers in that time share one (`mail-sign-in.ts`).
+The token client numbers its trades for this: another user of the client can have one open, and a token of a trade that began before the call is dropped and asked for once more.
+A host with token functions of its own therefore hands on the client's token itself, not a copy.
 A request without an answer ends after 20 seconds and goes again: where the host selects the path, none comes while the broker names no path.
 A token with the same rights leaves the connection as it is, and one with other rights replaces it before the caller hears of it.
 A connection that is lost while its replacement is being dialled brings no dial of its own.
@@ -1055,7 +1064,8 @@ What it gives are the ids that the host has handled and no answered receipt cove
 
 The agent's live view goes over the same connection and waits for nothing (`mail-agent-stream.ts`): an order comes at once, however many messages the host still has open.
 The session subscribes to orders once its host takes them, so that whoever asks before hears at once that nobody answers.
-An order comes with a `reply` only where its reply subject is one that the session's grant lets it publish on, since the server's refusal would be read as a word on the session's rights.
+An order comes with a `reply` only where its reply subject is one that the session's grant and the server let it publish on, since the server's refusal would be read as a word on the session's rights.
+An order that the host fails on, at once or after a wait, is one warning in the log.
 A frame or a reply that cannot go out now is dropped and its call says so, since the client would otherwise keep it and send an old picture later.
 
 `native-session-orders.test.ts` plays the orders of a few events after each of many starts on the whole `step`, against the stand-in of the read service (`test/native/session-orders/`).

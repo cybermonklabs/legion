@@ -4,12 +4,13 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
-import { LoggableError, natsFailureReason } from "../errors";
+import { LoggableError } from "../errors";
 import { type NativeClock, systemClock } from "./clock";
 import { MailAgentStream } from "./mail-agent-stream";
 import type { SignedIn } from "./mail-connection";
 import { MailDial } from "./mail-dial";
 import { MailLink } from "./mail-link";
+import { failureText } from "./mail-log";
 import type { SessionMail, SessionMailWire } from "./mail-options";
 import { SignInRequests } from "./mail-sign-in";
 import type { NativeMail, NativeMailOptions } from "./native-mail";
@@ -132,7 +133,7 @@ export class MailLinks implements SessionMailWire {
   };
 
   #warn(what: string, error: unknown): void {
-    this.#log("warn", `${what}: ${natsFailureReason(error)}`);
+    this.#log("warn", `${what}: ${failureText(error)}`);
   }
 
   async #refresh(signal: AbortSignal): Promise<void> {

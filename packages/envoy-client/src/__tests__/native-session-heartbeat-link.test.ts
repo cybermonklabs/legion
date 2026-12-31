@@ -95,6 +95,40 @@ test("a read that the service has called wrong goes again as a regular heartbeat
   b.mail.crash();
 });
 
+test("a read that the service has called wrong goes with a new connection whose heartbeat is the regular one", async () => {
+  const b = new Bench();
+  b.service.plan("mail", { answer: "bad_request" });
+  b.start();
+  await b.run(100);
+  b.break();
+  await b.run(95_000);
+  b.comeBack();
+  await b.run(1_000);
+  const beats = b.calls("heartbeat").map(({ at }) => at - b.startedAt);
+  expect(beats).toEqual([10, 95_110]);
+  expect(b.calls("mail").map(({ at }) => at - b.startedAt)).toEqual([50, 95_110]);
+  b.mail.crash();
+});
+
+test("a regular heartbeat of a connection whose rights have ended lets such a read go under the new ones", async () => {
+  const b = new Bench();
+  b.service.plan("mail", { answer: "bad_request" });
+  b.start();
+  await b.run(100);
+  const gate = Promise.withResolvers<void>();
+  b.beforeSignIn = () => gate.promise;
+  b.rights(["ACME", "OPS"]);
+  b.break();
+  await b.run(95_000);
+  b.comeBack();
+  await b.run(100);
+  expect(b.calls("mail")).toHaveLength(1);
+  gate.resolve();
+  await b.run(1_000);
+  expect(b.calls("mail").map(({ at }) => at - b.startedAt)).toEqual([50, 95_230]);
+  b.mail.crash();
+});
+
 for (const first of ["known", "unknown"] as const) {
   test(`HB2: of two mail parts under one request only the first counts, ${first} first`, async () => {
     const b = new Bench();
