@@ -234,3 +234,82 @@ func TestAPauseThatMeetsAClaimMovingToAnotherTreeLeavesNoAgentOfTheProjectRunnin
 		t.Fatalf("the claim's stops = %+v, want one ended stopped", got)
 	}
 }
+
+// endsOf counts the stops and releases of token's processes in rt.
+func endsOf(rt *fake.Runtime, token claim.Token) int {
+	n := 0
+	for _, method := range []string{"Stop", "Release"} {
+		for _, call := range rt.CallsOf(method) {
+			if call.Locator.Claim == token {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndNotTheChilds(t *testing.T) {
+	t.Parallel()
+	const tree, mover, other, newTree = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-300"
+	for _, tc := range []struct {
+		name     string
+		reserved bool
+	}{
+		{name: "the close of a lingering tree"},
+		{name: "the close that reserves the tree's cleanup", reserved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			until := time.Now().Add(time.Hour)
+			putOutboxIssue(t, pool, records, record.Issue{Key: tree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+				Tree: tree, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until})
+			parent := tree
+			for _, key := range []string{mover, other} {
+				putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+					Tree: tree, Parent: &parent, Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"})
+			}
+			var admitted []string
+			if tc.reserved {
+				admitted = []string{tree}
+			}
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			moving, staying := launchedClaim(t, sup, tree, mover, claim.RoleTester), launchedClaim(t, sup, tree, other, claim.RoleTester)
+			moved, _ := sup.Machine(moving)
+			stayed, _ := sup.Machine(staying)
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+				trees: outboxTreeStore(t, pool, admitted...), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			var armed atomic.Bool
+			armed.Store(true)
+			moveErr := errors.New("the child never moved at the close's moment, so this case tests nothing")
+			var afterMove supervise.Claim
+			endsAfterMove := 0
+			// The child moves out of the tree after its close read the tree and right before the close reaches the
+			// child's machine.
+			runner.releaseOutsideForTeam = func(ctx context.Context, row record.OutboxRow, mayClose bool) error {
+				if mayClose && row.Issue == mover && armed.CompareAndSwap(true, false) {
+					moveErr = moveClaimRun(ctx, moved, newTree)
+					afterMove, endsAfterMove = moved.Claim(), endsOf(rt, moving)
+				}
+				return nil
+			}
+			for _, key := range []string{mover, other} {
+				if err := runner.execute(t.Context(), mustOutboxRow(t, key, record.SuperviseRequest{Op: "tree_close", Tree: tree, Role: claim.RoleTester,
+					Generation: 1, Linger: 1}, time.Now())); err != nil {
+					t.Fatalf("the close of tree %s for the tester of %s = %v, want it done", tree, key, err)
+				}
+			}
+			if moveErr != nil {
+				t.Fatal(moveErr)
+			}
+			if c := moved.Claim(); c.RunsNothing() || c.Tree != newTree || c.Generation != afterMove.Generation || endsOf(rt, moving) != endsAfterMove {
+				t.Fatalf("the child that moved is %s at generation %d in tree %s after %d more stops or releases; want its run at generation %d in tree %s going on, and nothing of it ended",
+					c.State, c.Generation, c.Tree, endsOf(rt, moving)-endsAfterMove, afterMove.Generation, newTree)
+			}
+			if c := stayed.Claim(); !c.RunsNothing() || c.Tree != tree {
+				t.Fatalf("the other child of the closed tree is %s in tree %s, want it stopped in %s", c.State, c.Tree, tree)
+			}
+		})
+	}
+}
