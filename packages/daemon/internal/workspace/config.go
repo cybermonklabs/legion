@@ -700,7 +700,7 @@ var transferValueOptions = map[string][]string{
 	"git clone": {"-o", "--origin", "-b", "--branch", "--revision", "-u", "--upload-pack", "--reference", "--reference-if-able", "--separate-git-dir",
 		"--depth", "--shallow-since", "--shallow-exclude", "-c", "--config", "--filter", "--template", "--server-option", "-j", "--jobs",
 		"--bundle-uri", "--ref-format"},
-	"jj git clone": {"--remote", "--depth", "-b", "--branch", "-t", "--tag", "--object-hash", "--fetch-tags", "-R", "--repository", "--at-operation",
+	"jj git clone": {"--remote", "--depth", "-b", "--branch", "--fetch-tags", "-R", "--repository", "--at-operation",
 		"--at-op", "--color", "--config", "--config-toml", "--config-file"},
 }
 
