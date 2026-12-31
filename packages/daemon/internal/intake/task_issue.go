@@ -965,44 +965,52 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 	return facts, nil
 }
 
-func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {
-	subject := intakeSubject(project, message.Subject())
+func taskIssueHint(project, subject string, data []byte, outsideIssue func(string) bool) (IssueHint, bool, error) {
+	subject = intakeSubject(project, subject)
 	key, _, named := subjectforms.IssueEventKey(subject)
 	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
 		return IssueHint{}, false, nil
 	}
 	var envelope envoyEnvelope
-	if err := json.Unmarshal(message.Data(), &envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return IssueHint{}, true, fmt.Errorf("read the Dispatch notification: %w", err)
 	}
 	if err := envelope.valid(); err != nil {
 		return IssueHint{}, true, err
 	}
-	var event dispatchEvent
-	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
-		return IssueHint{}, true, fmt.Errorf("read the issue revision of the Dispatch notification: %w", err)
-	}
 	id, namesStored := dispatchEventNumber(envelope.EventID)
-	if !namesStored || envelope.Source != "dispatch" || id != event.ID || event.IssueKey != key {
+	if !namesStored || envelope.Source != "dispatch" {
 		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an event for %s", key)
+	}
+	hint, err := dispatchIssueEventHint(project, subject, envelope.Topic, key, id, []byte(envelope.Payload))
+	return hint, true, err
+}
+
+func dispatchIssueEventHint(project, subject, topic, key string, id int64, data []byte) (IssueHint, error) {
+	var event dispatchEvent
+	if err := json.Unmarshal(data, &event); err != nil {
+		return IssueHint{}, fmt.Errorf("read the issue revision of the Dispatch notification: %w", err)
+	}
+	if id != event.ID || event.IssueKey != key {
+		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an event for %s", key)
 	}
 	hint := IssueHint{Issue: key, Revision: event.Seq, Event: id, Kind: event.Type}
 	dependencySubject := strings.HasSuffix(subject, "."+report.TaskDependencyChangedEvent)
 	if dependencySubject || event.Type == report.TaskDependencyChangedEvent {
 		var dependency report.TaskDependencyWake
-		if err := json.Unmarshal([]byte(envelope.Payload), &dependency); err != nil {
-			return IssueHint{}, true, fmt.Errorf("read the affected issue of the Dispatch dependency notification: %w", err)
+		if err := json.Unmarshal(data, &dependency); err != nil {
+			return IssueHint{}, fmt.Errorf("read the affected issue of the Dispatch dependency notification: %w", err)
 		}
 		expected := "notifications.dispatch.issue." + dependency.Project + "." + dependency.IssueKey + "." + report.TaskDependencyChangedEvent
 		if !projectIssueKey(key, dependency.Project) || dependency.Type != report.TaskDependencyChangedEvent ||
-			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
-			return IssueHint{}, true, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
+			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, topic) != expected {
+			return IssueHint{}, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
 		}
 		hint.Revision, hint.Reload = 0, true
-		return hint, true, nil
+		return hint, nil
 	}
 	if event.Type == "" || event.Seq <= 0 {
-		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
+		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
@@ -1010,7 +1018,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
-			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
+			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
 		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
 		if event.Type == "issue.updated" {
@@ -1019,7 +1027,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 			hint.Priority = payload.changesPriority()
 		}
 	}
-	return hint, true, nil
+	return hint, nil
 }
 
 func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
@@ -1027,7 +1035,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	if handoff == nil {
 		return false
 	}
-	hint, ours, err := taskIssueHint(c.spec.Project, message, c.spec.OutsideIssue)
+	hint, ours, err := taskIssueHint(c.spec.Project, message.Subject(), message.Data(), c.spec.OutsideIssue)
 	if !ours {
 		return false
 	}

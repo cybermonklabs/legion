@@ -1590,30 +1590,7 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	if err != nil {
 		return issue, err
 	}
-	if issue, err = w.withTaskRootHistory(ctx, issue, recorded); err != nil {
-		return issue, err
-	}
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
-}
-
-func (w *workflowRuntime) withTaskRootHistory(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue) (intake.DispatchIssue, error) {
-	if w.taskIssues != nil {
-		return issue, nil
-	}
-	issue.RequireCurrentTaskRootHistory = true
-	if recorded == nil || !w.engine.TaskRootStatusWaitsForHistory(*recorded, issue) {
-		return issue, nil
-	}
-	after := recorded.LastDispatchSeq
-	closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, issue.Key, after, issue.Seq)
-	if err != nil {
-		return issue, fmt.Errorf("read %s history after %d through %d: %w", issue.Key, after, issue.Seq, err)
-	}
-	if closed.Event != 0 {
-		return issue, fmt.Errorf("the history of %s through revision %d contains an unapplied verified close", issue.Key, issue.Seq)
-	}
-	issue.TaskRootHistory = &intake.TaskRootHistoryRead{After: after, Through: issue.Seq}
-	return issue, nil
 }
 
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
