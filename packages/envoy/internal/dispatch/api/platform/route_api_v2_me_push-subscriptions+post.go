@@ -31,6 +31,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.PushDeviceLabelTooLong, Code: apicode.InvalidBody},
 			{Condition: apicode.PushBodyInput, Code: apicode.InvalidBody},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

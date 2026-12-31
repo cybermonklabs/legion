@@ -113,6 +113,11 @@ func repairTestHooks(deps *core.Deps) {
 	deps.TestHooks.Enabled = true
 }
 
+const (
+	outsideTurnLine  = "dispatch: a transaction waited for an owner's lock outside its turn"
+	outsideFenceLine = "dispatch: a transaction of a repeatable step committed outside the step's fence"
+)
+
 func logOutsideTurns() {
 	if testHooksOff {
 		return

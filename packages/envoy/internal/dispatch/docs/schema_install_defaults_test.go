@@ -121,7 +121,7 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 				return err
 			}
 			ledger := ledgerFrom(ctx)
-			_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{reuseAgent}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
+			_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
 			return err
 		}},
 		{"an edit's version, whose edit wrote the first schema's kind", 2, "note", func(ctx context.Context, service *Service, id string) error {

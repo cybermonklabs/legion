@@ -1547,9 +1547,9 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
 		switch {
-		case line.Message == outsideTurnLine && !slices.Contains(outsideTurn, opener):
+		case line.Message == outsideTurnMessage && !slices.Contains(outsideTurn, opener):
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
-		case line.Message == outsideFenceLine && !slices.Contains(outsideFence, opener):
+		case line.Message == outsideFenceMessage && !slices.Contains(outsideFence, opener):
 			t.Errorf("a server process of the test committed a transaction of %s in a step of docs.UnderTransactionSchema without its fence: open it through docs.FenceTransactionSchema, or name it in outside_fence.txt", opener)
 		}
 	}
