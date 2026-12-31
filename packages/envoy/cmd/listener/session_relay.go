@@ -1283,10 +1283,11 @@ func (m *sessionRelays) pruneStopped() {
 	}
 }
 
-// mayMeetOwnRequest says whether a pull request that a run of this listener could not take back can
-// still wait on the session's consumer. The run that sent it notes until when (handOver), each later
-// run of the session takes that over (start), and it goes with a restart that worked. It says nothing
-// of another listener's request.
+// mayMeetOwnRequest says whether a pull request that nobody took back can still wait on the session's
+// consumer. A run that could not take its own back notes until when (handOver), and so does a restart
+// that keeps the consumer while the session's side is not known, for a request that can also be another
+// listener's. Each later run of the session takes the note over (start), and only a restart that worked
+// while the side was known ends it.
 func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
 	return m.clk().Now().Before(run.requestLeft)
 }

@@ -1,5 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+_COMMAND = "//packages/envoy/cmd/envoy-admin"
+
+_LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
+
 go_library(
     name = "live",
     srcs = [
@@ -31,25 +35,50 @@ go_library(
 
 go_test(
     name = "live_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "hub_test.go",
+        "killed_test.go",
+        "move_test.go",
         "signin_test.go",
+        "stand_test.go",
     ],
+    data = [
+        _COMMAND,  # keep
+        _LISTENER,  # keep
+    ],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": command,
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % built,
+            }],
+        }
+        for command, built in [
+            ("envoy-admin", _COMMAND),
+            ("envoy-listener", _LISTENER),
+        ]
+    ])},  # keep
     deps = [
         ":live",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/sessionmove",
         "//packages/envoy/internal/sessionmove/live/livetest",
+        "//packages/envoy/internal/sessionmove/sessionmovetest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
