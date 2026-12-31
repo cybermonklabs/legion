@@ -20,6 +20,7 @@ import type { AnsweredWorld } from "./replay-memory";
 import type { Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
+import { READ_BEFORE_REMOVING } from "./unquoted-removal";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 const parser = repositoryParser();
@@ -1069,7 +1070,7 @@ test.each([
     status: 428,
     body: {
       code: "EDIT_PRECONDITION_REQUIRED",
-      error: `operation 0: ${removes}, so it needs the token of a read. Nothing was written.`,
+      error: `operation 0: ${removes}, so it needs the token of a read. Nothing was written. ${READ_BEFORE_REMOVING}`,
     },
   });
   expect(writes.memory.read(`${specRoute}/text`, new URLSearchParams())).toBeUndefined();

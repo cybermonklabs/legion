@@ -5,6 +5,14 @@ import { NotAnswered, refusal } from "./write-route";
 const LIST_MARKER = /^\s*(?:[-*+]|\d+[.)])\s/;
 const TYPED_BLOCK = /^\s*:::+\s*[a-z]/;
 
+export const READ_BEFORE_REMOVING =
+  "Read the document with dispatch doc-read or GET /api/v2/artifacts/{id}?include=text, check what the " +
+  "operation removes, and send the edit again with the document token of that read in precondition.document. " +
+  "Or send in precondition.blocks the token of each block that the edit names, removes, rewrites or quotes text in, " +
+  "once you have looked at that block's present text. GET /api/v2/artifacts/{id}?include=text,blocks gives the text " +
+  "and these tokens in one read. dispatch doc-read --blocks gives the tokens with only the opening words of each " +
+  "block, so run it first and dispatch doc-read, which gives the text, after it.";
+
 function holdsToken(precondition: unknown): boolean {
   if (!isJson(precondition)) return false;
   return (
@@ -23,7 +31,7 @@ export function refuseUnquotedRemoval(input: Json, live: ParsedText): void {
       refusal(
         428,
         "EDIT_PRECONDITION_REQUIRED",
-        `operation ${index}: ${removes}, so it needs the token of a read. Nothing was written.`
+        `operation ${index}: ${removes}, so it needs the token of a read. Nothing was written. ${READ_BEFORE_REMOVING}`
       );
     const untold = (question: string) =>
       new NotAnswered(

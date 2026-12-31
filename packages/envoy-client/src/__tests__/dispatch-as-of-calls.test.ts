@@ -453,6 +453,7 @@ const TABLE: readonly TableRow[] = [
       "doc-read: an issue named owner/repo#n",
       "doc-read: --blocks",
       "doc-read: a project document",
+      "read: a block of a project document",
     ],
     calledAtACutBy: ["read: a block of an issue document"],
   },

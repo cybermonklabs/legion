@@ -57,10 +57,9 @@ function askUrgency(args: ToolArguments): AskUrgency | undefined {
 }
 const askHintLimit = 8;
 
-function openAskChoices(
-  asks: readonly Pick<AskWithTrees, "id" | "question">[],
-  owner: string
-): string {
+type AskChoice = Pick<AskWithTrees, "id"> & Partial<Pick<AskWithTrees, "question">>;
+
+function openAskChoices(asks: readonly AskChoice[], owner: string): string {
   if (asks.length === 0) return `${owner} holds no open ask.`;
   const hints = asks.slice(0, askHintLimit).map((ask) => {
     const question: string | undefined = ask.question;
@@ -69,10 +68,7 @@ function openAskChoices(
   return `The open asks of ${owner} are: ${hints.join(", ")}.`;
 }
 
-function askIDInputProblem(
-  asks: readonly Pick<AskWithTrees, "id" | "question">[],
-  owner: string
-): string {
+function askIDInputProblem(asks: readonly AskChoice[], owner: string): string {
   return `ask ids are uuids. Write the whole id, or at least its first 8 characters. ${openAskChoices(asks, owner)}`;
 }
 
@@ -120,7 +116,7 @@ async function replyToAskCandidates(
   owner: Owner,
   resolved: ResolvedArtifact | undefined
 ): Promise<{
-  readonly asks: readonly Pick<AskWithTrees, "id" | "question">[];
+  readonly asks: readonly AskChoice[];
   readonly owner: string;
 }> {
   if (owner.kind === "issue") {
