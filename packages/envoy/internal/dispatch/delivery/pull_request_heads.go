@@ -441,10 +441,11 @@ func markHeadNotStored(err error) error {
 // held moved nothing — none of the three appends anything.
 //
 // The row's triggers also write rows an issue's own write touches under its owner lock, so a
-// write that moves the issue takes the owners of both issues before any head or dependent row
-// lock, with a broker or without one. Otherwise the head write could hold the owed link read while
-// the issue write held the owner lock, each waiting for the other. A write that keeps the issue
-// takes none, which holds only while nothing after it in its transaction takes one. Every writer
+// write that moves the issue and records the move through its broker takes the owners of both issues
+// before any head or dependent row lock. Otherwise the head write could hold the owed link read
+// while the issue write held the owner lock, each waiting for the other. A write that keeps the
+// issue takes none, and so does the plan's binding (RecordObservedTaskPullHead), which names no issue
+// and has no broker. That holds only while nothing after it in its transaction takes one. Every writer
 // of a row's issue takes the pull request's advisory lock, so the row's reread rejects only an
 // issue changed outside that protocol, whose owner this write did not lock.
 //
