@@ -350,14 +350,13 @@ func (s *Server) recordUnsubscribeRequest(
 			return model.Event{}, err
 		}
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil))
+	})
 	if err != nil {
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil)); err != nil {
-		return model.Event{}, err
-	}
 	requests, err := UnsubscribeRequests(ctx, tx, column, value)
 	if err != nil {
 		return model.Event{}, err
