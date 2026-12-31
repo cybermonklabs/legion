@@ -24,13 +24,23 @@ import (
 type eventSocket struct {
 	*testserver.SocketClient
 	reader string
+	person bool
+}
+
+func plantSocketEvents(t *testing.T, f *testserver.SightFixture) (planted []namingEvent, after int64) {
+	t.Helper()
+	planted, after = plantNamingEvents(t, f)
+	apitest.SeedExec(t, f.Rig.Database, "tie the visible agent to a person of no hidden project", `
+		insert into session_owners (session_id, login) select session_id, $1 from session_projects where project_key = $2
+	`, apitest.SightOutsider, f.Seen.Key)
+	return planted, after
 }
 
 func openEventSocket(t *testing.T, f *testserver.SightFixture, server *httptest.Server, reader eventReader) eventSocket {
 	t.Helper()
 	header := reader.request("/ws/live").Header
 	client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=dev", header)
-	return eventSocket{client.ServedBy(f.Rig.Database).Read(), "the socket of " + reader.name}
+	return eventSocket{client.ServedBy(f.Rig.Database).Read(), "the socket of " + reader.name, reader.marks != ""}
 }
 
 func (socket eventSocket) next(t *testing.T, event namingEvent) string {
@@ -45,12 +55,13 @@ func (socket eventSocket) next(t *testing.T, event namingEvent) string {
 // TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open
 // socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so does an agent whose
 // token names only another project, though its person is on the list. What the event says of the visible project stays, and so do its
-// authors. Controls: the member on the list and an agent of theirs on the project get each event whole, and so do the others once the
+// authors. An agent gets no answer of the conversation with the visible agent, which acts for another person, before and after.
+// Controls: the member on the list and an agent of theirs on the project get each event whole, and so do the others once the
 // project is public.
 func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
-	planted, after := plantNamingEvents(t, f)
+	planted, after := plantSocketEvents(t, f)
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
 	require := func(reader eventReader, sees bool) {
@@ -58,6 +69,9 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 		socket := openEventSocket(t, f, server, reader)
 		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 		for _, event := range planted {
+			if event.direct && !socket.person {
+				continue
+			}
 			event.check(t, socket.reader, socket.next(t, event), sees)
 		}
 	}
@@ -84,7 +98,7 @@ func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) 
 		t.Run(login, func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewSightFixture(t)
-			planted, after := plantNamingEvents(t, f)
+			planted, after := plantSocketEvents(t, f)
 			held := &testserver.HeldWrites{}
 			server := httptest.NewUnstartedServer(f.Rig.Handler)
 			server.Listener = held.Listen(server.Listener)
@@ -128,7 +142,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 			t.Parallel()
 			failing := &apitest.FailingStatement{Marker: tc.statement, Passes: math.MaxInt32}
 			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: failing}), nil)
-			planted, after := plantNamingEvents(t, f)
+			planted, after := plantSocketEvents(t, f)
 			server := httptest.NewServer(f.Rig.Handler)
 			testcleanup.Add(t, server.Close)
 			socket := openEventSocket(t, f, server, personReader(t, apitest.SightControl))
