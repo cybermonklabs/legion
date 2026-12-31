@@ -53,8 +53,14 @@ export function tells(world: World, notice: SessionMailNotice): void {
   if ("since" in notice) judge.standsStill(notice.since, world.now);
   if (notice.kind === "changes-silent")
     judge.waitsFor(notice.topics, host, world.now, world.askedAt);
-  if (notice.kind === "mail-silent") judge.silent(true, world, world.link !== undefined);
+  if (notice.kind === "mail-silent") {
+    const { isAsked, save } = world.late;
+    judge.silent(true, world, world.link !== undefined, isAsked || save !== undefined);
+  }
   if (notice.kind === "mail-answers") judge.silent(false, world);
+  if (notice.kind === "receipts-silent")
+    judge.receiptsSilent(true, world, world.link !== undefined);
+  if (notice.kind === "receipts-answered") judge.receiptsSilent(false, world);
   if (notice.kind === "call-unfit" && !judge.isUnfit(notice.call))
     judge.fail(`service: a ${notice.call} is refused as malformed`);
   if (notice.kind === "last-handled" && !host.handled.has(notice.messageId))

@@ -104,9 +104,7 @@ export const LIST_CONTROLS: readonly Control[] = [
   },
   {
     name: "29 the host's late words are dropped where nobody asks any more",
-    edits: [
-      ["list-answer.ts", "    ...(isKnown ? { changes: withWhole(state, words) } : {}),", ""],
-    ],
+    edits: [["list-answer.ts", "    ...(isKnown ? withWhole(state, words) : {}),", ""]],
     expects: /^5: a change of a topic never has an answer/,
   },
   {
@@ -118,7 +116,7 @@ export const LIST_CONTROLS: readonly Control[] = [
         "    handledAnswered:\n      attempt.request.handled?.log_id === result.log_id ||\n      attempt.request.handled?.log_id === turn.state.handledAnswered?.log_id\n        ? attempt.request.handled\n        : turn.state.handledAnswered,",
       ],
     ],
-    expects: /^6: calls go round without a pause/,
+    expects: /^follows: a sign-in that is owed does not go at once/,
   },
   {
     name: "31 a lost answer to a repeat counts as a standstill of the mail",
@@ -194,7 +192,7 @@ export const LIST_CONTROLS: readonly Control[] = [
   },
   {
     name: "59 a stored sign-in leaves another sign-in owed",
-    edits: [["list-answer.ts", "state.debts.start === call.debts.start", "false"]],
+    edits: [["follows.ts", "debts.start === call.debts.start", "false"]],
     expects: /^calls: unowed_start/,
   },
 ];

@@ -14,9 +14,9 @@ import { MemoryHub } from "../../test/native/memory-nats";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { brokerSignIn } from "../native/broker-sign-in";
+import { MailLink } from "../native/mail-link";
 import { readRoleCopy } from "../native/read-copy";
 import type { RoleRequest } from "../native/role";
-import { RoleLink } from "../native/role-link";
 import type { NatsToken } from "../nats-credential";
 
 const REAL = { ...native };
@@ -42,7 +42,7 @@ function linked() {
   const clock = new Timeline(1_800_000_000_000, 20);
   const hub = new MemoryHub(clock);
   const pushes: unknown[] = [];
-  const link = new RoleLink({
+  const link = new MailLink({
     connection: hub.connect(),
     rights: RIGHTS,
     session: SESSION,

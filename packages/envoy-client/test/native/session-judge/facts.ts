@@ -207,11 +207,15 @@ export interface Facts {
   readonly question: "open" | "answered" | undefined;
   readonly place: { readonly store: string; readonly seq: bigint };
   readonly isSilent: boolean;
+  /** @internal The same for the receipts and the refusals. */
+  readonly isReceiptSilent: boolean;
   readonly stands: Stands;
   /** @internal Since when the reads can stand still for a library that still knows each message of the pages since then. */
   readonly mayStandSince: number | undefined;
   /** @internal Since when a sign-in is owed. The mail waits for a list from then on, and for no change of a topic. */
   readonly owedAt: number | undefined;
+  /** @internal Since when this connection owes the service a place. */
+  readonly receiptOwedAt: number | undefined;
   /** @internal When the last sign-in was stored: until then the list holds the reads. */
   readonly signedAt: number;
   readonly burst: { readonly at: number; readonly calls: number };

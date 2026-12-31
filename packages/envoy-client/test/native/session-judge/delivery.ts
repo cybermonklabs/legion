@@ -149,5 +149,7 @@ export function mailMissing(facts: Facts, seen: Seen, gaps: number): readonly st
     );
   if (facts.place.seq !== last) missing.push("way out: the place does not reach the end");
   if (facts.isSilent) missing.push("silence: the host never hears that its mail moves again");
+  if (facts.isReceiptSilent)
+    missing.push("silence: the host never hears that its receipts have an answer again");
   return missing;
 }

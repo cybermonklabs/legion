@@ -11,6 +11,7 @@ import {
   isRecoveryOpen,
   type ListCall,
   owe,
+  paysSignIn,
   signIn,
   type TakenList,
   tell,
@@ -232,7 +233,7 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
   const topics = isKnown ? words.map(({ topic }) => topic) : [];
   const named: Follows = {
     ...state,
-    ...(isKnown ? { changes: withWhole(state, words) } : {}),
+    ...(isKnown ? withWhole(state, words) : {}),
     refusals: withoutTopics(state.refusals, topics),
   };
   if (!isHostAsked(state)) return named;
@@ -268,10 +269,7 @@ function takeStored(
       {
         ...adopted,
         under: holdOwnList(state.under, list, call),
-        debts:
-          state.debts.start === undefined || state.debts.start === call.debts.start
-            ? {}
-            : { start: state.debts.start },
+        debts: paysSignIn(state, call) ? {} : { start: state.debts.start },
         changes,
         saved: new Map(
           [...adopted.saved].filter(

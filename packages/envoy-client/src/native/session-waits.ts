@@ -58,6 +58,12 @@ export function reconnect(before: Pace, now: number): Pace {
   return { ...rest, wait: cutTo(wait, Math.max(wait.until, before.closedUntil ?? now)) };
 }
 
+export function endingBy(before: Pace, time: number): Pace {
+  const { wait, closedUntil = time } = before;
+  if (wait === undefined || wait.until <= time) return before;
+  return { ...before, wait: cutTo(wait, Math.max(time, closedUntil)) };
+}
+
 function cutTo(wait: Wait, until: number): Wait {
   const since = Math.min(wait.since, until);
   return { ...wait, since, missingSince: Math.min(wait.missingSince, until), until };
