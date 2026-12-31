@@ -1161,7 +1161,8 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 		for _, event := range later {
-			if event.Notice != nil {
+			life := event.Lifecycle
+			if event.Notice != nil || life != nil && taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change) {
 				return false, nil
 			}
 		}
