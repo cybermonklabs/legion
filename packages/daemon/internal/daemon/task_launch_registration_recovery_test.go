@@ -232,6 +232,9 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 			t.Fatalf("observe the failed task launch: %v", err)
 		}
 	}
+	if spawned := launchRig.rt.CallsOf("Spawn"); len(spawned) != 1 {
+		t.Fatalf("replaying the failed attempt started %d processes, want only the first", len(spawned))
+	}
 	var id int64
 	var createdAt time.Time
 	if err := st.Pool().QueryRow(ctx, `select min(id), min(created_at) from outbox
