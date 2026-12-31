@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A force push of a branch that Dispatch received but could not record is applied at the merge window's next read of the repository, also when GitHub fails that read's queue read or its comparison of the moved default branch. It used to wait for a read in which both succeeded, so the pull requests on that branch kept their old changed-file lists, and their code owners were judged from them.
+  A force push of a branch that Dispatch received but could not record now invalidates the branch's saved changed-file lists at the merge window's next reconcile or repair pass, before that pass reads GitHub. Before, a failed read of the merge queue, or a failed comparison of a moved default branch, stopped the pass first, so the pull requests on that branch kept the lists from before the force push, and a code owner review could be judged from them.
 time: 2026-12-31T02:28:01Z
 custom:
   Issue: INFRA-10216
