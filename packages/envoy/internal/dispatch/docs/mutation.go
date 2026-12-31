@@ -2007,7 +2007,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		if err := checkTableAnchorRows(ctx, tx, artifactID, prevalidated.snapshots); err != nil {
 			return EditOutcome{}, err
 		}
-		write.prevalidated, write.snapshots = prevalidated, prevalidated.snapshots
+		write.prevalidated = prevalidated
 	}
 	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -2065,6 +2065,9 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
 	}
+	if write.outcome.Changed {
+		accesslog.EditOf(ctx).WroteDocument(len(write.written.markdown))
+	}
 	return write.outcome, nil
 }
 
@@ -2076,19 +2079,20 @@ type batchWrite struct {
 	outcome      EditOutcome
 	precondition *model.EditPrecondition
 	prevalidated *prevalidatedBatch
-	snapshots    []tableAnchorSnapshot
 	previous     func() (*pmdoc.RenderedDocument, error)
 	working      stillWorking
 }
 
 func (w *batchWrite) run(start *batchTree, before string) (editBatch, []model.EditBlockPrecondition, error) {
-	prevalidated := w.prevalidated
-	w.prevalidated = nil
-	if prevalidated.serves(start.node, before) {
-		unguarded, err := prevalidated.coverage.unguarded(start, before)
-		return prevalidated.batch, unguarded, err
+	if w.prevalidated.serves(start.node, before) {
+		unguarded, err := w.prevalidated.coverage.unguarded(start, before)
+		return w.prevalidated.batch, unguarded, err
 	}
-	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(w.snapshots), before, w.working)
+	var snapshots []tableAnchorSnapshot
+	if w.prevalidated != nil {
+		snapshots = w.prevalidated.snapshots
+	}
+	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(snapshots), before, w.working)
 }
 
 func (w *batchWrite) options() liveWriteOptions {
@@ -2162,7 +2166,6 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 		rendered = renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, runs: rendered.runs}
 	}
 	rendered.stagedLinks = batch.stagedLinks
-	accesslog.EditOf(ctx).WroteDocument(len(rendered.markdown))
 	outcome.Written = batch.readBack(rendered.tree, rendered.markdown, rendered.offsets)
 	return outcome, written, rendered, nil
 }

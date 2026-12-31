@@ -261,7 +261,7 @@ func requireOneRunToCoverAGuardAsTwoRunsDo(t *testing.T, first, past uint64) {
 					}
 					break
 				}
-				write := batchWrite{ops: edit.ops, precondition: &edit.guard, prevalidated: prevalidated, snapshots: prevalidated.snapshots, working: notInTransaction}
+				write := batchWrite{ops: edit.ops, precondition: &edit.guard, prevalidated: prevalidated, working: notInTransaction}
 				if reads == "another document" {
 					prevalidated.batch.beforeTree = &pmdoc.Node{Type: "doc"}
 				}

@@ -129,6 +129,46 @@ func TestARowDeletionRunsAgainUnderASchemaThatIsInstalledDuringItsCheck(t *testi
 	}
 }
 
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARowDeletionWritesTheDefaultOfASchemaInstalledDuringARefusedAttempt(t *testing.T) {
+	installed := pmdoctest.CalloutKindDefault(t, 1, "warning")
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindDefault(t, 1, "note"))
+	service, artifactID := newResidentReadService(t, "Alpha.\n\n"+tableBatchTable+"\nBravo.\n")
+	tree := liveTree(t, service, artifactID)
+	guard := guardOfTheDocument(t, service, artifactID)
+	peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+	write := func(text string) {
+		peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[2].Children[0].Text = text
+			return tree
+		})
+	}
+	var changed, undone atomic.Bool
+	service.whileComputing = func() {
+		if changed.CompareAndSwap(false, true) {
+			write("Bravo grew longer.")
+		}
+	}
+	service.afterForkRead = func(string) {
+		if changed.Load() && undone.CompareAndSwap(false, true) {
+			write("Bravo.")
+			if err := pmdoc.Install(installed); err != nil {
+				t.Errorf("install a schema during the write's first attempt: %v", err)
+			}
+		}
+	}
+	ops := []model.EditOp{{Op: "retype", Block: tree.Children[0].ID(), Type: "callout"}, deleteFirstRow(tree)}
+	if _, err := joinedApplyOps(service, artifactID, ops, editingSession, &guard); err != nil {
+		t.Fatalf("the edit over an install: %v", err)
+	}
+	if !undone.Load() {
+		t.Fatal("no attempt of the write read the document that the browser had changed")
+	}
+	if stored := roomMarkdown(t, service, artifactID); !strings.Contains(stored, `kind="warning"`) || strings.Contains(stored, "delete") {
+		t.Fatalf("the document holds %q, want the callout with the installed schema's kind and the table without its row", stored)
+	}
+}
+
 func markTableCell(tree *pmdoc.Node, id string) *pmdoc.Node {
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "text" && node.Text == "delete" {
@@ -148,7 +188,9 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 		guard   func(*testing.T, *Service, string) model.EditPrecondition
 		covers  int
 		arrives func(*pmdoc.Node) *pmdoc.Node
+		insert  string
 		refused string
+		offers  string
 		want    string
 	}{
 		{
@@ -174,6 +216,20 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
 			refused: "apply live document operations: document edit precondition failed: document changed",
 		},
+		{
+			name: "an insert that no longer fits is offered the place beside its target", guard: guardOfItsBlocks, covers: 2,
+			arrives: func(tree *pmdoc.Node) *pmdoc.Node {
+				rule, err := parseInput(":::requirement{#r1}\nBravo.\n:::\n")
+				if err != nil {
+					panic(err)
+				}
+				tree.Children[2] = rule.Children[0]
+				return tree
+			},
+			insert: "## H",
+			offers: `(after: "block:r1")`,
+			want:   "Alpha.\n\n" + tableBatchTable + "\n:::requirement{#r1}\nBravo.\n:::\n",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -189,7 +245,11 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 					peer.editTree(row.arrives)
 				}
 			}
-			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha.", With: "Delta."}, deleteFirstRow(tree)}, editingSession, &guard)
+			ops := []model.EditOp{{Op: "replace", Find: "Alpha.", With: "Delta."}, deleteFirstRow(tree)}
+			if row.insert != "" {
+				ops = append(ops, model.EditOp{Op: "insert", After: "Bravo.", Markdown: row.insert})
+			}
+			_, err := joinedApplyOps(service, artifactID, ops, editingSession, &guard)
 			if !arrived.Load() {
 				t.Fatal("the edit was checked before the browser changed the document")
 			}
@@ -203,7 +263,12 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 				}
 				return
 			}
-			if err != nil {
+			if row.offers != "" {
+				var placement *ErrInsertDoesNotFit
+				if !errors.As(err, &placement) || !strings.HasPrefix(err.Error(), "operation 2: ") || namedAnchor.FindString(err.Error()) != row.offers {
+					t.Fatalf("the edit = %v, want the write itself to refuse operation 2 and to offer %s", err, row.offers)
+				}
+			} else if err != nil {
 				t.Fatalf("the edit beside a browser's text: %v", err)
 			}
 			if stored := roomMarkdown(t, service, artifactID); stored != row.want {
