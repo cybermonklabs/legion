@@ -56,7 +56,7 @@ fixture_saved=""
 cleanup() {
   local code=$?
   if [[ -n "$key" ]]; then
-    send PATCH "/api/v1/issues/$key" \
+    send PATCH "/api/v2/issues/$key" \
       "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] || printf 'node-projects.sh: could not close %s: HTTP %s\n' "$key" "$status" >&2
   fi
@@ -166,7 +166,7 @@ census_complete() {
 }
 
 section=create
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
   '{project: $p, title: "Every node names its project", spec: "First paragraph.\n\nSecond paragraph.\n", actor: $a}')"
 want_status 201 "$section" "create an issue"
 key="$(jq -r .key "$work/body")"

@@ -132,7 +132,7 @@ for (const { editorOf, issuePages, labelOf } of PAGES) {
           const held = await holdRequests(
             page,
             "PATCH",
-            new RegExp(`/api/v1/issues/${issue.key}$`)
+            new RegExp(`/api/v2/issues/${issue.key}$`)
           );
           try {
             await save.press("Enter");

@@ -1071,7 +1071,7 @@ function loadOwnedCommentUnderAnotherKey() {
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: OWNER_ISSUE.key, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ tasks: [] }),
   ];
   (api.listComments as Mock<typeof api.listComments>).mockImplementation(async (key) =>
     key === OWNER_ISSUE.key ? [OWNED_COMMENT] : []

@@ -227,7 +227,7 @@ class FakeDispatch {
           ),
       ],
       [
-        /^POST \/api\/v1\/issues$/,
+        /^POST \/api\/v2\/issues$/,
         () => {
           const key =
             this.issueKeys.shift() ??
@@ -260,7 +260,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^PATCH \/api\/v1\/issues\/([^/]+)$/,
+        /^PATCH \/api\/v2\/issues\/([^/]+)$/,
         (key) => {
           const issue = this.issues.get(key);
           if (issue === undefined) return json({ code: "ISSUE_NOT_FOUND" }, 404);
@@ -693,7 +693,7 @@ describe("spec-writing", () => {
     const file = path.join(dir, "fixture.json");
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
-      "alice /api/v1/issues",
+      "alice /api/v2/issues",
       "alice /api/v1/issues/<id>/messages",
       "agent /api/v1/issues/<id>/asks",
       "alice /api/v1/issues/<id>/messages",
@@ -796,7 +796,7 @@ describe("spec-writing", () => {
       dispatch.calls.length = 0;
       await seed.specWriting(path.join(freshDir("seed"), "fixture.json"), src);
       expect(writes(), ask).toEqual([
-        "alice /api/v1/issues",
+        "alice /api/v2/issues",
         "agent /api/v1/issues/<id>/asks",
         "alice /api/v1/issues/<id>/messages",
         "alice /api/v1/issues/<id>/messages",
@@ -823,7 +823,7 @@ describe("spec-rewrite", () => {
   test("creates the issue with the source's old-spec.md as its spec", async () => {
     const dir = freshDir("seed");
     await seed.specRewrite(path.join(dir, "fixture.json"), source("## Summary\n\nThe old spec.\n"));
-    const created = dispatch.calls.find((call) => call.path === "/api/v1/issues");
+    const created = dispatch.calls.find((call) => call.path === "/api/v2/issues");
     expect(created?.body?.spec).toBe("## Summary\n\nThe old spec.\n");
   });
 
@@ -1212,7 +1212,7 @@ describe("tester-proof", () => {
     const file = path.join(freshDir("seed"), "fixture.json");
     await seed.testerProofIssue(file);
     const posts = dispatch.calls.filter((call) => call.method === "POST");
-    expect(`${posts[0]?.who} ${posts[0]?.path}`).toBe("agent /api/v1/issues");
+    expect(`${posts[0]?.who} ${posts[0]?.path}`).toBe("agent /api/v2/issues");
     expect(posts[0]?.body).toMatchObject({ project: WORLD_PROJECT.key, force: true });
     expect(String(posts[0]?.body?.spec)).toContain(":::requirement{#r1}");
     expect(String(posts[0]?.body?.spec)).not.toContain("## Acceptance");
@@ -1433,11 +1433,13 @@ describe("forward", () => {
 
     expect(
       dispatch.calls
-        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .filter(
+          ({ method, path }) => method === "POST" && /^\/api\/v[12]\/issues(?:$|\/)/.test(path)
+        )
         .map(({ path, body }) => [path, body?.title ?? body?.name])
     ).toEqual([
-      ["/api/v1/issues", first.title],
-      ["/api/v1/issues", second.title],
+      ["/api/v2/issues", first.title],
+      ["/api/v2/issues", second.title],
       ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
       ["/api/v1/issues/FWD-1/artifacts", "verification.md"],
     ]);
@@ -1459,12 +1461,14 @@ describe("forward", () => {
 
     expect(
       dispatch.calls
-        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .filter(
+          ({ method, path }) => method === "POST" && /^\/api\/v[12]\/issues(?:$|\/)/.test(path)
+        )
         .map(({ path, body }) => [path, body?.title ?? body?.name])
     ).toEqual([
-      ["/api/v1/issues", first.title],
+      ["/api/v2/issues", first.title],
       ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
-      ["/api/v1/issues", second.title],
+      ["/api/v2/issues", second.title],
     ]);
     expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
   });
@@ -1842,7 +1846,7 @@ describe("controller-p0 seed", () => {
     ]);
     expect(dispatch.issues.get(x.key)?.spec_artifact).toBe(fixture.xSpecId);
     const created = dispatch.calls.filter(
-      ({ method, path }) => method === "POST" && path === "/api/v1/issues"
+      ({ method, path }) => method === "POST" && path === "/api/v2/issues"
     );
     expect(created.map(({ body, who }) => [body?.title, who])).toEqual(
       fixture.issues.map(({ title }) => [title, "alice"])
@@ -1930,7 +1934,7 @@ describe("controller-p0 seed", () => {
     expect(yRow).not.toMatch(/\bP[0-3]\b/i);
     expect(writes).toContainEqual({
       method: "PATCH",
-      path: `/api/v1/issues/${y.key}`,
+      path: `/api/v2/issues/${y.key}`,
       who: "alice",
       body: { rank: { after: x.key } },
     });

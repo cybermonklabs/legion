@@ -18,7 +18,7 @@ export function answerIssuePageReads(
 ): void {
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([])),
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
+    http.get("/api/v2/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],
         has_plan: false,

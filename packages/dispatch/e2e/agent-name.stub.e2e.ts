@@ -21,7 +21,7 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F1b24c7a3-fd6e-45fc-90f6-5a1f062a12f7&read=%2Fapi%2Fv1%2Fasks%2Fd5934e6e-820d-4b96-868f-e4a184dfa025",
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F2ff140bf-fefb-43e4-b2c9-1199bd552808&read=%2Fapi%2Fv1%2Fasks%2Fcc4c3d4a-6bb9-4f05-8f75-f36f7630844c",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {

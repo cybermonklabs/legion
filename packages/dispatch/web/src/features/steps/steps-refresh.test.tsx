@@ -12,7 +12,7 @@ import type { DispatchEvent, IssueSteps } from "../../api/types";
 import { PlanTab } from "../plan/PlanTab";
 import { stepRecord } from "./step-record-fixture";
 
-const NO_STEPS: IssueSteps = { issue: "CORE-1", tasks: [] };
+const NO_STEPS: IssueSteps = { tasks: [] };
 
 const released: DispatchEvent = {
   actor: { id: "legion-daemon:CORE", kind: "session" },
@@ -86,7 +86,6 @@ function columnsReading(text: string): string[] {
 test("an event of the issue redraws the Steps tab's rows with what the records now hold", async () => {
   await onFakeClock(async () => {
     let answer: IssueSteps = {
-      issue: "CORE-1",
       tasks: [
         {
           document: null,
@@ -103,7 +102,6 @@ test("an event of the issue redraws the Steps tab's rows with what the records n
       expect(columnsReading("running")).toEqual(["Result", "Answered by"]);
 
       answer = {
-        issue: "CORE-1",
         tasks: [
           {
             document: null,
@@ -136,7 +134,6 @@ test("a record written 30 seconds after its event shows with no other event and 
 
       await tick(30_000, 1_000);
       answer = {
-        issue: "CORE-1",
         tasks: [
           { document: null, needs: null, steps: [stepRecord({ id: "late-run" })], task: "default" },
         ],
@@ -261,7 +258,6 @@ test("a catch-up read that fails after one that answered keeps the rows, under t
         throw new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
       }
       return {
-        issue: "CORE-1",
         tasks: [
           {
             document: null,

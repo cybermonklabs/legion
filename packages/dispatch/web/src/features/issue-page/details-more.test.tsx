@@ -134,7 +134,7 @@ afterEach(() => setSystemTime());
 let timelineReads: { mockRestore(): void }[] = [];
 beforeEach(() => {
   timelineReads = [
-    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
 });
@@ -171,7 +171,7 @@ function readsHeld(): QueryClient {
   client.setQueryData(["comments", KEY], [OWN_COMMENT]);
   client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
-  client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
+  client.setQueryData(issueStepsQuery(KEY).queryKey, { tasks: [] });
   return client;
 }
 
@@ -2331,7 +2331,6 @@ function handoffsReads(): Mock<typeof api.listHandoffs> {
 
 function stepsOf(...records: (Partial<StepRecord> & Pick<StepRecord, "id">)[]): IssueSteps {
   return {
-    issue: KEY,
     tasks: [
       {
         document: null,
@@ -2535,7 +2534,7 @@ describe("the runs are read as their table says", () => {
       let openedAt = Date.now();
       stepsReads().mockImplementation(async () => {
         readsAt.push(Date.now() - openedAt);
-        return { issue: KEY, tasks: [] };
+        return { tasks: [] };
       });
       const client = readsHeld();
       const hold: DrawerHold = {};

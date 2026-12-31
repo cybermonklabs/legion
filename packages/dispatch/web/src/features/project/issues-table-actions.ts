@@ -6,14 +6,13 @@ import {
   api,
   apiErrorMessage,
   issuePatchRequest,
-  statusChangeRequest,
   type WriteRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { IssueSummary, StatusChangeInput, UpdateIssueInput } from "../../api/types";
+import type { IssueSummary, UpdateIssueInput } from "../../api/types";
 import {
   actionWriteBegins,
   holdHandOff,
@@ -84,7 +83,7 @@ export const ISSUES_NOT_LOADED = "Could not load issues.";
 const mergeReason = (into: string, title: string) =>
   `Merged into ${into} (“${title}”) from the issues table.`;
 
-const REOPEN: StatusChangeInput = { status: "in_progress" };
+const REOPEN = { status: "in_progress" };
 
 function mustReopen(
   target: Pick<IssueSummary, "status">,
@@ -311,18 +310,18 @@ export function useIssueTableActions({
     recovery.record({ reopen: write }, id);
     try {
       const answer = await request(
-        statusChangeRequest(epic, REOPEN),
+        issuePatchRequest(epic, REOPEN),
         `Reopen ${epic} from the issues table`,
         epic,
         write
       );
-      if (answer !== null) mergeIssue(client, answer.issue);
+      if (answer !== null) mergeIssue(client, answer);
     } catch (error) {
       const what = `the reopen of ${epic}`;
       const why =
         error instanceof SendStoppedError
           ? id === undefined
-            ? `${stoppedWriteNote(what, "made", { method: "POST", stopped: error })} Retry it in Pending changes.`
+            ? `${stoppedWriteNote(what, "made", { method: "PATCH", stopped: error })} Retry it in Pending changes.`
             : stoppedWriteNote(what, "made", {
                 anew: `Finish the interrupted action: it reads ${epic} again, and moves no issue under it while it is done.`,
               })

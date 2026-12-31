@@ -130,7 +130,7 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
 
   let historyUnavailable = true;
-  await page.route(`**/api/v1/issues/${issue.key}/steps`, (route) =>
+  await page.route(`**/api/v2/issues/${issue.key}/step-tasks?**`, (route) =>
     historyUnavailable
       ? route.fulfill({
           status: 503,
@@ -316,7 +316,7 @@ async function delayedCurrentSteps(page: Page, action: "back" | "scroll" | "stay
   });
   const steps = Promise.withResolvers<void>();
   let reads = 0;
-  await page.route(`**/api/v1/issues/${issue.key}/steps`, async (route) => {
+  await page.route(`**/api/v2/issues/${issue.key}/step-tasks?**`, async (route) => {
     reads += 1;
     await steps.promise;
     await route.continue();
