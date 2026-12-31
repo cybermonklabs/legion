@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `dropped`, optional, on `SearchStep`, and its schema
+  `SearchColdDrops`, which `GET /api/v1/search-records` and `GET /api/v2/search-records` answer in
+  each record's `steps`: on the `cold_dropped` step, the `count` of the meaning items the search left
+  out because their graphs were not in memory, and a `sample` of at most ten of them, each as its
+  kind and its project, of which a reader gets those of the projects they may see. Every other step,
+  and a record an older build stored, leaves it out.
+time: 2026-12-28T12:36:00Z
+custom:
+    Issue: INFRA-7302

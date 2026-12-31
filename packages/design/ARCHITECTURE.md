@@ -16,6 +16,7 @@ This package has no `AGENTS.md`.
   `EarlyDialogPopup` draws the frame of a dialog without Base UI, for an app that opens a dialog before the script that holds `DialogPopup` has come.
   The two take their look from `src/ui/dialog-look.ts`.
   A pending or refused `Button` stays focusable and suppresses activation.
+  A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.

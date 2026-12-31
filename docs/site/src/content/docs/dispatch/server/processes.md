@@ -144,7 +144,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   Every login that can connect to the database can `LISTEN` to these channels.
   So such an answer holds only what the edits that are not stored yet delete, as numbers of a writer, a position and a length, and names who has the document open by kind and id alone.
   An answer that also said which block has an id now would carry typed words, because a writer can type an id (`:::ask{#some-words}`).
-  Only the count of the conditional edits that wait for one document takes the live processes from the named listener connections, not `server_processes`; it drops the rows of a process without such a connection.
+  The build before also finds the live processes by the names of their listener connections, so this build keeps those names.
 
 Awareness travels on both paths: a process sends each change on the bus and on `dispatch_doc_awareness`, so cursors cross to the build before, and between processes while the bus is down.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
@@ -182,6 +182,7 @@ The maintenance sweep needs a timer because neither a deadline passing nor a pro
 
 **Each process holds its own database connections.**
 A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
+A process with the `api` role also refuses to start where `DISPATCH_MEANING_SLOTS` gives it more [meaning slots](/legion/dispatch/server/search/#meaning-slots) than its shared pool has connections for; with that setting unset, such a process starts and logs a warning.
 The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the default pool sizes and the maximum connections of a process that runs all three roles.
 When clients leave while their requests' statements run, a process can hold more sessions than that until those statements end ([Dropped requests](/legion/dispatch/server/dropped-requests/)).
 
