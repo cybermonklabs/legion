@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -733,7 +734,7 @@ func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	body := core.V2Body[stepWriteInput](r)
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
-		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		held.StepRun = stepHeld(body.StepRun, stored)
 		if body.StartOrdinal != nil {
 			held.StartOrdinal = stored.StartOrdinal
 		}
@@ -741,9 +742,9 @@ func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
+func stepHeld(sent report.StepRun, stored workflowstore.StepRead) report.StepRun {
 	held := sent
-	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
+	held.StepIdentity = identityHeld(sent.StepIdentity, stored)
 	held.Session = heldText(sent.Session, stored.Session)
 	held.Model = heldText(sent.Model, stored.Model)
 	held.SetModel = heldText(sent.SetModel, stored.SetModel)
@@ -762,9 +763,9 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	if sent.Answers != nil {
 		held.Answers = nil
 		if stored.Answers != nil {
-			answers := make([]stepAnswerInput, len(*stored.Answers))
+			answers := make([]report.StepAnswerInput, len(*stored.Answers))
 			for index, answer := range *stored.Answers {
-				answers[index] = stepAnswerInput(answer)
+				answers[index] = report.StepAnswerInput(answer)
 			}
 			held.Answers = &answers
 		}
@@ -778,7 +779,7 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	return held
 }
 
-func identityHeld(sent stepIdentityInput, stored workflowstore.StepRead) stepIdentityInput {
+func identityHeld(sent report.StepIdentity, stored workflowstore.StepRead) report.StepIdentity {
 	held := sent
 	held.Task = heldText(sent.Task, stored.Task)
 	held.Kind = heldText(sent.Kind, stored.Kind)
@@ -814,7 +815,7 @@ func (s *Server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 
 func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingInput {
 	held := sent
-	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
+	held.StepRun = stepHeld(sent.StepRun, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
 		reason := lineending.ToLF(stored.Rating.Reason)
@@ -835,7 +836,7 @@ func (s *Server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request
 
 func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) stepExperimentInput {
 	held := sent
-	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
+	held.StepRun = stepHeld(sent.StepRun, stored)
 	held.Experiment, held.Variant = nil, nil
 	if stored.Experiment != nil {
 		held.Experiment, held.Variant = &stored.Experiment.Experiment, &stored.Experiment.Variant
@@ -845,7 +846,7 @@ func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) ste
 
 func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommitsInput {
 	held := sent
-	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
+	held.StepIdentity = identityHeld(sent.StepIdentity, stored)
 	held.StartCommit = heldText(sent.StartCommit, stored.StartCommit)
 	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
 	held.FixCheck = heldText(sent.FixCheck, stored.FixCheck)
