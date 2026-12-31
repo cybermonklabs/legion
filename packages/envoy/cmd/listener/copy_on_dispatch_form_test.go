@@ -352,7 +352,7 @@ func TestACopyThatNoReadReturnsIsReportedWhereItLies(t *testing.T) {
 			t.Fatalf("store a copy on %s: %v", row.on(row.session), err)
 		}
 		reads.Fail(bustest.SequenceRead, "", -1)
-		reads.Fail(bustest.NextRead, row.on(row.session), -1)
+		reads.Fail(bustest.NextRead, "notifications.agent.ses_nobody_reads_this", -1)
 		before := len(logs.String())
 
 		_, _, err = storedCopy(testwait.Context(t), client, row.asked(row.session), item, ack.Sequence)

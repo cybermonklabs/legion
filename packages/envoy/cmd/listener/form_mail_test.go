@@ -367,7 +367,7 @@ func TestAPassThatDoesNotReachTheEndSavesNoEnd(t *testing.T) {
 			rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
 			place := stored.Record.Next
 			if row.fails {
-				reads.Fail(bustest.NextRead, agent, -1)
+				reads.Fail(bustest.NextRead, "notifications.agent.ses_nobody_reads_this", -1)
 			} else {
 				cfg.keptScanMax = 1
 				first, err := rig.owner.NextStoredMessage(ctx, agent, place)
@@ -674,7 +674,7 @@ func TestAHandoversLastPassCopiesTheMailBeforeAnUnreadableMessage(t *testing.T) 
 	reads.Fail(bustest.LastRead, agent, -1)
 	reads.Before(func(read bustest.StoredRead) {
 		if read.Kind == bustest.NextRead && read.Subject == agent {
-			reads.Fail(bustest.NextRead, agent, -1)
+			reads.Fail(bustest.NextRead, "notifications.agent.ses_nobody_reads_this", -1)
 		}
 	})
 

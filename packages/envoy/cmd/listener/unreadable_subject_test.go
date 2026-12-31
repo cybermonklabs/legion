@@ -121,7 +121,7 @@ func TestATakeoverPassDoesNotFinishOnAMessageItsLeaderListsButCannotRead(t *test
 	t.Parallel()
 	r := newUnreadableTakeover(t, "unread-next")
 	stored := r.write(t, bus.TakeoverRecord{Next: r.first})
-	r.reads.Fail(bustest.NextRead, r.agent(), -1)
+	r.reads.Fail(bustest.NextRead, "notifications.agent.ses_nobody_reads_this", -1)
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 
@@ -208,7 +208,11 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				}
 				r.storeRoleMessage(t, stored, "unread-form")
 				record := r.write(t, miss.record(r.first))
-				reads.Fail(miss.kind, unread, -1)
+				fault := unread
+				if miss.kind == bustest.NextRead {
+					fault = "notifications.agent.ses_nobody_reads_this"
+				}
+				reads.Fail(miss.kind, fault, -1)
 				if miss.listed {
 					mail, err := listAllMail(testwait.Context(t), harness.client)
 					if err != nil || !slices.Equal(mail.bySession[r.previous], []string{stored}) {
@@ -262,7 +266,7 @@ func requireHeldHandoverAlertOnTheMiss(t *testing.T, previous, stored string) {
 	}
 	now := time.Now()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: now.UnixMilli()}
-	reads.Fail(bustest.NextRead, stored, -1)
+	reads.Fail(bustest.NextRead, "notifications.agent.ses_nobody_reads_this", -1)
 	if err := handoverPending(ctx, harness.config, record, successor, now, now.Add(time.Hour)); err != nil {
 		t.Fatalf("hold the handover: %v", err)
 	}
