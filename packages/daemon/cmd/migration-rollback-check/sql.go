@@ -239,9 +239,6 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 			if domains != "" && unrecordable == "" {
 				refusal = fmt.Errorf("%w; the statement also %s", refusal, domains)
 			}
-			if len(settled) > 0 && unrecordable == "" {
-				refusal = fmt.Errorf("%w; the statement also adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", refusal, strings.Join(settled, ", "), unsettled)
-			}
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
 			refused := statementRefusal{finding: finding, err: problem}
 			if unrecordable != "" {
