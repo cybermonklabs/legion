@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -70,8 +72,53 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	if err != nil {
 		return false, err
 	}
+	return t.comment(ctx, tx, left.IssueKey, body, func(b *store.WriteBatch, commentID string) {
+		b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
+	})
+}
+
+// TellMerge tells the issue of n's pull request that GitHub refused the bot's merge, or that the
+// merge gave the default branch a tree that no staging tested.
+func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
+		tx, err := t.s.Begin(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if n.IssueKey != "" {
+			if err := core.LockPatchOwners(ctx, tx, n.IssueKey); err != nil {
+				return false, err
+			}
+		}
+		if owed, err := mergebotstore.TellMergeTx(ctx, tx, n); err != nil || !owed {
+			return false, err
+		}
+		if n.IssueKey == "" {
+			err := tx.Commit(ctx)
+			return err == nil, err
+		}
+		return t.comment(ctx, tx, n.IssueKey, mergeNoticeBody(n), func(*store.WriteBatch, string) {})
+	})
+}
+
+func mergeNoticeBody(n mergebot.MergeNotice) string {
+	if n.TestedTree != "" && n.Tree != n.TestedTree {
+		return fmt.Sprintf("#%d at %.12s merged on %s as %.12s, and the default branch then held a tree that merge bot staging %s did not test.\n"+
+			"Tree: %s\nTested tree: %s\n"+
+			"The merge stands, and the merge bot goes on. Compare the two trees, since no test read the difference before the merge.\n",
+			n.Number, n.Head, n.Repo, n.Commit, n.Staging, n.Tree, n.TestedTree)
+	}
+	body := fmt.Sprintf("#%d at %.12s passed merge bot staging %s on %s, but GitHub refused its merge.\n"+
+		"While that landing is open, the merge bot sends the merge again after 1 minute and then every 10 minutes.\n"+
+		"GitHub's answer:\n", n.Number, n.Head, n.Staging, n.Repo)
+	return body + mergeBotTellEvidence([]string{n.Refused}, contracts.DispatchBlockUnits-text.Units16(body))
+}
+
+func (t *MergeBotTeller) comment(ctx context.Context, tx pgx.Tx, issueKey, body string, record func(b *store.WriteBatch, commentID string)) (bool, error) {
+	s := t.s
 	writes := writequeue.New(tx, writequeue.Hooks{})
-	created, stored, err := s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	created, stored, err := s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(issueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
 		return false, err
 	}
@@ -82,7 +129,7 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 			return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
 		}
 		commentID = payload.ID
-		b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
+		record(b, commentID)
 		return nil
 	}); err != nil {
 		return false, err

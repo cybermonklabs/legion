@@ -104,6 +104,7 @@ func (l *landing) advance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	l.compareTestedTrees(ctx, merges)
 	units := StagingUnits(l.s.Members)
 	l.confirmed = 0
 	for _, unit := range units {
@@ -171,6 +172,10 @@ func (l *landing) advance(ctx context.Context) error {
 		l.confirmed++
 		mainAt = commit
 	}
+	if merges, err = l.store.Merges(ctx, l.s.Repo, l.s.ID); err != nil {
+		return err
+	}
+	l.compareTestedTrees(ctx, merges)
 	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch)
 }
 
@@ -1357,9 +1362,8 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
 		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", mainAt))
 	}
 	if commit.Tree != l.s.Tree {
-		reason := fmt.Sprintf("the merged commit's tree is %s, not the tested tree %s", commit.Tree, l.s.Tree)
-		l.b.log().Error("dispatch: merge bot: the merged commit holds an untested tree", "repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "reason", reason)
-		return l.fail(ctx, reason)
+		l.untestedTree(l.s.Members[len(l.s.Members)-1].Number, mainAt, commit.Tree, l.s.Tree)
+		return l.fail(ctx, fmt.Sprintf("the merged commit's tree is %s, not the tested tree %s", commit.Tree, l.s.Tree))
 	}
 	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
 	if err == nil && !finished && l.s.Tester == TesterBuild {

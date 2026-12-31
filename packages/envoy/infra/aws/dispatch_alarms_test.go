@@ -54,6 +54,16 @@ func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 			message: "dispatch: second pooled connection requested while one is held",
 			args:    []any{"error", poolguard.ErrNestedAcquire, "stack", string(debug.Stack())},
 		},
+		{
+			metric: "MergeBotStandstill", level: slog.LevelWarn,
+			message: "dispatch: merge bot: landing stands still",
+			args:    []any{"repo", "acme/widgets", "reason", "the delivery rank of #2 is not read"},
+		},
+		{
+			metric: "MergeBotUntestedTree", level: slog.LevelError,
+			message: "dispatch: merge bot: a merge gave an untested tree",
+			args:    []any{"repo", "acme/widgets", "number", 2, "tree", "merged", "tested", "staged"},
+		},
 	} {
 		for _, form := range forms {
 			for _, level := range []slog.Level{row.level, slog.LevelInfo} {

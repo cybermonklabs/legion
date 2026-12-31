@@ -21,8 +21,13 @@ type waitingLanding struct {
 
 func newWaitingLanding(t *testing.T, size int, layers ...int) *waitingLanding {
 	t.Helper()
-	w := &waitingLanding{now: time.Now().UTC()}
-	w.stagingRig, w.g = newLandingRigWithSize(t, size, layers...)
+	r, g := newLandingRigWithSize(t, size, layers...)
+	return waitingLandingOn(t, r, g)
+}
+
+func waitingLandingOn(t *testing.T, r *stagingRig, g *landingGitHub) *waitingLanding {
+	t.Helper()
+	w := &waitingLanding{stagingRig: r, g: g, now: time.Now().UTC()}
 	w.staging = w.first(t).ID
 	w.b.Now = func() time.Time { return w.now }
 	return w
@@ -56,7 +61,7 @@ func (w *waitingLanding) nextGroup(t *testing.T, numbers ...int) {
 }
 
 func (w *waitingLanding) warnings(reason string) int {
-	return len(logLines(w.logs.String(), "level=WARN", "a landing waits past its limit and stays open", reason))
+	return len(logLines(w.logs.String(), "level=WARN", "landing stands still", reason))
 }
 
 // requireOpen fails unless the passed staging is in flight, with no failure and no departure.
@@ -170,6 +175,31 @@ func TestALandingGoesOnFromItsStagingOnceTheFactIsThere(t *testing.T) {
 	}
 }
 
+// The staging answer says what a landing waits for once the wait is a minute old, and no longer once
+// the landing goes on.
+func TestALandingShowsWhatItWaitsForAfterAMinute(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	since := w.now
+	rank := &w.pull(2).Rank
+	rank.Known = false
+	w.step(t)
+	w.stepAfter(t, time.Minute-time.Second)
+	if wait := w.first(t).LandingWait; wait != nil {
+		t.Fatalf("the wait shows before it is a minute old: %+v", wait)
+	}
+	w.stepAfter(t, time.Second)
+	wait := w.first(t).LandingWait
+	if wait == nil || wait.Reason != "the delivery rank of #2 is not read" || wait.Member != 2 || !wait.Since.Equal(since) {
+		t.Fatalf("after a minute the staging shows %+v, want #2's rank since %s", wait, since)
+	}
+	mergebot.RestartForTest(w.b)
+	rank.Known = true
+	w.step(t)
+	if wait := w.first(t).LandingWait; wait != nil || len(w.g.merges()) != 1 {
+		t.Fatalf("the landing went on with %v and still shows %+v", w.g.merges(), wait)
+	}
+}
+
 // The error of a failed step stays in the bot's log: the reason goes on the pull requests, where
 // anyone can read it.
 func TestALandingsEndShowsNoErrorOnThePullRequests(t *testing.T) {
@@ -271,7 +301,7 @@ func TestMergeBotStartsNoStagingThatItCouldNotLand(t *testing.T) {
 			if all := r.all(t); len(all) != 0 {
 				t.Fatalf("the bot started %d stagings that it could not land", len(all))
 			}
-			if got := len(logLines(r.logs.String(), "level=WARN", "it starts no staging that it could not land", hold.words)); got != 2 {
+			if got := len(logLines(r.logs.String(), "level=WARN", "landing stands still", "no staging starts", hold.words)); got != 2 {
 				t.Fatalf("over two limits the bot warned %d times:\n%s", got, r.logs.String())
 			}
 			hold.set(r, g, false)
@@ -287,7 +317,7 @@ func TestMergeBotStartsNoStagingThatItCouldNotLand(t *testing.T) {
 func TestMergeBotWarnsOfALandingThatItsModeLeavesOpen(t *testing.T) {
 	w := newWaitingLanding(t, 1)
 	warned := func() int {
-		return len(logLines(w.logs.String(), "level=WARN", "a landing stays open while the mode", w.staging.String()))
+		return len(logLines(w.logs.String(), "level=WARN", "landing stands still", "a passed staging is open", w.staging.String()))
 	}
 	mergebot.WarnInactiveLandingsForTest(t.Context(), w.b)
 	if warned() != 0 {

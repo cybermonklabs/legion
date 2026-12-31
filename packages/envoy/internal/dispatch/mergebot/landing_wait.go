@@ -22,6 +22,8 @@ const LandingWaitLimit = 10 * time.Minute
 // after GitHub's first refusal before it calls again, and LandingWaitLimit after each later one.
 const MergeCallWait = time.Minute
 
+const landingStandsStill = "dispatch: merge bot: landing stands still"
+
 type landWait struct {
 	member   *Member
 	named    []int
@@ -84,6 +86,8 @@ type landingClock struct {
 	at      time.Time
 	warned  time.Time
 	notDone time.Time
+	shown   LandingHold
+	written bool
 }
 
 func (l *landing) step(ctx context.Context) error {
@@ -98,9 +102,10 @@ func (l *landing) step(ctx context.Context) error {
 	l.clock, l.confirmed = clock, clock.merged
 	err := l.advance(ctx)
 	if failing := l.failure != ""; l.confirmed != clock.merged || failing != clock.failing {
-		*clock = landingClock{staging: l.s.ID, merged: l.confirmed, failing: failing, at: l.b.now()}
+		*clock = landingClock{staging: l.s.ID, merged: l.confirmed, failing: failing, at: l.b.now(), shown: clock.shown, written: clock.written}
 	}
 	if err == nil {
+		l.show(ctx, clock, nil)
 		return nil
 	}
 	return l.hold(ctx, clock, err)
@@ -113,8 +118,12 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 	} else {
 		wait = &landWait{reason: "a step of the landing fails each time, with an error that the merge bot's log holds", cause: err}
 	}
+	if ctx.Err() != nil {
+		return err
+	}
+	l.show(ctx, clock, wait)
 	now := l.b.now()
-	if ctx.Err() != nil || now.Sub(clock.at) < LandingWaitLimit {
+	if now.Sub(clock.at) < LandingWaitLimit {
 		return err
 	}
 	log := l.b.log().With("repo", l.s.Repo, "staging", l.s.ID, "since", clock.at, "reason", wait.reason)
@@ -139,9 +148,29 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 	}
 	if now.Sub(clock.warned) >= LandingWaitLimit {
 		clock.warned = now
-		log.Warn("dispatch: merge bot: a landing waits past its limit and stays open")
+		log.Warn(landingStandsStill)
 	}
 	return err
+}
+
+func (l *landing) show(ctx context.Context, clock *landingClock, wait *landWait) {
+	var shown LandingHold
+	var stored *LandingHold
+	if wait != nil && l.b.now().Sub(clock.at) >= MergeCallWait {
+		shown = LandingHold{Reason: wait.reason, Since: clock.at.UTC()}
+		if wait.member != nil {
+			shown.Member = wait.member.Number
+		}
+		stored = &shown
+	}
+	if clock.written && clock.shown == shown {
+		return
+	}
+	if err := l.store.SetLandingWait(ctx, l.s.Repo, l.s.ID, stored); err != nil {
+		l.b.log().Warn("dispatch: merge bot: write what a landing waits for", "repo", l.s.Repo, "staging", l.s.ID, "error", err)
+		return
+	}
+	clock.shown, clock.written = shown, true
 }
 
 func (l *landing) nextGroupGoesWithout(ctx context.Context, m Member) (bool, error) {
@@ -229,7 +258,7 @@ func (b *Bot) landingStartHeld(repo string) bool {
 	}
 	if now.Sub(hold.warned) >= LandingWaitLimit {
 		hold.warned = now
-		b.log().Warn("dispatch: merge bot: it starts no staging that it could not land", "repo", repo, "since", hold.since, "reason", reason)
+		b.log().Warn(landingStandsStill, "repo", repo, "since", hold.since, "reason", "no staging starts: "+reason)
 	}
 	return true
 }
@@ -250,7 +279,7 @@ func (b *Bot) warnInactiveLandings(ctx context.Context, now time.Time) {
 			continue
 		}
 		if found && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
-			b.log().Warn("dispatch: merge bot: a landing stays open while the mode of its repository lets the bot do nothing", "repo", repo, "staging", s.ID, "mode", mode)
+			b.log().Warn(landingStandsStill, "repo", repo, "staging", s.ID, "reason", fmt.Sprintf("a passed staging is open, and the bot does nothing for it in mode %s", mode))
 		}
 	}
 }

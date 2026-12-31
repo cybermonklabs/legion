@@ -469,6 +469,16 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 			description: "A Dispatch caller asked the shared connection pool for a second connection while holding one (`dispatch: second pooled connection requested while one is held`). That is the shape that wedged the pool on 2026-09-24: the second acquire waits for a connection only the callers queued behind the first one's lock can release. The pool guard refuses it rather than deadlocking, so this is a caller that still needs converting, not an outage in progress; read " + logGroup + " for the stack it logs and move that read onto the transaction it is already inside.",
 			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
 		},
+		{
+			alarm:       "merge-bot-standstill",
+			description: "The merge bot has merged nothing for 10 minutes in a repository that has a tested group, or that it could start one in (`dispatch: merge bot: landing stands still`). It keeps the tested group and goes on by itself once the cause ends, so read the line's `reason` in " + logGroup + ": a pull request that it names needs a person, `no staging starts` is the branch's rules or a start that cannot read GitHub, and a mode is this deployment's setting. The line comes again every 10 minutes while the cause stands.",
+			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
+		},
+		{
+			alarm:       "merge-bot-untested-tree",
+			description: "A merge of the merge bot gave the default branch a tree that its staging did not test (`dispatch: merge bot: a merge gave an untested tree`). The merge stands and the landing goes on. Read " + logGroup + " for the pull request, its commit and both trees, and compare the trees: no test read the difference before the merge.",
+			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
+		},
 	}
 	if b.args.Broker != nil {
 		alarms = append(alarms, logAlarm{

@@ -222,8 +222,13 @@ func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) 
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=case when refused_reason='' then clock_timestamp() else refused_at end
-		where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))`, id, kind, reason)
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges a set refused_kind=$2,refused_reason=$3,refused_at=case when refused_reason='' then clock_timestamp() else refused_at end,
+		untold_layers=case when refused_reason<>'' or $2<>all($4::text[]) or exists (
+			select 1 from merge_bot_merges earlier where earlier.repo=a.repo and earlier.staging=a.staging and earlier.id<a.id
+			and earlier.refused_kind=any($4::text[]) and earlier.layers->0->>'number'=a.layers->0->>'number') then untold_layers
+			else array(select (l->>'number')::integer from jsonb_array_elements(a.layers) l
+				where l->>'commit'='' and not coalesce((l->>'observed_merged')::boolean,false)) end
+		where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))`, id, kind, reason, mergebot.GitHubRefusals)
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
 }
 
@@ -234,6 +239,18 @@ func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergeb
 		return updateMergeTx(ctx, tx, id, layers, func(_ mergebot.MergeAction, written []mergebot.MergeLayer) error {
 			_, err := tx.Exec(ctx, `update merge_bot_merges set layers=$2::jsonb where id=$1`, id, written)
 			return err
+		})
+	})
+}
+
+// RecordTestedTrees records the tree that the staging tested for each layer of the confirmed merge id,
+// and the pull requests of owed as owed a notice.
+func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergebot.MergeLayer, owed []int) error {
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		return updateMergeTx(ctx, tx, id, layers, func(_ mergebot.MergeAction, written []mergebot.MergeLayer) error {
+			tag, err := tx.Exec(ctx, `update merge_bot_merges set layers=$2::jsonb,untold_layers=untold_layers||$3::integer[]
+				where id=$1 and confirmed_at is not null`, id, written, owed)
+			return oneRow(tag, err, fmt.Sprintf("merge %d is absent or not confirmed", id))
 		})
 	})
 }
@@ -363,6 +380,9 @@ func updateMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.M
 		}
 		if layer.Tree != "" {
 			written[i].Tree = layer.Tree
+		}
+		if layer.TestedTree != "" {
+			written[i].TestedTree = layer.TestedTree
 		}
 	}
 	return update(a, written)
@@ -513,6 +533,12 @@ func (s *Store) LandingFailure(ctx context.Context, repo string, staging uuid.UU
 	var failure string
 	err := s.pool.QueryRow(ctx, `select landing_failure from merge_bot_stagings where repo=$1 and id=$2`, repo, staging).Scan(&failure)
 	return failure, err
+}
+
+// SetLandingWait writes what the landing in flight waits for, or that it waits for nothing (nil).
+func (s *Store) SetLandingWait(ctx context.Context, repo string, staging uuid.UUID, wait *mergebot.LandingHold) error {
+	_, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings set landing_wait=$3::jsonb where repo=$1 and id=$2 and ended_at is null`, repo, staging, wait)
+	return err
 }
 
 func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {

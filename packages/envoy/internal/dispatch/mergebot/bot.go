@@ -193,9 +193,11 @@ type StagingAccess struct {
 	Proxy *conflicts.Proxy
 }
 
-// Teller tells the issue why a member left a staging, once per staging and head.
+// Teller tells the issue why a member left a staging, once per staging and head, and what a merge
+// of the bot owes it, once per merge.
 type Teller interface {
 	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
+	TellMerge(ctx context.Context, notice MergeNotice) (told bool, err error)
 }
 
 type evaluated struct {

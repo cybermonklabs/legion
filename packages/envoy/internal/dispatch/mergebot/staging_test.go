@@ -241,14 +241,26 @@ func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.S
 	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
-type stagingTeller struct{ pool *store.Pool }
+type stagingTeller struct {
+	pool *store.Pool
+	told *[]mergebot.MergeNotice
+}
 
 func (g stagingTeller) Tell(ctx context.Context, l mergebot.StagingLeft) (bool, error) {
 	tag, err := g.pool.Exec(ctx, `insert into merge_bot_tells(repo,number,head,staging,comment_id) values($1,$2,$3,$4,'comment') on conflict do nothing`, l.Repo, l.Number, l.Head, l.Staging)
 	return tag.RowsAffected() == 1, err
 }
 
+func (g stagingTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
+	tag, err := g.pool.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::integer) where id=$1`, n.Merge, n.Number)
+	if err == nil && g.told != nil {
+		*g.told = append(*g.told, n)
+	}
+	return tag.RowsAffected() == 1, err
+}
+
 type stagingRig struct {
+	told      []mergebot.MergeNotice
 	b         *mergebot.Bot
 	s         *mergebotstore.Store
 	p         *store.Pool
@@ -274,7 +286,7 @@ func newStagingRig(t *testing.T) *stagingRig {
 	d := &stagingPushRuns{}
 	builder.runs = d
 	r := &stagingRig{s: s, p: p, g: g, d: d, builder: builder, tokens: tokens}
-	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p},
+	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p, &r.told},
 		Rules: judgedRules{r}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	mergebot.SweptForTest(r.b, stagingRepo)

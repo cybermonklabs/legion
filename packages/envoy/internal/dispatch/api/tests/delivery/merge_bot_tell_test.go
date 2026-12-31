@@ -186,6 +186,75 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 	}
 }
 
+// A merge owes its pull request's issue one comment: GitHub's first refusal in a staging, or a merge
+// that gave the default branch a tree that the staging did not test.
+func TestMergeBotTellerTellsWhatAMergeOwesItsIssueOnce(t *testing.T) {
+	t.Parallel()
+	const refusal = `HTTP 405: {"message":"Repository rule violations found"}`
+	for _, tc := range []struct {
+		name string
+		owe  func(context.Context, *mergebotstore.Store, int64, mergebot.MergeLayer) error
+		want []string
+	}{
+		{"GitHub refused the merge", func(ctx context.Context, s *mergebotstore.Store, id int64, _ mergebot.MergeLayer) error {
+			return s.RefuseMerge(ctx, id, mergebot.RefusedByGitHub, refusal)
+		}, []string{"but GitHub refused its merge.", "sends the merge again after 1 minute and then every 10 minutes", "GitHub's answer:\n```\n" + refusal + "\n```"}},
+		{"the merge gave another tree", func(ctx context.Context, s *mergebotstore.Store, id int64, layer mergebot.MergeLayer) error {
+			layer.Commit, layer.Tree = strings.Repeat("c", 40), "merged-tree"
+			if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{layer}, false); err != nil {
+				return err
+			}
+			layer.TestedTree = "tested-tree"
+			return s.RecordTestedTrees(ctx, id, []mergebot.MergeLayer{layer}, []int{layer.Number})
+		}, []string{"merged on acme/widgets as cccccccccccc,", "Tree: merged-tree\nTested tree: tested-tree\n", "The merge stands, and the merge bot goes on."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newTellerCase(t, mergebot.ModeLand)
+			s, ctx := mergebotstore.New(database.Pool), t.Context()
+			layer := mergebot.MergeLayer{Number: 2, Head: strings.Repeat("b", 40)}
+			var id int64
+			if err := database.Pool.QueryRow(ctx, `insert into merge_bot_merges(repo,staging,action,main_before,layers) values($1,$2,'success_posted','base',$3) returning id`,
+				left.Repo, left.Staging, []mergebot.MergeLayer{layer}).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if owed, err := s.UntoldMerges(ctx, left.Repo, 10); err != nil || len(owed) != 0 {
+				t.Fatalf("control: a merge with no refusal owes %+v (%v)", owed, err)
+			}
+			if err := tc.owe(ctx, s, id, layer); err != nil {
+				t.Fatal(err)
+			}
+			owed, err := s.UntoldMerges(ctx, left.Repo, 10)
+			if err != nil || len(owed) != 1 || owed[0].IssueKey != "HIDDEN-1" || owed[0].Number != 2 {
+				t.Fatalf("owed notices = %+v (%v), want one to HIDDEN-1 about #2", owed, err)
+			}
+			for i, want := range []bool{true, false} {
+				if told, err := teller.TellMerge(ctx, owed[0]); err != nil || told != want {
+					t.Fatalf("TellMerge %d = %t %v, want %t", i+1, told, err, want)
+				}
+			}
+			var body, issue, actor string
+			if err := database.Pool.QueryRow(ctx, `select body,issue_key,author->>'id' from comments`).Scan(&body, &issue, &actor); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range append(tc.want, "#2 at bbbbbbbbbbbb", left.Staging.String()) {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q in %q", want, body)
+				}
+			}
+			if issue != "HIDDEN-1" || actor != "merge-bot" || strings.Contains(body, "HIDDEN") {
+				t.Errorf("comment by %s on %s: %q", actor, issue, body)
+			}
+			if err := itemblocks.Check("body", body); err != nil {
+				t.Errorf("the body validator refused the comment: %v", err)
+			}
+			if owed, err := s.UntoldMerges(ctx, left.Repo, 10); err != nil || len(owed) != 0 {
+				t.Fatalf("a told merge still owes %+v (%v)", owed, err)
+			}
+		})
+	}
+}
+
 func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 	t.Parallel()
 	teller, database, left := newTellerCase(t, mergebot.ModeStage)

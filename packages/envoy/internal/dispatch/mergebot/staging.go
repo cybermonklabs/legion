@@ -798,6 +798,15 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 				pending = errors.Join(pending, fmt.Errorf("tell #%d in staging %s: %w", l.Number, l.Staging, err))
 			}
 		}
+		if records, ok := b.Stagings.(LandStore); ok {
+			owed, err := records.UntoldMerges(ctx, repo, 100)
+			pending = errors.Join(pending, err)
+			for _, n := range owed {
+				if _, err := b.Teller.TellMerge(ctx, n); err != nil {
+					pending = errors.Join(pending, fmt.Errorf("tell #%d about merge %d: %w", n.Number, n.Merge, err))
+				}
+			}
+		}
 	}
 	ended, err := b.Stagings.StagingRefsToDelete(ctx, repo, StagingRefsKeep)
 	pending = errors.Join(pending, err)

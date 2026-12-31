@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +16,39 @@ func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, com
 		on conflict (repo, number, head, staging) do nothing`,
 		left.Repo, left.Number, left.Head, left.Staging, commentID)
 	return tag.RowsAffected() == 1, err
+}
+
+// TellMergeTx takes the notice that merge n.Merge owes #n.Number, and reports false where another
+// transaction took it.
+func TellMergeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice) (bool, error) {
+	tag, err := tx.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::integer)
+		where id=$1 and $2::integer=any(untold_layers)`, n.Merge, n.Number)
+	return tag.RowsAffected() == 1, err
+}
+
+// untoldMergesRead is how many of a repository's newest merges UntoldMerges reads. The bot tells a
+// notice within a step of the merge, so an older one is owed only where each try failed.
+const untoldMergesRead = 500
+
+var untoldMergesQuery = fmt.Sprintf(`select a.id,a.repo,a.staging,(l->>'number')::integer,l->>'head',coalesce(m->'rank'->>'issue_key',''),
+	a.refused_reason,l->>'commit',coalesce(l->>'tree',''),coalesce(l->>'tested_tree','')
+	from (select * from merge_bot_merges where repo=$1 order by id desc limit %d) a
+	join merge_bot_stagings s on (s.repo,s.id)=(a.repo,a.staging)
+	cross join lateral jsonb_array_elements(a.layers) l
+	cross join lateral jsonb_array_elements(s.members) m
+	where (l->>'number')::integer=any(a.untold_layers) and m->>'number'=l->>'number' and m->>'head'=l->>'head'
+	order by a.id,4 limit $2`, untoldMergesRead)
+
+func (s *Store) UntoldMerges(ctx context.Context, repo string, limit int) ([]mergebot.MergeNotice, error) {
+	rows, err := s.pool.Query(ctx, untoldMergesQuery, repo, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeNotice, error) {
+		var n mergebot.MergeNotice
+		err := row.Scan(&n.Merge, &n.Repo, &n.Staging, &n.Number, &n.Head, &n.IssueKey, &n.Refused, &n.Commit, &n.Tree, &n.TestedTree)
+		return n, err
+	})
 }
 
 func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {

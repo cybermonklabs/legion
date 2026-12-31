@@ -116,13 +116,16 @@ func TestALandingThatGitHubRefusesEachTimeEndsForItsMemberAlone(t *testing.T) {
 	w.stepAfter(t, time.Second)
 	w.requireMerges(t, "at the limit after the second refusal", call, call, call)
 	w.requireOpen(t, "after three refusals, with every member in the next group,")
-	if len(logLines(w.logs.String(), "stays open", "GitHub refused the merge of #1")) == 0 {
+	if len(logLines(w.logs.String(), "landing stands still", "GitHub refused the merge of #1")) == 0 {
 		t.Fatalf("the bot did not warn in GitHub's words:\n%s", w.logs.String())
 	}
 	w.nextGroup(t, 2)
 	w.stepAfter(t, time.Second)
 	w.requireMerges(t, "once the next group goes without the member", call, call, call)
 	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub refused the merge of #1: "+notMergeable)
+	if len(w.told) != 1 || w.told[0].Number != 1 || w.told[0].Head != "head-1" || w.told[0].Refused != notMergeable {
+		t.Fatalf("the issues were told %+v, want one notice of #1 in GitHub's words for three refusals", w.told)
+	}
 }
 
 // A conflict that GitHub reports after it refused a call takes the member out at the next step, with
