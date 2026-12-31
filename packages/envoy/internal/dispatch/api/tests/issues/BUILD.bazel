@@ -401,11 +401,11 @@ go_test(
 postgres_fixture(
     name = "flat_cost_fixture",
     testonly = True,
+    archive = "flat_cost_cluster.tar.zst",
     builder = ":alone_test_inner",
     fingerprint = "flat_cost_fingerprint.json",
-    large = "flat_cost_large.dump",
     runner = "flat-cost-build.sh",
-    small = "flat_cost_small.dump",
+    visibility = ["//bazel/postgres:__pkg__"],
 )
 
 test_parts(
@@ -422,19 +422,9 @@ test_parts(
     ],
     part_inputs = {
         "norace_test": {
-            "data": [
-                ":flat_cost_fingerprint.json",
-                ":flat_cost_large.dump",
-                ":flat_cost_small.dump",
-                "//bazel/postgres:bin_postgres",
-                "//bazel/postgres:postgres",
-            ],
-            "env": {
-                "DISPATCH_FLAT_COST_FINGERPRINT": "$(rlocationpath :flat_cost_fingerprint.json)",
-                "DISPATCH_FLAT_COST_LARGE": "$(rlocationpath :flat_cost_large.dump)",
-                "DISPATCH_FLAT_COST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-                "DISPATCH_FLAT_COST_SMALL": "$(rlocationpath :flat_cost_small.dump)",
-            },
+            "data": [":flat_cost_fingerprint.json"],
+            "env": {"DISPATCH_FLAT_COST_FINGERPRINT": "$(rlocationpath :flat_cost_fingerprint.json)"},
+            "services": ["postgres_dispatch_flat_cost"],
         },
     },
 )

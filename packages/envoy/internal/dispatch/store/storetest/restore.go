@@ -25,22 +25,6 @@ const postgresLibraries = "/usr/lib/postgresql"
 
 var clientMajor = regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
 
-// DeclaredClients uses the two PostgreSQL clients in directory and refuses an unusable input.
-func DeclaredClients(t testing.TB, directory string) Clients {
-	t.Helper()
-	if !filepath.IsAbs(directory) {
-		t.Fatalf("PostgreSQL clients need an absolute directory, got %q", directory)
-	}
-	clients := Clients{dump: filepath.Join(directory, "pg_dump"), restore: filepath.Join(directory, "pg_restore")}
-	for _, path := range []string{clients.dump, clients.restore} {
-		version, err := exec.CommandContext(t.Context(), path, "--version").CombinedOutput()
-		if err != nil || !clientMajor.Match(version) {
-			t.Fatalf("read the version of declared PostgreSQL client %s: %v\n%s", path, err, version)
-		}
-	}
-	return clients
-}
-
 // RequireClients takes the pg_dump and the pg_restore that PATH gives where both are of the major
 // version of database's server or later, else the two of the newest /usr/lib/postgresql/<major>/bin
 // that holds both: PATH's pg_wrapper can run an older client after a newer one is installed. It fails
@@ -116,18 +100,12 @@ func RequireClients(t testing.TB, database *store.Store) Clients {
 func (c Clients) Dump(t testing.TB, database *store.Store, excludedData ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "database.dump")
-	c.DumpTo(t, database, path, excludedData...)
-	return path
-}
-
-// DumpTo writes the database dump to a path supplied by the caller.
-func (c Clients) DumpTo(t testing.TB, database *store.Store, path string, excludedData ...string) {
-	t.Helper()
 	arguments := []string{"--format=custom", "--file=" + path}
 	for _, table := range excludedData {
 		arguments = append(arguments, "--exclude-table-data=public."+table)
 	}
 	runClient(t, c.dump, database.Pool.Config().ConnString(), arguments...)
+	return path
 }
 
 // Restore restores dump into a new database of t's (Empty) and returns its connection string.
@@ -163,13 +141,7 @@ func runClient(t testing.TB, client, databaseURL string, arguments ...string) {
 func Restore(t testing.TB, source *store.Store) *store.Store {
 	t.Helper()
 	clients := RequireClients(t, source)
-	return clients.OpenRestored(t, clients.Dump(t, source))
-}
-
-// OpenRestored opens a store on a fresh database restored from dump.
-func (c Clients) OpenRestored(t testing.TB, dump string) *store.Store {
-	t.Helper()
-	restored, err := store.Open(context.Background(), c.Restore(t, dump), store.WithDecorator(defaultDecorators...))
+	restored, err := store.Open(context.Background(), clients.Restore(t, clients.Dump(t, source)), store.WithDecorator(defaultDecorators...))
 	if err != nil {
 		t.Fatalf("open the restored database: %v", err)
 	}

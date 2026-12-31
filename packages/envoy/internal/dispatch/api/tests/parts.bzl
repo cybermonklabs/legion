@@ -543,7 +543,7 @@ def _declare(name, part, pattern, plain, long, capped, groups, inputs):
         deadline = limit.deadline,
         env = env | inputs.get("env", {}),
         env_inherit = part.env_inherit,
-        services = part.services,
+        services = inputs.get("services", part.services),
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
@@ -557,7 +557,7 @@ def test_parts(long_parts = [], capped_parts = [], part_inputs = {}):
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
-      part_inputs: additional data and environment for named parts of this package.
+      part_inputs: data, environment, and service overrides for named parts of this package.
     """
     groups = _groups()
     plain = None

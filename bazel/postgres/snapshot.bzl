@@ -64,7 +64,7 @@ def _postgres_fixture_impl(ctx):
         ctx.file._clock,
         ctx.file._snapshot,
     ]
-    outputs = [ctx.outputs.small, ctx.outputs.large, ctx.outputs.fingerprint]
+    outputs = [ctx.outputs.archive, ctx.outputs.fingerprint]
     ctx.actions.run_shell(
         command = 'bash "$@"',
         arguments = [file.path for file in files] + [
@@ -92,11 +92,10 @@ def _postgres_fixture_impl(ctx):
 postgres_fixture = rule(
     implementation = _postgres_fixture_impl,
     attrs = {
+        "archive": attr.output(mandatory = True),
         "builder": attr.label(cfg = "target", executable = True, mandatory = True),
         "fingerprint": attr.output(mandatory = True),
-        "large": attr.output(mandatory = True),
         "runner": attr.label(allow_single_file = True, mandatory = True),
-        "small": attr.output(mandatory = True),
         "_clock": attr.label(default = Label("//bazel/postgres:libfixed_clock.so"), allow_single_file = True),
         "_clock_reader": attr.label(
             cfg = "target",

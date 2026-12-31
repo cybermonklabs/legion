@@ -917,6 +917,29 @@ func CopyOf(t testing.TB, source string) string {
 	return newTestDatabase(t, config.Database)
 }
 
+// SavePhysicalFixture closes database and copies its files to a named template in the private
+// build server. The template survives test cleanup so the build can archive the stopped server.
+func SavePhysicalFixture(t testing.TB, database *store.Store, name string) {
+	t.Helper()
+	config := database.Pool.Config()
+	database.Pool.Close()
+	if err := WaitForNoClientSessions(t, config.ConnString()); err != nil {
+		t.Fatalf("close the database before saving fixture %q: %v", name, err)
+	}
+	end, bounded := testdb.ConnectEnd(t)
+	statement := cloneStatement(name, config.ConnConfig.Database) + " allow_connections false"
+	if err := adminExecUntil(end, bounded, statement); err != nil {
+		t.Fatalf("save physical fixture %q: %v", name, err)
+	}
+}
+
+// OpenPhysicalFixture opens an isolated file copy of a named template on the test server.
+func OpenPhysicalFixture(t testing.TB, name string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, name, nil)
+}
+
 // hostPort is the address a connection to host and port dials.
 func hostPort(host string, port uint16) string {
 	return net.JoinHostPort(host, strconv.Itoa(int(port)))

@@ -23,9 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const flatCostAddedIssues = 18_800
+const (
+	flatCostAddedIssues   = 18_800
+	flatCostSmallTemplate = "dispatch_flat_cost_small"
+	flatCostLargeTemplate = "dispatch_flat_cost_large"
+)
 
-var verifyFreshFlatCostFixture = flag.Bool("verify-flat-cost-restore", false, "compare the restored fixture with fresh growth from the small dump")
+var verifyFreshFlatCostFixture = flag.Bool("verify-flat-cost-restore", false, "compare the restored fixture with fresh growth from the small template")
 
 type flatCostFingerprint struct {
 	Time  time.Time
@@ -69,18 +73,21 @@ func buildFlatCostFixture(t *testing.T) {
 	t.Cleanup(stop)
 	seedSmallPriorityWriteFixtureOnClock(t, handler, database, clock.Now)
 	stop()
-	database = withJITOff(t, database)
-	clients := storetest.DeclaredClients(t, filepath.Dir(flatCostFixturePath(t, "DISPATCH_FLAT_COST_POSTGRES")))
 	smallIssues, _ := flatCostCensus(t, database)
 	if smallIssues*flatCostSmallGrowth != flatCostAddedIssues {
 		t.Fatalf("seed has %d issues. Growth at %d per issue must add exactly %d", smallIssues, flatCostSmallGrowth, flatCostAddedIssues)
 	}
+	// The ordinary test vacuums the seed before growing it. Both templates must start from
+	// those pages; a logical reload rebuilds the indexes and changes the measured buffers.
+	vacuumFlatCostFixture(t, database)
 
 	fingerprint := flatCostFingerprint{Time: at, Small: fingerprintFlatCostTables(t, database)}
-	clients.DumpTo(t, database, os.Getenv("DISPATCH_FLAT_COST_BUILD_SMALL"))
-	growFlatCostFixture(t, database, flatCostAddedIssues)
-	fingerprint.Large = fingerprintFlatCostTables(t, database)
-	clients.DumpTo(t, database, os.Getenv("DISPATCH_FLAT_COST_BUILD_LARGE"))
+	storetest.SavePhysicalFixture(t, database, flatCostSmallTemplate)
+
+	large := storetest.OpenPhysicalFixture(t, flatCostSmallTemplate)
+	growFlatCostFixture(t, large, flatCostAddedIssues)
+	fingerprint.Large = fingerprintFlatCostTables(t, large)
+	storetest.SavePhysicalFixture(t, large, flatCostLargeTemplate)
 	encoded, err := json.Marshal(fingerprint)
 	if err != nil {
 		t.Fatalf("encode the fixture fingerprint: %v", err)
@@ -103,14 +110,12 @@ func readRestoredFlatCostFixture(t *testing.T) {
 		t.Fatal("the fixture fingerprint has no build clock")
 	}
 
-	clients := storetest.DeclaredClients(t, filepath.Dir(flatCostFixturePath(t, "DISPATCH_FLAT_COST_POSTGRES")))
-	smallDump := flatCostFixturePath(t, "DISPATCH_FLAT_COST_SMALL")
-	small := clients.OpenRestored(t, smallDump)
-	large := clients.OpenRestored(t, flatCostFixturePath(t, "DISPATCH_FLAT_COST_LARGE"))
+	small := storetest.OpenPhysicalFixture(t, flatCostSmallTemplate)
+	large := storetest.OpenPhysicalFixture(t, flatCostLargeTemplate)
 	requireFlatCostFingerprint(t, "restored small fixture", small, fingerprint.Small)
 	requireFlatCostFingerprint(t, "restored large fixture", large, fingerprint.Large)
 	if *verifyFreshFlatCostFixture {
-		fresh := storetest.ClockAt(t, clients.OpenRestored(t, smallDump), fingerprint.Time)
+		fresh := storetest.ClockAt(t, storetest.OpenPhysicalFixture(t, flatCostSmallTemplate), fingerprint.Time)
 		growFlatCostFixture(t, fresh, flatCostAddedIssues)
 		requireFlatCostFingerprint(t, "freshly grown large fixture", fresh, fingerprint.Large)
 	}
