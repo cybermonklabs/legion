@@ -72,8 +72,17 @@ func TestProjectReleaseStateContractBoundary(t *testing.T) {
 			if below && carried {
 				t.Errorf("caller at %d was served projectRelease %s", contract, served)
 			}
-			if !below && !bytes.Equal(served, wantRelease) {
-				t.Errorf("caller at %d was served projectRelease %s, want %s", contract, served, wantRelease)
+			want := wantRelease
+			if contract < entryNumber(releaseBootStartUnknownContract) {
+				older, _ := withoutBootStartUnknown(state)
+				narrowed, err := json.Marshal(older.ProjectRelease)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = narrowed
+			}
+			if !below && !bytes.Equal(served, want) {
+				t.Errorf("caller at %d was served projectRelease %s, want %s", contract, served, want)
 			}
 			said := slices.ContainsFunc(lines, func(line narrowingLine) bool { return line.Dropped == "projectRelease" })
 			if said != below {
@@ -188,6 +197,9 @@ func goldenProjectRelease() ProjectReleaseResponse {
 					Ended: "project_release", BootStarts: true},
 				{Token: "legion-legion-legion-210-tester", Issue: "LEGION-210", Role: claim.RoleTester, Session: "ses_tester",
 					Ended: "queued"},
+				{Token: "legion-legion-legion-211-architect", Issue: "LEGION-211", Role: claim.RoleArchitect, Session: "ses_architect_211",
+					Ended: "project_release", BootStartUnknown: true,
+					Detail: "LEGION-211 waits for an admission slot, and admission decides when the task roster starts its task"},
 				{Token: "legion-legion-legion-212-planner", Issue: "LEGION-212", Role: claim.RolePlanner, Session: "ses_planner",
 					Ended: "working", Detail: "not stopped by the release within 20s: it stands working"},
 			},

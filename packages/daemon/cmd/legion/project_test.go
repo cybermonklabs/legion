@@ -443,8 +443,11 @@ func TestProjectReleaseFindsTheDaemonAsLegionStateDoes(t *testing.T) {
 }
 
 func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
+	unknown := api.ReleasedClaim{Token: "legion-legion-legion-211-architect", Issue: "LEGION-211", Role: legionclaim.RoleArchitect,
+		Session: "ses_unknown", Ended: "project_release", BootStartUnknown: true,
+		Detail: "LEGION-211 waits for an admission slot, and admission decides when the task roster starts its task"}
 	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{releasedCleanPod, releasedCache},
-		[]api.ReleasedClaim{releasedArchitect, releasedImplementer}))
+		[]api.ReleasedClaim{releasedArchitect, releasedImplementer, unknown}))
 	code, out, errb := d.projectRelease(d.reach()...)
 	if code != 0 || errb != "" {
 		t.Fatalf("legion project release = %d, stderr %q; want 0 and nothing said", code, errb)
@@ -455,6 +458,8 @@ func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
 		"sandbox legion-legion-cache-acme-widgets cache - deleted",
 		"claim legion-legion-legion-208-architect LEGION-208 architect ses_architect project_release (the next boot starts it)",
 		"claim legion-legion-legion-208-implementer LEGION-208 implementer ses_implementer project_release (the next boot starts it)",
+		"claim legion-legion-legion-211-architect LEGION-211 architect ses_unknown project_release (whether the next boot starts it is not known) " +
+			"(LEGION-211 waits for an admission slot, and admission decides when the task roster starts its task)",
 	}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("legion project release printed\n%s\nwant\n%s", out, strings.Join(want, "\n"))
@@ -593,7 +598,10 @@ func TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers(t *testing.T) {
 				Commits: &commits, WorkingCopyChanged: &unchanged, OtherImage: true, Asked: []api.ReleasedAsk{{Role: legionclaim.RoleImplementer}}},
 				{Name: "legion-legion-legion-210", Kind: "issue", Issue: "LEGION-210", Outcome: api.ReleaseLeft, Reason: "the ask to its running roles could not be written"}},
 			Claims: []api.ReleasedClaim{{Token: "legion-legion-legion-209-implementer", Issue: "LEGION-209", Role: legionclaim.RoleImplementer,
-				Session: "ses_implementer", Ended: "project_release", BootStarts: true}},
+				Session: "ses_implementer", Ended: "project_release", BootStarts: true},
+				{Token: "legion-legion-legion-210-architect", Issue: "LEGION-210", Role: legionclaim.RoleArchitect, Session: "ses_architect",
+					Ended: "project_release", BootStartUnknown: true,
+					Detail: "ready task build has more than one newest attempt, and the one Dispatch links when it opens the task decides its worker"}},
 		}}}
 	d := newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = release })
 	code, out, errb := d.projectRelease(append(d.reach(), "--dry-run")...)
@@ -610,6 +618,8 @@ func TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers(t *testing.T) {
 		"sandbox legion-legion-legion-209 issue LEGION-209 deleted_lost: the workspace of LEGION-209 held 1 unpushed commit(s) and its working copy no change at the last read; its pod runs an image other than the daemon's own; a release would ask implementer",
 		"sandbox legion-legion-legion-210 issue LEGION-210 left: left because the ask to its running roles could not be written",
 		"claim legion-legion-legion-209-implementer LEGION-209 implementer ses_implementer project_release (the next boot would start it)",
+		"claim legion-legion-legion-210-architect LEGION-210 architect ses_architect project_release (whether the next boot would start it is not known) " +
+			"(ready task build has more than one newest attempt, and the one Dispatch links when it opens the task decides its worker)",
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Fatalf("the dry run printed %q, want the line %q", out, want)

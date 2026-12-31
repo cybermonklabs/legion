@@ -2499,6 +2499,9 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "bootStartUnknown": {
+          "type": "boolean"
+        },
         "bootStarts": {
           "type": "boolean"
         },

@@ -496,11 +496,15 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 			continue
 		}
 		line.Ended = api.ReleasedClaimEndOf(c)
+		if !c.ProjectReleased() {
+			line.BootStarts = false
+			continue
+		}
 		starts, unknown := forecast.starts(line.Token)
 		if err != nil {
-			starts, unknown = false, unread
+			starts, unknown = false, "the release could not read whether the next boot starts it: "+err.Error()
 		}
-		line.BootStarts = c.ProjectReleased() && starts
+		line.BootStarts, line.BootStartUnknown = starts, unknown != ""
 		if unknown != "" {
 			// The line keeps what explains how the claim ended, and adds what the forecast could not tell.
 			line.Detail = storetext.FarSideError(strings.Join(slices.DeleteFunc([]string{detail, unknown}, func(s string) bool { return s == "" }), "; "))
@@ -659,8 +663,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	var admission string
 	if local.stoppedBy == "" && taskIssueWaitsForAdmission(snapshot, local) {
 		local.admitted = true
-		admission = fmt.Sprintf("the next boot's start of this claim is not known: %s waits for an admission slot, and admission decides when the task roster starts its task",
-			issue.Key)
+		admission = fmt.Sprintf("%s waits for an admission slot, and admission decides when the task roster starts its task", issue.Key)
 	}
 	starts := func() (bool, string, error) {
 		if admission != "" {
@@ -729,7 +732,7 @@ func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatc
 	case !planned:
 		return false, ""
 	case !linked:
-		return false, fmt.Sprintf("the next boot's start of this claim is not known: ready task %s has more than one newest attempt, and the one Dispatch links when it opens the task decides its worker",
+		return false, fmt.Sprintf("ready task %s has more than one newest attempt, and the one Dispatch links when it opens the task decides its worker",
 			slot.Key)
 	case taskAgentKey(snapshot, opened) != architect:
 		return false, ""
@@ -748,7 +751,7 @@ func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatc
 				return taskAgentIdentity(l.Agent) == architect && a.Report.Launch == l.Number
 			})
 	}) {
-		return false, fmt.Sprintf("the next boot's start of this claim is not known: ready task %s attests a result the architect reported, and the results Dispatch picks when it opens the task decide its worker",
+		return false, fmt.Sprintf("ready task %s attests a result the architect reported, and the results Dispatch picks when it opens the task decide its worker",
 			slot.Key)
 	}
 	return true, ""

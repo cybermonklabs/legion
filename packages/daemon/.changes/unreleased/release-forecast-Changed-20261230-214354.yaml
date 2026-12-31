@@ -1,11 +1,13 @@
 kind: Changed
 body: |-
     `legion project release` keeps how each claim it stopped ended when it cannot read which of them the next boot
-    starts: the line says `BootStarts` false and its detail says what could not be read, beside any detail that
-    already explains how the claim ended. A root architect's `BootStarts` now follows the boot's own rule and the task
-    roster's choice of worker. Where only Dispatch can tell which worker a ready task gets, or only admission can tell
-    when the architect's issue gets the admission slot the roster needs, the line says `BootStarts` false and its
-    detail says the start is not known.
+    starts, beside any detail that already explains how the claim ended. A root architect's `BootStarts` now follows
+    the boot's own rule and the task roster's choice of worker. A line whose next start the release cannot tell
+    carries the new key `bootStartUnknown` true, `bootStarts` false, and the reason in its detail, and the command
+    prints it "(whether the next boot starts it is not known)". That is so where the release could not read the
+    claims' next start, where only Dispatch can tell which worker a ready task gets, and where only admission can tell
+    when the architect's issue gets the admission slot the roster needs. Daemon API contract entry `20261231012218`
+    (`release-boot-start-unknown`) adds the key; a caller below that entry is served the line without it.
 time: 2026-12-30T21:43:54Z
 custom:
     Issue: INFRA-10280
