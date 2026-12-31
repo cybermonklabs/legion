@@ -357,7 +357,7 @@ func (b *childArchitectBoard) refuses(move intake.DispatchIssue) bool {
 
 func boardActor(move intake.DispatchIssue) map[string]any {
 	if move.ActorSession != "" {
-		return map[string]any{"kind": "session", "id": move.ActorSession}
+		return map[string]any{"kind": "session", "id": move.ActorSession, "proven": true}
 	}
 	return map[string]any{"kind": "user", "id": move.PersonActor}
 }

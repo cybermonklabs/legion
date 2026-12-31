@@ -86,6 +86,7 @@ type taskLifecyclePayload struct {
 	StatusRole        string   `json:"status_role"`
 	LegionLabelChange string   `json:"legion_label_change"`
 	Labels            []string `json:"labels"`
+	StatusRights      *bool    `json:"status_rights"`
 }
 
 func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
@@ -103,8 +104,17 @@ func taskIssueParked(status string) bool {
 }
 
 func (p taskLifecyclePayload) canChangeWork() bool {
-	return p.LegionLabelChange == "removed" ||
+	return p.LegionLabelChange == "removed" || p.explicitStop() ||
 		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")
+}
+
+func (p taskLifecyclePayload) explicitStop() bool {
+	return explicitStop("issue.updated", p.Changed, p.Status, p.StatusRights, p.LegionLabelChange)
+}
+
+func explicitStop(eventType string, changed []string, status string, rights *bool, labelChange string) bool {
+	return eventType == "issue.updated" && labelChange != "removed" && !statusChanged(eventType, changed) && status == "backlog" &&
+		rights != nil && *rights
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -468,7 +478,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d carries no issue fact", event.ID)
 	}
 	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent")}
-	actor := dispatch.Actor(event.Actor)
+	actor := event.Actor.actor()
 	if payload.LegionLabelChange == "removed" {
 		change.RemovedLabel = true
 		// Dispatch lets only a person or the project's controller remove the label.
@@ -476,6 +486,12 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return change, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
+		if issue.ExplicitStop {
+			change.Parked, change.Actor = true, record.StopActorDispatch
+			if controller := payload.StatusRole == "controller"; controller || personOf(actor) != "" {
+				change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
+			}
+		}
 		return change, issue, nil
 	}
 	controller := payload.StatusRole == "controller"
@@ -674,7 +690,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					if err != nil {
 						return TaskReopenRecovery{}, err
 					}
-					authorized := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
+					authorized := personOf(event.Actor.actor()) != "" || payload.StatusRole == "controller"
 					clearsClose := change.Reopened || authorized && taskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
 					if !clearsClose {
 						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not authorize reopening its verified close", event.Seq, issue)

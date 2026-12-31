@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  A managing parent's park of its child is no longer taken a second time from
+  a read of Dispatch. The daemon's walk and the reconciliation listing first
+  take each stored stop the record missed at its own event, with its own
+  actor, and then apply the read once without a stop: the child of a managing
+  parent's park stays unmarked, so its managing parent can run it again, and
+  work that joined the tree after the park keeps running. The park counts as
+  the managing parent's only where Dispatch marks its session as proven and,
+  where Dispatch names the writer of the status, only where that session is
+  the writer; any other park marks the child, as any other park does. A later
+  move of the child, a later explicit backlog by a person or the controller
+  (status_rights with no status change), or a later removal of the legion
+  label decides its stop, not the earlier park.
+time: 2026-12-30T14:22:21Z
+custom:
+  Issue: INFRA-6469

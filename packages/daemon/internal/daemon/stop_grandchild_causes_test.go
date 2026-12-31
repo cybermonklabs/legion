@@ -554,7 +554,7 @@ func (r *gcRig) openBelow() []string {
 // Dispatch names the permission used, and answers its notification.
 func (r *gcRig) localMove(status string, actor dispatch.Actor, statusRole string) intake.IssueHint {
 	r.board.setStatus(gcStopped, status)
-	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": []string{},
+	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": r.board.labelsOf(gcStopped),
 		"resolved_repo": gcRepo, "changed": []string{"status"}, "parent": gcParent}
 	if statusRole != "" {
 		payload["status_role"] = statusRole
@@ -748,6 +748,12 @@ type gcBoard struct {
 	issues map[string]*gcBoardIssue
 	events map[gcEventKey]json.RawMessage
 	nextID int64
+	people map[string]*dispatch.WorkflowPeople
+	proofs map[string]gcProof
+
+	unnamed    bool
+	onEvents   func()
+	onEventsOf string
 }
 
 type gcBoardIssue struct {
@@ -755,6 +761,7 @@ type gcBoardIssue struct {
 	labeled        bool
 	taskParent     bool // the snapshot names the parent's task that binds this child
 	seq            int64
+	statusEvidence *dispatch.WorkflowStatus
 }
 
 type gcEventKey struct {
@@ -800,15 +807,33 @@ func (b *gcBoard) store(key, eventType string, actor dispatch.Actor, payload map
 	issue := b.issues[key]
 	issue.seq++
 	b.nextID++
+	createdAt := time.Date(2026, 12, 27, 12, 0, int(issue.seq), 0, time.UTC)
+	author := map[string]any{"kind": actor.Kind, "id": actor.ID}
+	switch b.proofs[actor.ID] {
+	case gcProven:
+		author["proven"] = true
+	case gcProofFalse:
+		author["proven"] = false
+	}
 	raw, err := json.Marshal(map[string]any{
 		"id": b.nextID, "issue_key": key, "seq": issue.seq, "type": eventType, "notify": true,
-		"actor": map[string]any{"kind": actor.Kind, "id": actor.ID}, "created_at": time.Date(2026, 12, 27, 12, 0, int(issue.seq), 0, time.UTC),
+		"actor": author, "created_at": createdAt,
 		"payload": payload,
 	})
 	if err != nil {
 		panic(err)
 	}
 	b.events[gcEventKey{issue: key, id: b.nextID}] = raw
+	if changed, _ := payload["changed"].([]string); slices.Contains(changed, "status") {
+		status, _ := payload["status"].(string)
+		evidence := dispatch.WorkflowStatus{Value: status, Changed: &dispatch.WorkflowPeopleSource{
+			EventID: b.nextID, Sequence: issue.seq, At: createdAt, Actor: actor,
+		}}
+		if role, ok := payload["status_role"].(string); ok {
+			evidence.WriterRole = &role
+		}
+		issue.statusEvidence = &evidence
+	}
 	return intake.IssueHint{Issue: key, Kind: eventType, Event: b.nextID, Revision: issue.seq, Lifecycle: eventType == "issue.updated"}
 }
 
@@ -840,6 +865,15 @@ func (b *gcBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawM
 // EventsPage serves the events stored on key after `after` in sequence order, as Dispatch does, so
 // the issue worker's read of a history it missed runs here as in production.
 func (b *gcBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	b.mu.Lock()
+	var during func()
+	if key == b.onEventsOf {
+		during, b.onEvents = b.onEvents, nil
+	}
+	b.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var stored []json.RawMessage
@@ -893,7 +927,12 @@ func (b *gcBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.Work
 	}
 	project, _, _ := strings.Cut(key, "-")
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: project, Revision: issue.seq, Open: issue.status != record.DoneStatus,
-		Status: issue.status, Labeled: issue.labeled}
+		Status: issue.status, Labeled: issue.labeled, People: b.people[key]}
+	if evidence := issue.statusEvidence; snapshot.People == nil && !b.unnamed && evidence != nil && evidence.Value == snapshot.Status {
+		status := *evidence
+		status.IssueRevision = snapshot.Revision
+		snapshot.People = &dispatch.WorkflowPeople{Status: status}
+	}
 	if issue.taskParent {
 		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: issue.parent, TaskKey: "default/child"}
 	}
