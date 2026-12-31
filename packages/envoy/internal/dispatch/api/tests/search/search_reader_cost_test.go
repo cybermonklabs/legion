@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -192,8 +193,11 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	began := time.Now()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	served0 := time.Now()
 	seedReaderCostCorpus(t, database)
+	t.Logf("TIMING server %s, seed %s", served0.Sub(began), time.Since(served0))
 
 	stages := []struct {
 		name string

@@ -542,7 +542,10 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, options)))
+	began := time.Now()
+	database := storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, options))
+	t.Logf("TIMING open the cut-reads corpus %s at %s", time.Since(began), began.UTC().Format("15:04:05.000"))
+	return readCutReadsCorpus(t, database)
 }
 
 func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {

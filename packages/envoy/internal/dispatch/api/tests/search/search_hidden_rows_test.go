@@ -351,7 +351,12 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	if meaning != hiddenRowsArmsOff {
 		filled = hiddenRowsVectorBaseFilled(t)
 	}
-	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled))
+	began := time.Now()
+	database := storetest.OpenFilled(t, filled)
+	opened := time.Now()
+	w := newHiddenTwinWorldOn(t, side, meaning, database)
+	t.Logf("TIMING %s: open the hidden-rows template %s at %s, then server and prewarm %s", side, opened.Sub(began), began.UTC().Format("15:04:05.000"), time.Since(opened))
+	return w
 }
 
 func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store) *hiddenTwinWorld {
@@ -1224,6 +1229,8 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 			meaning = hiddenRowsWholeGraphs
 		}
 	}
+	walkBegan := time.Now()
+	defer func() { t.Logf("TIMING whole walk %s", time.Since(walkBegan)) }()
 	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture", meaning), twin: newHiddenTwinWorld(t, "twin", meaning),
 		reads: routes.of(hiddenRowsReads(family)), paths: map[string]int{}}
 	hiddenRowsMeaningBounds(t, walk.fixture, walk.twin)
