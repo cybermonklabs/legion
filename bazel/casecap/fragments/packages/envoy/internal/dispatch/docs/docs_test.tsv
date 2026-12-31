@@ -703,7 +703,6 @@
 ["TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees"]	300
 ["TestAnOwedRowOfAGoneIssueIsDeletedAndTheLoopRests"]	300
 ["TestAnUncontendedEditPublishesAnEmptyLossVerdict"]	300
-["TestAnUndecodableHistoryLoadsAsDocumentUnloadable"]	300
 ["TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch"]	300
 ["TestAnUnrecordedMarkAgesFromItsAuthorsLastBrowserNotTheFirstToClose"]	300
 ["TestAnUnrecordedMarkIsSweptOneTTLAfterItsAuthorDisconnects"]	300
@@ -1090,7 +1089,6 @@
 ["TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing"]	300
 ["TestReadsOfALiveDocumentRunBesideItsPeers"]	300
 ["TestRebuildDocumentRefusesALiveRoom"]	300
-["TestRebuildDocumentRestoresDocumentThatCannotLoad"]	300
 ["TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive"]	300
 ["TestRecordedMarkRefsListsOnlyTheDocumentsAnchoredRows"]	300
 ["TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast"]	300

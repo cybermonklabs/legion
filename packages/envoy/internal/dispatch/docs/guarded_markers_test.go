@@ -92,7 +92,7 @@ func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
 		t.Errorf("the tree of a document whose held-back part does not decode answered %v, want %v", err, ErrDocumentUnloadable)
 	}
 	unmerged := &guardedCuts{parts: map[int64][]byte{1: {0xff}, 2: {0xff}}}
-	if _, err := unmerged.guarded(); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, err := unmerged.guarded(context.Background()); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Errorf("the merge of held-back parts that do not decode answered %v, want %v", err, ErrDocumentUnloadable)
 	}
 }

@@ -305,7 +305,11 @@ test("an entry that applies to the current document offers Apply, which saves it
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
 
   try {
-    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const { queryClient } = renderSignedIn(
+      "alice",
+      <KeptEditsPanel artifactId={artifactId} />,
+      transport.runtime
+    );
     const panel = await screen.findByTestId("kept-edits");
     expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
     await waitFor(() => expect(transport.connections).toHaveLength(1));
@@ -317,6 +321,10 @@ test("an entry that applies to the current document offers Apply, which saves it
 
     await waitFor(() => expect(transport.connections).toHaveLength(2));
     expect(transport.connections[0]?.destroyed).toBe(true);
+    await waitFor(() => {
+      expect(screen.queryByTestId("kept-edits")).toBeNull();
+      expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
+    });
     const held = (await listKeptForInbox("alice")).documents.find(
       (each) => each.artifactId === artifactId
     );
@@ -325,7 +333,6 @@ test("an entry that applies to the current document offers Apply, which saves it
     ]);
     expect(held?.rows[0]?.update).toEqual(source?.update);
     expect(held?.rows[0]?.key).not.toEqual(source?.key);
-    await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
 
     const waiting: PendingState = { count: 1, kept: 0, readOnly: false, stored: true };
     expect(transport.connections[1]?.destroyed).toBe(false);

@@ -3347,6 +3347,7 @@ test("a decision whose document was refused while an older text of it was cached
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the history cannot load" })
   );
+  const getBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const { runtime, view } = renderPane({
     ask: decisionAsk(),
     createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
@@ -3366,6 +3367,7 @@ test("a decision whose document was refused while an older text of it was cached
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
+    getBlocks.mockRestore();
   }
 });
 
