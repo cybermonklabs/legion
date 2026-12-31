@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { Envelope } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import { controllerInbound, matchesRetiredControllerNotice } from "./controller-inbound";
+import {
+  controllerInbound,
+  matchesRetiredControllerNotice,
+  RETIRED_CONTROLLER_CLASS,
+} from "./controller-inbound";
 
 const SESSION = "ses_controller";
 const ROLE = "legion-acme-controller";
@@ -389,4 +394,15 @@ describe("which daemon notices a controller settles unseen", () => {
       expect(await settledUnseen(notice)).toBe(false);
     });
   }
+
+  test("its kinds and classes are the shared fixture the listener's test also reads", () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL("../../contracts/fixtures/retired-controller-notice-kinds.json", import.meta.url),
+        "utf8"
+      )
+    ) as Record<string, string>;
+    expect(Object.keys(fixture).length).toBeGreaterThan(0);
+    expect(Object.fromEntries(RETIRED_CONTROLLER_CLASS)).toEqual(fixture);
+  });
 });
