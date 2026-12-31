@@ -74,7 +74,7 @@ func ParseEventListOptions(r *http.Request) (EventListOptions, error) {
 	if err != nil {
 		return EventListOptions{}, err
 	}
-	excludeTypes, err := parseEventExcludeTypes(query.Get("exclude_types"))
+	excludeTypes, err := parseEventExcludeTypes(strings.Split(query.Get("exclude_types"), ","))
 	if err != nil {
 		return EventListOptions{}, err
 	}
@@ -682,11 +682,10 @@ func parseEventIDs(raw string) ([]int64, error) {
 	return ids, nil
 }
 
-func parseEventExcludeTypes(raw string) ([]string, error) {
-	if strings.TrimSpace(raw) == "" {
+func parseEventExcludeTypes(parts []string) ([]string, error) {
+	if len(parts) == 0 || len(parts) == 1 && strings.TrimSpace(parts[0]) == "" {
 		return nil, nil
 	}
-	parts := strings.Split(raw, ",")
 	if len(parts) > 50 {
 		return nil, Errorf(apicode.InvalidQuery, "exclude_types must include at most 50 values")
 	}

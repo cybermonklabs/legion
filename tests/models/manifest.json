@@ -40,7 +40,7 @@
           "name": "model",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$",
+          "run": "^(TestTheOneHolderModelHolds|TestEachPlantedFaultBreaksTheOneHolderModel)$",
           "tags": ["testhooks"]
         }
       ],
@@ -2032,6 +2032,124 @@
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 80, "module": "notice_delivery_deep" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-service",
+      "kind": "quint",
+      "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, tells the sender of each message that ends unread, and keeps a suspended session's role, also after one of its stores is lost.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-service",
+      "code": ["packages/envoy/rolelease"],
+      "quint": {
+        "main": "role_service_checks.qnt",
+        "module": "role_service_ci",
+        "tests": ["role_service_test.qnt"]
+      },
+      "properties": [
+        { "name": "noMessageEndsUntold", "kind": "hold" },
+        { "name": "noEffectOfAFormerHolder", "kind": "hold" },
+        { "name": "noActOfAFormerHolder", "kind": "hold" },
+        { "name": "noSuspendedRoleLost", "kind": "hold" },
+        { "name": "noAgentShutOut", "kind": "hold" },
+        { "name": "delivered", "kind": "witness" },
+        { "name": "endedByAge", "kind": "witness" },
+        { "name": "keptThroughALoss", "kind": "witness" },
+        { "name": "changedHands", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "epoch-does-not-start-at-the-clock",
+          "patch": "tests/models/role-service/faults/epoch-does-not-start-at-the-clock.patch",
+          "violates": "noEffectOfAFormerHolder"
+        },
+        {
+          "name": "destination-takes-a-lower-epoch",
+          "patch": "tests/models/role-service/faults/destination-takes-a-lower-epoch.patch",
+          "violates": "noEffectOfAFormerHolder"
+        },
+        {
+          "name": "former-holder-may-act",
+          "patch": "tests/models/role-service/faults/former-holder-may-act.patch",
+          "violates": "noActOfAFormerHolder"
+        },
+        {
+          "name": "copy-deleted-before-the-notice",
+          "patch": "tests/models/role-service/faults/copy-deleted-before-the-notice.patch",
+          "violates": "noMessageEndsUntold"
+        },
+        {
+          "name": "gap-counts-as-released",
+          "patch": "tests/models/role-service/faults/gap-counts-as-released.patch",
+          "violates": "noAgentShutOut"
+        },
+        {
+          "name": "lease-written-over-a-newer-one",
+          "patch": "tests/models/role-service/faults/lease-written-over-a-newer-one.patch",
+          "violates": "noEffectOfAFormerHolder"
+        },
+        {
+          "name": "outcome-before-the-copy",
+          "patch": "tests/models/role-service/faults/outcome-before-the-copy.patch",
+          "violates": "noMessageEndsUntold"
+        },
+        {
+          "name": "soft-claim-ignores-the-key",
+          "patch": "tests/models/role-service/faults/soft-claim-ignores-the-key.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["softClaimAfterALossTest"]
+        },
+        {
+          "name": "none-waits-before-the-key",
+          "patch": "tests/models/role-service/faults/none-waits-before-the-key.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["softClaimAfterALossTest"]
+        },
+        {
+          "name": "pass-takes-a-lost-lease-as-released",
+          "patch": "tests/models/role-service/faults/pass-takes-a-lost-lease-as-released.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["passAfterALossTest"]
+        },
+        {
+          "name": "key-deleted-before-the-lease",
+          "patch": "tests/models/role-service/faults/key-deleted-before-the-lease.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["crashOfAHardClaimTest"]
+        },
+        {
+          "name": "own-claim-deletes-its-key",
+          "patch": "tests/models/role-service/faults/own-claim-deletes-its-key.patch",
+          "violates": "noSuspendedRoleLost",
+          "tests": ["ownClaimUnderWayTest"]
+        },
+        {
+          "name": "release-leaves-the-key",
+          "patch": "tests/models/role-service/faults/release-leaves-the-key.patch",
+          "violates": "noAgentShutOut",
+          "tests": ["releaseOfAMarkedSessionTest"]
+        },
+        {
+          "name": "delete-of-a-newer-copy",
+          "patch": "tests/models/role-service/faults/delete-of-a-newer-copy.patch",
+          "violates": "noMessageEndsUntold",
+          "tests": ["slowEndOfAnOldCopyTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "50s",
+          "legs": [
+            { "name": "tests", "stages": ["typecheck", "test"] },
+            { "name": "searches", "stages": ["typecheck", "simulate", "exhaustive"] }
+          ],
+          "simulate": { "seed": "0x8632", "samples": 1500, "steps": 30 },
+          "exhaustive": { "workers": 4, "heap": "3G", "view": "view" }
+        },
+        "deep": {
+          "simulate": { "samples": 100000, "steps": 60, "module": "role_service_deep" }
         }
       },
       "inputs": []

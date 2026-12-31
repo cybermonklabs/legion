@@ -120,6 +120,10 @@ func readIssueApprovalGate(t *testing.T, handler http.Handler, key string) json.
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		apitest.RequireGateStatus(t, response, http.StatusOK)
+		_, documents := apitest.DecodeBody[map[string]json.RawMessage](t, response)["artifacts"]
+		if left := strings.Contains(target, "exclude=artifacts"); documents == left {
+			t.Fatalf("GET %s: answers artifacts = %t, want %t", target, documents, !left)
+		}
 		return apitest.DecodeBody[apitest.GateReadRow](t, response).Gate
 	}
 	gate := read("/api/v1/issues/" + key)
