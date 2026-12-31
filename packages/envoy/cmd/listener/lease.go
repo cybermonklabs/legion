@@ -377,11 +377,11 @@ func (l *lease) wake() {
 
 // Release stops the lease and marks this process's record released, so a standby takes it at its next
 // poll with no TTL wait. It returns nil only once the record is released or shown to be another
-// pod's: a record whose release failed, or a take whose answer never came, stays owed, and the next
-// Release tries it again. A Release during another one leaves the record to that one and returns nil
-// at once. The released record keeps the flags as they stand, and a term whose validity had run out
-// leaves it unsettled. No write outlives ctx: once it has ended Release returns its error,
-// and a standby takes the record as an expired one.
+// pod's, except during another Release: then it leaves the record to that one and returns nil at
+// once, whatever becomes of it. A record whose release failed, or a take whose answer never came,
+// stays owed, and the next Release tries it again. The released record keeps the flags as they stand,
+// and a term whose validity had run out leaves it unsettled. No write outlives ctx: once it has ended
+// Release returns its error, and a standby takes the record as an expired one.
 func (l *lease) Release(ctx context.Context) error {
 	l.mu.Lock()
 	stop, done := l.stop, l.done

@@ -49,6 +49,7 @@ type receiveConfig struct {
 	settleCap       time.Duration
 	durablePoll     time.Duration
 	moveRetry       time.Duration
+	moveAgain       time.Duration
 	alarmAfter      time.Duration
 	alarmEvery      time.Duration
 	inProgressEvery time.Duration
@@ -62,6 +63,7 @@ func productionReceiveConfig() receiveConfig {
 		settleCap:       consumerAckWait + settleMargin,
 		durablePoll:     durablePoll,
 		moveRetry:       10 * time.Second,
+		moveAgain:       10 * time.Minute,
 		alarmAfter:      listenerDurableTakeoverAlarmAfter,
 		alarmEvery:      durableTakeoverAlarmEvery,
 		inProgressEvery: inProgressEvery,
@@ -602,6 +604,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	t := &receiveTerm{
 		receiver:  r,
 		subject:   subject,
+		moveTried: time.Now(),
 		bindCtx:   termCtx,
 		queue:     make(chan *nats.Msg, receiveQueueCapacity),
 		unsettled: map[*nats.Msg]struct{}{},
@@ -845,8 +848,10 @@ func (r *durableReceiver) probe(ctx context.Context) error {
 			return nil
 		}
 		if report.SubscriptionValid && report.deliversHere(info) {
-			err = r.correctReceived(ctx, t, conn, reconnects, info)
-			return err
+			if err := r.correctReceived(ctx, t, conn, reconnects, info); err != nil {
+				return err
+			}
+			return r.moveAgain(ctx, t)
 		}
 	}
 	return errDurableUnbound
