@@ -22,10 +22,10 @@ create table ci_repair_passes (
 );
 create table ci_repair_turns (
     installation_id bigint primary key,
-    rest_lost_lead integer not null,
-    rest_open_lead integer not null,
-    graphql_lost_lead integer not null,
-    graphql_open_lead integer not null,
+    rest_lost_lead bigint not null,
+    rest_open_lead bigint not null,
+    graphql_lost_lead bigint not null,
+    graphql_open_lead bigint not null,
     rest_went_last boolean not null
 );
 do $$
