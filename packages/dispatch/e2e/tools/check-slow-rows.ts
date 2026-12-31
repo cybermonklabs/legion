@@ -6,16 +6,18 @@ import * as ts from "typescript";
 import { stripComments } from "../../web/src/__tests__/strip-comments";
 
 const usage =
-  "usage: bun e2e/tools/check-slow-rows.ts <report.json> [--slow-ms <n>] [--dir <e2e>]\n" +
+  "usage: bun e2e/tools/check-slow-rows.ts <report.json> [--slow-ms <n>] [--dir <e2e>] [--seed-cost <json>]\n" +
   "  <report.json>  a Playwright JSON report (--reporter=json, PLAYWRIGHT_JSON_OUTPUT_NAME)\n" +
   "  --slow-ms      the threshold a row carries a marker for (default 2000)\n" +
-  "  --dir          the directory whose *.e2e.ts hold the markers (default e2e)";
+  "  --dir          the directory whose *.e2e.ts hold the markers (default e2e)\n" +
+  "  --seed-cost    lane-cost.ts --requests <dir> --json output for the same run";
 
 const markerPattern = /^\s*\/\/\s*SLOW\(>=2s\):\s*(?<reason>.+?)\s*$/u;
 const describePattern = /^\s*test\.describe[.(]/u;
 const testPattern = /^\s*test[.(]/u;
 const titlePattern = /^\s*test(?:\.[A-Za-z]+)*\(\s*(?<title>"(?:[^"\\]|\\.)*")/u;
 const aliasPattern = /^\s*const\s+(?<name>\w+)\s*=\s*(?:test\.extend|stubbed)\s*[<(]/u;
+const seedLimitMs = 2000;
 const calleePattern = /^\s*(?<name>\w+)[.(]/u;
 const pushImportPattern = /^\s*import\s*\{([^}]+)\}\s*from\s*["']\.\/push-rig["']/gmu;
 const pushBindingPattern = /^\s*pushTest(?:\s+as\s+(?<name>\w+))?\s*$/u;
@@ -188,11 +190,43 @@ export function judge(rows: readonly Row[], markers: readonly Marker[], slowMs: 
   };
 }
 
-function readArguments(): { report: string; slowMs: number; dir: string } {
+interface SeedAttempt {
+  readonly identity: string;
+  readonly retry: number;
+  readonly seedPhaseMs: number;
+  readonly blockState: boolean;
+}
+
+function readSeedAttempts(path: string): readonly SeedAttempt[] {
+  const { seed } = JSON.parse(readFileSync(path, "utf8")) as {
+    seed?: { attempts?: SeedAttempt[] };
+  };
+  const attempts = seed?.attempts;
+  if (
+    !Array.isArray(attempts) ||
+    attempts.length === 0 ||
+    attempts.some(
+      (attempt) =>
+        typeof attempt?.identity !== "string" ||
+        !Number.isFinite(attempt.retry) ||
+        !Number.isFinite(attempt.seedPhaseMs) ||
+        typeof attempt.blockState !== "boolean"
+    )
+  ) {
+    throw new Error(`${path} has no seed-phase evidence with blockState steps`);
+  }
+  return attempts;
+}
+
+function readArguments(): { report: string; slowMs: number; dir: string; seedCost?: string } {
   try {
     const { positionals, values } = parseArgs({
       allowPositionals: true,
-      options: { dir: { type: "string" }, "slow-ms": { type: "string" } },
+      options: {
+        dir: { type: "string" },
+        "seed-cost": { type: "string" },
+        "slow-ms": { type: "string" },
+      },
       strict: true,
     });
     const slowMs = Number(values["slow-ms"] ?? 2000);
@@ -200,7 +234,7 @@ function readArguments(): { report: string; slowMs: number; dir: string } {
     if (positionals.length !== 1 || !Number.isFinite(slowMs) || slowMs <= 0 || dir === "") {
       throw new Error(usage);
     }
-    return { dir, report: positionals[0], slowMs };
+    return { dir, report: positionals[0], seedCost: values["seed-cost"], slowMs };
   } catch {
     console.error(usage);
     process.exit(2);
@@ -208,13 +242,30 @@ function readArguments(): { report: string; slowMs: number; dir: string } {
 }
 
 if (import.meta.main) {
-  const { dir, report, slowMs } = readArguments();
+  const { dir, report, seedCost, slowMs } = readArguments();
   const rows = reportRows(JSON.parse(readFileSync(report, "utf8")));
   const markers = readdirSync(dir)
     .filter((name) => name.endsWith(".e2e.ts"))
     .sort()
     .flatMap((name) => markersIn(name, readFileSync(join(dir, name), "utf8")));
   const verdict = judge(rows, markers, slowMs);
+  let slowSeeds: readonly SeedAttempt[] = [];
+  if (seedCost !== undefined) {
+    try {
+      slowSeeds = readSeedAttempts(seedCost).filter(
+        ({ blockState, seedPhaseMs }) => !blockState && seedPhaseMs > seedLimitMs
+      );
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+      process.exit(2);
+    }
+  }
+  if (slowSeeds.length > 0) {
+    console.error(`rows over ${seedLimitMs} ms of seeding without blockState:`);
+    for (const { identity, retry, seedPhaseMs } of slowSeeds) {
+      console.error(`  ${identity} (attempt ${retry + 1}, ${seedPhaseMs} ms)`);
+    }
+  }
 
   if (verdict.unmarked.length > 0) {
     console.error(`rows at or above ${slowMs} ms with no // SLOW(>=2s) comment:`);
@@ -235,5 +286,6 @@ if (import.meta.main) {
       `not run), markers earned ${verdict.markersUsed} (${verdict.markersInBand} by a row inside ` +
       `the band below ${slowMs} ms rather than at or over it)`
   );
-  if (verdict.unmarked.length > 0 || verdict.stale.length > 0) process.exit(1);
+  if (verdict.unmarked.length > 0 || verdict.stale.length > 0 || slowSeeds.length > 0)
+    process.exit(1);
 }

@@ -24,6 +24,7 @@ type connectionState struct {
 	issue         issueRead
 	added         bool
 	admission     *schemaAdmission
+	config        websocket.ConnectionConfig
 	page          *pageAwareness
 	held          *roomState
 	previousHolds []*roomState
@@ -443,7 +444,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			return err
 		}
 	}
-	owed, _, err := readOwedSettlement(ctx, rooms, room)
+	owed, err := settlementPending(ctx, rooms, room)
 	if err != nil {
 		return err
 	}

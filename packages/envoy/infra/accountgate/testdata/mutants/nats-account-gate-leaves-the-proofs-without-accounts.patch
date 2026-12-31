@@ -1,0 +1,14 @@
+# nats-account-gate-leaves-the-proofs-without-accounts: a hub that went back to no accounts keeps its proofs.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareAsksNothingOfAHubWithoutAccounts
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -128,7 +128,7 @@
+ 	if _, err := g.hub(ctx); err != nil {
+ 		return Passed{}, err
+ 	}
+-	return Passed{}, g.withdrawStanding(ctx)
++	return Passed{}, nil
+ }
+ 
+ func (g gate) withdrawStanding(ctx context.Context) error {
