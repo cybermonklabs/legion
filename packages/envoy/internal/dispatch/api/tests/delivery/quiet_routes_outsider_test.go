@@ -11,17 +11,20 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes: a deploy, a decision and a label
-// write of the merge window belong to a merged pull request of VAULT's, and a CI reconcile pass stopped
-// at it. Once VAULT is private, alice, whom its list names, is answered on each route the row she was
-// answered before, byte for byte, and bob, whom it does not name, is answered no word of VAULT's: not
-// its key, nor the title of the issue or of the pull request. The number and the commit may stay. While
-// VAULT is public both are answered the same bytes. VAULT's exclusion roster answers the broker service
+// write of the merge window belong to a pull request of VAULT's, it stands past the cap of the merge
+// queue, and a CI reconcile pass stopped at it. Once VAULT is private, alice, whom its list names, is
+// answered on each route what she was answered before, byte for byte but for the time of the read, and
+// bob, whom it does not name, is answered no word of VAULT's: not its key, nor the title of the issue
+// or of the pull request. The number and the commit may stay. While VAULT is public both are answered
+// the same bytes. VAULT's exclusion roster answers the broker service
 // configured for it with its members, and refuses alice and bob alike, naming none.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testing.T) {
 	t.Parallel()
@@ -29,7 +32,10 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		repo, day = "acme/widgets", "2026-12-07"
 		service   = "roster-reader"
 	)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ExclusionRosterReaders: map[string]string{"VAULT": service}})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		ExclusionRosterReaders: map[string]string{"VAULT": service},
+		DeliveryTestOptions:    apitest.DeliveryTestOptions{MergeWindowRepos: []string{repo}, MergeWindowQueueCaps: mergewindow.QueueCaps{repo: 1}},
+	})
 	apitest.SeedPeople(t, rig.Database, "alice", "bob")
 	apitest.CreateTestProject(t, rig.Handler, "HUB", "VAULT")
 	apitest.SeedExec(t, rig.Database, "VAULT's guest", `insert into project_access (project_key, principal_kind, principal, added_by)
@@ -59,12 +65,18 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	apitest.SeedExec(t, rig.Database, "the pull request the pass stopped at", `update ci_reconcile_passes set cursor_from = $1, cursor_number = $1 where id = $2`, vaultRankedPull, pass)
 
 	vaultCommit, hubCommit := fmt.Sprintf("%040d", vaultRankedPull), fmt.Sprintf("%040d", hubRankedPull)
+	apitest.SeedExec(t, rig.Database, "the repository the merge window serves", `insert into merge_window_repositories
+		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', $2, now())`, repo, []string{checknames.MergeWindowCheck})
+	apitest.SeedExec(t, rig.Database, "a merge queue past its cap", `insert into merge_window_queues (repo, read_at, entries) values ($1, now(), $2)`, repo,
+		fmt.Sprintf(`[{"number": %d, "head": %q, "group": "group-1", "position": 1, "state": "AWAITING_CHECKS"}, {"number": %d, "head": %q, "position": 2, "state": "QUEUED"}]`,
+			hubRankedPull, hubCommit, vaultRankedPull, vaultCommit))
 	passRow := fmt.Sprintf(`"id":%d,`, pass)
 	routes := map[string][]string{
 		"/api/v1/deploys?repo=" + repo:                                {vaultCommit, hubCommit},
 		"/api/v2/deploys?repo=" + repo:                                {vaultCommit, hubCommit},
 		"/api/v2/merge-window/decisions?repo=" + repo + "&day=" + day: {vaultCommit, hubCommit},
 		"/api/v2/merge-window/labels?repo=" + repo + "&day=" + day:    {vaultCommit, hubCommit},
+		"/api/v1/merge-window/repos/" + repo + "/tail":                {`"remove":[{"place":2,`, vaultCommit, hubCommit},
 		"/api/v1/ci-reconcile/passes":                                 {passRow},
 		"/api/v2/ci-reconcile-passes":                                 {passRow},
 	}
@@ -77,7 +89,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s as %s = %d %s, want 200", target, login, response.Code, response.Body)
 			}
-			answers[target] = response.Body.String()
+			answers[target] = withoutClock(response.Body.Bytes())
 		}
 		return answers
 	}

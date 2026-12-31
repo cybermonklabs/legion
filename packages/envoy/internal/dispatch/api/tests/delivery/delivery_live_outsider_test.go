@@ -251,7 +251,7 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 	}
 }
 
-var clockTimes = regexp.MustCompile(`"(from|to|computed_at)":"[^"]*"`)
+var clockTimes = regexp.MustCompile(`"(from|to|computed_at|made_at)":"[^"]*"`)
 
 func withoutClock(body json.RawMessage) string {
 	return clockTimes.ReplaceAllString(string(body), `"$1":"now"`)
