@@ -241,8 +241,13 @@ func TestTheControlCountsOnlyWhereItFailsUnderTheChecksLoad(t *testing.T) {
 }
 
 func testNotice(policy, state string, began, published int) alarmNotice {
-	n := alarmNotice{Published: testAt(published)}
+	n := alarmNotice{Published: testAt(published), Subscription: "pubsub://example-project/pages"}
 	n.Incident.PolicyName, n.Incident.State, n.Incident.StartedAt = policy, state, json.Number(fmt.Sprint(testAt(began).Unix()))
+	return n
+}
+
+func quietly(n alarmNotice) alarmNotice {
+	n.Subscription = "pubsub://example-project/quiet"
 	return n
 }
 
@@ -250,7 +255,7 @@ func testDelay() (stops map[string]intakeFiles, alarms intakeAlarms, resend inta
 	stops = map[string]intakeFiles{}
 	for _, lane := range []string{"ci", "other", "write"} {
 		files := testLoad(1200, intakeLoad{Check: "stop", Lane: lane, StatusApp: webhookTargetApp})
-		files["instants.jsonl"] = fileLines(intakeInstant{testAt(100), lane, "stopping"}, intakeInstant{testAt(100), lane, "stopped"}, intakeInstant{testAt(1000), lane, "started"})
+		files["instants.jsonl"] = fileLines(intakeInstant{testAt(-200), lane, "stopping"}, intakeInstant{testAt(100), lane, "stopped"}, intakeInstant{testAt(880), lane, "starting"}, intakeInstant{testAt(1000), lane, "started"})
 		accepted, handled := files["accepted.jsonl"].([]any), files["handled.jsonl"].([]any)
 		if lane == "write" {
 			files["accepted.jsonl"], files["handled.jsonl"] = append(accepted[:100:100], accepted[1000:]...), append(handled[:100:100], handled[1000:]...)
@@ -278,8 +283,9 @@ func testDelay() (stops map[string]intakeFiles, alarms intakeAlarms, resend inta
 	stops["ends"] = intakeFiles{"load.json": intakeLoad{Check: "end-listener"},
 		"instants.jsonl": fileLines(intakeInstant{testAt(20_000), "listener", "ended"}, intakeInstant{testAt(20_100), "listener", "ended"}, intakeInstant{testAt(20_200), "listener", "ended"})}
 	alarms.policies = map[string]string{"ci": "CI waits", "other": "other waits", "write": "no write", "warning": "fails for an hour", "failed": "failed place", "crash": "crashes"}
+	alarms.sources = map[string]string{"page": "pubsub://example-project/pages", "quiet": "pubsub://example-project/quiet"}
 	alarms.notices = []alarmNotice{testNotice("CI waits", "open", 640, 700), testNotice("other waits", "open", 700, 820), testNotice("no write", "open", 400, 400),
-		testNotice("fails for an hour", "open", sent+3800, sent+3900), testNotice("failed place", "open", sent+50, sent+60), testNotice("crashes", "open", 20_240, 20_250)}
+		quietly(testNotice("fails for an hour", "open", sent+3800, sent+3900)), quietly(testNotice("failed place", "open", sent+50, sent+60)), testNotice("crashes", "open", 20_240, 20_250)}
 	return stops, alarms, intakeResend{at: testAt(sent + 6100)}
 }
 
@@ -318,18 +324,50 @@ func TestADelayPassesOnlyWhereEachStopAndEachBadEventEndedAsTheCheckSays(t *test
 			output(said)(t, stops, a, r)
 			stops["write"]["accepted.jsonl"] = append(stops["write"]["accepted.jsonl"].([]any), acceptedDelivery{ID: "d1", Event: "push", At: testAt(600)})
 		}, fails: []string{"stop write: without the right"}},
+		"a page came 11 minutes after the denied read, 16 after the stop was asked for": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
+			output(said)(t, stops, a, r)
+			a.notices[0] = testNotice("CI waits", "open", 640, 100+11*60)
+		}},
+		"the same page of the stop that takes the right to write": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
+			output(said)(t, stops, a, r)
+			a.notices[2] = testNotice("no write", "open", 640, 100+11*60)
+		}, fails: []string{"stop write: the first page"}},
+		"a page of the stop that takes the right to write came after 13 minutes": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
+			output(said)(t, stops, a, r)
+			a.notices[2] = testNotice("no write", "open", 640, 100+13*60)
+		}, fails: []string{"stop write: the first page"}},
 		"an incident began in time and its notice came after 13 minutes": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
 			output(said)(t, stops, a, r)
 			a.notices[0] = testNotice("CI waits", "open", 640, 100+13*60)
 		}, fails: []string{"stop ci: the first page"}},
 		"one page was an older incident's late notice, and one was a closed one": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
 			output(said)(t, stops, a, r)
-			a.notices[0], a.notices[2] = testNotice("CI waits", "open", 50, 400), testNotice("no write", "closed", 400, 400)
+			a.notices[0], a.notices[2] = testNotice("CI waits", "open", -300, 400), testNotice("no write", "closed", 400, 400)
 		}, fails: []string{"stop ci: the first page", "stop write: the first page"}},
 		"the failing event paged": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
 			output(said)(t, stops, a, r)
 			a.notices = append(a.notices, testNotice("crashes", "open", 35_500, 35_600))
 		}, fails: []string{"paged nobody"}},
+		"a stop's notice and the ended processes' came on the quiet source": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
+			output(said)(t, stops, a, r)
+			a.notices[0], a.notices[5] = quietly(a.notices[0]), quietly(a.notices[5])
+		}, fails: []string{"stop ci: the first page", "within an hour paged"}},
+		"the failing event's warning paged somebody too": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
+			output(said)(t, stops, a, r)
+			a.notices = append(a.notices, testNotice("fails for an hour", "open", 33_810, 33_910))
+		}, fails: []string{"paged nobody"}},
+		"the failing event's warning came as a page only": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
+			output(said)(t, stops, a, r)
+			a.notices[3] = testNotice("fails for an hour", "open", 33_810, 33_910)
+		}, fails: []string{"warned after about an hour", "paged nobody"}},
+		"the failed place's alarm came as a page": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
+			output(said)(t, stops, a, r)
+			a.notices[4].Subscription = a.sources["page"]
+		}},
+		"nobody read the quiet source": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
+			output(said)(t, stops, a, r)
+			delete(a.sources, "quiet")
+		}, unknown: 2},
 		"nobody told the alarms": {change: func(t *testing.T, stops map[string]intakeFiles, a *intakeAlarms, r *intakeResend) {
 			output(said)(t, stops, a, r)
 			a.err = os.ErrNotExist
@@ -384,6 +422,18 @@ func TestADelayPassesOnlyWhereEachStopAndEachBadEventEndedAsTheCheckSays(t *test
 			}
 		})
 	}
+}
+
+func TestAStopSaysHowLongTheAccessTookToChange(t *testing.T) {
+	t.Parallel()
+	stops, alarms, resend := testDelay()
+	v := judgeDelay([]*intakeRun{stops["ci"].run(t)}, alarms, resend, intakeTestStop)
+	for _, l := range v.Lines {
+		if l.Result == intakeReading && l.Measured == "the stop 5m0s, the start 2m0s" {
+			return
+		}
+	}
+	t.Errorf("no reading gives the 5 minutes to the stop and the 2 to the start: %+v", v.Lines)
 }
 
 func TestTheJudgesExitIsItsVerdictAndTheFileHoldsEachLine(t *testing.T) {

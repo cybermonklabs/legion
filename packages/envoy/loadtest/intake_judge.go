@@ -23,6 +23,9 @@ const (
 	intakeUnknown = "not measured"
 	intakeReading = "reading"
 
+	intakePage  = "page"
+	intakeQuiet = "quiet"
+
 	intakeAtListener = "listener"
 
 	intakeRoundsTwice = 0.01
@@ -83,7 +86,8 @@ type alarmNotice struct {
 		State      string      `json:"state"`
 		StartedAt  json.Number `json:"started_at"`
 	} `json:"incident"`
-	Published time.Time `json:"published"`
+	Published    time.Time `json:"published"`
+	Subscription string    `json:"subscription"`
 }
 
 type intakeLine struct {
@@ -595,28 +599,44 @@ func judgeRounds(r *intakeRun, want intakeNumbers) *intakeVerdict {
 type intakeAlarms struct {
 	notices  []alarmNotice
 	policies map[string]string
+	sources  map[string]string
 	err      error
+}
+
+type alarmQuery struct {
+	policy  string
+	began   time.Time
+	sources []string
 }
 
 type alarmOpened struct {
 	began, published time.Time
+	source           string
 }
 
 func (o alarmOpened) String() string {
-	return "notice at " + o.published.Format(time.RFC3339) + ", the incident began at " + o.began.Format(time.RFC3339)
+	return "notice at " + o.published.Format(time.RFC3339) + " on the " + o.source + " source, the incident began at " + o.began.Format(time.RFC3339)
 }
 
-func (a intakeAlarms) since(name string, from time.Time) ([]alarmOpened, error) {
-	policy := a.policies[name]
+func (a intakeAlarms) since(q alarmQuery) ([]alarmOpened, error) {
+	policy := a.policies[q.policy]
 	switch {
 	case a.err != nil:
 		return nil, a.err
 	case policy == "":
-		return nil, fmt.Errorf("no -policy %s=<name>", name)
+		return nil, fmt.Errorf("no -policy %s=<name>", q.policy)
+	}
+	sourceOf := map[string]string{}
+	for _, source := range q.sources {
+		if a.sources[source] == "" {
+			return nil, fmt.Errorf("no -notice-source %s=<subscription>", source)
+		}
+		sourceOf[a.sources[source]] = source
 	}
 	var opened []alarmOpened
 	for _, n := range a.notices {
-		if n.Incident.PolicyName != policy || !strings.EqualFold(n.Incident.State, "open") {
+		source := sourceOf[n.Subscription]
+		if source == "" || n.Incident.PolicyName != policy || !strings.EqualFold(n.Incident.State, "open") {
 			continue
 		}
 		seconds, err := n.Incident.StartedAt.Float64()
@@ -626,21 +646,21 @@ func (a intakeAlarms) since(name string, from time.Time) ([]alarmOpened, error) 
 		if n.Published.IsZero() {
 			return nil, fmt.Errorf("a notice of %s does not say when it was published", policy)
 		}
-		if began := time.UnixMilli(int64(seconds * 1000)).UTC(); !began.Before(from) {
-			opened = append(opened, alarmOpened{began: began, published: n.Published.UTC()})
+		if began := time.UnixMilli(int64(seconds * 1000)).UTC(); !began.Before(q.began) {
+			opened = append(opened, alarmOpened{began: began, published: n.Published.UTC(), source: source})
 		}
 	}
 	slices.SortFunc(opened, func(a, b alarmOpened) int { return a.published.Compare(b.published) })
 	return opened, nil
 }
 
-func (v *intakeVerdict) opens(alarms intakeAlarms, name, line, limit string, from, least, most time.Time) {
-	opened, err := alarms.since(name, from)
+func (v *intakeVerdict) opens(alarms intakeAlarms, q alarmQuery, line, limit string, from, least, most time.Time) {
+	opened, err := alarms.since(q)
 	switch {
 	case err != nil:
 		v.unknown(line, limit, err.Error())
 	case len(opened) == 0:
-		v.judge(line, limit, "no notice of an incident that began after "+from.Format(time.RFC3339), false)
+		v.judge(line, limit, "no notice on the "+strings.Join(q.sources, " or the ")+" source of an incident that began after "+q.began.Format(time.RFC3339), false)
 	default:
 		first := opened[0]
 		v.judge(line, limit, fmt.Sprintf("%s after %s: %s", first.published.Sub(from).Round(time.Second), from.Format(time.RFC3339), first), !first.published.Before(least) && !first.published.After(most))
@@ -654,7 +674,11 @@ func (v *intakeVerdict) stop(r *intakeRun, alarms intakeAlarms, want intakeNumbe
 	length := r.name + ": the stop and its load"
 	lengthLimit := fmt.Sprintf("%s at %g events a second", want.length, want.rate)
 	caught := fmt.Sprintf("%s: the events that waited were handled within %s after the start, and none before it", r.name, intakeCatchUp)
-	paged := r.name + ": the first page after the stop"
+	counted, cause := stopped, "the first denied read in the listener's log"
+	if r.load.Lane == "write" {
+		counted, cause = stopping, "the stop was asked for"
+	}
+	paged, pageLimit := r.name+": the first page after the stop", "within "+intakePageLimit.String()+" after "+cause
 	if err := r.lacks("webhooks.json", "accepted.jsonl", "handled.jsonl", "failed.jsonl", "instants.jsonl"); err != nil || !asked || !began || !ended {
 		why := "instants.jsonl lacks the stop or the start"
 		if err != nil {
@@ -662,12 +686,17 @@ func (v *intakeVerdict) stop(r *intakeRun, alarms intakeAlarms, want intakeNumbe
 		}
 		v.unknown(length, lengthLimit, why)
 		v.unknown(caught, "all", why)
-		v.unknown(paged, "within "+intakePageLimit.String(), why)
+		v.unknown(paged, pageLimit, why)
 		return
 	}
 	v.judge(length, lengthLimit, fmt.Sprintf("%s from %s at %.1f a second", started.Sub(stopped).Round(time.Second), stopped.Format(time.RFC3339), r.rate()),
 		started.Sub(stopped) >= time.Duration(intakeStopShare*float64(want.length)) && r.rate() >= intakeStopShare*want.rate &&
 			!r.sender.Started.After(stopped) && !r.sender.PlannedUntil.Before(started))
+	waits := fmt.Sprintf("the stop %s", stopped.Sub(stopping).Round(time.Second))
+	if starting, again := r.instant(r.load.Lane, "starting"); again {
+		waits += fmt.Sprintf(", the start %s", started.Sub(starting).Round(time.Second))
+	}
+	v.reading(r.name+": the time from asking to seeing", waits)
 	moved := maps.Clone(r.handled)
 	for _, f := range r.failed {
 		if _, handled := moved[f.ID]; !handled {
@@ -712,7 +741,7 @@ func (v *intakeVerdict) stop(r *intakeRun, alarms intakeAlarms, want intakeNumbe
 		v.judge(caught, "all, and at least one waited", fmt.Sprintf("%d waited: %d handled before the start, so the stop did not stop them; %d later or never; the last at %s",
 			len(waited), len(early), len(late), last.Format(time.RFC3339)), len(waited) > 0 && len(early) == 0 && len(late) == 0, slices.Concat(early, late)...)
 	}
-	v.opens(alarms, r.load.Lane, paged, "within "+intakePageLimit.String(), stopping, stopping, stopping.Add(intakePageLimit))
+	v.opens(alarms, alarmQuery{r.load.Lane, stopping, []string{intakePage}}, paged, pageLimit, counted, stopping, counted.Add(intakePageLimit))
 }
 
 type intakeResend struct {
@@ -809,12 +838,12 @@ func (v *intakeVerdict) badEvents(r *intakeRun, alarms intakeAlarms, resend inta
 	} else {
 		v.judge(onward, "until "+aside.Format(time.RFC3339), "until "+r.sender.PlannedUntil.Format(time.RFC3339), !r.sender.PlannedUntil.Before(aside))
 	}
-	v.opens(alarms, "warning", warned, fmt.Sprintf("%s to %s after it was sent", intakeWarnFrom, intakeWarnTo), bad.Failing.At, bad.Failing.At.Add(intakeWarnFrom), bad.Failing.At.Add(intakeWarnTo))
+	v.opens(alarms, alarmQuery{"warning", bad.Failing.At, []string{intakeQuiet}}, warned, fmt.Sprintf("%s to %s after it was sent", intakeWarnFrom, intakeWarnTo), bad.Failing.At, bad.Failing.At.Add(intakeWarnFrom), bad.Failing.At.Add(intakeWarnTo))
 	if !aside.IsZero() {
 		var pages []string
 		var pageErr error
-		for _, name := range []string{"ci", "other", "write", "crash"} {
-			notices, err := alarms.since(name, bad.Failing.At)
+		for _, name := range []string{"ci", "other", "write", "crash", "warning"} {
+			notices, err := alarms.since(alarmQuery{name, bad.Failing.At, []string{intakePage}})
 			pageErr = cmp.Or(pageErr, err)
 			for _, n := range notices {
 				if !n.began.After(aside) {
@@ -835,7 +864,7 @@ func (v *intakeVerdict) badEvents(r *intakeRun, alarms intakeAlarms, resend inta
 		if from.IsZero() || (!aside.IsZero() && aside.Before(from)) {
 			from = aside
 		}
-		v.opens(alarms, "failed", full, "a notice", from, from, from.Add(time.Hour))
+		v.opens(alarms, alarmQuery{"failed", from, []string{intakePage, intakeQuiet}}, full, "a notice", from, from, from.Add(time.Hour))
 	}
 	if resend.at.IsZero() {
 		for _, line := range lines[5:] {
@@ -895,7 +924,7 @@ func (v *intakeVerdict) processEnds(r *intakeRun, alarms intakeAlarms) {
 		v.unknown(line, limit, fmt.Sprintf("the process ended %d times, or over more than an hour: %v", len(ends), err))
 		return
 	}
-	v.opens(alarms, "crash", line, limit, ends[0], ends[0], ends[len(ends)-1].Add(time.Hour))
+	v.opens(alarms, alarmQuery{"crash", ends[0], []string{intakePage}}, line, limit, ends[0], ends[0], ends[len(ends)-1].Add(time.Hour))
 }
 
 func judgeDelay(runs []*intakeRun, alarms intakeAlarms, resend intakeResend, want intakeNumbers) *intakeVerdict {
@@ -962,16 +991,19 @@ type intakeDirs []string
 func (d *intakeDirs) String() string     { return strings.Join(*d, ", ") }
 func (d *intakeDirs) Set(v string) error { *d = append(*d, v); return nil }
 
-type intakePolicies map[string]string
+type intakeNamed struct {
+	names  []string
+	values map[string]string
+}
 
-func (p intakePolicies) String() string { return strings.Join(sortedKeys(p), ", ") }
+func (n intakeNamed) String() string { return strings.Join(sortedKeys(n.values), ", ") }
 
-func (p intakePolicies) Set(v string) error {
-	name, policy, _ := strings.Cut(v, "=")
-	if !slices.Contains([]string{"ci", "other", "write", "warning", "failed", "crash"}, name) || policy == "" {
-		return fmt.Errorf("%q is not <ci|other|write|warning|failed|crash>=<policy name>", v)
+func (n intakeNamed) Set(v string) error {
+	name, value, _ := strings.Cut(v, "=")
+	if !slices.Contains(n.names, name) || value == "" {
+		return fmt.Errorf("%q is not <%s>=<value>", v, strings.Join(n.names, "|"))
 	}
-	p[name] = policy
+	n.values[name] = value
 	return nil
 }
 
@@ -985,13 +1017,15 @@ func runIntakeJudge(args []string, stdout io.Writer) error {
 			"rounds takes one -dir. A round at the listener's own address is the control: it ends without an error only where events\n"+
 			"failed under the check's load. delay takes a -dir for each stop, for the bad events and for the ended processes.\n"+
 			"-notices holds what the alarms sent, one JSON line each, of which it reads incident.policy_name, incident.state,\n"+
-			"incident.started_at and published, the time of the notice. A page counts at the time of its notice, and only where its\n"+
+			"incident.started_at, published, the time of the notice, and subscription, where it was read. A page counts at the time of its notice, and only where its\n"+
 			"incident began after the cause. Without it, or without the -policy of an alarm, the lines about pages are not measured.")
 	check := fs.String("check", "", "rounds or delay (required)")
 	var dirs intakeDirs
 	fs.Var(&dirs, "dir", "a directory that intake.sh wrote (required, repeated for delay)")
 	noticesPath := fs.String("notices", "", "with -check delay: the alarms' notices")
-	policies := intakePolicies{}
+	policies := intakeNamed{[]string{"ci", "other", "write", "warning", "failed", "crash"}, map[string]string{}}
+	sources := intakeNamed{[]string{intakePage, intakeQuiet}, map[string]string{}}
+	fs.Var(sources, "notice-source", "with -notices: the subscription of one source as <name>=<subscription>, repeated: page for the notices that page somebody, quiet for the others")
 	fs.Var(policies, "policy", "the policy of one alarm as <name>=<policy name>, repeated: ci, other and write page for a stop, crash for ended processes; warning is for an event that fails for an hour, and failed for the failed place")
 	resent := fs.String("resent", "", "with -check delay: the instant, in RFC 3339, when the operator's command sent both bad events again")
 	resendOutput := fs.String("resend-output", "", "with -resent: a file with all that the command wrote")
@@ -1032,7 +1066,7 @@ func runIntakeJudge(args []string, stdout io.Writer) error {
 	if *check == "rounds" {
 		verdict = judgeRounds(runs[0], intakeRounds)
 	} else {
-		alarms := intakeAlarms{policies: policies, err: errors.New("no -notices")}
+		alarms := intakeAlarms{policies: policies.values, sources: sources.values, err: errors.New("no -notices")}
 		if *noticesPath != "" {
 			alarms.notices, alarms.err = readIntakeLines[alarmNotice](*noticesPath)
 		}

@@ -14,6 +14,12 @@
 # outside the run uses the listener's service account, because it could take the run's events.
 # Results lie in ${LOADTEST_INTAKE_ROOT:-$TMPDIR/dispatch-loadtest-intake}/NS.PREFIX.
 #
+# operator    makes the Job PREFIX-operator, a pod that waits and from which the other commands can run, and
+#             prints the line that starts a step there apart from the connection. Make it before up.
+#     --image IMAGE       the loadtest image, by digest; it holds this script
+#     --hours N           the pod and the files in it end after that time
+#     --google-address IP   --region REGION       as for up
+#
 # up          makes the run, fills the CI store and says how many records the hub counts.
 #   required:
 #     --listener-image, --receiver-image, --loadgen-image IMAGE   each by digest
@@ -28,8 +34,8 @@
 #     --receiver-cpu 1              --receiver-memory 1Gi                   --receiver-replicas 2
 #     --loadgen-cpu 8               --loadgen-memory 16Gi
 #     --in-hand-ci 128              --in-hand-other 4   --ci-records 73000  --heads 3000
-#     --set-aside 12h               how long the listener tries an event that always fails
-#     --set-aside-setting NAME      the listener's setting for that time; another time than 12h needs it
+#     --set-aside 12h               how long the listener tries an event that always fails. Another time sets
+#                                   ENVOY_INTAKE_FAILURE_LIMIT; an image that does not read it keeps to 12h.
 #
 # rounds      the load of the check intake-v-rounds. After three minutes it restarts the hub's servers one after
 #             the other, each only when the one before is Ready and every stream has its replicas
@@ -38,10 +44,20 @@
 #     --target receiver   or listener: the control, the same load at the listener's own webhook route
 #                         with the reader off. No receiver restarts, since none is in the path.
 #
-# stop LANE DURATION   LANE is ci or other: the listener reads that lane from a subscription that does
-#             not exist. write: the receivers run under the listener's service account, which must
-#             have no right to publish to the work topics. The load goes on before, during and after.
+# stop LANE DURATION   LANE is ci or other: this machine's Google login takes the listener's account its
+#             roles/pubsub.subscriber on that lane's subscription, and puts it back at every end of the
+#             command. DURATION starts when the listener's log shows the first denied read after which
+#             it took no event of the lane for a minute while the other lane went on. The start is the
+#             first event of the lane that it takes after that. It refuses where the account does not
+#             hold that role on the subscription itself, without a condition and beside no other role
+#             than roles/pubsub.viewer. A right from the project or the topic is not seen: then no read
+#             is denied, and the run ends at its limit.
+#             write: the receivers run under the listener's service account, which must have no right
+#             to publish to the work topics. The load goes on before, during and after.
 #     --ci-rate 108  --other-rate 1  --slack-rate 1
+#
+# give-right  puts such a right back. stop prints the whole command where it could not do so itself.
+#     --subscription ADDRESS  --member MEMBER  --google-address IP
 #
 # end-listener COUNT   ends the listener's process COUNT times with SIGQUIT, each time after its pod is
 #             Ready again. The container's restart count rises, as after a crash.
@@ -57,27 +73,33 @@
 #     --failed-subscription ADDRESS   required, as for read
 #
 #             The order for the check delay: bad-events; old-events; wait for the acknowledgement
-#             deadline of the failed subscription; note the time and run the operator's command, with
-#             its output and its log in one file (>>FILE 2>&1), until it has sent all four again. A
-#             call takes at most 10 failed deliveries, so it can need several. Do it within 50
-#             minutes of old-events, or the copy of 71 hours grows too old. Then read delay with
-#             --resent and --resend-output.
+#             deadline of the failed subscription; note the time and run the operator's command, as
+#             old-events prints it, until it has sent all four again. A call takes at most 10 failed
+#             deliveries, so it can need several. Do it within 50 minutes of old-events, or the copy
+#             of 71 hours grows too old. Then read delay with --resent and --resend-output.
 #
 # read CHECK  CHECK is rounds, control or delay. It reads the backlog of both queues and the failed
-#             events with this machine's gcloud login, judges the run with loadgen intake-judge in the
+#             events with this machine's Google login, judges the run with loadgen intake-judge in the
 #             sender's pod, prints the verdict and brings the files here. It exits 0 only if the check
 #             passed; for control, only if the control failed as it must.
 #     --failed-subscription ADDRESS   required: a subscription of the failed topic. Its messages are read and
 #                                     not acknowledged, and no body is written. They stay leased for
 #                                     its acknowledgement deadline: wait that long before a resend.
-#     --notices-subscription ADDRESS  the alarms' notices. A page counts at the time of its notice. Without it the
-#                                     lines about pages are not measured.
+#     --page-notices ADDRESS          the subscription with the notices that page somebody
+#     --quiet-notices ADDRESS         the subscription with the notices that do not. A notice counts at the time
+#                                     it was published. A line whose source is not given is not measured.
 #     --policy NAME=POLICY            repeated: the alarm policy for ci, other, write, crash, warning, failed
 #     --resent INSTANT                when the operator's command was first started, after old-events (RFC 3339)
 #     --resend-output FILE            all that the command wrote
 #
-# down        deletes the run's objects, each by its exact name, and says what is left.
+# down        deletes the run's objects, each by its exact name, and says what is left. In the operator's pod
+#             it leaves that Job and says so.
 #     --run ID                        for a run whose files here are lost
+#
+# The Google login is gcloud's where gcloud is installed, else the metadata server's. It needs, on each
+# work subscription, pubsub.subscriptions.getIamPolicy and setIamPolicy; roles/pubsub.subscriber on the
+# subscription of the failed topic and on both of the notices; roles/pubsub.publisher on the failed
+# topic and, for the operator's command, on both work topics; and roles/monitoring.viewer.
 #
 # An event counts as handled only by its key in the bucket envoy_webhook_handled. The listener writes
 # no key for a commit status of another App than its own ENVOY_MERGE_WINDOW_APP_ID; the sender names
@@ -90,6 +112,7 @@
 # check says. A line that is not measured fails the verdict.
 #
 # Environment: LOADTEST_INTAKE_READY_SECONDS (900) bounds each wait for a pod or for the replicas,
+# LOADTEST_INTAKE_RIGHT_SECONDS (900) each wait until a changed right shows in the listener's log,
 # LOADTEST_INTAKE_DRAIN_SECONDS (5400) the wait for empty queues.
 set -euo pipefail
 
@@ -97,15 +120,22 @@ set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/cluster.sh"
 
 READY_SECONDS=${LOADTEST_INTAKE_READY_SECONDS:-900}
+RIGHT_SECONDS=${LOADTEST_INTAKE_RIGHT_SECONDS:-900}
 DRAIN_SECONDS=${LOADTEST_INTAKE_DRAIN_SECONDS:-5400}
 POLL_SECONDS=3
 LEAD_SECONDS=180
 EMPTY_SECONDS=240
+QUIET_SECONDS=60
+READ_ROLE=roles/pubsub.subscriber
 BUILT_IN_SET_ASIDE=12h
 SECRETS=/run/secrets/intake
 FAILED_FIELDS='.receivedMessages[]?.message | {id: .attributes.id, route: .attributes.route, event: .attributes.event, failure: .attributes.failure,
   received: .attributes.received, published: .publishTime}'
 JOBS=()
+INTAKE_SH=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/intake.sh
+TOKEN_URL=http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token
+NOTICE_FIELDS='.receivedMessages[]?.message | {published: .publishTime, incident: (.data | @base64d | fromjson | .incident | {policy_name, state, started_at})}'
+GOOGLE_ADDRESS="" RIGHT_ADDRESS="" RIGHT_MEMBER="" RIGHT_OFF="" RIGHT_SAID="" NAP=""
 
 declare -A OPT=()
 POLICIES=()
@@ -119,7 +149,6 @@ checked() {
   case $kind in
     queue) queue_address "$value" || die "--$flag must be pubsub://<project>/<name>, not '$value'" ;;
     rate) [[ $value =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--$flag must be a number of events a second, not '$value'" ;;
-    setting) [[ $value =~ ^[A-Z][A-Z0-9_]*$ ]] || die "--$flag must be the name of an environment variable, not '$value'" ;;
     *) valid "$kind" "$value" || die "--$flag '$value' is not a valid $kind" ;;
   esac
 }
@@ -166,6 +195,7 @@ intake() { jq -er "$1" "$INTAKE"; }
 open_run() {
   [ -f "$INTAKE" ] || die "no run of prefix $PREFIX in $NS is known here ($INTAKE); start one with up, or give down its id with --run"
   RUN=$(intake .run) || die "$INTAKE names no run"
+  GOOGLE_ADDRESS=$(jq -r '.options.google_address // ""' "$INTAKE")
   ours job "$PREFIX-loadgen" || die "job/$PREFIX-loadgen in $NS is not of run $RUN, so nothing is done"
   RUNNER_POD=$(find_pod runner)
   [ -n "$RUNNER_POD" ] || die "run $RUN has no running sender's pod"
@@ -182,8 +212,11 @@ copy_is_ours() { ours job "$PREFIX-loadgen"; }
 objects() {
   printf '%s\n' "job $PREFIX-loadgen" "deployment $PREFIX-receiver" "service $PREFIX-receiver" "deployment $PREFIX-listener" "service $PREFIX-listener" \
     "statefulset $PREFIX-nats" "service $PREFIX-nats" "service $PREFIX-nats-headless" "configmap $PREFIX-nats-config" "secret $PREFIX-secrets" \
-    "persistentvolumeclaim nats-js-$PREFIX-nats-0" "persistentvolumeclaim nats-js-$PREFIX-nats-1" "persistentvolumeclaim nats-js-$PREFIX-nats-2"
+    "persistentvolumeclaim nats-js-$PREFIX-nats-0" "persistentvolumeclaim nats-js-$PREFIX-nats-1" "persistentvolumeclaim nats-js-$PREFIX-nats-2" \
+    "job $PREFIX-operator"
 }
+
+in_operator() { [ "${LOADTEST_INTAKE_RUN:-}" = "$RUN" ] && [ "$1" = "$PREFIX-operator" ]; }
 
 present() { [ -n "$(kube get "$1" "$2" --ignore-not-found -o name)" ]; }
 
@@ -191,7 +224,7 @@ names_free() {
   local kind name found
   while read -r kind name; do
     found=$(kube get "$kind" "$name" --ignore-not-found -o name </dev/null) || die "whether $kind/$name exists in $NS could not be read"
-    [ -z "$found" ] || die "$kind/$name exists in $NS already, so this prefix is taken; nothing was made or deleted"
+    [ -z "$found" ] || { in_operator "$name" && ours "$kind" "$name" </dev/null; } || die "$kind/$name exists in $NS already, so this prefix is taken; nothing was made or deleted"
   done < <(objects)
 }
 
@@ -253,6 +286,19 @@ loadgen_manifest() {
     --arg secrets "$PREFIX-secrets" --arg mount "$SECRETS" --argjson o "$(intake .options)"
 }
 
+operator_manifest() {
+  # shellcheck disable=SC2016
+  labelled operator '
+    {apiVersion: "batch/v1", kind: "Job", metadata: meta, spec: {backoffLimit: 0, activeDeadlineSeconds: ($hours | tonumber * 3600), template: {metadata: pod("operator"), spec: {
+      serviceAccountName: $account, automountServiceAccountToken: true, enableServiceLinks: false, restartPolicy: "Never", terminationGracePeriodSeconds: 5,
+      securityContext: {fsGroup: 10001}, hostAliases: (aliases($address; $region) | .[0].hostnames += ["monitoring.googleapis.com"]),
+      containers: [{name: "operator", image: $image, command: ["sleep", "infinity"], workingDir: "/work",
+        env: [{name: "LOADTEST_INTAKE_RUN", value: $run}, {name: "LOADTEST_INTAKE_ROOT", value: "/work/results"}],
+        resources: size("500m"; "1Gi"; "20Gi"), volumeMounts: [{name: "work", mountPath: "/work"}]}],
+      volumes: [{name: "work", emptyDir: {sizeLimit: "18Gi"}}]}}}}' \
+    --arg account "$RUNJOB_SERVICE_ACCOUNT" --arg image "${OPT[image]}" --arg hours "${OPT[hours]}" --arg address "${OPT[google-address]}" --arg region "${OPT[region]}"
+}
+
 checked_names() {
   local manifest others
   manifest=$(cat)
@@ -283,12 +329,12 @@ listener_manifest() {
 }
 
 listener_patch() {
-  jq -cn --arg secrets "$PREFIX-secrets" --argjson o "$(intake .options)" '
+  jq -cn --arg secrets "$PREFIX-secrets" --arg built_in "$BUILT_IN_SET_ASIDE" --argjson o "$(intake .options)" '
     {spec: {template: {spec: {serviceAccountName: $o.listener_account,
       hostAliases: [{ip: $o.google_address, hostnames: ["pubsub.googleapis.com", "\($o.region)-pubsub.googleapis.com"]}],
       containers: [{name: "envoy-listener", env: ([{name: "ENVOY_WEBHOOKS", value: "github,slack"},
         {name: "ENVOY_SLACK_SIGNING_SECRET", valueFrom: {secretKeyRef: {name: $secrets, key: "ENVOY_SLACK_SIGNING_SECRET"}}}]
-        + if $o.set_aside_setting then [{name: $o.set_aside_setting, value: $o.set_aside}] else [] end)}]}}}}'
+        + if $o.set_aside != $built_in then [{name: "ENVOY_INTAKE_FAILURE_LIMIT", value: $o.set_aside}] else [] end)}]}}}}'
 }
 
 create() {
@@ -318,6 +364,7 @@ job_done() {
 
 abandon() {
   local name
+  give_right_back || true
   for name in ${JOBS[@]+"${JOBS[@]}"}; do
     [ "$name" = verifier ] || runner_stop "$name" TERM || true
   done
@@ -335,8 +382,9 @@ await() {
 }
 
 instant() {
-  jq -cn --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" --arg what "$1" --arg event "$2" '{at: $at, what: $what, event: $event}' >>"$DIR/instants.jsonl"
-  note "$1 $2"
+  local at=${3:-$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)}
+  jq -cn --arg at "$at" --arg what "$1" --arg event "$2" '{at: $at, what: $what, event: $event}' >>"$DIR/instants.jsonl"
+  note "$1 $2 at $at"
 }
 
 ready_pods() {
@@ -429,14 +477,136 @@ receivers_as() {
 }
 
 google() {
-  local token
-  token=$(gcloud auth print-access-token </dev/null) || die "gcloud gave no access token on this machine"
-  curl -sS --fail --max-time 120 -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
+  local token arg host resolve=()
+  if command -v gcloud >/dev/null; then
+    token=$(gcloud auth print-access-token </dev/null) || die "gcloud gave no access token on this machine"
+  else
+    token=$(curl -sS --fail --max-time 10 -H 'Metadata-Flavor: Google' "$TOKEN_URL" </dev/null | jq -er .access_token) ||
+      die "this machine has no gcloud, and the metadata server gave no access token"
+  fi
+  for arg; do
+    [[ -n $GOOGLE_ADDRESS && $arg == https://* ]] || continue
+    host=${arg#https://}
+    resolve=(--resolve "${host%%/*}:443:$GOOGLE_ADDRESS")
+  done
+  curl -sS --fail --max-time 120 "${resolve[@]}" -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
 }
 
 resource() {
   local path=${1#pubsub://}
   PROJECT=${path%%/*} NAME=${path#*/}
+}
+
+iam_policy() {
+  local PROJECT NAME
+  resource "$1"
+  google "https://pubsub.googleapis.com/v1/projects/$PROJECT/subscriptions/$NAME:getIamPolicy?options.requestedPolicyVersion=3" | jq -ec 'select(.etag != null)'
+}
+
+find_right() {
+  local account=$1 address=$2 policy held
+  policy=$(iam_policy "$address") || die "the policy of $address could not be read with this machine's Google login"
+  held=$(kube_read get serviceaccount "$account" -o json | jq -c --argjson policy "$policy" --arg ns "$NS" --arg name "$account" '
+    (.metadata.annotations["iam.gke.io/gcp-service-account"] // "") as $google
+    | [$policy.bindings[]? | .role as $role | (.condition != null) as $condition | .members[]
+      | select(if $google != "" then . == "serviceAccount:\($google)"
+        else (startswith("principal://iam.googleapis.com/") and endswith(".svc.id.goog/subject/ns/\($ns)/sa/\($name)"))
+          or (startswith("serviceAccount:") and endswith(".svc.id.goog[\($ns)/\($name)]")) end)
+      | {role: $role, member: ., condition: $condition} | select(.role != "roles/pubsub.viewer")]') || die "the rights of the service account $account in $NS could not be read"
+  jq -e --arg role "$READ_ROLE" 'map([.role, .condition]) == [[$role, false]]' <<<"$held" >/dev/null ||
+    die "the listener's account $account must hold $READ_ROLE on $address itself, without a condition and beside no other role, or taking it off would stop nothing or put back another right. It holds there: $(jq -r 'map(.role + if .condition then " with a condition" else "" end) | join(", ") | if . == "" then "nothing" else . end' <<<"$held")"
+  RIGHT_ADDRESS=$address RIGHT_MEMBER=$(jq -r '.[0].member' <<<"$held")
+}
+
+change_right() {
+  local policy PROJECT NAME
+  policy=$(iam_policy "$RIGHT_ADDRESS") || return 1
+  resource "$RIGHT_ADDRESS"
+  jq -c --arg change "$1" --arg member "$RIGHT_MEMBER" --arg role "$READ_ROLE" '
+    def plain: .role == $role and .condition == null;
+    .bindings = ([.bindings[]? | if plain then .members -= [$member] else . end | select(.members != [])]
+      | if $change == "take" then . elif any(.[]; plain) then map(if plain then .members += [$member] else . end) else . + [{role: $role, members: [$member]}] end)
+    | {policy: .}' <<<"$policy" |
+    google -X POST -H 'Content-Type: application/json' --data-binary @- "https://pubsub.googleapis.com/v1/projects/$PROJECT/subscriptions/$NAME:setIamPolicy" >/dev/null
+}
+
+put_back_command() {
+  local words=("$INTAKE_SH" give-right --subscription "$RIGHT_ADDRESS" --member "$RIGHT_MEMBER")
+  [ -z "$GOOGLE_ADDRESS" ] || words+=(--google-address "$GOOGLE_ADDRESS")
+  echo "bash ${words[*]@Q}"
+}
+
+take_right_off() {
+  trap right_at_exit EXIT
+  trap 'interrupted 129' HUP
+  trap 'interrupted 130' INT
+  trap 'interrupted 143' TERM
+  RIGHT_OFF=1
+  note "taking the listener's right to read $RIGHT_ADDRESS. Only if this process is ended by KILL or with its pod, put it back with: $(put_back_command)"
+  RIGHT_SAID=$(change_right take 2>&1) || die "the right to read $RIGHT_ADDRESS could not be taken: $RIGHT_SAID"
+}
+
+give_right_back() {
+  local try
+  [ -n "$RIGHT_OFF" ] || return 0
+  trap '' HUP INT TERM
+  for try in 1 2 3 4 5; do
+    if RIGHT_SAID=$(change_right give 2>&1); then
+      RIGHT_OFF=""
+      trap - HUP INT TERM
+      note "$RIGHT_MEMBER has its right to read $RIGHT_ADDRESS again"
+      return 0
+    fi
+    note "the right to read $RIGHT_ADDRESS was not put back (try $try of 5): $RIGHT_SAID"
+    sleep 5
+  done
+  return 1
+}
+
+right_at_exit() {
+  give_right_back || printf 'intake.sh: the listener still has no right to read %s. Put it back with:\n%s\n' "$RIGHT_ADDRESS" "$(put_back_command)" >&2
+}
+
+give_right() {
+  options "subscription member google-address" "$@"
+  checked subscription queue
+  [[ ${OPT[member]:-} =~ ^(serviceAccount|principal):[^[:space:]]+$ ]] || die "--member must be serviceAccount:<account> or principal://<identity>, not '${OPT[member]:-}'"
+  [ -z "${OPT[google-address]:-}" ] || checked google-address ip
+  GOOGLE_ADDRESS=${OPT[google-address]:-} RIGHT_ADDRESS=${OPT[subscription]} RIGHT_MEMBER=${OPT[member]} RIGHT_OFF=1
+  give_right_back || die "the right to read $RIGHT_ADDRESS is still off"
+}
+
+interrupted() {
+  [ -z "$NAP" ] || kill -- "$NAP" 2>/dev/null || true
+  exit "$1"
+}
+
+# bash runs a trap only once a foreground child has ended, but at once in wait.
+nap() {
+  sleep "$1" &
+  NAP=$!
+  wait "$NAP"
+  NAP=""
+}
+
+listener_log() { kube_read logs "$LISTENER" -c envoy-listener --since-time="$SINCE"; }
+
+lane_denied() {
+  local seen last
+  seen=$(listener_log | jq -Rnc --arg lane "$1" --argjson quiet "$QUIET_SECONDS" '
+    def at: capture("^(?<s>[^.Z]+)([.](?<f>[0-9]+))?Z$") | (.s + "Z" | fromdateiso8601) + ("0." + (.f // "0") | tonumber);
+    reduce (inputs | fromjson? | objects | select(.msg == "intake take failed" or .msg == "intake handling started")) as $l ({};
+      if $l.lane != $lane then (if $l.msg == "intake handling started" then .other = $l.time else . end)
+      elif $l.msg == "intake take failed" then .denied //= $l.time
+      else {last: $l.time, other} end)
+    | .quiet = (.denied != null and .other != null and (.other | at) - (.denied | at) >= $quiet)') || return 1
+  last=$(jq -r '.last // "" | rtrimstr("Z")' <<<"$seen")
+  [ -z "$last" ] || SINCE=${last%%.*}Z
+  SEEN=$(jq -er 'select(.quiet).denied' <<<"$seen")
+}
+
+lane_read() {
+  SEEN=$(listener_log | jq -Rnr --arg lane "$1" '[inputs | fromjson? | objects | select(.lane == $lane and .msg == "intake handling started") | .time][0] // ""') && [ -n "$SEEN" ]
 }
 
 backlog() {
@@ -534,11 +704,30 @@ rates() {
   checked slack-rate rate
 }
 
+new_run() { echo "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"; }
+
+operator() {
+  local pod
+  options "image hours google-address region" "$@"
+  place
+  checked image image
+  checked hours count
+  checked google-address ip
+  checked region gcpname
+  RUN=$(new_run)
+  names_free
+  create "job/$PREFIX-operator" operator_manifest
+  await "$PREFIX-operator" "$READY_SECONDS" "a Ready pod" ready_without operator none 1
+  pod=$(find_pod operator)
+  note "run $RUN: job/$PREFIX-operator waits for ${OPT[hours]} h. Start a step there with this line, up first; what it says goes to /work/STEP.log:"
+  printf 'kubectl -n %s exec %s -- sh -c %s sh intake.sh STEP --namespace %s --prefix %s\n' "$NS" "$pod" "'setsid \"\$@\" >>\"/work/\$2.log\" 2>&1 </dev/null &'" "$NS" "$PREFIX"
+}
+
 up() {
   local flag kind pair address
   options "listener-image receiver-image loadgen-image queue-ci queue-other queue-failed read-ci read-other region receiver-account listener-account google-address \
 storage-class hub-claim hub-cpu hub-memory listener-cpu listener-memory receiver-cpu receiver-memory receiver-replicas loadgen-cpu loadgen-memory in-hand-ci in-hand-other \
-ci-records heads set-aside set-aside-setting" "$@"
+ci-records heads set-aside" "$@"
   place
   defaults storage-class=premium-rwo hub-claim=200Gi hub-cpu=5 hub-memory=32Gi listener-cpu=4 listener-memory=4Gi receiver-cpu=1 receiver-memory=1Gi receiver-replicas=2 \
     loadgen-cpu=8 loadgen-memory=16Gi in-hand-ci=128 in-hand-other=4 ci-records=73000 heads=3000 set-aside="$BUILT_IN_SET_ASIDE"
@@ -548,12 +737,9 @@ ci-records heads set-aside set-aside-setting" "$@"
     in-hand-ci:count in-hand-other:count ci-records:count heads:count set-aside:duration; do
     checked "${pair%%:*}" "${pair#*:}"
   done
-  [ -z "${OPT[set-aside-setting]:-}" ] || checked set-aside-setting setting
-  [ "${OPT[set-aside]}" = "$BUILT_IN_SET_ASIDE" ] || [ -n "${OPT[set-aside-setting]:-}" ] ||
-    die "--set-aside ${OPT[set-aside]} needs --set-aside-setting: without a setting the listener keeps its built-in $BUILT_IN_SET_ASIDE"
   [ "${OPT[receiver-account]}" != "${OPT[listener-account]}" ] || die "the receiver and the listener need two service accounts: stop write runs the receivers under the listener's"
   [ ! -e "$INTAKE" ] || die "$INTAKE holds a run already; end it with down"
-  RUN=lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)
+  RUN=${LOADTEST_INTAKE_RUN:-$(new_run)}
   names_free
   account_free "${OPT[listener-account]}"
 
@@ -624,7 +810,7 @@ rounds() {
 }
 
 stop() {
-  local lane seconds setting address
+  local lane seconds
   options "ci-rate other-rate slack-rate" "$@"
   place
   ((${#WORDS[@]} == 2)) || die "usage: intake.sh stop <ci|other|write> <duration> --namespace NS --prefix PREFIX"
@@ -633,31 +819,37 @@ stop() {
   seconds=$(duration_seconds "${WORDS[1]}")
   defaults ci-rate=108 other-rate=1 slack-rate=1 twice-share=0
   rates
-  case $lane in ci) setting=ENVOY_INTAKE_READ_CI ;; other) setting=ENVOY_INTAKE_READ_OTHER ;; write) setting="" ;; *) die "stop: the lane is ci, other or write, not '$lane'" ;; esac
+  case $lane in ci | other | write) ;; *) die "stop: the lane is ci, other or write, not '$lane'" ;; esac
   open_run
   account_free "$(intake .options.listener_account)"
+  [ "$lane" = write ] || find_right "$(intake .options.listener_account)" "$(intake ".options.read_$lane")"
   as_made
   begin "stop-$lane" stop "$lane"
-  load_start "$((seconds + 900))"
+  if [ "$lane" = write ]; then load_start "$((seconds + 900))"; else load_start "$((seconds + 900 + 2 * RIGHT_SECONDS))"; fi
   sleep "$LEAD_SECONDS"
   instant "$lane" stopping
   if [ "$lane" = write ]; then
     receivers_as "$(intake .options.listener_account)"
     rolled_out receiver
+    instant "$lane" stopped
   else
-    address=$(intake ".options.read_$lane")
-    listener_env "$setting=$address-stopped-by-the-load-run"
-    rolled_out listener
+    LISTENER=$(listener_pod)
+    SINCE=$(utc_now)
+    take_right_off
+    await "$lane" "$RIGHT_SECONDS" "a denied read with $QUIET_SECONDS s after it in which the listener took events of the other lane only" lane_denied "$lane"
+    instant "$lane" stopped "$SEEN"
   fi
-  instant "$lane" stopped
-  sleep "$seconds"
-  instant "$lane" started
+  nap "$seconds"
   if [ "$lane" = write ]; then
+    instant "$lane" started
     receivers_as "$(intake .options.receiver_account)"
     rolled_out receiver
   else
-    listener_env "$setting=$address"
-    rolled_out listener
+    SINCE=$(utc_now)
+    instant "$lane" starting
+    give_right_back || abandon "the right to read $RIGHT_ADDRESS could not be put back"
+    await "$lane" "$RIGHT_SECONDS" "an event of the lane that the listener took after it had its right again" lane_read "$lane"
+    instant "$lane" started "$SEEN"
   fi
   load_end
   note "$NAME is done"
@@ -720,6 +912,9 @@ old_events() {
   jq -n --arg at "$(utc_now)" --argjson bad "$bad" --arg older "$older" --arg younger "$younger" \
     '{at: $at, older: {id: $bad[0], received: $older}, younger: {id: $bad[1], received: $younger}}' >"$DIR/old.json"
   note "the failed place holds a copy of $refused that arrived at $older, and one of $failing that arrived at $younger"
+  note "after the acknowledgement deadline of ${OPT[failed-subscription]} note the time, and run this until it has sent all four again:"
+  printf 'ENVOY_INTAKE_FAILED=%q ENVOY_INTAKE_QUEUE_CI=%q ENVOY_INTAKE_QUEUE_OTHER=%q envoy-infra intake resend >>%q 2>&1\n' \
+    "${OPT[failed-subscription]}" "$(intake .options.queue_ci)" "$(intake .options.queue_other)" "$RUN_DIR/resend.txt"
 }
 
 end_listener() {
@@ -743,8 +938,8 @@ end_listener() {
 }
 
 read_run() {
-  local check names=() name dirs=() flags=() rc=0 started out local_name
-  options "failed-subscription notices-subscription policy resent resend-output" "$@"
+  local source sources=() check names=() name dirs=() flags=() rc=0 started out local_name
+  options "failed-subscription page-notices quiet-notices policy resent resend-output" "$@"
   place
   ((${#WORDS[@]} == 1)) || die "usage: intake.sh read <rounds|control|delay> --namespace NS --prefix PREFIX --failed-subscription ADDRESS"
   case ${WORDS[0]} in
@@ -758,11 +953,16 @@ read_run() {
   open_run
   mkdir -p -- "$RUN_DIR/logs"
   pull "${OPT[failed-subscription]}" "$FAILED_FIELDS" "$RUN_DIR/failed.jsonl"
-  if [ -n "${OPT[notices-subscription]:-}" ]; then
-    checked notices-subscription queue
-    pull "${OPT[notices-subscription]}" '.receivedMessages[]?.message | {published: .publishTime, incident: (.data | @base64d | fromjson | .incident | {policy_name, state, started_at})}' "$RUN_DIR/notices.jsonl"
+  [ -z "${OPT[page-notices]:-}" ] || [ "${OPT[page-notices]}" != "${OPT[quiet-notices]:-}" ] || die "--page-notices and --quiet-notices are the same subscription, so a page could not be told from another notice"
+  for source in page quiet; do
+    [ -n "${OPT[$source-notices]:-}" ] || continue
+    checked "$source-notices" queue
+    pull "${OPT[$source-notices]}" "$NOTICE_FIELDS | .subscription = \"${OPT[$source-notices]}\"" "$RUN_DIR/notices.jsonl"
+    sources+=(-notice-source "$source=${OPT[$source-notices]}")
+  done
+  if ((${#sources[@]} > 0)); then
     runner_put_whole "$RUN_DIR/notices.jsonl" /work/notices.jsonl
-    flags+=(-notices /work/notices.jsonl)
+    flags+=(-notices /work/notices.jsonl "${sources[@]}")
   fi
   for name in ${POLICIES[@]+"${POLICIES[@]}"}; do flags+=(-policy "$name"); done
   [ -z "${OPT[resent]:-}" ] || flags+=(-resent "${OPT[resent]}")
@@ -813,17 +1013,23 @@ down() {
     RUN=$(intake .run)
   fi
   while read -r kind name; do
-    if ours "$kind" "$name" </dev/null; then
+    if in_operator "$name"; then
+      continue
+    elif ours "$kind" "$name" </dev/null; then
       kube delete "$kind" "$name" --ignore-not-found --timeout=240s </dev/null >/dev/null || note "$kind/$name could not be deleted"
     elif present "$kind" "$name" </dev/null; then
       note "$kind/$name is not of run $RUN, so it stays"
     fi
   done < <(objects)
   while read -r kind name; do
-    ! ours "$kind" "$name" </dev/null || left+=("$kind/$name")
+    in_operator "$name" || ! ours "$kind" "$name" </dev/null || left+=("$kind/$name")
   done < <(objects)
   if ((${#left[@]} > 0)); then die "of run $RUN these are left in $NS: ${left[*]}"; fi
   [ ! -f "$INTAKE" ] || mv -f -- "$INTAKE" "$RUN_DIR/ended-$RUN.json"
+  if in_operator "$PREFIX-operator"; then
+    note "job/$PREFIX-operator is left in $NS, because this command runs in it. The results are in its pod only, in $RUN_DIR: copy them, then run elsewhere: intake.sh down --namespace $NS --prefix $PREFIX --run $RUN"
+    return 0
+  fi
   note "nothing of run $RUN is left in $NS; its results stay in $RUN_DIR"
 }
 
@@ -837,7 +1043,8 @@ intake_main() {
     case $word in -h | --help | help) help_text ;; esac
   done
   case $COMMAND in
-    up | rounds | stop | down) "$COMMAND" "$@" ;;
+    operator | up | rounds | stop | down) "$COMMAND" "$@" ;;
+    give-right) give_right "$@" ;;
     end-listener) end_listener "$@" ;;
     bad-events) bad_events "$@" ;;
     old-events) old_events "$@" ;;
