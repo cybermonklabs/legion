@@ -58,5 +58,13 @@
       "ended": "closing"
     },
     "report": "!sleep 9\n\n```\na\n```\n\nThe command was stopped."
+  },
+  {
+    "name": "the launcher does not know",
+    "line": "!git push",
+    "ended": {
+      "ended": "unknown"
+    },
+    "report": "!git push\n\nThe result of the command is not known."
   }
 ]

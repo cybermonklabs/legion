@@ -19,6 +19,9 @@ const (
 // the conversation by isShellCommandReport of packages/contracts/src/agent-stream.ts, so its form is that
 // of SHELL_COMMAND_REPORT_TEXT there; fixtures/shell-command-reports.json keeps the two equal.
 func (e ShellResult) Report(line string) string {
+	if e.Ended == "unknown" {
+		return line + "\n\nThe result of the command is not known."
+	}
 	parts := []string{line, "The command printed nothing."}
 	output := strings.TrimRightFunc(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
