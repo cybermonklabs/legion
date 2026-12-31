@@ -144,6 +144,7 @@ import {
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   parseAsOfAbsent,
+  putOrDeleteReadsKey,
   retriesUnderKey,
   retryNoRoute,
   type Sleep,
@@ -251,7 +252,6 @@ export type DispatchLimitSet = DispatchLimits & {
   readonly file_too_large?: string;
 };
 
-/** The members a caller reads of Dispatch's answer to `acceptCommentDelivery`. */
 export interface AcceptedCommentDelivery {
   readonly comment_id: string;
   readonly attempt: number;
@@ -999,6 +999,7 @@ interface WriteCall {
   readonly request: string;
   readonly progress: WriteProgress;
   readonly refusals: readonly RefusalWording[];
+  readonly prefer: string | undefined;
 }
 
 interface ProxyTransport {
@@ -1437,7 +1438,7 @@ const UNKEYED_REQUESTS = {
 
 type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
 
-type WriteMethod = "POST" | "PATCH" | "PUT";
+type WriteMethod = DispatchApiMethod;
 
 type WriteRow = ZodType;
 
@@ -1447,6 +1448,8 @@ interface WriteOptions {
   readonly via?: ProxyTransport | undefined;
   readonly beforeSend?: (() => void) | undefined;
   readonly refusals?: readonly RefusalWording[] | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly prefer?: string | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -2613,21 +2616,6 @@ export class DispatchClient {
     );
   }
 
-  /** `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with the state `accepted`: this
-   *  session records that it took that attempt of a post of its direct conversation as its user's
-   *  own turn, and gets back the attempt with the post's stored body, which is what it injects.
-   *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
-   *  session itself; any refusal throws a `DispatchServiceError` naming the check. A process of a
-   *  build without the route answers no route, and the take goes again after each of
-   *  `NO_ROUTE_RETRY_DELAYS_MS`. After a lost answer or a 5xx it goes again under its key, and
-   *  Dispatch answers the session that already took the attempt with what it stored. Optional
-   *  timing is only for logs. `firstHandling`, the proof of the listener's first-handling record,
-   *  goes as `first_handling` with its key as the request's Idempotency-Key, so Dispatch takes an
-   *  attempt older than a minute that the listener saw this session receive in time. The take goes
-   *  to /api/v2 because Dispatch keys a PUT only there: at /api/v1 the key is dropped and such a
-   *  late take is refused. `beforeSend` runs before each send while none can have reached
-   *  Dispatch, and nothing more is sent once it throws. A take that may be stored is sent to its
-   *  end without it, since its answer is what lets a session that closed tell the person. */
   async acceptCommentDelivery(
     id: string,
     attempt: number,
@@ -2680,16 +2668,13 @@ export class DispatchClient {
   }
 
   async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
-    const answer = await this.#json<"" | WriteValue<null>>(
+    return this.#write(
       "DELETE",
       ["api", "v2", "artifacts", id],
+      WRITE_ROWS.deleteArtifact,
       { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+      { prefer: WRITE_RECIPIENTS_PREFERENCE }
     );
-    return answer === "" ? undefined : answer;
   }
 
   async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
@@ -2867,7 +2852,8 @@ export class DispatchClient {
   }
 
   async followAsk(id: string, sessionId: string, actor: Actor): Promise<AskFollower> {
-    return this.#json("PUT", ["api", "v2", "asks", id, "followers", sessionId], { actor });
+    const path = ["api", "v2", "asks", id, "followers", sessionId];
+    return this.#write("PUT", path, WRITE_ROWS.followAsk, { actor });
   }
 
   async unfollowAsk(
@@ -2875,16 +2861,13 @@ export class DispatchClient {
     sessionId: string,
     actor: Actor
   ): Promise<undefined | WriteValue<null>> {
-    const answer = await this.#json<"" | WriteValue<null>>(
+    return this.#write(
       "DELETE",
       ["api", "v2", "asks", id, "followers", sessionId],
+      WRITE_ROWS.unfollowAsk,
       { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+      { prefer: WRITE_RECIPIENTS_PREFERENCE }
     );
-    return answer === "" ? undefined : answer;
   }
 
   async followCommentThread(
@@ -3009,7 +2992,6 @@ export class DispatchClient {
     );
   }
 
-  /** Read the assigned pull and check its recorded merge against the local head. */
   async mergedWorkflowPull(
     issue: string,
     subject: { claim: string; launch: number; repository: string; branch: string; head: string }
@@ -3052,7 +3034,9 @@ export class DispatchClient {
 
   async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
     const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
-    await this.#json("PUT", path, { actor: { kind: "session", id: sessionID } });
+    await this.#write("PUT", path, WRITE_ROWS.reportUnsubscribeRequest, {
+      actor: { kind: "session", id: sessionID },
+    });
   }
 
   async writePersonWait(
@@ -3065,7 +3049,9 @@ export class DispatchClient {
   ): Promise<WorkflowWait> {
     const path = ["api", "v2", "issues", issue, "workflow", "waits", id];
     if ("disposition" in input) path.push("acknowledgement");
-    const wait = await this.#json<WorkflowWait>("PUT", path, input, undefined, signal);
+    const wait = await this.#write<WorkflowWait>("PUT", path, WRITE_ROWS.writePersonWait, input, {
+      signal,
+    });
     if (
       wait?.id !== id ||
       !wait.declared?.event_id ||
@@ -3492,7 +3478,7 @@ export class DispatchClient {
       url,
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" },
       "application/json",
-      undefined,
+      options.signal,
       write,
       options.via,
       options.beforeSend
@@ -3749,7 +3735,7 @@ export class DispatchClient {
     method: WriteMethod,
     url: string,
     row: WriteRow,
-    { key, refusals = [] }: Pick<WriteOptions, "key" | "refusals">
+    { key, refusals = [], prefer }: Pick<WriteOptions, "key" | "refusals" | "prefer">
   ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
@@ -3757,6 +3743,7 @@ export class DispatchClient {
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
       progress: { sent: 0, running: false, toldRunning: false },
+      prefer,
     };
   }
 
@@ -3818,6 +3805,7 @@ export class DispatchClient {
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
+    const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
@@ -3851,7 +3839,12 @@ export class DispatchClient {
       encoded,
       undefined,
       undefined,
-      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined,
+      writes
+        ? {
+            Prefer: WRITE_RECIPIENTS_PREFERENCE,
+            ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: crypto.randomUUID() } : {}),
+          }
+        : undefined,
       writes ? undefined : { spent: false }
     );
     if (!response.ok) {
@@ -4144,6 +4137,7 @@ export class DispatchClient {
       [IDEMPOTENCY_KEY_HEADER]: key,
     };
     if (body !== undefined) headers["Content-Type"] = body.type;
+    if (write.prefer !== undefined) headers.Prefer = write.prefer;
     const {
       pausesMs,
       withinMs,
