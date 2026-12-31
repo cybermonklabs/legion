@@ -259,7 +259,7 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 	terminal := listenerwire.SessionInfo{SessionID: sessionA, State: "live", MachineID: envoyopstest.Machine, Host: envoyopstest.Machine, Dir: "/work", Title: "terminal", Capabilities: []string{"notify"}, Topics: []string{"notifications.team.example"}}
 	peer := listenerwire.SessionInfo{SessionID: sessionB, State: "live", MachineID: envoyopstest.Machine, Host: envoyopstest.Machine, Dir: "/work", Title: "peer"}
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	r.Listener.Pages(false, []listenerwire.SessionInfo{terminal, peer})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, terminal, peer))
 	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
 	r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Body: `{"event_id":"e-2","topic":"notifications.team.example","recipients":1}`})
 	r.Listener.Script(http.MethodGet, "/v1/roles/lead", listenerclienttest.Answer{Body: `{"holder":"` + sessionB + `","role":"lead","holder_state":"live","capabilities":[],"claim_revision":1,"dir":"/work","host":"h","last_seen":null,"machine_id":"m","title":"t"}`})

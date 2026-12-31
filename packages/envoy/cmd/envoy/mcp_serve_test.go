@@ -38,7 +38,7 @@ func TestEveryOperationOfTheCommandIsATool(t *testing.T) {
 	for _, row := range doc.Commands {
 		name := strings.Join(row.Path, " ")
 		paths[name] = true
-		if slices.Contains([]string{"group", "protocol", "entry point"}, row.Kind) {
+		if len(row.Path) == 0 || slices.Contains([]string{"group", "protocol", "entry point"}, row.Kind) || slices.Contains([]string{"help", "completion"}, row.Path[0]) {
 			continue
 		}
 		operations++

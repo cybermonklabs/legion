@@ -224,7 +224,7 @@ var catalogue = []spec{
 	{
 		name: "envoy_broadcast", command: []string{"session", "broadcast"},
 		description: "Send one direct message to each session of a filtered listing, other than this session. " +
-			"With `dry_run`, read every page of the listing and return `items` and `total` without sending. " +
+			"With `dry_run`, read the whole listing and return `items` and `total` without sending. " +
 			"A send reads the listing again, so it can reach a different set than an earlier dry run; it returns `invocation_id`, `total`, " +
 			"and each recipient in `sent` (with the listener's answer) or `failed`. Each recipient's idempotency key comes from the invocation ID and its session ID. " +
 			"If any write failed, the tool returns an error that lists each recipient's step; when a write may have landed, send again with the same `invocation_id` " +

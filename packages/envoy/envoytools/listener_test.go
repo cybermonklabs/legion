@@ -124,15 +124,26 @@ func sessionInfo(id, machine, host, label string) listenerwire.SessionInfo {
 	return listenerwire.SessionInfo{SessionID: id, State: "live", MachineID: machine, Host: host, MachineLabel: label, Dir: "/work", Title: id[len(id)-4:], Capabilities: []string{"notify"}}
 }
 
+func listing(t *testing.T, sessions ...listenerwire.SessionInfo) listenerclienttest.Answer {
+	t.Helper()
+	if sessions == nil {
+		sessions = []listenerwire.SessionInfo{}
+	}
+	body, err := json.Marshal(sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listenerclienttest.Answer{Body: string(body)}
+}
+
 func TestSessionsSelectAMachineByIDHostOrLabel(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	r.Listener.Pages(false, []listenerwire.SessionInfo{
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t,
 		sessionInfo(sessionA, "pod-3f", "", ""),
 		sessionInfo(sessionB, "m-2", "pod-3f", ""),
-	}, []listenerwire.SessionInfo{
 		sessionInfo(sessionC, "m-3", "h-3", "pod-3f"),
 		sessionInfo("019b1d2e-0000-7000-8000-00000000000d", "m-4", "h-4", "other"),
-	})
+	))
 	session := open(t, r)
 	var items []map[string]any
 	if err := json.Unmarshal([]byte(succeed(t, session, "envoy_sessions", map[string]any{"machine": "pod-3f"})), &items); err != nil {
@@ -155,8 +166,6 @@ func TestSessionsSelectAMachineByIDHostOrLabel(t *testing.T) {
 	}
 }
 
-// todaysSessionMembers are the members of today's session listing (SessionWireSchema in
-// envoy-client's transport.ts).
 var todaysSessionMembers = []string{"session_id", "machine_id", "host", "machine_label", "dir", "port", "title", "topics", "roles", "capabilities",
 	"self_subscribed", "last_seen", "state", "plugin", "plugin_version", "delivery"}
 
@@ -175,7 +184,7 @@ func TestRoleGetGivesTodaysMembers(t *testing.T) {
 
 func TestSessionGetReadsOneSession(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	r.Listener.Pages(false, []listenerwire.SessionInfo{sessionInfo(sessionA, "pod-3f", "", ""), sessionInfo(sessionB, "m-2", "h-2", "")})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, "pod-3f", "", ""), sessionInfo(sessionB, "m-2", "h-2", "")))
 	session := open(t, r)
 	got := decoded(t, []byte(succeed(t, session, "envoy_session_get", map[string]any{"session_id": sessionB})))
 	if got["session_id"] != sessionB || got["machine_id"] != "m-2" {
@@ -188,7 +197,7 @@ func TestSessionGetReadsOneSession(t *testing.T) {
 
 func TestABroadcastSendsToTheListingItReadsAtSendTime(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	r.Listener.Pages(false, []listenerwire.SessionInfo{sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionB, envoyopstest.Machine, "", ""), sessionInfo(sessionC, envoyopstest.Machine, "", "")))
 	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","state":"connected"}`})
 	session := open(t, r)
 	preview := decoded(t, []byte(succeed(t, session, "envoy_broadcast", map[string]any{"dry_run": true})))
@@ -196,7 +205,7 @@ func TestABroadcastSendsToTheListingItReadsAtSendTime(t *testing.T) {
 		t.Fatalf("dry run %v, want the listing of two and no send", preview)
 	}
 	d := "019b1d2e-0000-7000-8000-00000000000d"
-	r.Listener.Pages(false, []listenerwire.SessionInfo{sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionC, envoyopstest.Machine, "", ""), sessionInfo(d, envoyopstest.Machine, "", "")})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionC, envoyopstest.Machine, "", ""), sessionInfo(d, envoyopstest.Machine, "", "")))
 	invocation := "6b3c1c8e-0d55-4a8e-9c35-0a3f4d1b2e77"
 	var result struct {
 		InvocationID string `json:"invocation_id"`
@@ -222,14 +231,17 @@ func TestABroadcastSendsToTheListingItReadsAtSendTime(t *testing.T) {
 			t.Errorf("step %d: %+v, body %s; want %s with key %s", i, result.Sent[i], sends[i].Body, recipient, key)
 		}
 	}
-	for _, list := range r.Requests("/v1/sessions") {
-		if list.Query.Get("machine") != envoyopstest.Machine {
-			t.Errorf("a broadcast listing asked for machine %q, want this machine %q", list.Query.Get("machine"), envoyopstest.Machine)
+	lists := r.Requests("/v1/sessions")
+	if len(lists) != 2 {
+		t.Fatalf("%d listing reads, want one for the dry run and one at send time", len(lists))
+	}
+	for _, list := range lists {
+		if list.Query.Get("machine") != envoyopstest.Machine || list.Query.Get("exclude_ids") != sessionA {
+			t.Errorf("a broadcast listing asked %s, want machine %q without this session %s", list.Query.Encode(), envoyopstest.Machine, sessionA)
 		}
 	}
 }
 
-// blocking is a listener transport that holds its one request until the request's context ends.
 type blocking struct{ started, ended chan struct{} }
 
 func (b blocking) RoundTrip(req *http.Request) (*http.Response, error) {

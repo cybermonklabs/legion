@@ -300,7 +300,7 @@ func TestAToolClientOnATerminalsSocketAddsNoRegistration(t *testing.T) {
 	r.Socket.Script(http.MethodPost, "/role", agentsockettest.Answer{Body: `{"role":"lead","released":"","warnings":[]}`})
 	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
 	scriptListenerWrites(r)
-	r.Listener.Pages(false, nil)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t))
 	session := open(t, r)
 	for _, tool := range envoytools.Tools() {
 		if args, ok := standaloneArguments[tool.Name]; ok && tool.Name != "slack_post" && !strings.HasPrefix(tool.Name, "envoy_config") {
