@@ -348,6 +348,23 @@ test("an open question the person asked back on says asked back in its by-line, 
   });
 });
 
+test("Contents marks an open question as waiting for the person until the person asks back on it", async () => {
+  const marked = () =>
+    document.querySelector(
+      `[data-tree-map="ask/${IDS.q2}"] [role=img][aria-label="${TREE_WORDS.waits}"]`
+    );
+  await withTree(server(), async () => {
+    await waitFor(() => expect(marked()).not.toBeNull());
+  });
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
+  );
+  await withTree(given, async () => {
+    await waitFor(() => expect(marked()).toBeNull());
+  });
+});
+
 const EDIT_PAUSE_MS = 1100;
 
 test("Edit saves the words when the writer leaves the row, never after a pause, and Ctrl+Z puts the old words back", async () => {
