@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -37,6 +39,27 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	t.Logf("TOUR_PLAN_MODE %s %s", t.Name(), mode)
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
 	return tour
+}
+
+func reportTourFingerprintCost(t *testing.T) func(*testing.T, *store.Store) map[string]string {
+	t.Helper()
+	var spent time.Duration
+	var scans int
+	var fewestTables int
+	t.Cleanup(func() {
+		t.Logf("TOUR_FINGERPRINT %s scans=%d min_tables=%d ns=%d", t.Name(), scans, fewestTables, spent.Nanoseconds())
+	})
+	return func(t *testing.T, database *store.Store) map[string]string {
+		t.Helper()
+		started := time.Now()
+		fingerprint := apitest.DatabaseFingerprint(t, database)
+		spent += time.Since(started)
+		if scans == 0 || len(fingerprint) < fewestTables {
+			fewestTables = len(fingerprint)
+		}
+		scans++
+		return fingerprint
+	}
 }
 
 // TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
@@ -73,12 +96,20 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
 		tour := witnessed(t, testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules, gates)).Walking(table)
 		steps := testserver.TourSteps()
+		var setup time.Duration
+		var setups int
+		t.Cleanup(func() {
+			t.Logf("TOUR_SETUP %s calls=%d ns=%d", t.Name(), setups, setup.Nanoseconds())
+		})
 		contract := testserver.NewTourContract(t)
 		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
+				started := time.Now()
 				tour, request := step.SetupMethod(t, tour)
+				setup += time.Since(started)
+				setups++
 				gates.Taken()
 				response := tour.Send(t, route, request, "")
 				visits.Add(route)
@@ -95,13 +126,22 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
+		fingerprint := reportTourFingerprintCost(t)
 		tour := witnessedTour(t).Walking(table)
 		testserver.EnsureRelayBeside(t, tour.Database)
 		steps := testserver.TourSteps()
+		var setup time.Duration
+		var setups int
+		t.Cleanup(func() {
+			t.Logf("TOUR_SETUP %s calls=%d ns=%d", t.Name(), setups, setup.Nanoseconds())
+		})
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
+				started := time.Now()
 				tour, request := step.SetupMethod(t, tour)
+				setup += time.Since(started)
+				setups++
 				write := route.Method != http.MethodGet
 				request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.Request(t, route, request, "")
@@ -116,7 +156,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 						t.Fatalf("stamp the personal tokens' last use: %v", err)
 					}
-					before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+					before, proofsBefore, ownersBefore = fingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
 					sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
 				}
 				response := tour.Serve(sending)
@@ -128,7 +168,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				if write {
 					testserver.AwaitBackgroundWrites(t, tour.Served)
 					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-					after := apitest.DatabaseFingerprint(t, tour.Database)
+					after := fingerprint(t, tour.Database)
 					apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
 					for _, problem := range apitest.RefusedWriteProblems(before, after,
 						proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
@@ -142,6 +182,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
+		fingerprint := reportTourFingerprintCost(t)
 		tour := witnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
@@ -162,7 +203,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				if step.RefusesUndeclared {
 					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
 					testserver.AwaitBackgroundWrites(t, tour.Served)
-					before := apitest.DatabaseFingerprint(t, tour.Database)
+					before := fingerprint(t, tour.Database)
 					response := tour.Send(t, route, request, "")
 					if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
@@ -170,7 +211,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 							response.Code, response.Body.String(), want.Status(), want.Name())
 					}
 					testserver.AwaitBackgroundWrites(t, tour.Served)
-					apitest.AssertUnchanged(t, step.NameMethod()+" with an undeclared member", before, apitest.DatabaseFingerprint(t, tour.Database))
+					apitest.AssertUnchanged(t, step.NameMethod()+" with an undeclared member", before, fingerprint(t, tour.Database))
 					return
 				}
 				if response := tour.Send(t, route, request, ""); response.Code != step.Status {
