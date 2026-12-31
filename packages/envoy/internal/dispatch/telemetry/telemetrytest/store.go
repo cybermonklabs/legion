@@ -533,7 +533,6 @@ func (s *Store) takeDown(t testing.TB, name, action, signal string) {
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
-	liveMigrated.Store(false)
 	serviceReplicaRequest(t, name, "kill", signal)
 	s.down[name] = true
 }
