@@ -105,7 +105,7 @@ import {
 import { ListenerGate } from "./host-records-listener-gate";
 import { roleMoves } from "./host-records-role-moves";
 import { type OpenSession as OpenRoleSession, roleTaken } from "./host-records-role-taken";
-import { unsubscribedByAPerson, unsubscribedInTheOtherSpelling } from "./host-records-unsubscribe";
+import { askedWhileAPersonEnds, type FollowingSession, topicsAskedByName, unsubscribedByAPerson, unsubscribedInTheOtherSpelling } from "./host-records-unsubscribe";
 
 export type CodexContext = {
   rig: Rig;
@@ -1247,13 +1247,44 @@ export class CodexScenarios {
           }
           break;
         }
+        case "follows/asked-while-a-person-ends": {
+          const host = await this.started(dir);
+          const gate = await ListenerGate.open(this.rig.listener, host.dir, {
+            host: "127.0.0.31",
+            port: Number(new URL(this.rig.listener).port),
+          });
+          try {
+            await host.kill();
+            host.reachListenerBy(gate.url);
+            await host.resume();
+            await askedWhileAPersonEnds({
+              relay: this.relay,
+              gate,
+              session: host.id,
+              dir: host.dir,
+              follow: async (topic) => {
+                await host.follow(topic);
+                await host.idle();
+              },
+              unfollow: (topic) => host.follow(topic, true),
+              asks: (topic) => host.prompt(`HOST-RECORDS-FOLLOW:${topic}`, false),
+              interests: () => host.interests(),
+              shown: (words) => this.shown(host, words),
+              rows: async (words) => host.shown(words).length,
+              leave: () => host.kill(),
+              comeBack: () => host.resume(),
+              conversation: async () => host.rollouts().map(({ path }) => readFileSync(path, "utf8")).join("\n"),
+            });
+          } finally {
+            gate.close();
+          }
+          break;
+        }
+        case "follows/topics-asked-by-name":
         case "follows/unsubscribed-by-a-person":
         case "follows/unsubscribed-in-the-other-spelling": {
           const host = await this.started(dir);
-          const unsubscribed = schedule.name === "unsubscribed-by-a-person"
-            ? unsubscribedByAPerson
-            : unsubscribedInTheOtherSpelling;
-          await unsubscribed({
+          const session: FollowingSession = {
             relay: this.relay,
             session: host.id,
             dir: host.dir,
@@ -1269,7 +1300,18 @@ export class CodexScenarios {
             rows: async (words) => host.shown(words).length,
             leave: () => host.kill(),
             comeBack: () => host.resume(),
-          });
+          };
+          if (schedule.name === "topics-asked-by-name")
+            await topicsAskedByName({
+              ...session,
+              unfollow: async (topic) => {
+                await host.follow(topic, true);
+                await host.idle();
+              },
+              conversation: async () => host.rollouts().map(({ path }) => readFileSync(path, "utf8")).join("\n"),
+            });
+          else if (schedule.name === "unsubscribed-by-a-person") await unsubscribedByAPerson(session);
+          else await unsubscribedInTheOtherSpelling(session);
           break;
         }
         case "follows/lost-controller-lane":

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ListenerGate } from "./host-records-listener-gate";
+import { type ListenerGate, SUBSCRIBE } from "./host-records-listener-gate";
 import type { Relay } from "./host-records-relay-wire";
 import { type Json, record, Refusal, until } from "./host-records-runtime";
 
@@ -215,6 +216,201 @@ export async function unsubscribedByAPerson(host: FollowingSession): Promise<voi
     `An old request ended a follow that the agent made after it: ${JSON.stringify(seen)}`
   );
   for (const issue of ended) await comes(issue, "after-another-restart");
+}
+
+/** A session of any host that can also end a follow itself. */
+export interface AskingSession extends FollowingSession {
+  unfollow(topic: string): Promise<void>;
+  /** All that the conversation holds, with the answers of the topic tools. */
+  conversation(): Promise<string>;
+}
+
+const bareOf = (issue: string): string => topicOf(issue).slice(0, -2);
+
+interface AskedPlan {
+  readonly name: string;
+  readonly asks: readonly ("bare" | "all")[];
+  readonly endedBy: "the-agent" | "a-person" | "a-person-while-away";
+}
+
+const ASKED_PLANS: readonly AskedPlan[] = [
+  { name: "asked-first-and-ended-by-the-agent", asks: ["bare", "all"], endedBy: "the-agent" },
+  { name: "asked-last-and-ended-by-the-agent", asks: ["all", "bare"], endedBy: "the-agent" },
+  { name: "asked-first-and-ended-by-a-person", asks: ["bare", "all"], endedBy: "a-person" },
+  { name: "asked-last-and-ended-by-a-person", asks: ["all", "bare"], endedBy: "a-person" },
+  { name: "asked-last-and-ended-while-away", asks: ["all", "bare"], endedBy: "a-person-while-away" },
+  { name: "never-asked-and-ended-by-the-agent", asks: ["all"], endedBy: "the-agent" },
+  { name: "never-asked-and-ended-by-a-person", asks: ["all"], endedBy: "a-person" },
+];
+
+/**
+ * An agent follows `X.>`, and in most cases also `X` by its own name. Then `X.>` ends: by the agent, by a person while the session runs, or by a
+ * person while it is away. A message to `X` still comes where the agent asked for `X`, also after two restarts, and never where it did not.
+ */
+export async function topicsAskedByName(host: AskingSession): Promise<void> {
+  const { relay } = host;
+  const plans: (AskedPlan & { readonly issue: string })[] = [];
+  for (const plan of ASKED_PLANS) plans.push({ ...plan, issue: await relay.ensureIssue("UNSB", plan.name) });
+  const seen: Json = {};
+  const note = (more: Json): void => {
+    Object.assign(seen, more);
+    record(join(host.dir, "topics-asked-by-name.jsonl"), { at: Date.now(), ...more });
+  };
+  const isAsked = ({ asks }: AskedPlan): boolean => asks.includes("bare");
+  const isAway = ({ endedBy }: AskedPlan): boolean => endedBy === "a-person-while-away";
+  const hasEnded = (plan: AskedPlan, stage: string): boolean => stage !== "before" && (stage !== "after-the-end" || !isAway(plan));
+  interface Post {
+    readonly stage: string;
+    readonly plan: string;
+    readonly kind: "bare" | "comment";
+    readonly words: string;
+    /** `null` where the row leaves it open. */
+    readonly isExpected: boolean | null;
+    rows: number;
+  }
+  const posts: Post[] = [];
+  const sends = async (stage: string): Promise<void> => {
+    for (const plan of plans) {
+      const isOver = hasEnded(plan, stage);
+      const words = { bare: `HOST-RECORDS-bare-${stage}-${randomUUID()}`, comment: `HOST-RECORDS-comment-${stage}-${randomUUID()}` };
+      await relay.publish(host.session, words.bare, {}, bareOf(plan.issue));
+      await relay.commentIssue(plan.issue, words.comment);
+      posts.push(
+        { stage, plan: plan.name, kind: "bare", words: words.bare, isExpected: !isOver || isAsked(plan), rows: 0 },
+        { stage, plan: plan.name, kind: "comment", words: words.comment, isExpected: isOver ? (stage === "while-away" && isAway(plan) ? null : false) : true, rows: 0 }
+      );
+    }
+  };
+  const counts = async (stages: readonly string[]): Promise<void> => {
+    const own = posts.filter(({ stage }) => stages.includes(stage));
+    const read = async (): Promise<void> => {
+      for (const each of own) each.rows = await host.rows(each.words);
+    };
+    for (const end = Date.now() + CARRIED_OUT_MS; Date.now() < end; await Bun.sleep(1_000)) {
+      await read();
+      if (own.every(({ isExpected, rows }) => isExpected !== true || rows > 0)) break;
+    }
+    await Bun.sleep(QUIET_MS);
+    await read();
+    note({ [`posts-${stages.join("-and-")}`]: own.map(({ stage, plan, kind, isExpected, rows }) => ({ stage, plan, kind, isExpected, rows })) });
+  };
+  const follows: { stage: string; topics: string[] }[] = [];
+  const lists = async (stage: string): Promise<void> => {
+    const topics = await host.interests();
+    follows.push({ stage, topics });
+    const onThePage: Json = {};
+    for (const { name, issue } of plans) onThePage[name] = (await listed(host, issue)) ?? null;
+    note({ [`follows-${stage}`]: topics.filter((topic) => plans.some(({ issue }) => topic.includes(issue))), [`page-${stage}`]: onThePage });
+  };
+  const endsWithin = async (issue: string): Promise<number | null> => {
+    const from = Date.now();
+    while (Date.now() - from < CARRIED_OUT_MS) {
+      if (!(await host.interests()).includes(topicOf(issue))) return Date.now() - from;
+      await Bun.sleep(500);
+    }
+    return null;
+  };
+
+  note({ plans });
+  for (const { asks, issue } of plans) for (const each of asks) await host.follow(each === "bare" ? bareOf(issue) : topicOf(issue));
+  await sends("before");
+  await counts(["before"]);
+  await lists("before");
+  if (posts.some(({ rows }) => rows === 0)) throw new Refusal(`A message did not come before any follow had ended: ${JSON.stringify(seen)}`);
+
+  const endedAfterMs: Json = {};
+  for (const { name, endedBy, issue } of plans) {
+    if (endedBy === "the-agent") await host.unfollow(topicOf(issue));
+    if (endedBy === "a-person") await askToEnd(host, issue);
+    if (endedBy !== "a-person-while-away") endedAfterMs[name] = await endsWithin(issue);
+  }
+  note({ endedAfterMs });
+  await sends("after-the-end");
+  await counts(["after-the-end"]);
+  await lists("after-the-end");
+
+  await host.leave();
+  for (const { endedBy, issue } of plans) if (endedBy === "a-person-while-away") await askToEnd(host, issue);
+  await sends("while-away");
+  await host.comeBack();
+  for (const { name, endedBy, issue } of plans) if (endedBy === "a-person-while-away") endedAfterMs[name] = await endsWithin(issue);
+  note({ endedAfterMs });
+  await sends("after-a-restart");
+  await counts(["while-away", "after-a-restart"]);
+  await lists("after-a-restart");
+
+  await host.leave();
+  await host.comeBack();
+  await sends("after-another-restart");
+  await counts(["after-another-restart"]);
+  await lists("after-another-restart");
+  writeFileSync(join(host.dir, "topics-asked-by-name-conversation.txt"), await host.conversation());
+
+  const said = JSON.stringify(seen);
+  const lost = posts.filter(({ isExpected, rows }) => isExpected === true && rows === 0).map(({ stage, plan, kind }) => `${kind} ${stage}: ${plan}`);
+  assert(lost.length === 0, `Messages to a topic that the agent asked for never came: ${lost.join("; ")} in ${said}`);
+  const late = posts.filter(({ isExpected, rows }) => isExpected === false && rows > 0).map(({ stage, plan, kind }) => `${kind} ${stage}: ${plan}`);
+  assert(late.length === 0, `Messages came to a topic after its follow had ended: ${late.join("; ")} in ${said}`);
+  assert(Object.values(endedAfterMs).every((each) => each !== null), `A follow never ended: ${said}`);
+  for (const { stage, topics } of follows)
+    for (const plan of plans) {
+      const isOver = hasEnded(plan, stage);
+      assert(topics.includes(topicOf(plan.issue)) === !isOver && topics.includes(bareOf(plan.issue)) === (!isOver || isAsked(plan)), `The listener holds other topics than the agent asked for (${plan.name}, ${stage}): ${said}`);
+    }
+}
+
+/**
+ * The agent follows `X.>` and then asks for `X`. While the listener has not taken that yet, a person ends `X.>`. A message to `X` still comes, also
+ * after a restart.
+ */
+export async function askedWhileAPersonEnds(host: AskingSession & { readonly gate: ListenerGate; asks(topic: string): Promise<unknown> }): Promise<void> {
+  const { relay, gate } = host;
+  const issue = await relay.ensureIssue("UNSB", "Asked for while a person ends the wider follow");
+  const seen: Json = {};
+  const note = (more: Json): void => {
+    Object.assign(seen, more);
+    record(join(host.dir, "asked-while-a-person-ends.jsonl"), { at: Date.now(), ...more });
+  };
+  const comes = async (name: string): Promise<number> => {
+    const words = `HOST-RECORDS-bare-${name}-${randomUUID()}`;
+    await relay.publish(host.session, words, {}, bareOf(issue));
+    for (const end = Date.now() + CARRIED_OUT_MS; Date.now() < end; await Bun.sleep(1_000)) if ((await host.rows(words)) > 0) break;
+    await Bun.sleep(QUIET_MS);
+    return host.rows(words);
+  };
+  await host.follow(topicOf(issue));
+  if ((await comes("before")) === 0) throw new Refusal("A message did not come before the follow had ended");
+
+  gate.hold("follows");
+  const isHeld = (): boolean => gate.roleCalls.some(({ path, held, topics }) => path === SUBSCRIBE && held === "request" && topics.includes(bareOf(issue)));
+  try {
+    const asked = host.asks(bareOf(issue));
+    void asked.catch(() => undefined);
+    for (const end = Date.now() + 60_000; !isHeld() && Date.now() < end; await Bun.sleep(100));
+    note({ registrations: gate.roleCalls.filter(({ path }) => path === SUBSCRIBE).map((call) => ({ ...call })) });
+    if (!isHeld()) throw new Refusal(`The follow of the bare topic sent the listener no request to hold: ${JSON.stringify(seen)}`);
+    await askToEnd(host, issue);
+    await Bun.sleep(QUIET_MS);
+    note({ followsWhileHeld: await host.interests() });
+  } finally {
+    gate.letGo();
+  }
+  const from = Date.now();
+  let endedAfterMs: number | null = null;
+  for (; Date.now() - from < CARRIED_OUT_MS; await Bun.sleep(500))
+    if (!(await host.interests()).includes(topicOf(issue))) {
+      endedAfterMs = Date.now() - from;
+      break;
+    }
+  await Bun.sleep(QUIET_MS);
+  note({ endedAfterMs, follows: await host.interests() });
+  note({ rows: await comes("after-the-end") });
+  await host.leave();
+  await host.comeBack();
+  note({ rowsAfterARestart: await comes("after-a-restart"), followsAfterARestart: await host.interests(), page: (await listed(host, issue)) ?? null });
+  writeFileSync(join(host.dir, "asked-while-a-person-ends-conversation.txt"), await host.conversation());
+  assert(seen.rows > 0 && seen.rowsAfterARestart > 0, `A message to a topic that the agent asked for while a person ended the wider one never came: ${JSON.stringify(seen)}`);
+  assert(endedAfterMs !== null, `The follow that the person ended goes on: ${JSON.stringify(seen)}`);
 }
 
 /** The claim of the unsubscribe, the list of follows, and what the relay may save between them. */

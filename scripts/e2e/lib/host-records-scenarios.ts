@@ -159,6 +159,8 @@ import {
 import { unreadLosses } from "./host-records-unread-losses";
 import {
   unsubscribeRefusedAtTheKill,
+  askedWhileAPersonEnds,
+  topicsAskedByName,
   unsubscribedByAPerson,
   unsubscribedInTheOtherSpelling,
   unsubscribedWhileItFollows,
@@ -1361,6 +1363,8 @@ export class Scenarios {
           }
           break;
         }
+        case "topics-asked-by-name":
+        case "asked-while-a-person-ends":
         case "unsubscribe-refused-at-the-kill":
         case "unsubscribed-by-a-person":
         case "unsubscribed-in-the-other-spelling":
@@ -1380,6 +1384,32 @@ export class Scenarios {
             },
             comeBack: () => host.start(true),
           };
+          if (schedule.name === "topics-asked-by-name") {
+            await topicsAskedByName({
+              ...session,
+              unfollow: (topic: string) => follow(this, host, topic, true),
+              conversation: () => host.stored("transcript"),
+            });
+            break;
+          }
+          if (schedule.name === "asked-while-a-person-ends") {
+            const gate = await ListenerGate.open(this.rig.listener, host.dir);
+            try {
+              await session.leave();
+              host.listener = gate.url;
+              await session.comeBack();
+              await askedWhileAPersonEnds({
+                ...session,
+                gate,
+                unfollow: (topic: string) => follow(this, host, topic, true),
+                conversation: () => host.stored("transcript"),
+                asks: (topic: string) => host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`),
+              });
+            } finally {
+              gate.close();
+            }
+            break;
+          }
           if (schedule.name === "unsubscribed-by-a-person") {
             await unsubscribedByAPerson(session);
             break;

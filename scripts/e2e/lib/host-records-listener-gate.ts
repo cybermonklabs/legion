@@ -5,6 +5,7 @@ import { type Json, record } from "./host-records-runtime";
 
 const UNSUBSCRIBE = "/v1/interests/unsubscribe";
 const SET_ROLE = "/v1/roles/set";
+export const SUBSCRIBE = "/v1/interests/subscribe";
 export const REFUSED_WITH = "host-records refuses to end this follow";
 export const REFUSED_ROLE_WITH = "host-records allows this session no such role";
 
@@ -64,7 +65,7 @@ export class ListenerGate {
         });
         return;
       }
-      if (request.method === "POST" && [UNSUBSCRIBE, SET_ROLE].some((path) => pathname.startsWith(path))) {
+      if (request.method === "POST" && ([UNSUBSCRIBE, SET_ROLE].some((path) => pathname.startsWith(path)) || (pathname === SUBSCRIBE && gate.held?.path === SUBSCRIBE))) {
         void gate.takeRoleCall(request, answer, pathname).catch(() => answer.destroy());
         return;
       }
@@ -113,8 +114,8 @@ export class ListenerGate {
     return `http://${address}:${port}`;
   }
   /** Keeps each request to `path`, or the listener's answer to it, until `drop` or `letGo`. */
-  hold(path: "takes" | "gives-back", keeps: Hold["keeps"] = "request"): void {
-    this.held = { path: path === "takes" ? SET_ROLE : UNSUBSCRIBE, keeps, letGo: Promise.withResolvers() };
+  hold(path: "takes" | "gives-back" | "follows", keeps: Hold["keeps"] = "request"): void {
+    this.held = { path: { takes: SET_ROLE, "gives-back": UNSUBSCRIBE, follows: SUBSCRIBE }[path], keeps, letGo: Promise.withResolvers() };
   }
   letGo(): void {
     this.held?.letGo.resolve("passes");

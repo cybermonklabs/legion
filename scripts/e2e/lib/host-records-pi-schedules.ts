@@ -254,6 +254,8 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     },
   },
   { case: "follows", name: "session-switch", placement: ["local", "pod"], run: sessionSwitch },
+  { case: "follows", name: "topics-asked-by-name", placement: ["local"] },
+  { case: "follows", name: "asked-while-a-person-ends", placement: ["local"] },
   { case: "follows", name: "unsubscribed-by-a-person", placement: ["local"] },
   { case: "follows", name: "unsubscribed-in-the-other-spelling", placement: ["local"] },
   { case: "follows", name: "unsubscribed-while-it-follows", placement: ["local"] },
