@@ -1805,6 +1805,58 @@ Otherwise searches, issue lists, priorities, session names, the Legion board and
 `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
 With `priority=` it leaves that issue out.
 
+A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
+Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
+
+```sql
+SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_row_limited']) AS role;
+```
+
+Make each role that it shows without a second value, as a login that may make roles:
+
+```sql
+CREATE ROLE dispatch_reader NOLOGIN;
+CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_row_limited NOLOGIN;
+```
+
+Then let Dispatch's login act as `dispatch_app`, as its requests do: `GRANT dispatch_app TO <service login> WITH SET TRUE, INHERIT FALSE`.
+No dump holds the roles or this grant, because both belong to the server.
+The dump holds the database's grants and row policies for the roles, so without a role each statement that names it fails, for example with `role "dispatch_reader" does not exist`.
+Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
+Neither command can make the database inside its transaction, so make the database first, owned by Dispatch's login as the AWS bootstrap makes it (`CREATE DATABASE <database> OWNER <service login>`, as a login that may make databases and is a member of Dispatch's login, such as an administrator), and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
+The owner holds every privilege on its database, the `TEMPORARY` that a migration uses included.
+A restore into a database you made brings back none of the source database's own settings, which only `--create` restores, so set three of them yourself.
+
+Before the restore, as the database's owner or an administrator, let only this Dispatch's own logins connect to the database, its read and export logins included:
+
+```sql
+REVOKE CONNECT, TEMPORARY ON DATABASE <database> FROM PUBLIC;
+GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export login>;
+```
+
+Name the logins as SQL identifiers, and list each read and export login this Dispatch has.
+A login without the right to grant on the database gets only a warning from these statements, such as `no privileges could be revoked`, and they change nothing, so check that `select has_database_privilege('public', '<database>', 'CONNECT')` then answers false.
+PostgreSQL lets every login of the server connect to a database that you make.
+The restored grants to `dispatch_reader` hold in this database, and that role belongs to the whole server, so without the `REVOKE` a read login of another Dispatch database on the same server could connect to this one and read it, comment bodies included.
+`REVOKE` stops new connections only, so before the restore, as an administrator, end each session that another login already holds to the database: `pg_stat_activity` lists them, and `select pg_terminate_backend(<pid>, 5000)` ends one and answers true once it has ended.
+
+After the restore and before Dispatch starts, connect to the database as Dispatch's login, give that login back its statement timeout, and give the database back its maintenance in one process:
+
+```sql
+ALTER ROLE CURRENT_USER IN DATABASE <database> SET statement_timeout = '30s';
+ALTER DATABASE <database> SET max_parallel_maintenance_workers = 0;
+```
+
+The migrations `20261224031500_role_statement_timeout` and `20261230125920_one_process_maintenance` set them in the source database, and the restored database records both, so no later run sets them again.
+Without the first, Dispatch's sessions in the database start with no statement timeout of their own.
+Without the second, an index build that sets nothing itself can run in several processes, and a keyword index built so can lack rows.
+
+With their default error handling, `pg_restore` reports each failed grant and exits `1`, `psql` reports them and exits `0`, and both leave the data restored without the grants.
+A restore that leaves the grants out loses the grants of every migration the database already records.
+Where `dispatch_reader` is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
+A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
+
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
 ```sh
