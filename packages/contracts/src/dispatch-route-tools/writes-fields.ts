@@ -180,18 +180,13 @@ export const issueFieldWrites = ({
         "On PARENT_STATUS_CONFLICT, read the issues listed in the refusal before changing status or parent. " +
         "Reopening an issue also moves its closed ancestors in projects with that rule to in_progress. " +
         "In a protected Legion tree, a proven managing architect may move an unstarted, unpaused child to todo. " +
-        "In listed projects and projects with proven sessions enabled, a managing architect may park an active child, but not one waiting in todo. " +
+        "In listed projects and projects with proven sessions enabled, that architect may park an active child in backlog, but not one waiting in todo. " +
         "The same architect session may resume its own park if the child is still under that parent and can run. " +
-        "Where proven sessions are enabled, other agents cannot move Legion work to triage, icebox, backlog or done, or change its parent. " +
-        "The proven controller and people retain those operations. The managing architect can move work inside its own tree. " +
+        "Where proven sessions are enabled, an agent other than the project's controller cannot otherwise move Legion work to triage, icebox, backlog or done, " +
+        "or change its parent (clear it, set it, or take off an open child with unlink_children). " +
+        "A person or the controller can make these writes. " +
+        "The managing architect can still fold a cancelled child with folded_into, and move work under another issue of its own tree. " +
         "A person or the child's proven project controller can reopen a closed child. " +
-        "Where the project's proven sessions are on, an agent other than the project's controller cannot " +
-        "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
-        "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
-        "STATUS_WRITE_NOT_PERMITTED, and a " +
-        "person or the controller can make it. The managing architect has two exceptions: it can move its " +
-        "child in flight to backlog, but not one waiting in todo; and it can " +
-        "move work under another issue of its own tree. " +
         "If Dispatch refuses a status change with STATUS_WRITE_NOT_PERMITTED, use the authorized person, controller, or daemon. " +
         "On LEGION_LABEL_NOT_PERMITTED, ask a person or the project's proven controller to remove the legion label.",
       arguments: (z) => ({
