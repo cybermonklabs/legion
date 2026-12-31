@@ -29,7 +29,7 @@ var GoingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
 	{"dispatch_reject_suggestion", "dispatch_reject_suggestion rejects a suggestion"},
 	{"dispatch_reopen_comment", "dispatch_reopen_comment reopens a thread"},
-	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them"},
+	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1 and /api/v2, the writes the catalogue leaves out among them"},
 	{"dispatch_issue_blocker_add", "dispatch_issue_blocker_add would send its blocked_by list as the body member of that name, since the catalogue's caller sends each argument as the member of its own name (GoingCaller.Do), and that member replaces the issue's whole list of blocked-by links"},
 	{"dispatch_issue_blocker_remove", "dispatch_issue_blocker_remove would send its list the same way, so the catalogue has no action that changes an issue's blocked-by links"},
 }

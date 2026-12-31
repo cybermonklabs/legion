@@ -340,7 +340,10 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
+    match: routes([
+      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
+      ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+    ]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
       [
@@ -395,6 +398,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/issues/{key}/results/dry-run"],
     ]),
     fields: exclusions(["verdict", "state or routing tags"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
+    fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
   {
     match: routes([
@@ -567,10 +574,7 @@ const SCOPED_BODY = [
     fields: exclusions(["action", "test-only control input"]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/definitions"],
-      ["POST", "/api/v2/definitions"],
-    ]),
+    match: routes([["POST", "/api/v2/definitions"]]),
     fields: exclusions(
       [
         "document",
