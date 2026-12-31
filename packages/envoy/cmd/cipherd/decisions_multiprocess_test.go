@@ -172,10 +172,12 @@ func (f *fleet) awaitMove(t *testing.T, revision int64) int64 {
 }
 
 // freeze stops p where it stands, as a stalled node does, and deletes process, its row, which no
-// broker or command does while the process runs. An activation then commits without it. thaw lets p
-// go on with the policy it held, which is how a process outlives an activation it cannot follow. A
-// broker stopped inside a transaction would hold the head's lock against that activation until
-// thaw, so p is let go and stopped again until the database has no transaction open.
+// broker or command does while the process runs. An activation then commits without it. Thaw
+// waits for the successor to serve the committed head, then holds replica writes while the test
+// exercises the old process's decision fences. Otherwise its next beat detects the missing row
+// and ends the process at the registration fence before the HTTP requests can reach it.
+// A broker stopped inside a transaction would hold the head's lock against activation, so p is
+// let go and stopped again until the database has no transaction open.
 func (f *fleet) freeze(t *testing.T, p *fleetProcess, process string) (thaw func()) {
 	t.Helper()
 	// A stopped process takes no SIGTERM, so it goes on before startBroker's cleanup ends it.
@@ -196,6 +198,23 @@ func (f *fleet) freeze(t *testing.T, p *fleetProcess, process string) (thaw func
 	}
 	return func() {
 		t.Helper()
+		testwait.Until(t, "the successor to record that it serves the committed head", func() (int, bool) {
+			ready := f.count(t, `select count(*) from policy_replicas p
+				join policy_head h on h.singleton
+				join policy_revisions r on r.revision = h.revision
+				where p.process <> $1 and p.serves = $2 and p.serving
+				and p.profile_generation = r.profile_generation and p.profile_file_digest = r.profile_file_digest
+				and p.configuration_digest = r.configuration_digest`, process, fleetPublicURL)
+			return ready, ready == 1
+		})
+		replicas, err := connectToBroker(t, f.databaseURL).Begin(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("begin the replica-write hold: %v", err)
+		}
+		t.Cleanup(func() { _ = replicas.Rollback(context.Background()) })
+		if _, err := replicas.Exec(testwait.Context(t), `lock table policy_replicas in share mode`); err != nil {
+			t.Fatalf("hold replica writes while testing stale HTTP decisions: %v", err)
+		}
 		if err := p.Cmd.Process.Signal(syscall.SIGCONT); err != nil {
 			t.Fatalf("let the broker at %s go on: %v", p.Addr, err)
 		}
