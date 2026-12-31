@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -22,7 +23,7 @@ import (
 // release that keeps direct messages as comments, the delivery sweep leaves every row only that
 // release writes as it found it, and a batch of them holds back nothing behind it.
 //
-// The later release's rows are written by SQL, comments_one_owner dropped in the test's own
+// The later release's rows are written by SQL, comments_one_owner_or_session dropped in the test's own
 // database: a batch's worth of direct posts (comments with no issue and no document) to s1, each
 // with its mention, its owed attempt - with no claim on every other post and one that lapsed on
 // the rest - and its intent, which the undeliverable pass would read as attempts whose document is
@@ -115,9 +116,9 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		`, comment).Scan(&state, &failure); err != nil {
 			t.Fatalf("read the superseded attempt of this build: %v", err)
 		}
-		if state != "failed" || failure != api.PossiblySentSupersededTextForTest {
+		if state != "failed" || failure != conversations.PossiblySentSupersededTextForTest {
 			t.Errorf("the superseded attempt of this build behind the carried posts reads %s with error %q, want failed with %q: "+
-				"a batch of the later release's superseded attempts held it back", state, failure, api.PossiblySentSupersededTextForTest)
+				"a batch of the later release's superseded attempts held it back", state, failure, conversations.PossiblySentSupersededTextForTest)
 		}
 		if after := storetest.LaterReleaseRows(t, database, carried, laterReleaseReads...); !maps.Equal(after, before) {
 			t.Errorf("the later release's carried posts changed:\n%s", storetest.LaterReleaseDiff(before, after))
@@ -132,7 +133,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	(*api.ServerSweepBatchForTest(served)) = 2
 	rig := testserver.SweepRig{T: t, Database: database}
 	issue := testserver.CreateTestIssue(t, handler, "LATER", "Beside a later release")
-	rig.Exec(`alter table comments drop constraint comments_one_owner`)
+	rig.Exec(`alter table comments drop constraint comments_one_owner_or_session`)
 
 	directs := rig.LaterDirectPosts(api.ServerSweepBatchSizeForTest(served), "10 minutes")
 	carried := rig.LaterCarriedPost(issue, "12 minutes")
@@ -175,9 +176,9 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	`, gone).Scan(&state, &failure); err != nil {
 		t.Fatalf("read the attempt of this build whose mention is gone: %v", err)
 	}
-	if state != "failed" || failure == nil || *failure != api.UndeliverableMentionGoneForTest {
+	if state != "failed" || failure == nil || *failure != conversations.UndeliverableMentionGoneForTest {
 		t.Errorf("the attempt of this build behind the direct posts reads %s with error %v, want failed with %q: "+
-			"a batch of the later release's attempts held it back", state, failure, api.UndeliverableMentionGoneForTest)
+			"a batch of the later release's attempts held it back", state, failure, conversations.UndeliverableMentionGoneForTest)
 	}
 	if after := storetest.LaterReleaseRows(t, database, laterPosts, laterReleaseReads...); !maps.Equal(after, before) {
 		t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))

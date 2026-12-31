@@ -174,11 +174,6 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	return result, nil
 }
 
-func Cover(ctx context.Context, deps Deps) error {
-	_, err := coverPass(ctx, deps)
-	return err
-}
-
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	ready, err := deps.batchReady(ctx)
 	if err != nil || !ready {
@@ -271,7 +266,7 @@ func runCoverage(ctx context.Context, deps Deps) {
 			}
 		}
 		timer := c.NewTimer(duty.Jittered(identityRecheckInterval))
-		deps.reportParked(err, answered)
+		deps.runBeforeCoverageWait(err, answered)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -280,17 +275,6 @@ func runCoverage(ctx context.Context, deps Deps) {
 		case <-answered:
 			timer.Stop()
 		}
-	}
-}
-
-func (d Deps) reportParked(err error, answered <-chan struct{}) {
-	if d.coverageParked == nil || err != nil {
-		return
-	}
-	select {
-	case <-answered:
-	default:
-		d.coverageParked(answered != nil)
 	}
 }
 

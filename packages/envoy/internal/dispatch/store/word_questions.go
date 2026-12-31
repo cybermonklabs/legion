@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -57,29 +58,47 @@ type ReaderWord struct {
 
 const readerWordsLimit = 200
 
-const readerWordsAsked = `
+// WordsSeen narrows a person's words to those whose definition their reader sees. Clause is the condition on a
+// row of definitions, by its alias and the parameter that binds Viewer. The zero value keeps every word.
+type WordsSeen struct {
+	Clause func(definition, viewer string) string
+	Viewer []byte
+}
+
+func readerWordsAsked(login string, until *time.Time, seen WordsSeen) (string, []any) {
+	arguments, definition := []any{login, until}, ""
+	if seen.Clause != nil {
+		arguments = append(arguments, seen.Viewer)
+		definition = `
+			and exists (select from definitions d where d.person = q.person and 'define:' || d.id::text = q.text_key
+				and ` + seen.Clause("d", "$3") + `)`
+	}
+	return `
 	with asked as (
 		select q.id, btrim(word) as word, q.written_at, place
 		from word_questions q, unnest(q.words) with ordinality as named(word, place)
 		where q.person = $1 and q.state = 'done' and q.about_words
-			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''
-	)`
+			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''` + definition + `
+	)`, arguments
+}
 
 func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time) ([]ReaderWord, error) {
-	words, _, err := s.ReaderWordsPage(ctx, login, before, readerWordsLimit, 0)
+	words, _, err := s.ReaderWordsPage(ctx, login, before, WordsSeen{}, readerWordsLimit, 0)
 	return words, err
 }
 
-func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, limit, offset int) (words []ReaderWord, total int, err error) {
+func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, seen WordsSeen, limit, offset int) (words []ReaderWord, total int, err error) {
 	var until *time.Time
 	if !before.IsZero() {
 		until = &before
 	}
-	rows, err := s.Pool.Query(ctx, readerWordsAsked+`
+	asked, arguments := readerWordsAsked(login, until, seen)
+	bound := len(arguments)
+	rows, err := s.Pool.Query(ctx, asked+`
 		select (array_agg(word order by written_at desc, id desc, place desc))[1], count(distinct id)::int,
 			max(written_at), count(*) over ()::int
 		from asked group by lower(word)
-		order by max(written_at) desc, 1 limit $3 offset $4`, login, until, limit, offset)
+		order by max(written_at) desc, 1 limit $`+strconv.Itoa(bound+1)+` offset $`+strconv.Itoa(bound+2), append(arguments, limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
@@ -96,8 +115,8 @@ func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.T
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
 	if len(words) == 0 && offset > 0 {
-		if err := s.Pool.QueryRow(ctx, readerWordsAsked+`
-			select count(distinct lower(word))::int from asked`, login, until).Scan(&total); err != nil {
+		if err := s.Pool.QueryRow(ctx, asked+`
+			select count(distinct lower(word))::int from asked`, arguments...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the words a person asked about: %w", err)
 		}
 	}

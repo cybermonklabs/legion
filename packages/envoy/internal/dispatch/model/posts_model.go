@@ -26,12 +26,11 @@ type SystemMessage struct {
 	Body     string
 }
 
-// The reasons a role.undelivered event gives (RoleUndeliveredEventPayload.Reason).
-const (
-	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired, so those builds,
-	// which kept the stored copy again and not the event, had nothing to keep again.
-	RoleUndeliveredCopyGone = "copy_gone"
-)
+// RoleUndeliveredCopyGone is the reason (RoleUndeliveredEventPayload.Reason) of a role.undelivered
+// event whose expired copy the stream no longer held: the builds that wrote these events kept the
+// stored copy again and not the event, so they had nothing to keep again. The other reason that a
+// stored event gives is "expired": each kept copy ended its hour with no session taking it.
+const RoleUndeliveredCopyGone = "copy_gone"
 
 // RoleUndeliveredEventPayload is the payload of role.undelivered (RoleUndeliveredEventType): the
 // event whose copy reached no session (EventID, EventType), the role it was routed to, how many

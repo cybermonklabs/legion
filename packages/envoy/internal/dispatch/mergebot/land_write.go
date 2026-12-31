@@ -76,6 +76,8 @@ const (
 	MergeDrained       = "drained"
 )
 
+var MergeActions = []string{MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained}
+
 const (
 	RefusedByGitHub         = "github_refused"
 	RefusedStackMergeFailed = "stack_merge_failed"
