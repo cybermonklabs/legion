@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
 func hiddenProjectIssue(t *testing.T, w testserver.CommandWitness, project string) string {
@@ -238,6 +239,22 @@ func TestWhatAReaderLostSightOfStillHidesThePlanOrTheReply(t *testing.T) {
 		w.LeaveVault(t, private)
 		apitest.RequireCommandStatus(t, "read the plan whose title names "+private+" after alice lost VAULT",
 			apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""), http.StatusNotFound)
+	})
+	t.Run("an_event_whose_field_is_the_lost_project", func(t *testing.T) {
+		t.Parallel()
+		w := testserver.NewCommandWitness(t)
+		private := w.VaultIssue(t)
+		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+		const field, prose = "Read the issues", "Read the VAULT issues"
+		w.Tell(t, path, goingrun.Frame{Name: "call", Data: apitest.CommandJSON(t, map[string]string{"label": field, "project": "VAULT"})}, calledFrame(t, prose))
+		w.Stop(t, path)
+		if events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n"); !strings.Contains(events, field) || !strings.Contains(events, prose) {
+			t.Fatalf("control: before the loss the run replays %q, want %q and %q", events, field, prose)
+		}
+		w.LeaveVault(t, private)
+		if events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n"); strings.Contains(events, field) || !strings.Contains(events, prose) {
+			t.Errorf("after alice lost VAULT the run replays %q; want %q, whose project field is VAULT, withheld and %q shown", events, field, prose)
+		}
 	})
 	t.Run("a_read_of_the_lost_project", func(t *testing.T) {
 		t.Parallel()
