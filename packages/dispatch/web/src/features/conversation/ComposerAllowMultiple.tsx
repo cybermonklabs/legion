@@ -9,10 +9,12 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 export function ComposerAllowMultiple({
   multiple,
   onMultipleChange,
+  refusal,
   sending,
 }: {
   readonly multiple: boolean;
   readonly onMultipleChange: (multiple: boolean) => void;
+  readonly refusal: string | undefined;
   readonly sending: boolean;
 }): ReactNode {
   const parts = usePanelParts();
@@ -36,12 +38,17 @@ export function ComposerAllowMultiple({
     <div className="flex min-h-9 items-center md:min-h-7 touch-floor:min-h-[44px]" ref={place}>
       {parts !== undefined ? (
         <parts.Checkbox
-          aria-disabled={sending || undefined}
+          aria-description={refusal}
+          aria-disabled={sending || refusal !== undefined || undefined}
           checked={multiple}
           label="Allow multiple"
-          onCheckedChange={onMultipleChange}
+          onCheckedChange={(checked) => {
+            if (refusal === undefined) onMultipleChange(checked);
+          }}
           onKeyDown={(event) => submitOnModifiedEnter(event)}
           onKeyDownCapture={heldField(sending).onKeyDownCapture}
+          tabIndex={refusal === undefined ? undefined : -1}
+          title={refusal}
           weight="medium"
         />
       ) : load === "first" ? null : (

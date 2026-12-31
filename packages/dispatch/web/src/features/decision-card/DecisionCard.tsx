@@ -414,7 +414,7 @@ function CardButton({
     );
   }
   return (
-    // biome-ignore lint/plugin/native-control: the shared Button has no issue page colours
+    // biome-ignore lint/plugin/native-control: on the issue page Send change is 36 px high and grey while it cannot act, and no variant of the shared Button is
     <button
       aria-busy={pending || undefined}
       aria-disabled={pending || undefined}

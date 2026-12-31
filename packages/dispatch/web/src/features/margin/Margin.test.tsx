@@ -19,6 +19,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
@@ -2703,6 +2704,18 @@ test("Use my draft puts back an ask's options and settings with its question, of
     const asComment = screen.queryByText(offerLine("selected")) !== null;
     await switchToAsk();
     const asAsk = screen.queryByText(offerLine("selected")) !== null;
+    const refused = [
+      within(composer()).getByRole<HTMLButtonElement>("checkbox", { name: "Allow multiple" }),
+      ...["Add option", "Remove option 1"].map((name) =>
+        within(composer()).getByRole<HTMLButtonElement>("button", { name })
+      ),
+    ];
+    for (const control of refused) {
+      expect(heldNotDisabled(control, control.textContent ?? "")).toBe(true);
+      expect(control).toHaveAccessibleDescription("Use your draft or discard it before you send.");
+      expect(control.tabIndex).toBe(-1);
+      await user.click(control);
+    }
     const waiting = askFields();
     await user.click(screen.getByRole("button", { name: "Use my draft" }));
     expect({ asAsk, asComment, taken: askFields(), waiting }).toEqual({

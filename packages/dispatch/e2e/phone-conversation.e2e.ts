@@ -1343,6 +1343,51 @@ test("Reply keeps its place beside Copy when the reader changes the font size @p
   }
 });
 
+// SLOW(>=2s): Opens the form of an ask in three windows.
+test("Remove stands beside an answer option's boxes, and below them where a narrow window and a large font leave no room", async ({
+  browser,
+}) => {
+  await createProject({ key: "FONT", name: "Font sizes" });
+  const issue = await createIssue({ project: "FONT", title: "An ask with options" });
+  for (const { beside, font, touch, width } of [
+    { beside: true, font: 16, touch: true, width: 390 },
+    { beside: false, font: 32, touch: true, width: 280 },
+    { beside: false, font: 32, touch: false, width: 280 },
+  ]) {
+    const context = await asUser(browser, "alice", {
+      hasTouch: touch,
+      isMobile: touch,
+      viewport: { height: 800, width },
+    });
+    try {
+      const page = await context.newPage();
+      await setDefaultFont(page, font);
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const form = page.getByRole("form", { name: "Comment composer" });
+      await form.getByRole("button", { exact: true, name: "Ask" }).first().click();
+      const question = await form.getByLabel("Question").boundingBox();
+      const label = await form.getByLabel("Option 1 label").boundingBox();
+      const description = await form.getByLabel("Option 1 description").boundingBox();
+      const remove = await form.getByRole("button", { name: "Remove option 1" }).boundingBox();
+      if (question === null || label === null || description === null || remove === null) {
+        throw new Error("The form of the ask is not drawn");
+      }
+      const place = `${font} px font, ${touch ? "touch" : "mouse"}`;
+      const edge = question.x + question.width + 1;
+      expect.soft(label.x + label.width, place).toBeLessThan(edge);
+      expect.soft(remove.x + remove.width, place).toBeLessThan(edge);
+      if (beside) {
+        expect.soft(remove.y, place).toBeCloseTo(label.y, 0);
+        expect.soft(remove.x, place).toBeGreaterThanOrEqual(label.x + label.width);
+      } else {
+        expect.soft(remove.y, place).toBeGreaterThanOrEqual(description.y + description.height);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 // SLOW(>=2s): a thread of thirteen comments seeded, the Conversation loaded at 390 px, the thread
 test("the phone Conversation Thread list makes no unnamed Tab stop @firefox", async ({
   browser,

@@ -162,20 +162,34 @@ async function tabStops(user: ReturnType<typeof userEvent.setup>): Promise<(stri
 }
 
 test.each([
-  ["Aside", ["btw", "steer"], false, ["Use BTW instead", "Use Send instead"]],
-  ["BTW", ["aside", "steer"], false, ["Retry", "Use Send instead"]],
-  ["Send", ["aside", "btw"], false, ["Retry", "Use BTW instead"]],
-  ["Send", ["aside", "btw"], true, ["Retry", "Use BTW instead"]],
-  ["no mode", ["aside", "btw", "steer"], true, ["Retry", "Use BTW instead", "Use Send instead"]],
+  ["Retry", ["btw", "steer"], false, ["Use BTW instead", "Use Send instead"]],
+  ["Use BTW instead", ["aside", "steer"], false, ["Retry", "Use Send instead"]],
+  ["Use Send instead", ["aside", "btw"], false, ["Retry", "Use BTW instead"]],
+  ["Use Send instead", ["aside", "btw"], true, ["Retry", "Use BTW instead"]],
+  ["none", ["aside", "btw", "steer"], true, ["Retry", "Use BTW instead", "Use Send instead"]],
 ] as const)(
-  "Tab passes the button of a mode the recipient does not take: %s refused, of %p, retrying %p",
-  async (_refused, capabilities, retrying, stops) => {
+  "Tab passes the button of a mode the recipient does not take, which is refused and not disabled: %s refused, of %p, retrying %p",
+  async (refused, capabilities, retrying, stops) => {
     const user = userEvent.setup();
     const view = render(
       card({ attempts: [attempt({ delivery: "aside" })], capabilities, retrying })
     );
     try {
       expect(await tabStops(user)).toEqual([...stops]);
+      const shown = screen.getAllByRole<HTMLButtonElement>("button").map((button) => ({
+        busy: button.getAttribute("aria-busy") === "true",
+        disabled: button.matches(":disabled"),
+        name: button.textContent,
+        refused: button.getAttribute("aria-disabled") === "true" && button.tabIndex === -1,
+      }));
+      expect(shown).toEqual(
+        ["Retry", "Use BTW instead", "Use Send instead"].map((name) => ({
+          busy: retrying,
+          disabled: false,
+          name,
+          refused: name === refused,
+        }))
+      );
     } finally {
       view.unmount();
     }

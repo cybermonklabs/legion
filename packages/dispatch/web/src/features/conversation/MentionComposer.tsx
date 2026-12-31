@@ -33,7 +33,7 @@ import {
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { heldPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -167,6 +167,7 @@ import {
   type ComposerWords,
   EDIT_READ_FAILED,
   KEPT_EDIT_WORDS,
+  OFFER_REFUSAL,
 } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
@@ -1801,13 +1802,17 @@ function renderComposerAskOptionRow(
   index: number,
   optionLabelFields: RefObject<Array<MentionFieldHandle | null>>,
   controls: SharedControls,
-  askFields: AskFields
+  askFields: AskFields,
+  refusal: string | undefined
 ): ReactNode {
   const { pickerIssue, pickerProject, sending } = controls;
   const { addAskOption, updateAskOption } = askFields;
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
-      <div className="space-y-2">
+    <div className="flex flex-wrap items-start gap-2" key={option.id}>
+      <fieldset
+        className="min-w-0 grow basis-24 space-y-2 border-0 p-0"
+        disabled={refusal !== undefined}
+      >
         <MentionField
           body={option.label}
           fieldRef={(handle) => {
@@ -1841,7 +1846,7 @@ function renderComposerAskOptionRow(
           start="line"
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
-      </div>
+      </fieldset>
       <Button
         aria-label={`Remove option ${index + 1}`}
         onClick={() =>
@@ -1849,6 +1854,7 @@ function renderComposerAskOptionRow(
             current.filter((_option, currentIndex) => currentIndex !== index)
           )
         }
+        {...refusedFor(refusal)}
       >
         Remove
       </Button>
@@ -1917,6 +1923,7 @@ function ComposerControls({
     writes,
   } = controls;
   const { upload } = homes;
+  const refusal = offered === undefined ? undefined : OFFER_REFUSAL;
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -1979,16 +1986,23 @@ function ComposerControls({
       {controls.deliveryNotices}
       {controls.kind === "ask" ? (
         <ComposerAskSettings
-          disabled={controls.offered !== undefined}
           multiple={askFields.multiple}
           onAddOption={askFields.addAskOption}
           onMultipleChange={askFields.setMultiple}
           onUrgencyChange={askFields.setUrgency}
+          refusal={refusal}
           sending={controls.sending}
           urgency={askFields.urgency}
         >
           {askFields.askOptions.map((option, index) =>
-            renderComposerAskOptionRow(option, index, optionLabelFields, controls, askFields)
+            renderComposerAskOptionRow(
+              option,
+              index,
+              optionLabelFields,
+              controls,
+              askFields,
+              refusal
+            )
           )}
         </ComposerAskSettings>
       ) : null}
