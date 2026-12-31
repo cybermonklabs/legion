@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A held return of a task delivery now waits for the next write of the recorded base. GitHub's
+  head of the default branch is not the recorded base for a held return. Before this change,
+  Dispatch read that head again at each step of the settler's backoff (30 seconds to 10 minutes).
+  Each write of `merge_window_repositories.base_sha` now makes the held mark due at the next step
+  of that backoff, also a write that keeps the same commit, as each pass of the window reconcile
+  does. Without a write, the mark reads again after at most an hour and a backoff step. While the
+  mark waits, Dispatch does not read the head of that repository's default branch again for the
+  issue. Other owed check states of the issue do not wait for the mark.
+time: 2026-12-31T07:41:29Z
+custom:
+  Issue: INFRA-3663

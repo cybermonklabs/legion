@@ -31,7 +31,17 @@ type heldCount struct {
 // heldMainRequests is what each path cost on main 8e7b3e53c66a0a7f7a26d5f277467887ba3f6010, measured
 // with this file: a held return read GitHub's branch head again on each step of the settler's
 // backoff.
-var heldMainRequests = map[string]heldCount{}
+var heldMainRequests = map[string]heldCount{
+	"base_push_after_5s":           {charged: 3, total: 5, worker: 2, decision: "pass"},
+	"base_push_after_20m":          {charged: 3, total: 10, worker: 2, decision: "pass"},
+	"nothing_moves":                {charged: 3, total: 18, worker: 0, decision: "pass"},
+	"push_burst":                   {charged: 5, total: 7, worker: 4, decision: "pass"},
+	"revert_then_reconcile":        {charged: 4, total: 6, worker: 1, decision: "stale"},
+	"lost_event_reconcile_repairs": {charged: 3, total: 8, worker: 2, decision: "pass"},
+	"branch_read_fails_100s":       {charged: 6, total: 10, worker: 2, decision: "pass"},
+	"unrelated_owe_while_held":     {charged: 3, total: 17, worker: 3, decision: "pass"},
+	"own_commit_then_base_push":    {charged: 3, total: 7, worker: 1, decision: "stale"},
+}
 
 // TestAHeldReturnReadsGitHubNoMoreThanMain runs case 9b of
 // TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain (a merge of a main newer than the
@@ -96,11 +106,8 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 		run := newHeldRun(t, heldPath{name: "base_push_returns", ownCommit: true, events: []heldEvent{{5 * time.Minute, heldBasePush(1)}}})
 		run.until(t, 10*time.Minute)
 		reads := run.github.branchReads()
-		if len(reads) < 2 || reads[1] < 5*time.Minute {
-			t.Fatalf("the branch head was read at %v; want a read when the head moved and one after the base write", reads)
-		}
-		if len(reads) > 1 && reads[0] < time.Minute && reads[1] < 5*time.Minute {
-			t.Fatalf("the branch head was read at %v before the base write", reads)
+		if len(reads) < 2 || reads[1] < 5*time.Minute || reads[1] > 7*time.Minute+35*time.Second {
+			t.Fatalf("the branch head was read at %v; want a read when the head moved and the next one after the base write at 5m, by main's backoff step at 7m30s", reads)
 		}
 		if decision := run.r.Decision(t); decision != "stale" {
 			t.Fatalf("join's receipt is %q ten minutes after the head moved and five after the base write; want stale", decision)

@@ -13,7 +13,9 @@
 -- The settler calls check_states_wake_base_wait itself after it commits a wait, if the base it read
 -- moved before the wait was stored.
 --
--- The wake locks the mark before its rows, as a settle's delete of a due mark does before the cascade.
+-- The wake passes over a mark that another transaction holds, so a write of the base never waits
+-- for a settle. A settle that holds the mark is deleting it, and if it waits again, it compares the
+-- base it read with the stored one after its commit; another wake that holds it drops its rows.
 create table check_states_base_waits (
   mark bigint not null references check_states_owed (id) on delete cascade,
   repo text not null,
@@ -32,7 +34,7 @@ declare
   step bigint;
   due timestamptz;
 begin
-  perform from check_states_owed where id = p_mark for update;
+  perform from check_states_owed where id = p_mark for update skip locked;
   if not found then
     return;
   end if;
