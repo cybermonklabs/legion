@@ -53,9 +53,10 @@ export function AskAnswerNotes({ held, mark, reasons, upload }: AskAnswerNotesPr
       ))}
       <p
         aria-atomic="true"
+        aria-live="polite"
         className={shown ? `text-xs ${tone}` : "sr-only"}
         data-held-press={shown ? "" : undefined}
-        role="status"
+        role={held.words === null ? undefined : "status"}
         {...mark}
       >
         {held.words}

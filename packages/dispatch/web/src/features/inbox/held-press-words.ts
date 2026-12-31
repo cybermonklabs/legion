@@ -22,7 +22,7 @@ export function heldPressWords(held: HeldPress | undefined, item: HeldItem): str
   const version = because === "version" ? only?.version : undefined;
   const what =
     because === "came"
-      ? `this ${item.kind} opened`
+      ? `this ${item.kind} appeared`
       : only === undefined
         ? `this ${item.kind} changed`
         : `${only.name} changed to version ${only.version}`;
@@ -34,5 +34,5 @@ export function heldPressWords(held: HeldPress | undefined, item: HeldItem): str
       : action === "approve" && version !== undefined
         ? `approve version ${version}`
         : AGAIN[action];
-  return `${action === "approve" ? "Not approved" : "Not sent"}: ${what} as you pressed. Press again to ${again}.`;
+  return `${action === "approve" ? "Not approved" : "Not sent"}: ${what} just as you pressed. Press again to ${again}.`;
 }
