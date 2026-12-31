@@ -637,6 +637,10 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 		desired.WriteString(node.Text)
 	}
 	index, remove, insert := simpleDiff(TextInTransaction(ytext), desired.String())
+	var inherited crdt.Attributes
+	if insert != "" {
+		inherited = commentsBefore(ytext, index)
+	}
 	if remove > 0 || insert != "" {
 		ytext.ApplyDelta(txn, replacement(ytext, want, index, remove, insert))
 		countUpdateWork(remove + len(insert))
@@ -665,11 +669,13 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 				format = append(format, crdt.Delta{Op: crdt.DeltaOpRetain, Retain: retain})
 				retain = 0
 			}
-			format = append(format, crdt.Delta{
-				Op:         crdt.DeltaOpRetain,
-				Retain:     length,
-				Attributes: formatAttributes(attributes, node.Marks),
-			})
+			kept := formatAttributes(attributes, node.Marks)
+			for key := range inherited {
+				if kept[key] == nil {
+					delete(kept, key)
+				}
+			}
+			format = append(format, crdt.Delta{Op: crdt.DeltaOpRetain, Retain: length, Attributes: kept})
 		}
 		offset += length
 	}
@@ -686,12 +692,44 @@ func replacement(ytext *crdt.YXmlText, want []*Node, index, remove int, insert s
 	}
 	if insert != "" {
 		delta = append(delta, pastMarksAt(ytext, index)...)
-		delta = append(delta, runsWithin(want, index, index+text.Units16(insert))...)
+		comments := commentsBefore(ytext, index)
+		for _, run := range runsWithin(want, index, index+text.Units16(insert)) {
+			attributes := make(crdt.Attributes, len(comments)+len(run.Attributes))
+			for key, value := range comments {
+				attributes[key] = value
+			}
+			for key, value := range run.Attributes {
+				attributes[key] = value
+			}
+			run.Attributes = attributes
+			delta = append(delta, run)
+		}
 	}
 	if remove > 0 {
 		delta = append(delta, crdt.Delta{Op: crdt.DeltaOpDelete, Delete: remove})
 	}
 	return delta
+}
+
+func commentsBefore(ytext *crdt.YXmlText, index int) crdt.Attributes {
+	comments := make(crdt.Attributes)
+	at := 0
+	for item := yTextStart(ytext); item != nil && at < index; item = item.Right {
+		if item.Deleted {
+			continue
+		}
+		format, ok := item.Content.(*crdt.ContentFormat)
+		switch {
+		case !ok:
+			at += int(item.Content.Len())
+		case !strings.HasPrefix(format.Key, "proofComment"):
+		case format.Val == nil:
+			delete(comments, format.Key)
+		default:
+			comments[format.Key] = format.Val
+		}
+	}
+	return comments
 }
 
 func pastMarksAt(ytext *crdt.YXmlText, index int) []crdt.Delta {
