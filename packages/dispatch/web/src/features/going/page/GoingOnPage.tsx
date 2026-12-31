@@ -3,8 +3,9 @@ import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
+import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../../shell/useDialog";
 import { askOpenRun } from "../open-ask";
-import { panelRun, subscribePanel } from "../panel/panel-store";
+import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
@@ -43,6 +44,11 @@ export function GoingOnPage({
   const mine = login === undefined ? undefined : kept.find((run) => run.login === login);
   const id = mine?.id;
   const atSide = useSyncExternalStore(subscribePanel, panelRun);
+  const panelWidth = useSyncExternalStore(subscribePanel, () =>
+    panelState().open ? panelState().width : undefined
+  );
+  const compact = useMediaQuery(COMPACT_VIEWPORT_QUERY);
+  const covered = panelWidth === "wide" || (panelWidth !== undefined && compact);
   const hidden =
     barOpen ||
     (id !== undefined && atSide !== undefined && (atSide.id === id || atSide.earlier.includes(id)));
@@ -70,7 +76,7 @@ export function GoingOnPage({
     });
   }, [drawn, inReview, named, pathname]);
   const drewThis = named !== undefined && drewHere?.named === named && drewHere.path === pathname;
-  if (hidden || id === undefined || run === undefined) return null;
+  if (hidden || covered || id === undefined || run === undefined) return null;
   if (plan !== undefined && drewThis && BAR_PHASES[live.phase] === true) {
     return (
       <PagePlanBar

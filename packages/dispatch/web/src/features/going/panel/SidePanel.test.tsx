@@ -597,3 +597,48 @@ test("the panel's head draws History with the same border as New", async () => {
     shell.restore();
   }
 });
+
+function onScreenNarrowerThan80rem(narrow: boolean): () => void {
+  const before = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: narrow && query === "(width < 80rem)",
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = before;
+  };
+}
+
+async function chipBesideAnEmptyPanel(narrow: boolean): Promise<HTMLElement | null> {
+  const screenAt = onScreenNarrowerThan80rem(narrow);
+  const shell = openShell();
+  try {
+    await shell.user.click(searchBox());
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(within(panel()).getByRole("button", { name: "New conversation" }));
+    await flush();
+    expect(panel()).toBeTruthy();
+    return screen.queryByTestId("going-chip");
+  } finally {
+    shell.restore();
+    screenAt();
+  }
+}
+
+test("beside the docked panel the page keeps the chip of a run the panel does not show", async () => {
+  expect(await chipBesideAnEmptyPanel(false)).not.toBeNull();
+});
+
+test("on a screen the panel covers, no chip of another run floats over the panel's box", async () => {
+  expect(await chipBesideAnEmptyPanel(true)).toBeNull();
+});
