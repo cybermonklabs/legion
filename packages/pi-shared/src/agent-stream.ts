@@ -2590,7 +2590,12 @@ export class AgentStreamPublisher {
   replay(sessionID: string): AgentStreamReplay {
     if (!this.watched) return this.#emptyReplay(sessionID);
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    return { ...this.#replay(sessionID, history), seq: this.#seq };
+    const { transcriptSources, ...replay } = this.#replay(sessionID, history);
+    return {
+      ...replay,
+      seq: this.#seq,
+      ...(transcriptSources !== undefined && { transcriptSources }),
+    };
   }
 
   #replayReply(sessionID: string): string | undefined {

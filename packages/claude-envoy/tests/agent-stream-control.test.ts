@@ -2881,6 +2881,7 @@ test("queued controls from a replaced connection or a cleared session cannot sto
           }),
           expect.objectContaining({ kind: "turn", running: false, stoppable: true }),
         ]),
+        seq: expect.any(Number),
         session_id: CLEARED,
         transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
         v: AGENT_STREAM_PROTOCOL,
