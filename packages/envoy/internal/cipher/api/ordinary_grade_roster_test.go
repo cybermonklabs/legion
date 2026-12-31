@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -616,6 +617,52 @@ func TestOrdinaryGradeRosterAnswersWellInsideTheWritersTimeout(t *testing.T) {
 	}
 	if d := roster.OldestDeferred; d == nil || d.RunUUID != fmt.Sprintf("%032x", oldest) || d.PendingGrade.JobID != int64(2000+oldest) {
 		t.Fatalf("oldest_deferred = %+v; want the oldest unreached run %032x and its pending grade, job %d", d, oldest, 2000+oldest)
+	}
+}
+
+// When the stored budget is unverified, the roster reads GitHub's rate limit before its tip reads,
+// under the request's context and not the tip reads' budget. That budget counts from the roster's
+// start, so a slow rate read leaves less time for the tip reads, and the answer still comes within
+// 20 seconds, well inside the writer's 25-second timeout. Here the rate read takes 12 seconds and
+// each tip read 1 second, so the 3 seconds left cannot reach all 40 admissions.
+func TestOrdinaryGradeRosterCountsASlowRateReadAgainstItsReadBudget(t *testing.T) {
+	const admissions = 40
+	var rateReads atomic.Int32
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+		sources.ReadRate = func(ctx context.Context, installationID, _ int64) (store.OrdinaryGradeRateReading, error) {
+			rateReads.Add(1)
+			wait := time.NewTimer(12 * time.Second)
+			defer wait.Stop()
+			select {
+			case <-wait.C:
+			case <-ctx.Done():
+				return store.OrdinaryGradeRateReading{}, ctx.Err()
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			return store.OrdinaryGradeRateReading{InstallationID: installationID, ObservedAt: now.Add(-time.Second),
+				ResetAt: now.Add(10 * time.Minute), Remaining: 6000}, nil
+		}
+	})
+	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
+	f.latency = time.Second
+	started := time.Now()
+	roster, out := f.rosterWithin(t, 45*time.Second)
+	took := time.Since(started)
+	if out.Code != http.StatusOK || took > 20*time.Second {
+		t.Fatalf("roster with a 12-second rate read answered %d after %v (%d rows); want 200 within 20 seconds, well inside the writer's 25-second timeout",
+			out.Code, took, len(roster.Rows))
+	}
+	if got := rateReads.Load(); got != 1 {
+		t.Errorf("rate reads = %d; want 1, since the stored budget was unverified", got)
+	}
+	if len(roster.Rows) == 0 || len(roster.Rows) >= admissions || !roster.PendingEvidenceUnavailable || roster.OldestDeferred == nil {
+		t.Errorf("roster after %v: %d of %d rows, pending_evidence_unavailable %t, oldest_deferred %+v; want some rows read, the rest unreached and reported",
+			took, len(roster.Rows), admissions, roster.PendingEvidenceUnavailable, roster.OldestDeferred)
+	}
+	for _, row := range roster.Rows {
+		if row.ReadID == "" {
+			t.Errorf("listed run %s has no ticket", row.Install.RunUUID)
+		}
 	}
 }
 
