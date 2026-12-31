@@ -607,7 +607,7 @@ func (s *publishSeam) installDeadLetters(t *testing.T, rig *hourRig) {
 	for i, l := range rig.listeners {
 		client := l.harness.client
 		l.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
-			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishStoredAs(ctx, subject, item, msgID) })
+			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishOwnNotice(ctx, subject, item, msgID) })
 		}
 		l.rewire(t)
 	}
@@ -1488,7 +1488,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 
 func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	t.Parallel()
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject("claimed-role"), Sequence: 7, Time: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)}
 	data, err := json.Marshal(contracts.Envelope{EventID: "evt_claimed", SourceSession: "ses_claim_sender", Payload: `{"delivery":{"mode":"steer"}}`})
 	if err != nil {
 		t.Fatalf("encode the copy: %v", err)
@@ -1590,7 +1590,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := bus.StoredMessage{Sequence: 7, Data: body, Time: time.Unix(60, 0)}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 7, Data: body, Time: time.Unix(60, 0)}
 	cursor := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "key_conflict"}
 	var logs strings.Builder
 	counts := metrics.New()
