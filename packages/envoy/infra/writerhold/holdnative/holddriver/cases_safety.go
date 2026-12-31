@@ -727,7 +727,7 @@ func findingToken(part string) bool {
 
 func unenforcingReplicaRetryReason(windows []authorizationWindow, supplied map[uint64]bool) string {
 	for _, w := range windows {
-		if w.Kind != dialobserve.Probe && supplied[w.Attempt.Connection] && w.Replica == unawareReplica {
+		if unawareOperatorAdmission(w, supplied) {
 			return "unaware replica admitted an operator connection supplied to the workflow"
 		}
 	}

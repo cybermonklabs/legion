@@ -71,7 +71,8 @@ type MetaTerm struct {
 // as listing returned it. Before the barrier it waits, within barrierWithin, until every declared
 // server answers one meta term and leader (a meta group just restarted has none yet). A barrier
 // that fails, or a barrier and listing not held in one term and leader, is made again, and after
-// barrierAttempts the step is UNKNOWN. A nil listing is the barrier alone.
+// barrierAttempts the step is UNKNOWN. A barrier the hub refuses the login is UNKNOWN at once. A
+// nil listing is the barrier alone.
 func (b MetaBarrier) Run(ctx context.Context, nc *nats.Conn, listing func(context.Context) error) error {
 	if err := oneToken("hold id", b.HoldID); err != nil {
 		return unknownf(StepBarrier, err, "the barrier's subject")
@@ -90,6 +91,9 @@ func (b MetaBarrier) Run(ctx context.Context, nc *nats.Conn, listing func(contex
 			return err
 		}
 		if err := b.barrier(ctx, nc, js); err != nil {
+			if loginDenied(err) {
+				return err
+			}
 			last = err
 			continue
 		}
@@ -470,7 +474,7 @@ func removeBarriers(ctx context.Context, op *Operator) error {
 // the key. A failed removal writes the command's stop and keeps the row held. A rerun purges again,
 // and a purge that finds no key is no change. Each absence reading waits its whole window
 // (streamInfoReplies), so the buckets STREAM.NAMES does not list are read at once, in one window,
-// before any purge.
+// before any purge, and the hub's refusal of one reading ends them all.
 func purgeBarriers(ctx context.Context, nc *nats.Conn, window time.Duration) error {
 	names, err := streams.ListStreamNames(ctx, deniable{nc})
 	if err != nil {
@@ -484,15 +488,23 @@ func purgeBarriers(ctx context.Context, nc *nats.Conn, window time.Duration) err
 			unlisted = append(unlisted, bucket)
 		}
 	}
+	within, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	absent := make([]error, len(unlisted))
 	var reads sync.WaitGroup
 	for i, bucket := range unlisted {
 		reads.Go(func() {
 			stream := kvStreamPrefix + bucket
-			absent[i] = absentOnEveryMember(ctx, nc, StepBarrier, window, stream, fmt.Sprintf("%s does not list %s", natsserver.JSApiStreams, stream))
+			absent[i] = absentOnEveryMember(within, nc, StepBarrier, window, stream, fmt.Sprintf("%s does not list %s", natsserver.JSApiStreams, stream))
+			if loginDenied(absent[i]) {
+				cancel(absent[i])
+			}
 		})
 	}
 	reads.Wait()
+	if cause := context.Cause(within); loginDenied(cause) {
+		return cause
+	}
 	for _, err := range absent {
 		if err != nil {
 			return err

@@ -216,6 +216,15 @@ type streamReplies struct {
 	Other error
 }
 
+type streamRepliesConn interface {
+	LastError() error
+	NewInbox() string
+	SubscribeSync(string) (*nats.Subscription, error)
+	PublishRequest(string, string, []byte) error
+	Stats() nats.Statistics
+	Status() nats.Status
+}
+
 // streamInfoReplies sends one STREAM.INFO of name on an inbox of its own and reads every reply
 // within window, each as streams.DecodeStreamInfo reads one: with a stream's group
 // leaderless, each member that knows the group answers itself (nats-server
@@ -223,8 +232,12 @@ type streamReplies struct {
 // answering 10059 (2165-2178), so the first reply alone says nothing of the others. It waits the
 // whole window, and only the window's own deadline ends the reading cleanly: any other end of it,
 // a closed connection, a subscription the client dropped as a slow consumer or the hub's refusal of
-// the request, is its error, since the replies read until then may not be every member's.
-func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string, window time.Duration) (streamReplies, error) {
+// the request, is its error, since the replies read until then may not be every member's. So is a
+// connection that was not one and the same from the request to the window's end: nats.go keeps a
+// request made between two dials until it is connected again, which the window would not wait for,
+// and the replies on their way to a connection that ends are lost. The window starts after the
+// request, since every call on the connection waits for a dial in progress.
+func streamInfoReplies(ctx context.Context, nc streamRepliesConn, name string, window time.Duration) (streamReplies, error) {
 	subject := fmt.Sprintf(natsserver.JSApiStreamInfoT, name)
 	inbox := nc.NewInbox()
 	sub, err := nc.SubscribeSync(inbox)
@@ -232,20 +245,27 @@ func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string, window t
 		return streamReplies{}, fmt.Errorf("subscribe to the replies of %s: %w", subject, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
-	within, cancel := context.WithTimeout(ctx, window)
-	defer cancel()
 	var replies streamReplies
-	err = untilDenied(within, nc, subject, func(undenied context.Context) error {
+	err = untilDenied(ctx, nc, subject, func(undenied context.Context) error {
+		reconnects := nc.Stats().Reconnects
+		if nc.Status() != nats.CONNECTED {
+			return fmt.Errorf("request %s: the connection to the hub is down", subject)
+		}
 		if err := nc.PublishRequest(subject, inbox, nil); err != nil {
 			return fmt.Errorf("request %s: %w", subject, err)
 		}
+		within, cancel := context.WithTimeout(undenied, window)
+		defer cancel()
 		for {
-			msg, err := sub.NextMsgWithContext(undenied)
+			msg, err := sub.NextMsgWithContext(within)
 			switch {
 			case err == nil:
 			case ctx.Err() != nil:
 				return fmt.Errorf("request %s: %w", subject, ctx.Err())
 			case within.Err() != nil && errors.Is(err, context.DeadlineExceeded):
+				if nc.Status() != nats.CONNECTED || nc.Stats().Reconnects != reconnects {
+					return fmt.Errorf("read the replies of %s within its window: the connection to the hub was lost in it, so a reply can be too", subject)
+				}
 				return nil
 			default:
 				return fmt.Errorf("read the replies of %s within its window: %w", subject, err)

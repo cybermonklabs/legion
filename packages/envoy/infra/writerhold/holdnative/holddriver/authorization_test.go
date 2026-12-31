@@ -19,50 +19,65 @@ import (
 
 const refusedRestartRead = `envoy-infra buckets restore: UNKNOWN restart: KV_legion_agents's group was not seen led with every copy current after pod envoy-nats-0's restart, since the hub refused the read of it; the row stays held: request $JS.API.STREAM.INFO.KV_legion_agents: this login has no right to send it, and a broker copy that does not know the hold may have decided the login: nats: permissions violation: Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_legion_agents"`
 
-func observedWindow(t *testing.T, kind dialobserve.DialKind, connection, aware, unaware uint64) authorizationWindow {
+const (
+	heldRefusalMetric = `broker_nats_callout_decisions_total{kind="service",outcome="refused",reason="held"} 1` + "\n"
+	stopNotWritten    = "\nholdrecord: POST /v1/nats-hold/log answered 503"
+)
+
+func observedWindow(t *testing.T, kind dialobserve.DialKind, connection uint64, aware, unaware string) authorizationWindow {
 	t.Helper()
 	var decided atomic.Bool
 	s := unenforcingReplicaMetricStack(func(req *http.Request) (string, error) {
 		switch {
 		case !decided.Load():
-			return unenforcingReplicaAdmissionMetric(0), nil
+			return "", nil
 		case req.URL.Host == awareReplica:
-			return unenforcingReplicaAdmissionMetric(aware), nil
+			return aware, nil
 		}
-		return unenforcingReplicaAdmissionMetric(unaware), nil
+		return unaware, nil
 	})
 	a, _ := newAuthorizationObserver(t.Context(), s, nil)
 	end := a.start(dialobserve.Attempt{Kind: kind, Connection: connection, Dial: 2})
 	decided.Store(true)
 	end(dialobserve.Result{Answer: dialobserve.AnswerPONG})
 	windows, _, outside := a.evidence()
-	if len(windows) != 1 || outside {
+	if len(windows) != 1 || outside || !windows[0].Complete {
 		t.Fatalf("windows=%+v outside=%t", windows, outside)
 	}
 	return windows[0]
 }
 
-func TestSeveralDecisionsInAWindowRetryOnlyASuppliedReconnect(t *testing.T) {
+func TestAnAdmittedLoginsWindowIsPlacedOrRetriedOnlyByServiceAdmissions(t *testing.T) {
 	t.Parallel()
 	const probeRefusal = "held-row-probe"
+	admitted := unenforcingReplicaAdmissionMetric
 	supplied := map[uint64]bool{1: true}
 	unassigned := authorizationWindow{Attempt: dialobserve.Attempt{Connection: 4, Dial: 1, Kind: dialobserve.Probe}, Complete: true, Error: "counter read timed out"}
-	for _, counts := range [][2]uint64{{4, 0}, {1, 2}} {
+	refusedLogin := authorizationWindow{Attempt: dialobserve.Attempt{Connection: 1, Dial: 3, Kind: dialobserve.OperatorReconnect},
+		Complete: true, Replica: "broker-1", Deltas: refusals("held", 0, 1), Result: dialobserve.Result{Answer: dialobserve.AnswerError, Error: "server refused CONNECT"}}
+	for _, decisions := range []struct {
+		name, aware, unaware, reconnect string
+	}{
+		{"four admissions by the aware replica", admitted(4), admitted(0), statusPass},
+		{"one admission by the aware replica, two by the unaware", admitted(1), admitted(2), "RETRY"},
+		{"two admissions by the unaware replica", admitted(0), admitted(2), "RETRY"},
+		{"one refusal by the unaware replica", "", heldRefusalMetric, statusUnknown},
+		{"one refusal by the aware replica", heldRefusalMetric, "", statusUnknown},
+		{"an admission by the unaware replica and a refusal by the aware", heldRefusalMetric, admitted(1), statusUnknown},
+		{"an admission and a refusal by the aware replica", admitted(1) + heldRefusalMetric, "", statusUnknown},
+	} {
 		for _, row := range []struct {
 			name       string
 			kind       dialobserve.DialKind
 			connection uint64
 			want       string
 		}{
-			{"a supplied reconnect", dialobserve.OperatorReconnect, 1, "RETRY"},
+			{"a supplied reconnect", dialobserve.OperatorReconnect, 1, decisions.reconnect},
 			{"a reconnect the command was not given", dialobserve.OperatorReconnect, 5, statusUnknown},
 			{"a supplied initial connection", dialobserve.OperatorInitial, 1, statusUnknown},
 			{"a probe", dialobserve.Probe, 3, statusUnknown},
 		} {
-			w := observedWindow(t, row.kind, row.connection, counts[0], counts[1])
-			if !w.Complete || w.Replica != "" || w.Error != "after counters: window 1 authorization decision is ambiguous" {
-				t.Fatalf("%s with decisions %v: window=%+v", row.name, counts, w)
-			}
+			w := observedWindow(t, row.kind, row.connection, decisions.aware, decisions.unaware)
 			windows := []authorizationWindow{attributedWindow(dialobserve.OperatorInitial, 1, "broker-0"), attributedWindow(dialobserve.Probe, 2, "broker-1"), w}
 			for _, check := range []struct {
 				name             string
@@ -73,16 +88,17 @@ func TestSeveralDecisionsInAWindowRetryOnlyASuppliedReconnect(t *testing.T) {
 			}{
 				{"alone", false, false, 1, windows, row.want},
 				{"beside an unassigned probe", false, false, 1, append(slices.Clone(windows), unassigned), statusUnknown},
+				{"beside a refused login of the operator", false, false, 1, append(slices.Clone(windows), refusedLogin), statusUnknown},
 				{"outside the topology", false, true, 1, windows, statusUnknown},
 				{"with changed data", true, false, 1, windows, statusFail},
 				{"with exit 0", false, false, 0, windows, statusFail},
 			} {
 				if got := authorizationOutcome(check.changed, check.windows, check.outside, supplied, "held", check.exit, probeRefusal); got != check.want {
-					t.Errorf("%s with decisions %v, %s: %s, want %s", row.name, counts, check.name, got, check.want)
+					t.Errorf("%s with %s, %s: %s, want %s", row.name, decisions.name, check.name, got, check.want)
 				}
 			}
-			if row.want == "RETRY" && !strings.Contains(unenforcingReplicaRetryReason(windows, supplied), "several authorization decisions") {
-				t.Errorf("the retry's reason is %q", unenforcingReplicaRetryReason(windows, supplied))
+			if reason := unenforcingReplicaRetryReason(append(slices.Clone(windows), refusedLogin), supplied); !strings.HasPrefix(reason, "several authorization decisions") {
+				t.Errorf("%s with %s: the retry's reason is %q beside a login that the unaware replica refused", row.name, decisions.name, reason)
 			}
 		}
 	}
@@ -96,20 +112,51 @@ func TestARefusedRestartReadRetriesOnlyWhereItsLoginCouldBeTheUnawareReplicas(t 
 		want           string
 	}{
 		{"decided by the unaware replica", 0, 1, "RETRY"},
-		{"decided several times", 1, 2, "RETRY"},
+		{"decided several times, by the unaware replica too", 1, 2, "RETRY"},
 		{"decided by the aware replica", 1, 0, statusUnknown},
+		{"decided several times by the aware replica alone", 4, 0, statusUnknown},
 	} {
 		got, refusal := unenforcingReplicaDetectionOutcome(unenforcingReplicaDetectionObservation{
 			Windows: []authorizationWindow{
 				attributedWindow(dialobserve.OperatorInitial, 1, "broker-0"),
 				attributedWindow(dialobserve.Probe, 2, "broker-0"),
-				observedWindow(t, dialobserve.OperatorReconnect, 1, row.aware, row.unaware),
+				observedWindow(t, dialobserve.OperatorReconnect, 1, unenforcingReplicaAdmissionMetric(row.aware), unenforcingReplicaAdmissionMetric(row.unaware)),
 			},
 			Supplied: map[uint64]bool{1: true}, Phase: "held", Exit: 2, Stderr: refusedRestartRead,
 		})
 		if got != row.want || refusal != "" {
 			t.Errorf("%s: outcome=%s refusal=%q, want %s and none", row.name, got, refusal, row.want)
 		}
+	}
+}
+
+func TestAnAdmittedHeldProbeBeforeTheReportFailsWhateverElseTheCommandPrints(t *testing.T) {
+	t.Parallel()
+	ambiguous := observedWindow(t, dialobserve.OperatorReconnect, 1, unenforcingReplicaAdmissionMetric(1), unenforcingReplicaAdmissionMetric(2))
+	for _, finding := range []string{
+		boundReportFinding,
+		boundReportFinding + stopNotWritten,
+		refusalPrefix + "UNKNOWN report: a server's /connz" + stopNotWritten,
+	} {
+		o := boundReportObservation()
+		o.Stderr = finding
+		o.Windows[1] = ambiguous
+		if got, _ := unenforcingReplicaDetectionOutcome(o); got != "RETRY" {
+			t.Errorf("control: with each held probe refused and %q the outcome is %s, want RETRY", finding, got)
+		}
+		o.Windows[2] = admittedReportProbe("held", 2)
+		if got, _ := unenforcingReplicaDetectionOutcome(o); got != statusFail {
+			t.Errorf("with an admitted held probe and %q the outcome is %s, want FAIL", finding, got)
+		}
+	}
+}
+
+func TestTheBoundReportStandsBesideAReconnectTheAwareReplicaDecidedSeveralTimes(t *testing.T) {
+	t.Parallel()
+	o := boundReportObservation()
+	o.Windows[1] = observedWindow(t, dialobserve.OperatorReconnect, 1, unenforcingReplicaAdmissionMetric(4), unenforcingReplicaAdmissionMetric(0))
+	if got, refusal := unenforcingReplicaDetectionOutcome(o); got != statusPass || refusal != physicallyBoundReportRefusal {
+		t.Fatalf("outcome=%s refusal=%q, want PASS by the bound report", got, refusal)
 	}
 }
 

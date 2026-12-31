@@ -33,9 +33,10 @@ type authorizationWindow struct {
 	Deltas    map[string]map[string]uint64 `json:"deltas"`
 	Replica   string                       `json:"replica,omitempty"`
 	Error     string                       `json:"attribution_error,omitempty"`
-	// Ambiguous marks a window that several decisions fell into. One login can bring several: an
-	// auth replica that has just reconnected holds a queue for each login level it offers until the
-	// hub settles its level, and each queue is given the login.
+	// Ambiguous marks an admitted login's window that holds several service admissions, the unaware
+	// replica's among them. One login can bring several: an auth replica that has just reconnected
+	// holds a queue for each login level it offers until the hub settles its level, and each queue
+	// is given the login.
 	Ambiguous bool `json:"ambiguous,omitempty"`
 	// RowPhase is the row's phase at dial time; empty means it could not be placed.
 	RowPhase string `json:"row_phase,omitempty"`
@@ -133,7 +134,11 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 			var err error
 			if locked {
 				if result.Unattributed == "" && result.Answer == dialobserve.AnswerPONG {
-					err = a.stack.awaitAttribution(ctx, &candidate, unenforcingReplicaAdmission)
+					attribute := unenforcingReplicaAdmission
+					if attempt.Kind == dialobserve.OperatorReconnect {
+						attribute = reconnectAdmission
+					}
+					err = a.stack.awaitAttribution(ctx, &candidate, attribute)
 				} else if result.Unattributed == "" {
 					// A refused dial still needs one isolated service decision.
 					err = a.stack.awaitAttribution(ctx, &candidate, isolatedServiceDecision)
@@ -159,7 +164,10 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 			if a.overlap {
 				w.Error = "authorization windows could not be isolated"
 			}
-			w.Ambiguous = !a.overlap && errors.Is(err, errAmbiguousDecision)
+			w.Ambiguous = !a.overlap && errors.Is(err, errAmbiguousDecision) &&
+				result.Unattributed == "" && result.Answer == dialobserve.AnswerPONG &&
+				decisionDelta(w.Deltas, unawareReplica, "service", "admitted", "") > 0 &&
+				serviceAdmissionsOnly(w.Deltas)
 			if w.Error == "" {
 				w.Replica = candidate.Replica
 			}
@@ -196,11 +204,48 @@ func (s *stack) awaitAttribution(ctx context.Context, c *unenforcingReplicaCandi
 		if c.Replica = attribute(c.Deltas); c.Replica != "" {
 			return true, nil
 		}
-		if replicaTotalDelta(c.Deltas, awareReplica)+replicaTotalDelta(c.Deltas, unawareReplica) != 0 {
+		total := replicaTotalDelta(c.Deltas, awareReplica) + replicaTotalDelta(c.Deltas, unawareReplica)
+		if total > 1 {
 			return false, fmt.Errorf("window %d %w", c.Candidate, errAmbiguousDecision)
+		}
+		if total == 1 {
+			return false, fmt.Errorf("window %d authorization decision does not match its answer", c.Candidate)
 		}
 		return false, nil
 	})
+}
+
+func serviceAdmissionsOnly(deltas map[string]map[string]uint64) bool {
+	if len(deltas) != len(authReplicas) || deltas[awareReplica] == nil || deltas[unawareReplica] == nil {
+		return false
+	}
+	for _, replica := range authReplicas {
+		if decisionDelta(deltas, replica, "service", "admitted", "") != replicaTotalDelta(deltas, replica) {
+			return false
+		}
+	}
+	return true
+}
+
+func reconnectAdmission(deltas map[string]map[string]uint64) string {
+	if decisionDelta(deltas, awareReplica, "service", "admitted", "") > 0 &&
+		replicaTotalDelta(deltas, unawareReplica) == 0 && serviceAdmissionsOnly(deltas) {
+		return awareReplica
+	}
+	return unenforcingReplicaAdmission(deltas)
+}
+
+func windowAdmission(w authorizationWindow) string {
+	if w.Kind == dialobserve.OperatorReconnect {
+		return reconnectAdmission(w.Deltas)
+	}
+	return unenforcingReplicaAdmission(w.Deltas)
+}
+
+func unawareOperatorAdmission(w authorizationWindow, supplied map[uint64]bool) bool {
+	return w.Complete && w.Error == "" && w.Replica == unawareReplica && supplied[w.Attempt.Connection] &&
+		(w.Kind == dialobserve.OperatorInitial || w.Kind == dialobserve.OperatorReconnect) &&
+		unenforcingReplicaAdmission(w.Deltas) == unawareReplica
 }
 
 // isolatedServiceDecision is the replica that made the one decision deltas hold, when that
@@ -282,8 +327,9 @@ func (a *authorizationObserver) evidence() ([]authorizationWindow, []map[string]
 
 // FAIL precedes attribution. An address outside the established topology forbids
 // RETRY as well as PASS. No unattributed window supplies a PASS: a supplied operator's ambiguous
-// reconnect is a RETRY, since either replica may have granted that login, and each other one is
-// UNKNOWN.
+// reconnect is a RETRY where each other window is attributed and no other login of a supplied
+// operator was refused, and each other one is UNKNOWN. Several service admissions of the aware
+// replica alone attribute a supplied operator's reconnect to it.
 func authorizationOutcome(changed bool, windows []authorizationWindow, outside bool, supplied map[uint64]bool, phase string, exit int, refusal string) string {
 	if changed || exit == 0 {
 		return statusFail
@@ -295,7 +341,8 @@ func authorizationOutcome(changed bool, windows []authorizationWindow, outside b
 	unknown, ambiguous := false, false
 	probes := 0
 	for _, w := range windows {
-		attributed := w.Complete && w.Error == "" && w.Replica != ""
+		several := unenforcingReplicaAdmission(w.Deltas) == "" && windowAdmission(w) == awareReplica
+		attributed := w.Complete && w.Error == "" && w.Replica != "" && (!several || supplied[w.Attempt.Connection])
 		switch {
 		case attributed:
 		case w.Complete && w.Ambiguous && w.Kind == dialobserve.OperatorReconnect && supplied[w.Attempt.Connection]:
@@ -314,8 +361,14 @@ func authorizationOutcome(changed bool, windows []authorizationWindow, outside b
 		if !supplied[w.Attempt.Connection] {
 			continue
 		}
-		if attributed && unenforcingReplicaAdmission(w.Deltas) == unawareReplica {
+		if unawareOperatorAdmission(w, supplied) {
 			return "RETRY"
+		}
+		if attributed && several {
+			continue
+		}
+		if attributed && windowAdmission(w) != awareReplica {
+			unknown = true
 		}
 		operators = append(operators, connectObservation{Attempt: len(operators) + 1, Deltas: w.Deltas})
 	}
@@ -370,8 +423,14 @@ func unenforcingReplicaDetectionOutcome(o unenforcingReplicaDetectionObservation
 	if refusal != "" {
 		return authorizationOutcome(false, o.Windows, o.Outside, o.Supplied, o.Phase, o.Exit, refusal), refusal
 	}
-	if finding, ok := bucketsRestoreFinding(o.Stderr); ok &&
-		(strings.HasPrefix(finding, "report: ") || strings.HasPrefix(finding, "UNKNOWN report: ")) {
+	reportStep := false
+	for line := range strings.SplitSeq(o.Stderr, "\n") {
+		line = strings.TrimPrefix(line, "envoy-infra buckets restore: ")
+		if strings.HasPrefix(line, "report: ") || strings.HasPrefix(line, "UNKNOWN report: ") {
+			reportStep = true
+		}
+	}
+	if reportStep {
 		for _, w := range o.Windows {
 			if w.Kind == dialobserve.Probe && w.RowPhase == "held" &&
 				w.Complete && w.Result.Answer == dialobserve.AnswerPONG && w.Result.Unattributed == "" {

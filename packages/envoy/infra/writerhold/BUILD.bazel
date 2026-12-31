@@ -138,6 +138,7 @@ go_test(
         "release_recheck_test.go",
         "render_test.go",
         "replicas_update_test.go",
+        "replies_window_test.go",
         "report_caller_test.go",
         "report_test.go",
         "restart_test.go",

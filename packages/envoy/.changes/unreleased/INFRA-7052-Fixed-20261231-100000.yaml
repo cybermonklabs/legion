@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
-  A writer hold's command no longer waits to the limit when the hub refuses what it asks. If a broker copy
-  that doesn't know the hold decides the operator's login again, after a hub server's restart for example,
-  the hub refuses the command's reads. The command now ends at once as UNKNOWN (exit 2), names the stream
-  and the refusal, and leaves the hold's row held.
+  The writer hold's own steps no longer wait to their limit when the hub refuses what they ask. If a broker
+  copy that doesn't know the hold decides the operator's login again, after a hub server's restart for
+  example, the hub refuses the hold's reads. The step now ends at once as UNKNOWN (exit 2), names what the
+  hub refused, and leaves the hold's row held. The stream command's own requests still end after 10 seconds
+  each. The hold also takes a stream as absent on every server only if its connection to the hub held from
+  the request to the end of the 10 seconds in which it reads the replies.
 time: 2026-12-31T10:00:00Z
 custom:
     Issue: INFRA-7052

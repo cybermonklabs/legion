@@ -80,7 +80,7 @@ func reportProbesRefused(windows []authorizationWindow) bool {
 			return false
 		}
 		if w.Kind != dialobserve.Probe || w.RowPhase == "prepare" {
-			if replica := unenforcingReplicaAdmission(w.Deltas); replica == "" || replica != w.Replica ||
+			if replica := windowAdmission(w); replica == "" || replica != w.Replica ||
 				w.Result.Answer != dialobserve.AnswerPONG || w.Result.Error != "" {
 				return false
 			}

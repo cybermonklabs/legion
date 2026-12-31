@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -223,8 +225,21 @@ func TestTheRestartsReadOfAStreamEndsEarlyOnlyOnItsRefusal(t *testing.T) {
 	}
 }
 
-// Every other wait of a command on the operator's connection ends at the hub's refusal of what it
-// sends, where it would else run to its own bound, and is made no second time.
+type monitoredHost struct{ factsHost }
+
+func (monitoredHost) Reach(_ context.Context, server string, port int) (string, func(), error) {
+	return fmt.Sprintf("%s:%d", server, port), func() {}, nil
+}
+
+type oneMetaTerm struct{}
+
+func (oneMetaTerm) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := `{"$SYS":{"` + metaGroupName + `":{"term":1,"leader":"s0"}}}`
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+}
+
+// Each other wait of the hold's own steps on the operator's connection ends at the hub's refusal of
+// what it sends, where it would else run to its own bound, and is made no second time.
 func TestEachWaitOnTheOperatorsConnectionEndsAtItsRefusal(t *testing.T) {
 	bucket := bus.SessionConsumersBucket
 	stream := kvStreamPrefix + bucket
@@ -265,11 +280,8 @@ func TestEachWaitOnTheOperatorsConnectionEndsAtItsRefusal(t *testing.T) {
 		{"the bucket barrier", key, present, readsBucket},
 		{"the bucket barrier read back", fmt.Sprintf(natsserver.JSApiMsgGetT, stream), present, readsBucket},
 		{"the meta barrier", fmt.Sprintf(natsserver.JSApiStreamCreateT, natsgrant.HoldBarrierStream), nil, func(ctx context.Context, op *Operator, nc *nats.Conn) error {
-			js, err := jetstream.New(nc)
-			if err != nil {
-				return err
-			}
-			return op.metaBarrier(nil, "hold1").barrier(ctx, nc, js)
+			op.Hub = Hub{Host: monitoredHost{}, HTTP: &http.Client{Transport: oneMetaTerm{}}}
+			return op.metaBarrier(Declared{{Pod: "s0"}}, "hold1").Run(ctx, nc, nil)
 		}},
 		{"the census", natsserver.JSApiStreamList, nil, func(ctx context.Context, _ *Operator, nc *nats.Conn) error {
 			return wholeCensusIn(ctx, nc, StepCensus, repliesWindow, nil, nil, func(context.Context, time.Duration) error { return nil })
@@ -298,4 +310,38 @@ func TestEachWaitOnTheOperatorsConnectionEndsAtItsRefusal(t *testing.T) {
 			})
 		})
 	}
+}
+
+// nats.go keeps a connection's last error alone, so of two reads refused at once only one sees its
+// refusal, and that one ends both.
+func TestTheRefusalOfOneAbsenceReadEndsTheOthers(t *testing.T) {
+	buckets := BarrierBuckets()
+	var listed []string
+	for _, bucket := range buckets[2:] {
+		listed = append(listed, kvStreamPrefix+bucket)
+	}
+	names, err := json.Marshal(map[string]any{"total": len(listed), "offset": 0, "limit": 1024, "streams": listed})
+	require.NoError(t, err)
+	refused := map[string]bool{}
+	for _, bucket := range buckets[:2] {
+		refused[fmt.Sprintf(natsserver.JSApiStreamInfoT, kvStreamPrefix+bucket)] = true
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		hub := standIn(func(subject string) string {
+			switch {
+			case refused[subject]:
+				return refuses + subject
+			case subject == natsserver.JSApiStreams:
+				return string(names)
+			}
+			return ""
+		})
+		nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(hub), nats.NoReconnect())
+		require.NoError(t, err)
+		defer nc.Close()
+		start := time.Now()
+		err = purgeBarriers(context.Background(), nc, 10*time.Second)
+		require.Equal(t, deniedPoll, time.Since(start), "the reads ended with %v", err)
+		require.ErrorIs(t, err, nats.ErrPermissionViolation)
+	})
 }

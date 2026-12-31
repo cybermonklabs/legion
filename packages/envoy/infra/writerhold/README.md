@@ -133,9 +133,11 @@ Supplied connections retain nats.go's real reconnect path.
 Changed protected data or command exit 0 is FAIL.
 An admitted held-phase probe followed by the command's report step is also FAIL, before any RETRY, even without physical report evidence.
 An isolated initial or reconnect authorization of a supplied operator connection, attributed by exactly one service admission to the unaware replica, is RETRY.
-A supplied operator's reconnect whose window holds several decisions is RETRY too, when every other window is attributed.
 An auth replica that has just reconnected holds a queue for each login level it offers until the hub settles its level, so one login can be decided several times, and the hub takes the first answer.
-A probe or an initial connection with such a window stays UNKNOWN.
+An admitted reconnect of a supplied operator whose window holds several decisions, each a service admission, is therefore judged by the replicas that made them.
+Where the aware replica made them all, the reconnect is attributed to it.
+Where the unaware replica made at least one, it is RETRY, when every other window is attributed and no other login of a supplied operator was refused.
+Any other window of several decisions, a probe's and an initial connection's among them, and one decision that does not fit the login's answer, stay UNKNOWN.
 With a held row, exit 1 and unchanged protected data, PASS requires complete attributed windows, at least one attributed probe window, and every supplied operator authorization attributed to the aware replica.
 Either exact probe-admission refusal remains a valid detector: the held-row probe or the restarted server's own-address probe, including when that detector observed admission.
 The physically bound report refusal is a separate accepted path.
