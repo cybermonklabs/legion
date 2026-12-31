@@ -1,0 +1,102 @@
+[
+ {
+  "case": "L1",
+  "build": "takes its answers outside the contract's reply prefix",
+  "test": "R1, P3, A3: the native session grant permits claim, push, pages, receipts, server loss, new rights and release",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-link.ts",
+    "from": "      `${roleServiceReplyPrefix(\"session\", session, this.#context)}.${randomToken()}`\n",
+    "to": "      `_INBOX.${randomToken()}`\n"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-roles-hub.test.ts"
+  ]
+ },
+ {
+  "case": "L2",
+  "build": "keeps the old rights' inbox after the new sign-in",
+  "test": "R1, P3, A3: the native session grant permits claim, push, pages, receipts, server loss, new rights and release",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-link.ts",
+    "from": "      `${roleServiceReplyPrefix(\"session\", session, this.#context)}.${randomToken()}`\n",
+    "to": "      `${roleServiceReplyPrefix(\"session\", session, (kept.context ??= this.#context))}.${randomToken()}`\n"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mail-link.ts",
+    "from": "export class MailLink {\n",
+    "to": "const kept: { context?: string } = {};\n\nexport class MailLink {\n"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-roles-hub.test.ts"
+  ]
+ },
+ {
+  "case": "L3",
+  "build": "gives a handled message again after the reconnect",
+  "test": "R1, P3, A3: the native session grant permits claim, push, pages, receipts, server loss, new rights and release",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "...state.endings.map((end) => end.copy), ...state.endedInRead",
+    "to": "...state.endedInRead"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-roles-hub.test.ts"
+  ]
+ },
+ {
+  "case": "L4",
+  "build": "reports the lost connection from inside the send",
+  "test": "rule 9: from the report of a real break on, nothing of the lost page is given",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-link.ts",
+    "from": "    return this.#roles.request(\n      randomToken(),\n",
+    "to": "    const drop = this.#roles.request(\n      randomToken(),\n"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mail-link.ts",
+    "from": "          reply,\n          headers: this.#authority,\n        })\n    );\n  }\n\n  ask(",
+    "to": "          reply,\n          headers: this.#authority,\n        })\n    );\n    const { protocol } = connection as unknown as { protocol?: { transport?: { isClosed?: boolean } } };\n    if (protocol?.transport?.isClosed) this.#options.down();\n    return drop;\n  }\n\n  ask("
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-roles-hub.test.ts"
+  ]
+ },
+ {
+  "case": "L5",
+  "build": "goes on giving after the report of the break",
+  "test": "rule 9: from the report of a real break on, nothing of the lost page is given",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/hand-over.ts",
+    "from": "    ...forget(state, isCopy),\n    endedInRead: NONE,\n    reading: false,\n    next: undefined,\n    owed: true,\n    isStale: true,",
+    "to": "    endedInRead: NONE,\n    reading: false,\n    next: undefined,\n    owed: true,\n    isStale: false,"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-roles-hub.test.ts"
+  ]
+ },
+ {
+  "case": "S1",
+  "build": "signs in only once: a connection without rights is closed and not followed",
+  "test": "A5: a later token that states rights begins the roles, with no dial until then",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mail-links.ts",
+    "from": "const isKept = link !== undefined || follow !== undefined;",
+    "to": "const isKept = link !== undefined;"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-role-links.test.ts"
+  ]
+ }
+]
