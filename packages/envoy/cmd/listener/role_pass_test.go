@@ -872,6 +872,10 @@ func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing
 	if late := rig.send(t, request).require(t, "a send after the stop", http.StatusServiceUnavailable); late.refusal.Code != listenerwire.CodeListenerStopping {
 		t.Fatalf("the send after the stop answered %s, want the code %s", late.body, listenerwire.CodeListenerStopping)
 	}
+	testwait.Eventually(t, "the refused send's line, which says that the listener stops", func() bool {
+		return len(passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": string(outcomeListenerStopping),
+			"publication_id": request.PublicationID})) == 1
+	})
 	if !rig.pass.await(testwait.Context(t)) {
 		t.Fatal("the stop waited for a subscription that is gone")
 	}
