@@ -911,7 +911,9 @@ test("the card's closed Reaches names no number while the ask's own read is out 
 });
 
 test("AskRecipients says when the subscribers fetch failed and retries it, instead of counting only followers", async () => {
-  const page = await renderRecipients({ subscribers: new Error("listener unreachable") });
+  const page = await renderRecipients({
+    subscribers: new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "listener unreachable" }),
+  });
 
   try {
     const section = screen.getByRole("region", { name: "Recipients" });
@@ -965,7 +967,10 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
       "the hidden copies that size the closed control"
     ).toEqual(["Recipients", "Recipients"]);
     const alert = within(section).getByRole("alert");
-    expect(alert).toHaveTextContent("Subscribers unavailable — Envoy listener unreachable.");
+    expect(alert, "a refusal names no unreachable listener").toHaveTextContent(
+      "Could not load the recipients."
+    );
+    expect(alert).not.toHaveTextContent("Envoy");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
 
     page.reopen();
@@ -993,6 +998,53 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
     page.unmount();
   }
 });
+
+test.each([
+  {
+    answer: new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" }),
+    name: "a 503 that says the listener is unavailable",
+    want: "Subscribers unavailable — Envoy listener unreachable.",
+  },
+  {
+    answer: new ApiError(502, { code: "BAD_GATEWAY", error: "Bad gateway" }),
+    name: "a 502",
+    want: "Subscribers unavailable — Envoy listener unreachable.",
+  },
+  {
+    answer: new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." }),
+    name: "a 403",
+    want: "Could not load the recipients.",
+  },
+  {
+    answer: new ApiError(404, { code: "NOT_FOUND", error: "No issue CORE-1." }),
+    name: "a 404",
+    want: "Could not load the recipients.",
+  },
+  {
+    answer: new ApiError(503, { code: "OVERLOADED", error: "unavailable" }),
+    name: "a 503 of another cause",
+    want: "Could not load the recipients.",
+  },
+  {
+    answer: new NetworkError("/", new TypeError("Failed to fetch")),
+    name: "no answer",
+    want: "Could not load the recipients.",
+  },
+])(
+  "a failed read of the subscribers names the listener only when the answer says it cannot be reached: $name",
+  async ({ answer, want }) => {
+    const page = await renderRecipients({ props: { disclosure: true }, subscribers: answer });
+    try {
+      const alert = await within(screen.getByRole("region", { name: "Recipients" })).findByRole(
+        "alert"
+      );
+      expect(alert.querySelector("p")?.textContent).toBe(want);
+      expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    } finally {
+      page.unmount();
+    }
+  }
+);
 
 test("the card's closed Reaches reads the subscribers only for an ask the reader stays on: none when the card goes in the task that drew it, one when it stays", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);

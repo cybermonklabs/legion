@@ -2,7 +2,7 @@ import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useState } from "react";
 
-import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
+import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -471,7 +471,11 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}
-            message="Subscribers unavailable — Envoy listener unreachable."
+            message={
+              isListenerUnreachable(subscribersQuery.error)
+                ? "Subscribers unavailable — Envoy listener unreachable."
+                : RECIPIENTS_NOT_LOADED
+            }
             onRetry={() => subscribersQuery.refetch()}
             retrying={subscribersQuery.isFetching}
           />
