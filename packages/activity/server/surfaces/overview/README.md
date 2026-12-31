@@ -34,7 +34,7 @@ The groups sum to the open pull requests.
 A row shows the record's reason, source, time, age at the cutoff and link, all from that one record.
 The Pull requests surface reads the pull request records and their review decisions.
 The Overview adds the open prerequisite only when the pull request has no record of its own, and dates it from the first issue snapshot that holds the link.
-A merge shows the issues it was credited to when it merged if Dispatch later moved the credit.
+A merge shows the issues it was credited to when it merged if Dispatch later moved the credit, except an issue of a project that a recorded withdrawal covers: the Overview of another project does not name it.
 When a deployment read finds a build that contains a merge, the row names when the builds were read and how many of the affected programs they cover in that read.
 
 **Done** also lists each host whose agent records are not complete through the cutoff, with the time they were read through and the receipt's detail.

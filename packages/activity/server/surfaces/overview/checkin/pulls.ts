@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { HttpError } from "../../../http";
+import { issueTimelineVisibility } from "../../../model/issue-timeline";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import type { MergedPull, OpenPull, PullHolds, readPullHolds } from "../../pulls/holds";
 import { type Production, readProduction } from "../deploys";
@@ -81,6 +82,33 @@ function dependencyHold(
   return holds;
 }
 
+/**
+ * The issues among `keys` that a recorded hold withdraws. A credit can name an issue outside the
+ * selection, so a selection that no hold covers could otherwise show a held project's issue key.
+ * An issue without a snapshot has no known project, so it counts as withdrawn while any hold is
+ * recorded.
+ */
+function withdrawnIssues(db: Database, keys: readonly string[]): Set<string> {
+  if (keys.length === 0 || !issueTimelineVisibility(db).held) return new Set();
+  const projects = new Map(
+    db
+      .query<{ key: string; project: string }, [string]>(
+        "SELECT issue_key AS key, project FROM issues WHERE issue_key IN (SELECT value FROM json_each(?))"
+      )
+      .all(JSON.stringify(keys))
+      .map(({ key, project }) => [key, project])
+  );
+  const held = new Set(
+    [...new Set(projects.values())].filter((project) => issueTimelineVisibility(db, [project]).held)
+  );
+  return new Set(
+    keys.filter((key) => {
+      const project = projects.get(key);
+      return project === undefined || held.has(project);
+    })
+  );
+}
+
 function creditAtMerge(
   db: Database,
   read: SelectionRead,
@@ -108,7 +136,16 @@ function creditAtMerge(
       ),
       observed: Math.min(observedAt, read.observedAt),
     });
-  return new Map(credits.map(({ pull, credit }) => [pull, credit]));
+  const withdrawn = withdrawnIssues(
+    db,
+    credits.flatMap(({ credit }) => (credit === null ? [] : [credit]))
+  );
+  return new Map(
+    credits.map(({ pull, credit }) => [
+      pull,
+      credit !== null && withdrawn.has(credit) ? null : credit,
+    ])
+  );
 }
 
 /** Every credited pull request of a check-in, the open ones with their Not merged reason. */
@@ -132,7 +169,8 @@ export type CheckinPulls = {
  * Each open row has the one reason `notMergedReason` gives it.
  * A merge names the issue that Dispatch credited when it merged: Dispatch writes each credit change
  * on both issues, with the credit's target in `to`, so the latest change at or before the merge
- * that was received before the observation time names it.
+ * that was received before the observation time names it. It names none while a recorded hold
+ * withdraws that issue's project.
  */
 export function readPulls(
   db: Database,

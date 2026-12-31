@@ -305,6 +305,58 @@ test("Check-in under a hold leaves out DEMO-2's saved Dispatch comment text", as
   }
 });
 
+// Fails if Check-in of a project that no hold covers names a held project's issue as the issue a
+// merge was credited to. Pull request 11 is credited to DEMO-3 when it merges; here it is also
+// credited to OTHER-1, so the Check-in of OTHER lists it.
+test("Check-in of another project names no held project's issue as a merge's credit", async () => {
+  const pull = "repo = 'example/overview' AND number = 11";
+  const credit = service.db
+    .query<Record<string, string | number | null>, []>(`SELECT * FROM pulls_credit WHERE ${pull}`)
+    .get();
+  if (!credit) throw new Error("The fixture credits no issue with pull request 11.");
+  const shared = { ...credit, issue_key: "OTHER-1", project: "OTHER" };
+  service.db
+    .query(
+      `INSERT INTO pulls_credit (${Object.keys(shared).join(", ")})
+       VALUES (${Object.keys(shared)
+         .map(() => "?")
+         .join(", ")})`
+    )
+    .run(...Object.values(shared));
+  const query = { ...window, project: "OTHER", since: fixtureSince };
+  const merge = (text: string) => {
+    const found: unknown[] = [];
+    JSON.parse(text, (_key, value) => {
+      if (
+        value?.repository === "example/overview" &&
+        value.number === 11 &&
+        "creditAtMerge" in value
+      )
+        found.push(value.creditAtMerge);
+      return value;
+    });
+    return found;
+  };
+  try {
+    const before = await call("/api/overview/checkin", query);
+    expect({ status: before.status, credits: merge(before.text) }).toEqual({
+      status: 200,
+      credits: ["DEMO-3"],
+    });
+    holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+    const after = await call("/api/overview/checkin", query);
+    // The merge stays in the Check-in of OTHER, without the held issue.
+    expect({ status: after.status, credits: merge(after.text), shown: shown(after.text) }).toEqual({
+      status: 200,
+      credits: [null],
+      shown: [],
+    });
+  } finally {
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    service.db.run(`DELETE FROM pulls_credit WHERE ${pull} AND issue_key = 'OTHER-1'`);
+  }
+});
+
 test("a fresh Ask in a scope that includes a held project is refused before any job starts", async () => {
   const body = { question: "How many issues are in scope?" };
   holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
