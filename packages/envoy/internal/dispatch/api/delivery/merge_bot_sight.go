@@ -117,7 +117,7 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 			blankMergeBotBuildRun(&staging.MainRuns[i].Build)
 		}
 	}
-	if batchHidden || s.missesProject {
+	if false {
 		if staging.LandingFailure != "" {
 			staging.LandingFailure = mergeBotUnseenReason
 		}
