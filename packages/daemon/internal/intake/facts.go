@@ -1537,8 +1537,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	var reread []record.LaunchKey
 	for {
 		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		var needed *ReadsNeeded
+		if errors.As(err, &needed) && !joins &&
+			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
+			slog.Info("intake: a step of a fact needs a read of an agent the fact skipped while it was starting; its attempt was refused with nothing written, and it runs again once the fact reads those launches",
+				"source", source, "event_id", eventID, "launches", needed.Keys)
+			ctx = needed.read(ctx, needed.Keys)
+			reread = append(reread, needed.Keys...)
+			continue
+		}
 		var pending interface{ SettleProcessStart(context.Context) error }
 		if joins || !errors.As(err, &pending) {
 			return result, err
@@ -1565,7 +1575,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
-		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
+		if err := checkReplayHold(ctx, tx); err != nil {
 			return err
 		}
 
@@ -1735,6 +1745,9 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
 	source, eventID = storetext.Text(source), storetext.Text(eventID)
 	err := store.TransactScoped(ctx, pool, "record duplicate fact "+source+"/"+eventID, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := checkReplayHold(ctx, tx); err != nil {
+			return err
+		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err

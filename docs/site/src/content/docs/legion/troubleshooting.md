@@ -668,15 +668,18 @@ That warning has `reason` instead of `dispatch_answer`.
 Read an issue event yourself, with the warning's `issue` as `<KEY>` and its envelope id's number as `<id>`:
 
 ```sh
-dispatch api --path '/api/v1/issues/<KEY>/events?ids=<id>'
+dispatch api --path '/api/v2/issues/<KEY>/events?ids=<id>' | jq .items
 ```
 
 For a project update, read the global log instead.
 Replace `<id - 1>` with the envelope id's number minus one:
 
 ```sh
-dispatch api --path '/api/v1/events/log?after=<id - 1>&limit=1'
+dispatch api --path '/api/v2/events?after=<id - 1>&limit=1'
 ```
+
+The page's `items` holds the first event after `<id - 1>`.
+A `400` with `POSITION_INVALID` means that `<id - 1>` is above every event id Dispatch has written, so it stores no event of that id yet.
 
 An empty global-log page proves neither a hit nor a gap, because the log stops at its safe horizon.
 The daemon treats it as a failed read and retries until the event becomes readable or the intake gives up at its bound.
@@ -1121,9 +1124,9 @@ What brings a root's architect back depends on where its tree stands:
   `todo`, once `legion state` shows the root's claims stopped.
 
   ```sh
-  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
+  dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts' | jq .last_seq
   dispatch issue-update --issue <KEY> --status backlog --expected-sequence <last_seq>
-  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
+  dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts' | jq .last_seq
   dispatch issue-update --issue <KEY> --status todo --expected-sequence <last_seq>
   ```
 
@@ -2164,7 +2167,12 @@ These arrive as comments on the Dispatch issue:
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  requires pass. If the earlier approval still counts and covers the pull request's changes, a
+  clean merge needs no separate review; for a conflict it resolved by hand, it waits for the
+  reviewer's `COMMENT` on a correct resolution, or repairs a faulty one, which the reviewer
+  reports with `REQUEST_CHANGES` (in `comment` mode, in its `COMMENT`). Otherwise
+  it follows the ordinary review procedure at the new head. On a
+  merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
@@ -2556,10 +2564,10 @@ the error line, with `record_kept=false`: no record and no notice. Any other giv
 event, a wake report, a handoff, or a message whose subject names no issue) keeps its record for
 an operator, and nobody is told. The controller is not told of give-ups.
 
-A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
-once, and apply that issue's status, `legion` label or parent, where its record shows another,
-down the path the event of that move takes: a person's `backlog` or `done` whose event was given up
-still stops the issue, and a removal of the label still takes a root waiting in the line out of it.
+After a give-up of a Dispatch message, the daemon reads the issue from Dispatch. If the read
+shows a different status, `legion` label or parent, the daemon follows the event's path. A person's
+`backlog` or `done` still stops the issue, and removal of the label still takes a root out of the
+admission line. A recovery read that would admit work may wait for the Dispatch consumer to catch up.
 When the daemon makes the Dispatch consumer again, at the next message or at the place that the
 database keeps for it, the stream may have passed events that the consumer never delivered. So the
 daemon then reads every issue of its project the same way, in one listing; at boot, the boot's own

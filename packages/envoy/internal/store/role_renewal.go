@@ -764,8 +764,9 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []
 	named := make(map[string]bool, len(known))
 	for _, role := range known {
 		named[role] = true
-		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
-			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
+		key := renewalFailureKey{role: role, sessionID: sessionID}
+		r.renewalFailures.record(r.now(), key, registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
+		r.sharedFailures.share(key)
 	}
 	if kvchunk.IsChunkKey(sessionID) || r.interests().RefusesRead(sessionID) != nil {
 		return nil
@@ -780,8 +781,9 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []
 			continue
 		}
 		role = strings.Clone(role)
-		r.renewalFailures.recordStated(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
-			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
+		key := renewalFailureKey{role: role, sessionID: sessionID}
+		r.renewalFailures.recordStated(r.now(), key, registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
+		r.sharedFailures.share(key)
 		onlyStated = append(onlyStated, role)
 	}
 	return onlyStated
@@ -789,7 +791,9 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []
 
 func (r *Registry) recordRenewalFailure(role, sessionID string, stated roleEpochStatement, err error) {
 	if !stated.onRecord {
-		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID}, err)
+		key := renewalFailureKey{role: role, sessionID: sessionID}
+		r.renewalFailures.record(r.now(), key, err)
+		r.sharedFailures.share(key)
 	}
 }
 
@@ -810,8 +814,9 @@ func (failure registrationRenewalFailure) Unwrap() error { return failure.cause 
 // sessionID, when it was recorded less than window ago on the registry's clock, and false when no
 // failure was or the last one is older. A renewal of that claim for that session that wrote clears
 // it, so a true answer is a claim this listener should have renewed and has not renewed since.
-// POST /v1/roles/set's grant guard reads it (cmd/listener's roleOwnSessionVerdict), and refuses a
-// second process of the session the role for as long as it answers true.
+// POST /v1/roles/set's grant guard reads it through RenewalFailedFor (cmd/listener's
+// roleOwnSessionVerdict), which also reads the record the machine's other listener pods shared, and
+// refuses a second process of the session the role for as long as either answers true.
 //
 // The record is kept by role and session, not by process. A failure of the process the claim names is
 // cleared by that process's next registration that renews the claim. A failure another process of the
