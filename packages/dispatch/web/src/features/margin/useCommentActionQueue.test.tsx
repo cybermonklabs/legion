@@ -285,7 +285,7 @@ for (const [when, endWait] of Object.entries(ENDS_OF_WAIT)) {
     const answer = Promise.withResolvers<Comment>();
     const resolve = spyOn(api, "resolveComment").mockReturnValue(answer.promise);
     const reopen = spyOn(api, "reopenComment").mockResolvedValue({} as Comment);
-    const hook = renderHook(() => useCommentActionQueue({ issue: "CORE-1" }), {
+    const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
       wrapper: ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
       ),
