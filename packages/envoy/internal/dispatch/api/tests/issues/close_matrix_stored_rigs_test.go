@@ -585,7 +585,49 @@ func closeRefusedUnstoredCases() []closeCase {
 		{name: "another_request_stores_the_branch_answer", want: map[closePath]closeWant{
 			closeByPatch: closeTaken.confirmedIn(2), closeByStatusChange: closeTaken, closeByState: closeTaken,
 		}, build: closeRefusedBranchStoredByAnotherRig},
+		{name: "a_credit_is_cleared_and_a_branch_turns", want: map[closePath]closeWant{closeByPatch: closeTaken.confirmedIn(2)},
+			build: closeRefusedCreditClearedRig},
 	}
+}
+
+func closeRefusedCreditClearedRig(t *testing.T, _ closePath) closeRig {
+	const (
+		head       = "7c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+		merge      = "7c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+		earlier    = "7c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+		deployed   = "7c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+		otherMerge = "7c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c"
+	)
+	var other string
+	rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true}, closeBehind(), closeCommitList,
+		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+			pulls := []any{}
+			if r.PathValue("sha") == earlier {
+				pulls = append(pulls, apitest.AfterMergePull(other, 91, earlier, "legion/x", "main", otherMerge, "2026-11-21T12:00:00Z"))
+			}
+			if err := json.NewEncoder(w).Encode(pulls); err != nil {
+				t.Error(err)
+			}
+		}})
+	rig.open(t, "A refused close whose branch answer turns while a stored credit is cleared",
+		apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("k9", apitest.CiCheckOrdinary+` when="after_merge"`))
+	other = apitest.CreateOutcomeIssue(t, rig.handler, "CLOSE", "Another issue owns the pull request whose credit is cleared")
+	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 12, head, rig.issue, "main", merge)
+	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 91, earlier, other, "main", otherMerge)
+	apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", merge, true)
+	apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", deployed, false)
+	closeHolds(t, rig.database, apitest.CloseCheckRepo, deployed, merge, true)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", earlier)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", head)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k9", "pass", deployed)
+	rig.expect(t, map[string]string{"k1": model.PassStandsYes, "k9": model.PassStandsNo})
+	rig.atFirstConfirmation(func() {
+		apitest.SeedExec(t, rig.database, "clear the credit of pull request 91", `
+			update pull_request_heads set attribution_complete = false, attribution_rule = 0, event_at = null where repo = $1 and number = 91
+		`, apitest.CloseCheckRepo)
+		apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", deployed, true)
+	})
+	return rig
 }
 
 func closeRefusedBranchStoredByAnotherRig(t *testing.T, _ closePath) closeRig {
