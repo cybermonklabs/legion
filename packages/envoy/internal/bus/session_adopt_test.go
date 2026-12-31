@@ -227,71 +227,101 @@ func TestASeededPullHandsOnEachDeliveryTheRestartReadOnceAndEachLaterOne(t *test
 
 func TestAnAdoptingPullRenewsOnlyOnItsOwnRequestsExpiry(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		inherited bool
-	}{
-		{name: "the lost relay's request expires"},
-		{name: "the lost relay's request takes a message, which the pull hands on", inherited: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newAdoptRig(t, "ses_own_expiry")
-			ctx := testwait.Context(t)
-			if !row.inherited {
-				r.lost.pullExpires, r.lost.pullHeartbeat = time.Second, 400*time.Millisecond
+	t.Run("the lost relay's request expires", func(t *testing.T) {
+		t.Parallel()
+		r := newAdoptRig(t, "ses_own_expiry")
+		r.lost.pullExpires, r.lost.pullHeartbeat = time.Second, 400*time.Millisecond
+		pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+		pull := adoptedPull(t, r)
+		handOnEach(t, pull)
+		for {
+			msg := testwait.Receive(t, "the expiry of the lost relay's request", r.copies)
+			if status, _ := pullStatus(msg); status == pullStatusExpired {
+				break
 			}
-			pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
-			pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
-			start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(r.heldCopies))
-			if err != nil || start.Created {
-				t.Fatalf("restart = %+v, %v; want the consumer kept with the lost relay's request", start, err)
+		}
+		settled := time.Now().Add(time.Second)
+		for time.Now().Before(settled) {
+			if info := consumerInfo(t, r.adopter, r.session); info.NumWaiting != 1 {
+				t.Fatalf("once the lost relay's request ended %d requests wait, want the adopting pull's one: it renews only once its own request ends", info.NumWaiting)
 			}
-			if err := pull.Adopt(ctx, start, nil); err != nil {
-				t.Fatalf("adopt: %v", err)
-			}
-			if info := waitForWaiting(t, r.adopter, r.session, 2); info.NumWaiting != 2 {
-				t.Fatalf("%d requests wait, want the lost relay's and the adopting pull's", info.NumWaiting)
-			}
-			nextCtx, stop := context.WithCancel(ctx)
-			ended := make(chan struct{})
-			handed := make(chan SessionMessage, 4)
-			go func() {
-				defer close(ended)
-				for {
-					msg, err := pull.Next(nextCtx)
-					if err != nil {
-						return
-					}
-					handed <- msg
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+	t.Run("the lost relay's request takes messages, which the pull hands on", func(t *testing.T) {
+		t.Parallel()
+		r := newAdoptRig(t, "ses_own_inherited")
+		const expires = 5 * time.Second
+		r.adopter.pullExpires, r.adopter.pullHeartbeat = expires, time.Second
+		pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox), PullRequeued(3))
+		handed := handOnEach(t, adoptedPull(t, r))
+		most := 0
+		for index := range 5 {
+			seq := publishStored(t, r.owner, r.filters[0], fmt.Sprintf("message %d", index))
+			select {
+			case msg := <-handed:
+				if msg.StreamSeq != seq {
+					t.Fatalf("the pull handed on the message stored at %d, want the one stored at %d", msg.StreamSeq, seq)
 				}
-			}()
-			defer func() {
-				stop()
-				<-ended
-			}()
-			if row.inherited {
-				seq := publishStored(t, r.owner, r.filters[0], "inherited")
-				if msg := testwait.Receive(t, "the message the lost relay's request takes", handed); msg.StreamSeq != seq {
-					t.Fatalf("the pull handed on the message stored at %d, want the one stored at %d, which the lost relay's request took", msg.StreamSeq, seq)
-				}
-			} else {
-				for {
-					msg := testwait.Receive(t, "the expiry of the lost relay's request", r.copies)
-					if status, _ := pullStatus(msg); status == pullStatusExpired {
-						break
-					}
-				}
+			case <-time.After(15 * time.Second):
+				t.Fatalf("the pull handed on nothing within R2's 15 s of the message stored at %d", seq)
 			}
-			settled := time.Now().Add(time.Second)
-			for time.Now().Before(settled) {
-				if info := consumerInfo(t, r.adopter, r.session); info.NumWaiting != 1 {
-					t.Fatalf("once the lost relay's request ended %d requests wait, want the adopting pull's one: it renews only once its own request ends", info.NumWaiting)
-				}
-				time.Sleep(50 * time.Millisecond)
+			for settled := time.Now().Add(300 * time.Millisecond); time.Now().Before(settled); time.Sleep(20 * time.Millisecond) {
+				most = max(most, consumerInfo(t, r.adopter, r.session).NumWaiting)
 			}
-		})
+		}
+		if most > 3 {
+			t.Fatalf("while the lost relay's request took messages up to %d requests waited, want 3 at most: that request, the pull's own, and one more the pull sent after a delivery to that request, which no delivery tells from one to its own", most)
+		}
+		if !testwait.Holds(expires+3*time.Second, 50*time.Millisecond, func() bool { return consumerInfo(t, r.adopter, r.session).NumWaiting <= 1 }) {
+			t.Fatalf("%v after the last message more than one request waits, want the pull's extra request ended at its own expiry", expires+3*time.Second)
+		}
+		select {
+		case msg := <-handed:
+			t.Fatalf("the pull handed on the message stored at %d again, delivered %d times; want each message once", msg.StreamSeq, msg.Delivered)
+		default:
+		}
+	})
+}
+
+func adoptedPull(t *testing.T, r *adoptRig) *SessionPull {
+	t.Helper()
+	ctx := testwait.Context(t)
+	pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
+	start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(r.heldCopies))
+	if err != nil || start.Created {
+		t.Fatalf("restart = %+v, %v; want the consumer kept with the lost relay's request", start, err)
 	}
+	if err := pull.Adopt(ctx, start, nil); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	if info := waitForWaiting(t, r.adopter, r.session, 2); info.NumWaiting != 2 {
+		t.Fatalf("%d requests wait, want the lost relay's and the adopting pull's", info.NumWaiting)
+	}
+	return pull
+}
+
+func handOnEach(t *testing.T, pull *SessionPull) <-chan SessionMessage {
+	t.Helper()
+	nextCtx, stop := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	handed := make(chan SessionMessage, 16)
+	go func() {
+		defer close(ended)
+		for {
+			msg, err := pull.Next(nextCtx)
+			if err != nil {
+				return
+			}
+			_ = msg.Ack()
+			handed <- msg
+		}
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+	return handed
 }
 
 func TestAnAdoptingPullHandsOnARequeuedMessageItHeldOnce(t *testing.T) {

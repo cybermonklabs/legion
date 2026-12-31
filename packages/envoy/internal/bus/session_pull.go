@@ -85,6 +85,8 @@ type SessionPull struct {
 	answered    bool
 	looked      SessionLook
 	reply       string
+	seeded      uint64
+	copies      map[*nats.Msg]bool
 	handled     atomic.Int64
 	stopped     atomic.Bool
 
@@ -321,8 +323,11 @@ func (p *SessionPull) seed(msgs []*nats.Msg, held uint64, read int, through uint
 		}
 	}
 	slices.SortFunc(front, func(a, b sequencedMsg) int { return cmp.Compare(a.seq, b.seq) })
+	p.seeded = through
+	p.copies = make(map[*nats.Msg]bool, len(front))
 	queue := make([]*nats.Msg, 0, len(front)+len(p.queue))
 	for _, msg := range front {
+		p.copies[msg.msg] = true
 		queue = append(queue, msg.msg)
 	}
 	for index, msg := range p.queue {
@@ -712,9 +717,10 @@ func (p *SessionPull) handOn(msg *nats.Msg) (SessionMessage, error) {
 		return SessionMessage{}, err
 	}
 	p.mu.Lock()
-	own := msg.Subject == p.reply
+	inherited := p.copies[msg] || next.ConsumerSeq <= p.seeded
+	delete(p.copies, msg)
 	p.mu.Unlock()
-	if own && p.remaining > 0 {
+	if !inherited && p.remaining > 0 {
 		if p.remaining--; p.remaining == 0 {
 			p.request.Batch = min(2*p.request.Batch, sessionPullBatch)
 		}
