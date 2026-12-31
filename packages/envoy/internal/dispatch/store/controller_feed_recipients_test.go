@@ -39,23 +39,27 @@ func TestAControllerFeedIsRecordedExactlyWhereItsCauseIsMarked(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := tx.Exec(ctx, `
-				with cause as (
-					insert into events (issue_key, seq, type, actor, payload, notify)
-					select key, 1, $2::text, created_by,
-						jsonb_build_object('project', project_key, 'title', title, 'changed', $3::jsonb, 'priority', 2, 'resolved_priority', 2), false
-					from issues where key = $1
-					returning id
-				)
-				insert into event_recipients_written (event_id) select id from cause where $4::boolean`,
-				cause.issue, cause.kind, cause.changed, cause.marked); err != nil {
-				t.Fatal(err)
-			}
-			for _, statement := range []string{`set local role ` + RequestRole, `set constraints events_controller_feed immediate`, `reset role`} {
-				if _, err := tx.Exec(ctx, statement); err != nil {
+			run := func(statement string, args ...any) {
+				t.Helper()
+				if _, err := tx.Exec(ctx, statement, args...); err != nil {
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
+			run(`set local role ` + RequestRole)
+			var id int64
+			if err := tx.QueryRow(ctx, `
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				select key, 1, $2::text, created_by,
+					jsonb_build_object('project', project_key, 'title', title, 'changed', $3::jsonb, 'priority', 2, 'resolved_priority', 2), false
+				from issues where key = $1
+				returning id`, cause.issue, cause.kind, cause.changed).Scan(&id); err != nil {
+				t.Fatalf("write the cause as %s: %v", RequestRole, err)
+			}
+			run(`reset role`)
+			if cause.marked {
+				run(`insert into event_recipients_written (event_id) values ($1)`, id)
+			}
+			run(`set constraints events_controller_feed immediate`)
 			var feeds, marks int
 			var rows []string
 			if err := tx.QueryRow(ctx, `
