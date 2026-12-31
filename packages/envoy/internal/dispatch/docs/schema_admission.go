@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -135,6 +136,7 @@ func (a *schemaAdmissions) decide(admission *schemaAdmission, key schemaAdmissio
 }
 
 func (a *schemaAdmissions) remove(admission *schemaAdmission) {
+	time.Sleep(300 * time.Millisecond)
 	a.mu.Lock()
 	delete(a.sockets, admission)
 	a.mu.Unlock()
