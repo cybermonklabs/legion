@@ -707,10 +707,11 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		input["op"] = "handoff_complete"
 		fresh := l.client(worker.worker, "tool", map[string]any{"host": host, "input": input},
 			clientCall{state: filepath.Join(l.home, host+"-empty-report-store")})
-		const held = "this submission already holds different report facts"
-		if fresh.OK || (fresh.Code != "RUN_REPORT_CONFLICT" && !strings.Contains(fresh.Message, "RUN_REPORT_CONFLICT")) || !strings.Contains(fresh.Message, held) {
-			t.Fatalf("the %s tool's changed report from an empty report store %s, want Dispatch's refusal RUN_REPORT_CONFLICT %q", host, fresh, held)
+		const taken = "Dispatch holds a different report for this launch. This report was not taken."
+		if fresh.OK || !strings.Contains(fresh.Message, taken) {
+			t.Fatalf("the %s tool's changed report from an empty report store %s, want the client's answer to Dispatch's refusal RUN_REPORT_CONFLICT, %q", host, fresh, taken)
 		}
+		const held = "this submission already holds different report facts"
 		// The hosts format the refusal differently, so read the answer Dispatch itself kept for the
 		// refused report: its status, code and reason, and the session that sent it.
 		want := fmt.Sprintf("%d RUN_REPORT_CONFLICT %q by %s", http.StatusConflict, held, worker.worker.session)
