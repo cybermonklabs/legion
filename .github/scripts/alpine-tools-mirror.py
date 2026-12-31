@@ -139,7 +139,7 @@ def read_registry(url, *, token, media=''):
             if status not in (408, 429, 500, 502, 503, 504):
                 break
         if attempt == 0:
-            time.sleep(1)
+            time.sleep(5)
     raise RegistryReadError(f'could not read {url}: {detail}')
 
 

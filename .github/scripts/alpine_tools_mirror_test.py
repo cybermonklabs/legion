@@ -47,7 +47,7 @@ MANIFEST = f'{REGISTRY}/manifests/alpine-test'
 
 
 class AlpineMirrorRegressions(unittest.TestCase):
-    def run_registry_check(self, blob_replies):
+    def run_registry_check(self, blob_replies, *, sleep=None):
         replies = iter(blob_replies)
         urls = []
 
@@ -64,7 +64,8 @@ class AlpineMirrorRegressions(unittest.TestCase):
             return 200, {}, json.dumps({'layers': [{'digest': f'sha256:{DIGEST}'}]}).encode()
 
         diagnostic = io.StringIO()
-        with patch.object(mirror, 'request', side_effect=request), patch.object(mirror.time, 'sleep'):
+        with (patch.object(mirror, 'request', side_effect=request),
+              patch.object(mirror.time, 'sleep', side_effect=sleep)):
             with redirect_stderr(diagnostic), redirect_stdout(io.StringIO()):
                 result = mirror.check(REGISTRY, 'test-pull-token', 'alpine-test', [PIN])
         return result, urls, diagnostic.getvalue()
@@ -75,6 +76,24 @@ class AlpineMirrorRegressions(unittest.TestCase):
         for failure in failures:
             with self.subTest(failure=failure):
                 result, urls, diagnostic = self.run_registry_check([failure, 200])
+                self.assertEqual(result, 0, diagnostic)
+                self.assertEqual(urls, [BLOB, BLOB, MANIFEST])
+
+    def test_check_recovers_after_three_second_registry_outage(self):
+        for failure in (503, ConnectionResetError('registry reset the connection')):
+            with self.subTest(failure=failure):
+                elapsed = 0
+
+                def advance_clock(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                def replies():
+                    while elapsed < 3:
+                        yield failure
+                    yield 200
+
+                result, urls, diagnostic = self.run_registry_check(replies(), sleep=advance_clock)
                 self.assertEqual(result, 0, diagnostic)
                 self.assertEqual(urls, [BLOB, BLOB, MANIFEST])
 
