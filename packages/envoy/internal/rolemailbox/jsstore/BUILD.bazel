@@ -10,6 +10,7 @@ go_library(
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -38,6 +39,7 @@ go_test(
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",
         "//packages/envoy/internal/testnats",

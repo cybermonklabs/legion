@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -463,7 +464,7 @@ func (s *stream) subjects(ctx context.Context, filter string) (copies, strays []
 		for placed := range listed.State.Subjects {
 			if subject, ok := s.copyAt(placed); ok {
 				copies = append(copies, subject)
-			} else if placed != s.number.HoldBarrier() {
+			} else if placed != s.number.HoldBarrier() && !contracts.IsRoleMailboxCutoff(placed) {
 				strays = append(strays, placed)
 			}
 		}
