@@ -7,6 +7,7 @@ import type {
   WorkflowRunReportInput,
   WorkflowRunReportReceipt,
 } from "@legion/contracts/dispatch-api-v2";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import {
   type DispatchClient,
   DispatchServiceError,
@@ -17,24 +18,28 @@ import { messageFor } from "@legion/envoy-client/errors";
 import type { KeyTakenResult, PublishResult } from "@legion/envoy-client/transport";
 import { z } from "zod";
 
-const reportIdentity = z.tuple([
-  z.string(),
-  z.string(),
-  z.string(),
-  z.number().int().positive(),
-  z.string(),
-  z.string().nullable(),
-]);
+const reportIdentity = /* @__PURE__ */ lazySchema("reportIdentity", () =>
+  z.tuple([
+    z.string(),
+    z.string(),
+    z.string(),
+    z.number().int().positive(),
+    z.string(),
+    z.string().nullable(),
+  ])
+);
 
-const pendingSubmission = z.object({
-  report_write_route: z.literal("reports"),
-  request_key: z.uuid(),
-  caller_input: z.string().optional(),
-  saved_at: z.number().optional(),
-  submission: z.custom<WorkflowRunReportInput>(
-    (value) => typeof value === "object" && value !== null && !Array.isArray(value)
-  ),
-});
+const pendingSubmission = /* @__PURE__ */ lazySchema("pendingSubmission", () =>
+  z.object({
+    report_write_route: z.literal("reports"),
+    request_key: z.uuid(),
+    caller_input: z.string().optional(),
+    saved_at: z.number().optional(),
+    submission: z.custom<WorkflowRunReportInput>(
+      (value) => typeof value === "object" && value !== null && !Array.isArray(value)
+    ),
+  })
+);
 
 export const TASK_REPORT_CONFIRMATION_REQUIRED =
   "The task report outcome needs confirmation. Ask the architect to check for its receipt in Dispatch.";

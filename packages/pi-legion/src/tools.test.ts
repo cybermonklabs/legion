@@ -130,7 +130,6 @@ function recordingDaemon(options: {
     "withdrawDefect",
     "rootClose",
     "planRegister",
-    "taskStop",
     "freshSession",
     "compact",
     "stopAgent",
@@ -819,6 +818,37 @@ test("architect legion refuses retry_or_escalate without contacting the daemon",
   expect(retired.isError).toBe(true);
 });
 
+test("architect legion refuses stop_task without contacting the daemon", async () => {
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/tasks/stop": "task-stop.json",
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+
+  const retired = await tool.execute(
+    "",
+    { op: "stop_task", issue: "LEGION-208", task: "a" },
+    undefined,
+    undefined,
+    context()
+  );
+
+  expect(posted.map(([route]) => route)).toEqual([]);
+  expect(retired).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "stop_task is not available to an architect session" }],
+  });
+});
+
 // If this test fails because it is brittle, delete it.
 test("sign_off and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
@@ -897,10 +927,6 @@ test("architect operations refuse unknown fields before minting a grant and name
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
       'register_plan does not accept field "step"; it takes issue, artifactId, version, cancellations, transfers, archives',
-    ],
-    [
-      { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
-      'stop_task does not accept field "reason"; it takes issue, task',
     ],
   ] as const;
   for (const [parameters, text] of refusals) {
@@ -1821,7 +1847,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
 });
 
 test("register_plan forwards native disposition from the public tool schema to the daemon", async () => {
-  const taken = { plan: { version: 2, tasks: [] } };
+  const taken = { plan: { version: 2, tasks: [{ id: "continued", role: "implementer" }] } };
   const real = goldenDaemon({
     "/legion/v1/grants": "grant.json",
     "/legion/v1/plans/register": { status: 200, body: taken },
@@ -1836,6 +1862,7 @@ test("register_plan forwards native disposition from the public tool schema to t
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
+  expect(tool.description).toContain("at least one authored task");
   const request = {
     issue: "LEGION-208",
     artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
@@ -1896,52 +1923,6 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result.content)).toContain("409 PLAN_REFUSED");
   expect(JSON.stringify(result.content)).toContain("step 2 of task a names the role prober");
-});
-
-test("stop_task stops the task its block names, and is the architect's alone", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => session,
-    }).execute("", { op: "stop_task", ...parameters }, undefined, undefined, context());
-  const architect = claimSession("architect");
-
-  await expect(run(architect, { issue: "LEGION-209", task: "default" })).resolves.toEqual({
-    content: [{ type: "text", text: "{}" }],
-    details: {},
-  });
-  expect(calls).toEqual([
-    [
-      "grant",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    ["taskStop", { grantId: "grant-208", issue: "LEGION-209", task: "default" }],
-  ]);
-
-  for (const [session, parameters, text] of [
-    [architect, { issue: "LEGION-209" }, "stop_task requires task"],
-    [architect, { issue: "LEGION-209", task: " " }, "stop_task requires task"],
-    [architect, { task: "a" }, "stop_task requires issue"],
-    [
-      claimSession("implementer"),
-      { issue: "LEGION-208", task: "a" },
-      "stop_task is not available to a phase-worker session",
-    ],
-  ] as const) {
-    await expect(run(session, parameters)).resolves.toEqual({
-      content: [{ type: "text", text }],
-      details: {},
-      isError: true,
-    });
-  }
-  expect(calls).toHaveLength(2);
 });
 
 const paneEnv = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: "LEGION-208" };
@@ -3634,7 +3615,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
   expect(declared).toContain("read_record");
-  for (const retired of ["set_status", "release_children", "rerun_child"]) {
+  for (const retired of ["set_status", "release_children", "rerun_child", "stop_task"]) {
     expect(declared).not.toContain(retired);
   }
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
@@ -3652,7 +3633,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_gate",
       "register_plan",
       "take_task",
-      "stop_task",
       "request_backward_move",
       "escalate",
       "sign_off",
