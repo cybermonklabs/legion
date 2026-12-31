@@ -477,8 +477,9 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		for _, request := range requests {
 			go func() { answers <- servedAnswer{rig.Serve(request)} }()
 		}
+		reading := testwait.ReadingContext(t)
 		testwait.UntilBeforeAnswer(t, "both repeats to queue behind the held row", "a repeat", answers, func() (int, bool) {
-			waiting, err := storetest.LockWaiters(context.Background(), holder)
+			waiting, err := storetest.LockWaiters(reading, holder)
 			if err != nil {
 				t.Fatalf("read the repeats waiting on the held row: %v", err)
 			}
@@ -684,5 +685,5 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 type servedAnswer struct{ *httptest.ResponseRecorder }
 
 func (answer servedAnswer) String() string {
-	return fmt.Sprintf("%d %s", answer.Code, answer.Body.String())
+	return fmt.Sprintf("%d %s", answer.Code, strings.TrimSpace(answer.Body.String()))
 }
