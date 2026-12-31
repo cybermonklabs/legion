@@ -214,6 +214,8 @@ export interface Facts {
   readonly mayStandSince: number | undefined;
   /** @internal Since when a sign-in is owed. The mail waits for a list from then on, and for no change of a topic. */
   readonly owedAt: number | undefined;
+  /** @internal Since when this connection owes the service a place. */
+  readonly receiptOwedAt: number | undefined;
   /** @internal When the last sign-in was stored: until then the list holds the reads. */
   readonly signedAt: number;
   readonly burst: { readonly at: number; readonly calls: number };

@@ -85,6 +85,7 @@ export const NOTHING: Facts = {
   stands: new Map(),
   mayStandSince: undefined,
   owedAt: undefined,
+  receiptOwedAt: undefined,
   signedAt: 0,
   burst: { at: 0, calls: 0 },
   listStores: undefined,

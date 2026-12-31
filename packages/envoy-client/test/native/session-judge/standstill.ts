@@ -111,6 +111,7 @@ export function movedBy(
 const owesFrom = (facts: Facts, now: number): Facts => ({
   ...facts,
   owedAt: startOwed(facts) ? (facts.owedAt ?? now) : undefined,
+  receiptOwedAt: duePlace(facts) > facts.confirmedPlace ? (facts.receiptOwedAt ?? now) : undefined,
 });
 
 const refusedStand = (facts: Facts, now: number): Facts => {
@@ -202,7 +203,7 @@ export function silenceDemands(facts: Facts, now: number): readonly string[] {
     !facts.isReceiptSilent &&
     duePlace(facts) > facts.confirmedPlace &&
     receiptSince !== undefined &&
-    now - receiptSince >= STILL_MS
+    now - Math.max(receiptSince, facts.receiptOwedAt ?? now) >= STILL_MS
   )
     faults.push(
       "silence: a receipt stands still for two minutes, and the host does not hear of it"

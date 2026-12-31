@@ -23,6 +23,7 @@ function confirms(): { readonly b: Bench; readonly call: number } {
   b.read([copy(1)]);
   b.host = { ...b.host, handled: new Set([ID(1)]) };
   const call = b.send(receipt(1, HANDLED));
+  b.judge.rests(b.seen);
   b.now += TWO_MINUTES;
   return { b, call };
 }
@@ -60,4 +61,19 @@ test("once its receipt has an answer, the host has to hear that too", () => {
   expect(b.judge.mailMissing(b.seen, 0)).toContain(never);
   b.judge.receiptsSilent(false, b.seen);
   expect(b.judge.mailMissing(b.seen, 0)).not.toContain(never);
+});
+
+test("a receipt that goes again on a new connection stands still only from then on", () => {
+  const { b } = confirms();
+  b.judge.disconnects(b.now);
+  b.judge.connects(b.now);
+  b.read([copy(1)]);
+  b.judge.rests(b.seen);
+  b.send(receipt(1, HANDLED));
+  b.now += TWO_MINUTES - 1;
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).not.toContain(untold);
+  b.now += 1;
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).toContain(untold);
 });
