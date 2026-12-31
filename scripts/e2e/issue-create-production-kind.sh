@@ -21,6 +21,8 @@ esac
 for tool in docker go git kubectl curl jq bun openssl zstd tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+[ -d "$root/node_modules" ] ||
+  fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the proof's live rig packs the panes' plugins from this checkout, after the cluster and the image load"
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 control_commit=54ed7d627a989ab343bead5a5b2dc527861b2267

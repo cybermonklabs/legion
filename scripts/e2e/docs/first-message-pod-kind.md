@@ -9,7 +9,8 @@ Before either message, the proof checks the real pod's role-init processes, the 
 It then sends a retained Envoy message and a Dispatch comment, reads each resulting session through the PostgreSQL session reader, and checks the first work input and the pod's process identity.
 The Envoy publish is repeated with the same key.
 
-Run from an amd64 Linux checkout with Docker, kubectl, curl, jq, zstd, tar with zstd support, Git, bun, openssl and the head worker image available by digest:
+Run from an amd64 Linux checkout with Docker, kubectl, curl, jq, zstd, tar with zstd support, Git, bun, openssl and the head worker image available by digest, after `bun install --frozen-lockfile` at the checkout's root.
+The script refuses to start without `node_modules`, since the live rig packs the panes' plugins from the checkout only after the cluster is up and the image is loaded:
 
 ```sh
 LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \

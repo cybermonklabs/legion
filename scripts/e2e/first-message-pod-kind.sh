@@ -12,6 +12,8 @@ if [ "$#" -ne 0 ]; then
   echo 'usage: first-message-pod-kind.sh' >&2
   exit 2
 fi
+[ -d "$root/node_modules" ] ||
+  fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the proof's live rig packs the panes' plugins from this checkout, after the cluster and the image load"
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 base=${RUNNER_TEMP:-${XDG_RUNTIME_DIR:-$HOME/.cache}}
