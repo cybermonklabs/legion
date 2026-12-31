@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -97,41 +95,20 @@ func TestAMoveEndsThoughTheAnswerToTheDeleteIsLost(t *testing.T) {
 	}
 }
 
-func TestARestartThatStandsStillDuringAMoveMakesNoConsumer(t *testing.T) {
+func TestARestartThatHangsDuringAMoveMakesNoConsumer(t *testing.T) {
 	t.Parallel()
-	const moved = "ses_restarts_during_its_move"
-	const cut, asked, stands = 1, 2, 3
-	var s *stand
 	var proxy *testnats.Proxy
-	var restart atomic.Int32
-	stopped := make(chan struct{})
-	s = newStand(t, consumernames.ModeFixed, func(url string) string {
-		reads := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+(&livetest.Hub{ID: moved}).FixedName(t), func(data []byte) ([]byte, error) {
-			if restart.CompareAndSwap(asked, stands) {
-				s.listener.Signal(t, syscall.SIGSTOP)
-				close(stopped)
-			}
-			return data, nil
-		})
-		asks := testnats.StartPublishRewriteRelayOn(t, reads.URL(), "$JS.API.STREAM.MSG.GET.KV_"+native.TransfersBucket, func(data []byte) ([]byte, error) {
-			if strings.Contains(string(data), moved) {
-				restart.CompareAndSwap(cut, asked)
-			}
-			return data, nil
-		})
-		proxy = testnats.StartProxy(t, asks.URL())
+	s := newStand(t, consumernames.ModeFixed, func(url string) string {
+		proxy = testnats.StartProxy(t, url)
 		return proxy.URL()
 	})
 	m := s.mover(t, "restarts during its move")
 	want := m.owesOneToItsClient(t)
-	restart.Store(cut)
-	proxy.ForgetClients()
-	testwait.Receive(t, "the restart to read the consumer after its question", stopped)
-	at := time.Now()
 	stood := m.consumer(t)
-	if stood == nil || stood.NumWaiting == 0 {
-		t.Fatalf("no request of the lost connection waits at %+v, so the restart makes no consumer", stood)
-	}
+	makesAgain := proxy.Withhold("$JS.API.CONSUMER.DELETE."+bus.Stream+"."+stood.Name, "")
+	proxy.ForgetClients()
+	testwait.Receive(t, "the restart to delete the consumer that it makes again", makesAgain.Held())
+	at := time.Now()
 
 	run := m.start(t)
 	testwait.Until(t, "the command to permit the delete", func() (int, bool) {
@@ -145,8 +122,8 @@ func TestARestartThatStandsStillDuringAMoveMakesNoConsumer(t *testing.T) {
 		t.Fatalf("the move ended with %d and\n%s", code, result)
 	}
 	m.requireStart(t, want)
-	testwait.Span(t, time.Until(at.Add(bus.SessionConsumerCallTimeout+time.Second)), "the restart stands still past its time limit")
-	s.listener.Signal(t, syscall.SIGCONT)
+	testwait.Span(t, time.Until(at.Add(bus.SessionConsumerCallTimeout+time.Second)), "the restart hangs past its time limit")
+	makesAgain.Release()
 	m.awaitRefused(t, "the listener to answer a registration again")
 	stays := s.mover(t, "stays")
 	stays.isServed(t, listenertest.Done, stays.Follows)
