@@ -830,6 +830,29 @@ fn a_unit_is_not_kept_where_a_stranger_swapped_its_own_directory() {
     assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
 }
 
+/// The same for a directory in which the work changes nothing. The unit asked for a file there before the swap, so its next read of that
+/// file asks nothing. What it asks for in between is the same in both directories, or is in neither. So only a look at the directory
+/// itself says that the read was of another file, and the stranger puts it back before the unit ends.
+#[test]
+fn a_unit_is_not_kept_where_a_stranger_swapped_a_directory_for_a_while_that_it_only_reads() {
+    let mut cases = Cases::new("pairs-while");
+    let start = "out mkdir r/w; out write r/w/x 1; out write r/w/f f; a sleep 15; a read r/d1/x";
+    let swaps = [
+        ("out rename r/d1 r/old; out rename r/w r/d1", "out rename r/d1 r/w; out rename r/old r/d1"),
+        ("out rename r/d1 r/old; out symlink w r/d1", "out remove r/d1; out rename r/old r/d1"),
+    ];
+    let between = ["a stat r/d1/none", "a read r/d1/f", "a stat r/d1/none; a sleep 15; a stat r/d1/nothing"];
+    for look in between {
+        let [a, _] = cases.case(&lines(&format!("{start}; {look}; a read r/d1/x")), true);
+        assert!(a.is_kept(0), "with nothing swapped it is not kept, so the rest shows nothing: {look}: {:?}", a.gaps);
+    }
+    let all = swaps.iter().flat_map(|(swap, back)| {
+        between.iter().map(move |look| format!("{start}; {swap}; a sleep 15; {look}; a read r/d1/x; {back}"))
+    });
+    let wrong = kept_wrongly(&mut cases, all);
+    assert!(wrong.is_empty(), "{} of 6: {wrong:#?}", wrong.len());
+}
+
 #[test]
 fn a_directory_that_a_stranger_swaps_within_one_tick_is_found_at_the_end_of_the_unit() {
     let mut cases = Cases::new("pairs-at-once");
