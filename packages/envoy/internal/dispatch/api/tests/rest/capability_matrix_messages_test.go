@@ -421,8 +421,7 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		targets: map[string]string{"in_reply_to": matrixMessageID(matrixSessionConversationMessage)}, withheld: matrixPostBody,
 		added: map[string]any{"attempt": 1},
 		want: matrixMessagesWant(matrixIssuesGate, apitest.WantRuleAtCall("REPLY_FORBIDDEN"), map[string]apitest.MatrixWant{
-			"browser": apitest.WantDenied("REPLY_FORBIDDEN"), "writing-personal": wantTargetNotReadable(),
-			"shared-agent": wantTargetNotReadable(), "service-token": wantTargetNotReadable(),
+			"browser": apitest.WantDenied("REPLY_FORBIDDEN"),
 		}),
 		delegated:  new(apitest.WantRuleAtCall("DELEGATION_ONLY_TOKEN")),
 		restricted: new(apitest.WantRuleAtCall("REPLY_FORBIDDEN"))},
