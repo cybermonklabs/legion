@@ -50,12 +50,13 @@ func transcriptStoredBytes(message bus.StoredMessage) int {
 	return storedBytes(transcriptBaseHeader(message.MsgID, message.Keep), message.Data)
 }
 
-func transcriptStoredCopyBytes(t *testing.T, message bus.StoredMessage) int {
+func transcriptBytesWithoutOrigin(t *testing.T, message bus.StoredMessage) int {
 	t.Helper()
 	header, err := natsgo.DecodeHeadersMsg(message.HeaderBlock)
 	if err != nil {
 		t.Fatalf("decode the headers stored on %s: %v", message.Subject, err)
 	}
+	header.Del(native.HeaderOriginSubject)
 	return storedBytes(header, message.Data)
 }
 
@@ -429,7 +430,7 @@ func TestTranscriptOverheadSizesAnInputToTheByte(t *testing.T) {
 					want.Size = int64(len(text) + admitted)
 				}
 			case forward, kept:
-				want.Size = int64(len(text) + transcriptStoredCopyBytes(t, calibrated) - transcriptCalibration)
+				want.Size = int64(len(text) + transcriptBytesWithoutOrigin(t, calibrated) - transcriptCalibration)
 			case frame:
 				want.MaxPayload = int64(route.maxPayload)
 				want.Size = want.MaxPayload + 1
@@ -455,6 +456,11 @@ func TestTranscriptOverheadSizesAnInputToTheByte(t *testing.T) {
 				prefix, suffix := "keep the role corpus-route message on its kept lane under ", ":"+subject+": "+want.Error()
 				if !strings.HasPrefix(answer.Error, prefix) || !strings.HasSuffix(answer.Error, suffix) {
 					t.Fatalf("an input past the kept lane's limit: error %q, want %q<id>%q", answer.Error, prefix, suffix)
+				}
+			case stamp:
+				failed, _ := bodySeriesValue(metricsBody(t, route.rig.harness), `test_messages_delivered{delivery_status="failed"}`)
+				if answer.Error != want.Error() || failed != 1 {
+					t.Fatalf("an input past the stamp refusal: error %q and %v failed role sends, want %q from the role send's own check, counted once", answer.Error, failed, want.Error())
 				}
 			default:
 				if answer.Error != want.Error() {
