@@ -88,7 +88,10 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			answer.EventID = m.eventID
 		}
 		if decision.Record == nil {
-			return answer, nil
+			if answer.Result == rolelease.SendEnded && in.Found {
+				err = e.takeBack(ctx, role, m)
+			}
+			return answer, err
 		}
 		landed, err := e.writeOutcome(ctx, m.id, *decision.Record, revision)
 		if err != nil {
@@ -121,6 +124,20 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	}
 	in.Found = err == nil
 	return decision, err
+}
+
+func (e *Engine) takeBack(ctx context.Context, role rolelease.Role, m message) error {
+	c, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
+	if err == nil {
+		var stored rolelease.CopyRecord
+		if stored, err = copyRecord(c); err == nil && stored.NoticeID == m.record.NoticeID {
+			err = e.mail.TakeBack(ctx, rolemailbox.Name(role.Mailbox()), c.Ref)
+		}
+	}
+	if errors.Is(err, rolemailbox.ErrGone) {
+		return nil
+	}
+	return err
 }
 
 func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {

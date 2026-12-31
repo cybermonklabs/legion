@@ -16,6 +16,7 @@ var compared = []string{
 	"release: done", "release: superseded", "release: claim_again", "release: frees the role",
 	"hand-back: done", "hand-back: writes the lease",
 	"send: delivered", "send: stored", "send: refused", "send: ended", "send: stores the copy", "send: records the outcome",
+	"send: again after delivered", "send: again after a refusal whose message lies there",
 	"push: to the holder", "push: none",
 	"end: expired", "end: recipient_refused",
 }
@@ -134,6 +135,15 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	in := sending(f, m)
 	in.Found, in.Recorded = x.Copy, recorded(x.Outcome)
 	d := rolelease.Send(in)
+	if x.Outcome == rolelease.SendRefused && x.Copy {
+		r.same("send: again after a refusal whose message lies there", false, d.Answer.Result == rolelease.SendRefused)
+		return
+	}
+	if x.Outcome == rolelease.SendStored {
+		again := in
+		again.Recorded = &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendDelivered}, Mailbox: mailbox}
+		r.same("send: again after delivered", rolelease.SendDelivered, rolelease.Send(again).Answer.Result)
+	}
 	r.same("send: "+is.Said, is.Said, d.Answer.Result)
 	r.same("send: stores the copy", !x.Copy && is.Now.Mail[m].Copy, d.Store)
 	r.same("send: records the outcome", x.Outcome == "none", d.Record != nil)
