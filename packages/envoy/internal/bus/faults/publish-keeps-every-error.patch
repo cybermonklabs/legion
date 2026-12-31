@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -73,7 +73,7 @@
+ 		switch {
+ 		case behind && watch.before != nil && SameError(err, watch.before):
+ 			watch.caughtUpLocked()
+-		case !behind && watch.keeps:
++		case !behind:
+ 			watch.heard = append(watch.heard, heardError{conn: conn, err: err})
+ 			close(watch.more)
+ 			watch.more = make(chan struct{})
