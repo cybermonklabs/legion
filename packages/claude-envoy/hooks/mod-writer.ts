@@ -548,12 +548,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   ): Promise<Answer | MessageResult> => {
     if (name?.token === undefined) return write()
     const run = attributing.then(async (): Promise<Answer | MessageResult> => {
-      const { token } = name
-      if (isWithdrawn() || token === undefined) return WITHDRAWN
-      const note = { token, door: "note" } as const
-      const { saved, ended } = await options.attribute({ ...note, phase: "before-write" })
-      if (!saved) return ended === true ? ENDED : UNSAVED
-      return await write((uuid) => options.attribute({ ...note, phase: "after-write", uuid }))
+      for (;;) {
+        const ahead = appending
+        await ahead
+        const { token } = name
+        if (isWithdrawn() || token === undefined) return WITHDRAWN
+        const note = { token, door: "note" } as const
+        const { saved, ended } = await options.attribute({ ...note, phase: "before-write" })
+        if (!saved) return ended === true ? ENDED : UNSAVED
+        if (ahead !== appending) continue
+        return await write((uuid) => options.attribute({ ...note, phase: "after-write", uuid }))
+      }
     })
     attributing = run.catch(() => undefined)
     return run

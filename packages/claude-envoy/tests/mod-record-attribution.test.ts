@@ -391,13 +391,164 @@ test("a prompt whose Stop ends while its row is being saved gets no line", async
   expect(await answer).toEqual(REFUSED)
 })
 
-test.each(["card", "person's message"] as const)(
-  "the line of a %s that stands before its Stop keeps its row",
-  async (kind) => {
-    const { session, stop, token } = await handedOver(kind)
-    const { "after-write": written, "before-write": ask } = noteOf(token)
-    expect(await session.attributeRow(ask)).toEqual({ saved: true })
-    stop()
-    expect(await session.attributeRow(written)).toEqual({ saved: true })
+const markedCard = (eventId: string): string =>
+  addCardMarks(
+    `envoy:\n  id: ${eventId}\n  from: agent\n  summary: the build is green`,
+    { sessionId: "session", source: "agent", eventId, dedupeKey: `agent.other.${eventId}` },
+    "secret",
+  )
+
+function behindALine(
+  kind: "card" | "person's message",
+  front: "a status line" | "an agent's card",
+) {
+  const f = host()
+  const lines: string[] = []
+  const asked: (readonly [phase: string, isSaved: boolean])[] = []
+  const warned: string[] = []
+  const written = Promise.withResolvers<void>()
+  const each: { ask: (phase: string) => Promise<void> } = { ask: async () => undefined }
+  let isStopped = false
+  const engine: WriterHost = {
+    ...f.engine,
+    async append(input) {
+      const text = input.message.content.map((block) => String(block["text"])).join("\n")
+      lines.push(text)
+      if (text === ahead) await written.promise
+      return await f.engine.append(input)
+    },
+  }
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, given) {
+        const args = given as ModCallArguments["session.message"]
+        const name = args.eventId ?? args.recordName
+        const answer = await (name === undefined
+          ? writer.writeMessage(engine, args)
+          : writer.writeOnce(engine, name, args))
+        return answer as never
+      },
+    },
+    warn: (text) => warned.push(text),
+  })
+  const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
+    engine: () => engine,
+    send: () => undefined,
+    sleep: async () => new Promise(() => undefined),
+    sessionId: () => "session",
+    isSessionOver: async () => false,
+    attribute: async (row) => {
+      await each.ask(row.phase)
+      const answer = await session.attributeRow(row)
+      asked.push([row.phase, answer.saved])
+      return answer
+    },
+  })
+  writer.turnStarted("busy")
+  const ahead = markedCard("ahead")
+  const text = markedCard("behind")
+  const input = {
+    content: [{ type: "text", text }],
+    mayWrite: async () => {
+      if (isStopped) throw new Error("a Stop ended this message")
+    },
+    text,
+  }
+  const send = async (): Promise<unknown> =>
+    kind === "card"
+      ? await session.show(input)
+      : await session.deliver({
+          ...input,
+          attribute: async () => undefined,
+          eventId: "event",
+          messageId: "message-1",
+          saveAttempt: async () => undefined,
+        })
+  return {
+    asked,
+    each,
+    lines,
+    send,
+    sendAhead: async (): Promise<unknown> =>
+      front === "a status line"
+        ? await session.showStatus(ahead)
+        : await session.show({ content: [{ type: "text", text: ahead }], text: ahead }),
+    aheadWritten: () => written.resolve(),
+    ahead,
+    stop: () => {
+      isStopped = true
+    },
+    text,
+    warned,
+  }
+}
+
+const BEHIND = [
+  ["card", "a status line"],
+  ["person's message", "a status line"],
+  ["person's message", "an agent's card"],
+] as const
+
+test.each(BEHIND)(
+  "a %s that waits behind %s is not written once a Stop has ended it",
+  async (kind, front) => {
+    const { ahead, asked, lines, warned, ...f } = behindALine(kind, front)
+    const first = f.sendAhead()
+    await settled()
+    const sent = f.send()
+    await settled()
+    expect(lines).toEqual([ahead])
+    f.stop()
+    f.aheadWritten()
+    await Promise.allSettled([first, sent])
+    expect(lines).toEqual([ahead])
+    expect(asked).toEqual([["before-write", false]])
+    expect(warned).toEqual([expect.stringContaining("a Stop ended this message")])
+    await first
+    await expect(sent).rejects.toThrow()
   },
 )
+
+test.each(BEHIND)(
+  "a %s behind %s is written after it, and keeps its row where its Stop ends only then",
+  async (kind, front) => {
+    const { ahead, asked, each, lines, text, ...f } = behindALine(kind, front)
+    each.ask = async (phase) => {
+      if (phase === "after-write") f.stop()
+    }
+    const first = f.sendAhead()
+    await settled()
+    const sent = f.send()
+    await settled()
+    f.aheadWritten()
+    await Promise.all([first, sent])
+    expect(lines).toEqual([ahead, text])
+    expect(asked).toEqual([
+      ["before-write", true],
+      ["after-write", true],
+    ])
+  },
+)
+
+test("a line that comes while the server is asked about a card goes first, and the card is asked about again", async () => {
+  const { ahead, asked, each, lines, ...f } = behindALine("card", "a status line")
+  const reached = Promise.withResolvers<void>()
+  each.ask = () => reached.promise
+  const sent = f.send()
+  await settled()
+  const between = f.sendAhead()
+  await settled()
+  expect(lines).toEqual([ahead])
+  reached.resolve()
+  await settled()
+  f.stop()
+  f.aheadWritten()
+  await Promise.allSettled([between, sent])
+  expect(lines).toEqual([ahead])
+  expect(asked).toEqual([
+    ["before-write", true],
+    ["before-write", false],
+  ])
+})
