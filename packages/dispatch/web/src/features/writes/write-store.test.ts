@@ -1991,7 +1991,7 @@ test("a resent DELETE answered 404 lands", async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
       method: "DELETE",
-      path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
+      path: "/api/v2/projects/CORE/architecture-sources/legion/arch",
     };
     const landed = resentToNothing(writes, remove);
     await tick(1_500);
