@@ -26,6 +26,14 @@ _WARMING_TESTS = [
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
+# The recorded-hold service and the pages that read it. They run in their own lane, not in the
+# Overview lane: the pages' test leaves state that fails Overview tests in the same process.
+_ACCESS_TESTS = [
+    "server/access-hold.test.ts",
+    "web/src/held-pages.test.tsx",
+    "web/src/query-client.test.ts",
+]
+
 _TEST_PATTERNS = [
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -68,6 +76,7 @@ _COLLIDING_SURFACE_LANES = [
     name
     for name, target in _SURFACE_TEST_TARGETS.items()
     if target in [
+        "bun_test_access",
         "bun_test_pool",
         "bun_test_store",
         "bun_test_service",
@@ -81,7 +90,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _ACCESS_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -133,6 +142,13 @@ bun_test(
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
     data = _TEST_DATA + ["scripts/prepare-comparison-calibration.ts"],
+)
+
+bun_test(
+    name = "bun_test_access",
+    size = "small",
+    srcs = _ACCESS_TESTS,
+    data = _TEST_DATA,
 )
 
 bun_test(
