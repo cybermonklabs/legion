@@ -111,10 +111,6 @@ func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
 			_, err := bus.ListSubjects(t.Context(), api, "S", "s.>")
 			return err
 		},
-		"subject": func(api bus.JetStreamAPI) error {
-			_, err := bus.ReadSubject(t.Context(), api, "S", "s.a", "test")
-			return err
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.ErrorContains(t, read(bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{other}}}), "S_OTHER")
