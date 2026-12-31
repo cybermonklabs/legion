@@ -85,16 +85,16 @@ export function DeletedDocumentRoute({
     return <p className={textMutedOnCanvas}>Loading document…</p>;
   }
   const artifact = artifactAtAddress(documents.data, slug);
-  if (artifact === undefined) {
-    return missing;
-  }
-  if (artifact.deleted_at === undefined) {
-    return <p className={textMutedOnCanvas}>Loading document…</p>;
-  }
   return (
     <>
       <RefreshFailed className="mb-4" reads={[read]} what="this document" />
-      <DeletedDocument artifact={artifact} />
+      {artifact === undefined ? (
+        missing
+      ) : artifact.deleted_at === undefined ? (
+        <p className={textMutedOnCanvas}>Loading document…</p>
+      ) : (
+        <DeletedDocument artifact={artifact} />
+      )}
     </>
   );
 }

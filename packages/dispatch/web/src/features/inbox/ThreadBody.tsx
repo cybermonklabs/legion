@@ -62,6 +62,7 @@ import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName } from "../refs/AgentName";
 import { type AgentRow, registeredAgent, useAgentStates } from "../refs/agent-registry";
+import { agentsQuery } from "../refs/agent-registry-data";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -703,11 +704,16 @@ function useKnownAgent(sessionId: string): {
   readonly isPending: boolean;
 } {
   const live = useAgentStates({ sessions: [sessionId] });
+  const { data: list, dataUpdatedAt: listAt } = useQuery({ ...agentsQuery(), enabled: false });
   const listed = registeredAgent(live.agents, sessionId);
-  const last = useRef(listed);
-  if (listed !== undefined || live.current) last.current = listed;
-  const agent = last.current?.session_id === sessionId ? last.current : undefined;
-  return { agent, isPending: live.isPending };
+  const last = useRef({ agent: listed, listAt });
+  const gone = live.current && (live.agents !== list || listAt > last.current.listAt);
+  if (listed !== undefined || gone) last.current = { agent: listed, listAt };
+  const { agent } = last.current;
+  return {
+    agent: agent?.session_id === sessionId ? agent : undefined,
+    isPending: live.isPending,
+  };
 }
 
 function AgentThreadBody({

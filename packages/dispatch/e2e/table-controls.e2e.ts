@@ -3103,14 +3103,19 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): an issue's references read answered, failed over its answer and retried, at each
+// SLOW(>=2s): an issue's references read answered, unanswered, refused and retried, at each
 // If this test fails because it is brittle, delete it.
 test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
-  const reads = { held: [] as Route[], mode: "answer" as "answer" | "fail" | "hold", path: "" };
+  const reads = {
+    failed: 0,
+    held: [] as Route[],
+    mode: "answer" as "answer" | "fail" | "hold" | "refuse",
+    path: "",
+  };
   await page.route(
     (url) => url.pathname === reads.path,
     async (route) => {
@@ -3120,11 +3125,16 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
         return;
       }
       if (reads.mode === "answer") return route.continue();
+      const refused = reads.mode === "refuse";
       await route.fulfill({
-        body: JSON.stringify({ code: "INTERNAL", error: "The references read failed." }),
+        body: JSON.stringify({
+          code: refused ? "FORBIDDEN" : "INTERNAL",
+          error: refused ? "The references are refused." : "The references read failed.",
+        }),
         contentType: "application/json",
-        status: 500,
+        status: refused ? 403 : 500,
       });
+      if (!refused) reads.failed += 1;
     }
   );
   const wrong: string[] = [];
@@ -3140,12 +3150,21 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     reads.mode = "answer";
     reads.path = `/api/v1/issues/${issue.key}/references`;
     await page.goto(`/issues/${issue.key}/artifacts`);
-    await expect(
-      page.locator("summary").filter({ hasText: /^Referenced by \(1\)$/ })
-    ).toBeVisible();
-    reads.mode = "fail";
-    await createMessage(source.key, { body: `Also dispatch://${issue.key}.` });
+    const references = page.locator("summary").filter({ hasText: /^Referenced by \(1\)$/ });
+    await expect(references).toBeVisible();
     const alert = page.getByRole("alert").filter({ hasText: "References unavailable" });
+    reads.mode = "fail";
+    reads.failed = 0;
+    await createMessage(source.key, { body: `Also dispatch://${issue.key}.` });
+    await expect
+      .poll(() => reads.failed, `${where}: the page never gave the failed read up`)
+      .toBeGreaterThanOrEqual(3);
+    await nextFrames(page);
+    await nextFrames(page);
+    await expect(references, `${where}: a read with no answer took the references`).toBeVisible();
+    await expect(alert, `${where}: a read with no answer shows an error`).toHaveCount(0);
+    reads.mode = "refuse";
+    await createMessage(source.key, { body: `Once more dispatch://${issue.key}.` });
     await expect(alert).toBeVisible();
     await alert.getByRole("button", { exact: true, name: "Retry" }).focus();
     reads.mode = "hold";

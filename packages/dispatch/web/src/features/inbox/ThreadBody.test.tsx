@@ -160,9 +160,10 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
   };
 }
 
-function renderCard(thread: MyReplyRow): QueryClient {
+function renderCard(thread: MyReplyRow, seed?: (client: QueryClient) => void): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  seed?.(client);
   const tree: ReactNode = (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -452,6 +453,56 @@ test("an Agent reply box keeps its words and the focus when the list that @ asks
     stopFocusFixup();
   }
 });
+
+test.each([
+  ["stays when the new list has it", [session], true],
+  ["goes when the new list lacks it too", [], false],
+] as const)(
+  "an Agent reply box stays when @ turns to a list from before the agent started, and %s",
+  async (_name, answer, stays) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const earlier: Agent = { ...session, session_id: "earlier", title: "Earlier" };
+    listed([session]);
+    const list = Promise.withResolvers<Agent[]>();
+    const listAgents = api.listAgents as Mock<typeof api.listAgents>;
+    listAgents.mockReturnValue(list.promise);
+    spy("listUsers", []);
+    spy("listAgentMessages", [
+      { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
+    ]);
+    const user = userEvent.setup();
+    try {
+      const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }), (cache) =>
+        cache.setQueryData(["agents"], [earlier], { updatedAt: Date.now() - 60_000 })
+      );
+      const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      await user.click(field);
+      await user.keyboard("Ask @");
+      await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+      await afterFrameAndTasks();
+      expect(screen.getByRole("textbox", { name: "Comment" })).toBe(field);
+      expect(field).toHaveFocus();
+      expect(field.value).toBe("Ask @");
+      expect(screen.queryByTestId("agent-session-ended")).not.toBeInTheDocument();
+
+      await act(async () => list.resolve([earlier, ...answer]));
+      await afterFrameAndTasks();
+      if (stays) {
+        expect(screen.getByRole("textbox", { name: "Comment" })).toBe(field);
+        expect(field).toHaveFocus();
+        expect(field.value).toBe("Ask @");
+      } else {
+        expect(field).not.toBeInTheDocument();
+        (api.listAgentStates as Mock<typeof api.listAgentStates>).mockImplementation(statesOf([]));
+        await act(() => client.refetchQueries());
+        expect(await screen.findByTestId("agent-session-ended")).toBeInTheDocument();
+        expect(screen.queryByRole("textbox", { name: "Comment" })).not.toBeInTheDocument();
+      }
+    } finally {
+      stopFocusFixup();
+    }
+  }
+);
 
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
   listed([{ ...session, capabilities: [] }]);

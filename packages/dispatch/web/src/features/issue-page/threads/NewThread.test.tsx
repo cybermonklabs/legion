@@ -5,13 +5,16 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { heldNotDisabled } from "../../../__tests__/held-press";
+import { noAnswer } from "../../../__tests__/kept-page";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
@@ -78,6 +81,7 @@ function drawWithParties() {
   const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   return {
     agents,
+    client: drawn.client,
     collaborators,
     reads,
     sent,
@@ -230,6 +234,62 @@ describe("New thread (R10, R11, R15)", () => {
       }
       expect(option(STOPPED_ROLE)?.querySelector("time"), "a stopped role shows a time").toBeNull();
     } finally {
+      at.done();
+    }
+  });
+
+  test("a chosen role that does not run stays, with the focus and Send, when a later read of the agents gets no answer, and a later list still has its say", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
+    const readAgents = () => act(() => at.client.refetchQueries({ queryKey: ["agents"] }));
+    try {
+      await openNewThread(user);
+      await user.type(messageField(), WORDS);
+      const stopped = option(STOPPED_ROLE) as HTMLElement;
+      await user.click(stopped);
+      expect(stopped).toHaveFocus();
+
+      at.agents.mockRejectedValue(noAnswer());
+      await readAgents();
+      await afterFrameAndTasks();
+      expect(at.client.getQueryState(["agents"])?.status).toBe("error");
+      expect(option(STOPPED_ROLE)).toBe(stopped);
+      expect(stopped).toHaveFocus();
+      expect(stopped).toHaveAttribute("aria-selected", "true");
+      expect(partiesOffered()).toEqual([PLANNER_ROLE, PLANNER_SESSION, STOPPED_ROLE]);
+      expect(sendButton()).toBeEnabled();
+
+      at.agents.mockResolvedValue([
+        plannerAgent(),
+        plannerAgent({
+          dir: "/workspaces/reviewer",
+          roles: [REVIEWER_TOKEN],
+          session_id: REVIEWER.session_id,
+          title: "Reviewer",
+        }),
+      ]);
+      await readAgents();
+      await waitFor(() => expect(option(STOPPED_ROLE)).toHaveTextContent("/workspaces/reviewer"));
+      at.agents.mockRejectedValue(noAnswer());
+      await readAgents();
+      await afterFrameAndTasks();
+      expect(partiesOffered().filter((target) => target === STOPPED_ROLE)).toHaveLength(1);
+      expect(option(STOPPED_ROLE)).toHaveTextContent("/workspaces/reviewer");
+      at.agents.mockResolvedValue([plannerAgent()]);
+      await readAgents();
+      await waitFor(() => expect(option(STOPPED_ROLE)).toHaveTextContent("not running, not told"));
+
+      at.agents.mockRejectedValue(noAnswer());
+      await readAgents();
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: WORDS, delivery: "aside", target: STOPPED_ROLE }],
+      ]);
+    } finally {
+      stopFocusFixup();
+      create.mockRestore();
       at.done();
     }
   });

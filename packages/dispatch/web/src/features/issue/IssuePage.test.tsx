@@ -3683,19 +3683,19 @@ test("a deleted document keeps its own page through a later read with no answer"
 });
 
 test.each([
-  ["the page of a deleted document", 1],
-  ["the words that no document stands there", 0],
+  ["the page of a deleted document", true],
+  ["the words that no document stands there", false],
 ] as const)(
   "%s stays when a later read of the deleted documents gets no answer, and goes when Dispatch refuses it",
-  async (_what, lines) => {
+  async (_what, deleted) => {
     const page = openDesignDocument();
     const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(
-      lines === 0 ? [] : [{ ...designDocument, deleted_at: "2026-11-30T10:00:00Z" }]
+      deleted ? [{ ...designDocument, deleted_at: "2026-11-30T10:00:00Z" }] : []
     );
     const drawn = () =>
-      lines === 0
-        ? screen.queryByText("No artifact design on CORE-1.")
-        : screen.queryByTestId("deleted-document");
+      deleted
+        ? screen.queryByTestId("deleted-document")
+        : screen.queryByText("No artifact design on CORE-1.");
     const readAgain = async (error: ApiError) => {
       listArtifacts.mockRejectedValue(error);
       await act(() =>
@@ -3713,11 +3713,46 @@ test.each([
       expect(drawn()).toBe(before);
       expect(
         screen.queryAllByText(/^Could not refresh .*Showing what was last loaded\.$/u)
-      ).toHaveLength(lines);
+      ).toHaveLength(1);
 
       await readAgain(refusal());
       expect(drawn()).not.toBeInTheDocument();
       expect(screen.getByText("Could not load this document.")).toBeInTheDocument();
+    } finally {
+      page.end();
+      listArtifacts.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["still holds the document as it was before its deletion", [designDocument]],
+  ["was read before the document was made", []],
+] as const)(
+  "a list of deleted documents that %s, and then gets no answer, says so beside a Retry",
+  async (_what, held) => {
+    const page = openDesignDocument();
+    const key = ["artifacts", "CORE-1", "include_deleted"];
+    page.queryClient.setQueryData(key, [...held]);
+    const listArtifacts = spyOn(api, "listArtifacts").mockRejectedValue(noAnswer());
+    try {
+      page.draw();
+      await screen.findByRole("heading", { name: "design.md" });
+      await page.readAgain(new ApiError(410, { code: "ARTIFACT_DELETED", error: "was deleted" }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: key }));
+      await afterFrameAndTasks();
+      const panel = document.getElementById("issue-artifacts-panel");
+      expect(
+        within(panel as HTMLElement).getByRole("button", { name: "Retry" })
+      ).toBeInTheDocument();
+
+      listArtifacts.mockResolvedValue([{ ...designDocument, deleted_at: "2026-11-30T10:00:00Z" }]);
+      await userEvent
+        .setup()
+        .click(within(panel as HTMLElement).getByRole("button", { name: "Retry" }));
+      expect(await screen.findByTestId("deleted-document")).toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
     } finally {
       page.end();
       listArtifacts.mockRestore();
