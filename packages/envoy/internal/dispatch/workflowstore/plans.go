@@ -59,11 +59,12 @@ const PlansChannel = "dispatch_workflow_plans"
 //
 // A higher document version replaces the source, document, version and tasks together (planFact).
 // A default plan has no document and counts as version zero, so an owner's plan replaces it.
+// Without PassesOverOwner, a write of a lower version leaves the fact intact.
 // A default plan replaces an owner's plan only when the write sets PassesOverOwner, and then it
 // replaces the fact, the plan group and the production check role. The plan route sets it only on
 // the issue daemon's write of the default steps of plan group default over an owner's plan of
 // tasks whose group is neither default nor owner-alone, while the issue holds no task attempt and
-// no recorded step. A lower version leaves the fact intact.
+// no recorded step.
 // A write of the same version, source and document can fill a recorded task's missing block ID
 // or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
 // record missing metadata without taking a new plan version.
