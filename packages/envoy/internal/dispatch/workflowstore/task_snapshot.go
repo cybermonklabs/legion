@@ -1983,7 +1983,8 @@ func (w *TaskWorkflow) currentChangeUnfinished() bool {
 				input := w.PlanTask(id)
 				return input != nil && open[input.TaskKey()]
 			}) || slices.ContainsFunc(task.QualifiedNeeds, func(need report.TaskNeed) bool {
-				return strings.EqualFold(need.Issue, w.Issue) && open[need.TaskKey]
+				input := w.Plan.TaskByKey(need.TaskKey)
+				return strings.EqualFold(need.Issue, w.Issue) && input != nil && open[input.TaskKey()]
 			}) {
 				next[task.TaskKey()], open[task.TaskKey()], grew = true, true, true
 			}
