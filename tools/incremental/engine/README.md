@@ -323,6 +323,8 @@ When the line comes, the engine looks at each file of the outputs that nobody ma
 An output with that time or a later one changed after the unit ended, so the record is incomplete.
 A file that nobody may write and that has more than one name is the exception: where only its change time moved since that look, and it was last written before the line, a name of it was made or removed, by the store as it keeps it or by another project that shares it, and the record stays complete.
 Who writes it after the line and then puts its times and its rights back is not seen, as anywhere else where only a file's change time moved.
+For a unit that reads such a file, a change time at or after the moment from which the engine watches the unit counts as a change while it ran.
+Where the engine saw the file before that moment, also as the store kept it, and only its change time moved since, the engine reads the file once more: with the bytes that it had then, the record stays complete; with other bytes it does not, and the next run runs the unit again.
 A plug-in that does not wait gets such records too, and its units are not kept; `incremental-engine check` lists them.
 An edit of an output while its own unit runs, before the line, is taken as the unit's result, and each record says so.
 Some file systems give no time to a file without a name, and the store can be on another one; on some the clock moves in steps of 10 ms or more.

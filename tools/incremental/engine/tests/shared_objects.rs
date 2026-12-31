@@ -10,9 +10,10 @@ mod common;
 
 use common::*;
 use incremental::drive::End;
-use incremental::message::{Asked, Why};
+use incremental::message::{Asked, Question, Why};
 use incremental::store::LOOKED_AT;
 use incremental::world::{digest, files_read};
+use serde_json::json;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -192,6 +193,91 @@ fn an_output_that_is_the_copy_of_the_host_is_kept() {
     let mut plugin = checked_out_by_link(&scratch);
     runs_then_keeps(&scratch, &mut plugin);
     assert_eq!(number(&object(&scratch, b"made")), number(&scratch.path("out.txt")));
+}
+
+/// The units of the next two tests: `u` makes `out.txt` as the host does, a copy of the host's that nobody may write, as old as
+/// a tick when `u` ends, so that only the store's name of it is new then. `v` reads it, as a plug-in that names the moment of
+/// its read does: it asks for it before it runs and says when it read it. `edit` runs at the start of `v`, before its read.
+fn read_after_the_store<'a>(
+    scratch: &'a Scratch,
+    edit: impl Fn(&Path) + 'a,
+) -> (Closures<'a>, std::rc::Rc<std::cell::Cell<usize>>) {
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = reads.clone();
+    let run = move |name: &str| {
+        if name == "v" {
+            edit(&scratch.path("out.txt"));
+            let read = fs::read(scratch.path("out.txt")).unwrap();
+            fs::write(scratch.path("v.txt"), &read).unwrap();
+            count.set(count.get() + 1);
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
+            let read = Asked::AsOf {
+                question: file("out.txt"),
+                as_of: u64::try_from(now.as_nanos()).unwrap(),
+                wrote_there: false,
+            };
+            return with_path(done(name, vec![read]), "out", "v.txt");
+        }
+        let copy = copy_of(scratch);
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&copy);
+        let _ = fs::remove_file(scratch.path("out.txt"));
+        fs::write(&copy, b"made").unwrap();
+        set_mode(&copy, 0o444);
+        fs::hard_link(&copy, scratch.path("out.txt")).unwrap();
+        sleep(Duration::from_millis(50));
+        let mut ran = with_path(done(name, Vec::new()), "out", "out.txt");
+        ran.copies.insert(scratch.path("out.txt"), copy);
+        ran
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(unit) if unit == "v" => value(json!({"asks": [file("out.txt")], "complete": true})),
+        _ => yes(asked),
+    };
+    (Closures::new(vec![unit("u"), needs("v", &["u"])], answer, run), reads)
+}
+
+/// The store names `u`'s output after `u`'s line, which moves its time of a change. Where that falls in the tick of the
+/// moment at which `v` was decided, nothing but the store's own look saw the file before that moment. That move is no change
+/// of what `v` read, and the next run keeps both. How the two fall varies: about one try in three meets it, so this tries
+/// twenty fresh projects.
+#[test]
+fn a_unit_that_reads_an_output_that_is_the_copy_of_the_host_is_kept() {
+    for _ in 0..20 {
+        let scratch = Scratch::new();
+        let (mut plugin, _) = read_after_the_store(&scratch, |_| {});
+        runs_then_keeps(&scratch, &mut plugin);
+    }
+}
+
+/// Somebody writes other bytes of the same size into `u`'s output after the store named it and before `v` reads it: gives it
+/// the right to write, writes, sets its time of a content change back and takes the right away. Its stamp then differs from
+/// the one that the store read only in its time of a change, as the store's own name makes it, so the file is read once more.
+/// `v` read the other bytes, so the next run runs it again, and its output has what `out.txt` has.
+#[test]
+fn a_reader_of_an_output_written_in_place_after_the_store_named_it_runs_again() {
+    let scratch = Scratch::new();
+    let wrote = std::cell::Cell::new(false);
+    let edit = |out: &Path| {
+        if wrote.replace(true) {
+            return;
+        }
+        let modified = fs::metadata(out).unwrap().modified().unwrap();
+        set_mode(out, 0o644);
+        let mut file = fs::OpenOptions::new().write(true).truncate(true).open(out).unwrap();
+        std::io::Write::write_all(&mut file, b"MADE").unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        set_mode(out, 0o444);
+    };
+    let (mut plugin, reads) = read_after_the_store(&scratch, edit);
+    let first = scratch.drive(&mut plugin);
+    assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");
+    assert_eq!(fs::read(scratch.path("v.txt")).unwrap(), b"MADE");
+    let second = scratch.drive(&mut plugin);
+    assert_ne!(second["v"], KEPT, "{second:?}");
+    assert_eq!(reads.get(), 2);
+    assert_eq!(fs::read(scratch.path("v.txt")).unwrap(), fs::read(scratch.path("out.txt")).unwrap(), "{second:?}");
 }
 
 /// Another project shares the host's cache and makes and removes names of its files all the time, also between the line of

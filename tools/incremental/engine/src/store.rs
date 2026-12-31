@@ -257,6 +257,9 @@ pub struct Store {
     /// For each file of the outputs that are kept now, the file of the host's that it says has the same bytes
     /// ([`Store::copies_are`]).
     copies: RefCell<HashMap<PathBuf, PathBuf>>,
+    /// The stamp, links and digest of each file of the host's that the store kept as its object since this was asked last, as
+    /// the read found them, before the store's name of it moved its time of a change ([`Store::read_before`]).
+    read_before: RefCell<Vec<(world::Stamp, u64, String)>>,
     /// The device of a file in `scratch/`, and so in `objects/`, where each file of `scratch/` goes ([`Store::file_device`]).
     file_device: Cell<Option<u64>>,
     /// The object that the last [`Store::restore`] found damaged, where it did.
@@ -337,6 +340,7 @@ impl Store {
             of_before: HashSet::new(),
             checked: RefCell::default(),
             copies: RefCell::default(),
+            read_before: RefCell::default(),
             file_device: Cell::default(),
             object_damaged: RefCell::default(),
             written_to: RefCell::default(),
@@ -1142,6 +1146,12 @@ impl Store {
         std::mem::take(&mut *self.written_to.borrow_mut())
     }
 
+    /// The stamp, links and digest of each file of the host's that the store kept as its object since this was asked last, as
+    /// its read found them: the name that the store made of it later moved its time of a change.
+    pub fn read_before(&self) -> Vec<(world::Stamp, u64, String)> {
+        std::mem::take(&mut *self.read_before.borrow_mut())
+    }
+
     /// Copies what is at this path into the store, and looks in its bytes for the places. Gives its content as the engine
     /// answers it, or `None` where nothing is there. A symbolic link is kept as the link, where it leads in its content: what
     /// it leads to is no part of the output, and whoever reads through it asks for that.
@@ -1205,7 +1215,7 @@ impl Store {
         search.begin();
         let objects = self.dir.join("objects");
         let taken = world::take_in_beside(path, &beside, &objects, device, &scratch, &mut |part| search.part(part))?;
-        let world::Beside::Same { digest, is_written_to, at_scratch, checked } = taken else { return Ok(None) };
+        let world::Beside::Same { digest, is_written_to, at_scratch, checked, read } = taken else { return Ok(None) };
         if at_scratch {
             fs::rename(&scratch, self.object(&digest))?;
         }
@@ -1215,6 +1225,7 @@ impl Store {
         if let Some(checked) = checked {
             self.checked.borrow_mut().insert(digest.clone(), checked);
         }
+        self.read_before.borrow_mut().push((read.0, read.1, digest.clone()));
         Ok(Some(digest))
     }
 

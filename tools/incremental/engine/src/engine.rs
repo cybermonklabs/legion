@@ -5652,6 +5652,12 @@ impl<'a> Engine<'a> {
                 }
             }
             self.store.copies_are(&BTreeMap::new());
+            // A host's file that the store kept was seen before its name moved the file's time of a change: a unit decided
+            // later that reads it, through an output or the host's own path, finds that move no change where the bytes are
+            // still those ([`World::held_since`]).
+            for (stamp, links, digest) in self.store.read_before() {
+                self.world.see_first(&stamp, links, Some(&digest));
+            }
             if let Some(why) = self.holds_what_another_left(&unit, &outputs)
                 && !matches!(ran.complete, Complete::No(_))
             {
