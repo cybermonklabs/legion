@@ -265,10 +265,12 @@ const (
 // proof. For another one, it is the last turn that was started for the message, if there was one, and
 // Window is where the conversation can show the prompt of that turn. Dropped says that no turn starts for
 // it by itself: a person stopped a turn, or one ended with CodeContextOverflow or CodeModelRefused, and
-// no turn completed since. Went is when a message without a proof went to the program first.
+// no turn completed since, or its own turn failed and gets no new try. Went is when a message without a
+// proof went to the program first, and Actor is who sent it.
 type Message struct {
 	State   MessageState
 	Turn    string
+	Actor   string
 	Proof   launcherwire.Proof
 	Window  Window
 	Dropped bool
@@ -506,6 +508,7 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // has. message is the ID of the Envoy message that the turn is for, or empty. From then on the
 // message is owed, until Shown or Read gives its proof, and Message gives the window of its prompt. The
 // start closes the window of each other message, and each message that a stop held back is owed again.
+// actor is who sent the message. An empty one keeps the actor from before.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor string) (Turn, error) {
@@ -540,8 +543,8 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string) (Turn, error) {
 	return begun, err
 }
 
-// Steer saves that the message goes into the turn that runs, before the program gets it. A message that
-// a stop holds stays held until Took.
+// Steer saves that the message of this actor goes into the turn that runs, before the program gets it. A
+// message that a stop holds stays held until Took.
 func (j *Journal) Steer(message, actor string) error {
 	return j.change(func(s *state, now time.Time) error {
 		m := s.Messages[message]

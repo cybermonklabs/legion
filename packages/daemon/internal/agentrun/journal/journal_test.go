@@ -962,6 +962,65 @@ func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
 	}
 }
 
+func TestAMessageWhoseOwnTurnFailedIsDroppedWhenItGetsNoNewTry(t *testing.T) {
+	t.Parallel()
+	failed := func(nextTry time.Time) Ending {
+		return Ending{Reason: launcherwire.EndReasonFailed, NextTry: nextTry, Error: TurnError{Code: "529"}}
+	}
+	for name, tc := range map[string]struct {
+		ending  Ending
+		keys    []string
+		refused error
+		want    bool
+	}{
+		"it gets a new try":                {ending: failed(start.Add(time.Minute))},
+		"it gets no new try":               {ending: failed(time.Time{}), want: true},
+		"a saved report takes the try":     {ending: failed(start.Add(time.Minute)), keys: []string{"report-1"}, refused: ErrNoNewTry, want: true},
+		"the program ended in its turn":    {ending: Ending{Reason: launcherwire.EndReasonInterrupted}},
+		"its turn completed without a row": {ending: Ending{Reason: launcherwire.EndReasonCompleted}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			if _, err := r.EndTurn(r.begin("message-1"), tc.ending, tc.keys); !errors.Is(err, tc.refused) {
+				t.Fatalf("the end gave %v, want %v", err, tc.refused)
+			}
+			r.reopen()
+			if got := r.Message("message-1").Dropped; got != tc.want {
+				t.Errorf("after its turn: dropped is %t, want %t", got, tc.want)
+			}
+			r.end(r.begin("message-2"), launcherwire.EndReasonCompleted)
+			if r.Message("message-1").Dropped {
+				t.Error("a turn completed, and the message is still dropped")
+			}
+		})
+	}
+}
+
+func TestAMessageKeepsItsActor(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when, message, actor string) {
+		t.Helper()
+		r.reopen()
+		if got := r.Message(message).Actor; got != actor {
+			t.Errorf("%s: %s is from %q, want %q", when, message, got, actor)
+		}
+	}
+	turn, err := r.BeginTurn(KindWork, "message-1", "person:ana@example.com")
+	r.must(err)
+	r.must(r.Steer("message-2", "person:ben@example.com"))
+	want("in the turn", "message-1", "person:ana@example.com")
+	want("in the turn", "message-2", "person:ben@example.com")
+	r.must(r.Steer("message-2", ""))
+	want("after a second steer without an actor", "message-2", "person:ben@example.com")
+	r.must(r.Stop(turn.ID))
+	want("after a stop", "message-1", "person:ana@example.com")
+	r.end(turn.ID, launcherwire.EndReasonStopped)
+	r.begin("message-1")
+	want("in a new turn without an actor", "message-1", "person:ana@example.com")
+}
+
 func TestADroppedMessageGoesInAtANewTime(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
