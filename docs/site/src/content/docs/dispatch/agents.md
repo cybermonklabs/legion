@@ -619,6 +619,11 @@ It differs in these points:
   The page starts again with the conversation that the program loaded.
   To-do list, subagents and context use start empty.
 
+- **The agent does not answer.**
+  Legion's launcher still holds the agent, but the agent's program has stopped answering it.
+  The header reads **The agent does not answer** until the program answers again.
+  The rows that came before stay.
+
 - **Too many open views.**
   Dispatch can have only so many of these views open at one time, and fewer while a connection to Envoy is lost.
   When there is no room for one more, the header reads **Too many open views**.

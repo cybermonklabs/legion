@@ -576,6 +576,54 @@
       "frames": []
     },
     {
+      "name": "an edit that adds a line in two places",
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "edit-1",
+          "name": "Edit",
+          "title": "Edit list.txt",
+          "kind": "edit",
+          "status": "pending",
+          "locations": [
+            {
+              "path": "/work/list.txt"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "edit-1",
+          "status": "completed",
+          "content": [
+            {
+              "type": "diff",
+              "path": "/work/list.txt",
+              "oldText": "one\ntwo\n",
+              "newText": "one\none and a half\ntwo\n"
+            },
+            {
+              "type": "diff",
+              "path": "/work/list.txt",
+              "oldText": "nine\nten",
+              "newText": "nine\nnine and a half\nten"
+            }
+          ],
+          "locations": [
+            {
+              "path": "/work/list.txt",
+              "line": 1
+            },
+            {
+              "path": "/work/list.txt",
+              "line": 10
+            }
+          ]
+        }
+      ],
+      "frames": []
+    },
+    {
       "name": "Codex makes a file",
       "lines": [
         {
@@ -1044,7 +1092,7 @@
           "sessionUpdate": "plan",
           "entries": [
             {
-              "content": "Read the code",
+              "content": "Reading the code",
               "priority": "medium",
               "status": "completed"
             },
@@ -1057,6 +1105,21 @@
               "content": "Run it",
               "priority": "medium",
               "status": "pending"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "plan",
+          "entries": [
+            {
+              "content": "Reading the code",
+              "priority": "medium",
+              "status": "completed"
+            },
+            {
+              "content": "Write the test",
+              "priority": "medium",
+              "status": "completed"
             }
           ]
         }

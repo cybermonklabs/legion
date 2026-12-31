@@ -575,19 +575,19 @@ func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 	t.Parallel()
 	t.Run("as it happened", func(t *testing.T) {
 		l := startLauncher(t)
-		l.say(programSession, longConversation(8)...)
-		partsGiveTheWhole(t, l, 1)
+		l.say(programSession, longConversation(6)...)
+		partsOfSizesGiveTheWhole(t, l, partSize{1, 1}, partSize{7, 900}, partSize{40, 3000})
 	})
 	t.Run("loaded, when the launcher knows the time of some messages", func(t *testing.T) {
 		l := startLauncher(t)
-		for i, update := range saved(longConversation(8)) {
+		for i, update := range saved(longConversation(6)) {
 			at := int64(0)
 			if strings.Contains(update, "person:") {
 				at = logStart - 1_000_000 + int64(i)
 			}
 			l.loadAt(at, update)
 		}
-		partsGiveTheWhole(t, l, 300)
+		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
 	})
 }
 

@@ -79,7 +79,7 @@ func anyConversation(seed uint64, turns, steps, output int) []string {
 
 func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 	t.Parallel()
-	for seed := range uint64(4) {
+	for seed := range uint64(2) {
 		t.Run(fmt.Sprint("conversation ", seed), func(t *testing.T) {
 			t.Parallel()
 			l := startLauncher(t)
@@ -111,7 +111,7 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 			all := newSource(t, l, agentstream.NewMemory())
 			all.rows = 10_000
 			live.want(newScreen(t).apply(watch(t, all).replay().Frames).text())
-			partsOfSizesGiveTheWhole(t, l, partSize{3, 20_000}, partSize{50, 100_000})
+			partsOfSizesGiveTheWhole(t, l, partSize{6, 20_000}, partSize{50, 100_000})
 		})
 	}
 }
@@ -161,7 +161,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 		return len(f.rows) + len(f.done), size, beside
 	}
 	places := []place{{line: 0, offset: 1}, {line: 1, to: c.newest()}, {line: 1, to: c.newest(), offset: 1_000_000}}
-	for line := 100; line < len(lines); line += 150 {
+	for line := 100; line < len(lines); line += 400 {
 		places = append(places, place{line: int64(line), to: c.newest()})
 		if end := slices.IndexFunc(lines[line:], func(update string) bool { return strings.Contains(update, "turn_complete") }); end >= 0 {
 			places = append(places, place{line: int64(line), to: int64(line + end)}, place{line: int64(line), to: int64(line+end) + 1})

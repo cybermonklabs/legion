@@ -129,7 +129,7 @@ func TestALoadedConversationIsReadFromItsNewestMessages(t *testing.T) {
 				t.Errorf("the page took %d parts of 80, and the rows before it %d", opening, all-opening)
 			}
 			source.rows = 7
-			partsOfSizesGiveTheWhole(t, l, partSize{1, 1}, partSize{7, 900}, partSize{40, 3000})
+			partsOfSizesGiveTheWhole(t, l, partSize{7, 900}, partSize{40, 3000})
 		})
 	}
 }
