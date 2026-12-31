@@ -21,8 +21,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func expiryCheckedSkips(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
-	return copyrules.LaneMessageRefusal(frame.Subject(), stored.HeaderBlock) != "" || expiryNeverTold(stored, frame, maxAge)
+func (m *sessionRelays) expiryCheckedSkips(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
+	return copyrules.LaneMessageRefusal(frame.Subject(), stored.HeaderBlock) != "" || expiryNeverTold(stored, frame, maxAge) ||
+		judgeSource(m.cfg, stored.Subject, stored.Keep.Origin, stored.Data).reason != ""
 }
 
 // expiryNeverTold reports whether no session is told when stored expires unread: a message that the listener does not
@@ -73,7 +74,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	if refusal != "" {
 		return true, nil
 	}
-	if expiryCheckedSkips(c.next, frame, c.stream.MaxAge) {
+	if m.expiryCheckedSkips(c.next, frame, c.stream.MaxAge) {
 		return true, nil
 	}
 	receipt := m.expiryReceiptSubject(frame)
@@ -270,13 +271,18 @@ func (r expiryReach) receiptStands(streamID, receipt string, sequence uint64) bo
 }
 
 func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next session.ExpiryCandidate) error {
-	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: next.StreamID}
 		}
 		record.Expiry.Pass(next)
 		return nil
-	}); err != nil {
+	})
+	if bus.LeaderReturnedNoMessage(err) {
+		m.logSkippedRecord(sessionID, err)
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("record that %s is owed the message at %d: %w", sessionID, next.Sequence, err)
 	}
 	return nil
@@ -285,11 +291,15 @@ func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next s
 func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, change func(record *session.KnownSession, revision uint64) error) error {
 	err := m.cfg.known.UpdateExpiry(ctx, sessionID, change)
 	if errors.Is(err, kvchunk.ErrDamaged) {
-		m.logger.Warn("the expiry walk skipped a known-session record it cannot read",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		m.logSkippedRecord(sessionID, err)
 		return nil
 	}
 	return err
+}
+
+func (m *sessionRelays) logSkippedRecord(sessionID string, err error) {
+	m.logger.Warn("the expiry walk skipped a known-session record it cannot read",
+		slog.String("session_id", sessionID), slog.String("error", err.Error()))
 }
 
 func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string, term expiryTerm) error {

@@ -16,6 +16,7 @@ import {
   isOwnSubject,
   type StoredMail,
 } from "./host/follows";
+import { InvalidRecordError } from "./host/records";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
 import { rfc3339Millis } from "./rfc3339";
 import {
@@ -362,6 +363,21 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const reachedThrough = (topics: Iterable<string>, frame: HeldFrame): boolean =>
     isFollowedMail(spansOf(topics), frame, subscribedPatterns);
 
+  const isFollowed = (mail: StoredMail): boolean =>
+    isForMainConversation(sessionID, spansOf(follows.keys()), mail, subscribedPatterns) ||
+    host.isForSubagent?.(mail) === true;
+
+  const letGo = (seq: number): void => {
+    held.delete(seq);
+    written = Math.max(written ?? 0, seq);
+  };
+
+  const letGoOfUnfollowed = (): void => {
+    for (const [seq, mail] of held) {
+      if (!entries.has(`${streamID}:${seq}`) && !isFollowed(mail)) letGo(seq);
+    }
+  };
+
   const settle = (entry: Entry, body: "done" | "nak", refusal?: RefusalClass) => {
     if (entry.settled) return;
     entry.settled = true;
@@ -372,10 +388,16 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(reply, body);
     }
     if (body === "done") troubled.delete(entry.key);
-    if (body === "done" && entry.frame.streamID === streamID) {
-      held.delete(entry.frame.streamSeq);
-      written = Math.max(written ?? 0, entry.frame.streamSeq);
-      if (entry.persistAfterDone) safely("gap notice save", () => persist());
+    if (entry.frame.streamID === streamID) {
+      const seq = entry.frame.streamSeq;
+      const mail = held.get(seq);
+      if (body === "done") {
+        letGo(seq);
+        if (entry.persistAfterDone) safely("gap notice save", () => persist());
+      } else if (!closed && mail !== undefined && !isFollowed(mail)) {
+        letGo(seq);
+        safely("resume point save", () => persist());
+      }
     }
     release(entry);
   };
@@ -401,6 +423,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const failed = (entry: Entry, error: unknown) => {
     if (entry.settled) return;
+    if (error instanceof InvalidRecordError) {
+      log(`frame ${entry.frame.streamSeq} fits no record, so it ends here`, error);
+      settle(entry, "done");
+      return;
+    }
     addRefusal(entry, "busy");
     const trouble = troubled.get(entry.key) ?? { failures: 0, givenUp: false };
     troubled.set(entry.key, trouble);
@@ -610,15 +637,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       interest === undefined
         ? undefined
         : { subject: interest, storedAt: frame.storedAt, storedAtMs: frame.storedAtMs };
-    const unfollowed =
-      mail === undefined ||
-      (!isForMainConversation(sessionID, spansOf(follows.keys()), mail, subscribedPatterns) &&
-        host.isForSubagent?.(mail) !== true);
+    const unfollowed = mail === undefined || !isFollowed(mail);
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
-      held.delete(frame.streamSeq);
-      written = Math.max(written ?? 0, frame.streamSeq);
+      letGo(frame.streamSeq);
       return;
     }
 
@@ -758,6 +781,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (since !== undefined && !next.has(topic)) next.set(topic, since);
       }
       follows = next;
+      letGoOfUnfollowed();
       persist();
     },
     adoptFollows(topics) {
@@ -781,6 +805,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         follows.delete(topic);
         ended.delete(topic);
       }
+      letGoOfUnfollowed();
       persist();
     },
     persist: () => persist(),
