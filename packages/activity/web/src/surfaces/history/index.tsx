@@ -207,6 +207,5 @@ const surface: SurfaceDescriptor = {
   Component: IssueHistory,
   selection: false,
   queryParameters: [{ name: "issue" }],
-  historyServer: true,
 };
 export default surface;
