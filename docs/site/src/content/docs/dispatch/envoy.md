@@ -774,7 +774,10 @@ Unix milliseconds. The reason is `unclaimed` when nothing claims the role, or wh
 `holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
 its role. Nothing is kept for a role that nobody holds and whose name is longer than 255 bytes, its
 project not counted, because no session can claim it: the publish is answered `404` with the reason
-`unclaimed`. The next session to hold the role live before `kept_until` is handed each kept message
+`unclaimed`. The send route refuses a send marked with a role that no session can take with `400`
+naming `role`: before it looks for a holder where no claim can ever name the token, and otherwise
+only once it found that nobody holds the role and no Legion daemon took the send.
+The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
 session a dead letter, when the publish named that session as one subject token, the listener did not find it holding the role before the hour ended, and Dispatch does not answer for the copy.
