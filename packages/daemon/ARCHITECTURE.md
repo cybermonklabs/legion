@@ -383,8 +383,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.
-  An architect uses `sign_off`, `release_children`, `rerun_child`, `close_root` or, from accepting, `request_backward_move`.
-  Only an architect grant permits `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues beneath that architect's issue.
+  An architect uses `sign_off`, `close_root` or, from accepting, `request_backward_move`.
+  Only an architect grant permits `sign_off` or `close_root`.
+  An architect starts a child it manages that never started by adding the child's own `legion` label and writing `todo` in Dispatch itself; `release_children` and `rerun_child` answer `410 ROUTE_REMOVED`, and only a person or the project's controller restarts a child that has started.
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
