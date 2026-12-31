@@ -8,9 +8,9 @@ body: >-
   (status_rights with no status change) stops the issue itself with that
   writer, also on a child that is parked already. A person's todo that the
   daemon missed now frees a child that holds its own earlier stop. When the
-  issue worker's read of an issue must wait for a stop's task grant, on any
-  of its paths, it still releases that grant, so a later read resumes the
-  issue.
+  issue worker's read of an issue must wait for the issue's own stop grant,
+  it releases that grant first, so a later read can resume the issue unless a
+  stop from above still holds it.
 time: 2026-12-30T14:22:21Z
 custom:
   Issue: INFRA-6469
