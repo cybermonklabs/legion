@@ -1765,7 +1765,7 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 	if life == nil {
 		life = ctx
 	}
-	if !q.offer(ctx, read, q.retryAfter(life, read)) && life.Err() == nil {
+	if !q.offer(ctx, read, q.retryAfter(ctx, read)) && life.Err() == nil {
 		q.deferRead(read)
 	}
 }
