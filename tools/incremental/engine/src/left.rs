@@ -26,6 +26,10 @@ use std::rc::Rc;
 /// Device and inode.
 pub type Number = (u64, u64);
 
+/// Why a file stays of which only the place says that a result left it.
+const NOT_KNOWN: &str =
+    "nobody knows any more what the result had there, so it can be somebody's; delete it, or declare it as an input";
+
 /// Why a file stays that lies in a directory which a result had as a whole, where there is no other reason: something else in it is no
 /// leftover.
 pub const IN_A_WHOLE: &str = "a unit has something in it now";
@@ -39,8 +43,12 @@ pub fn leaves_nothing(had: &BTreeMap<String, Kept>, now: &BTreeMap<String, Kept>
 /// Whether this output of now is where that one was. A link that was there leads elsewhere, so there it has to be the same one.
 pub fn is_same_place(had: &Kept, now: &Kept) -> bool {
     match (had, now) {
-        (Kept::Path(was, content), Kept::Path(is, _)) => {
-            was.place == is.place && was.path == is.path && (had == now || world::kind_of(content).0 != Kind::Link)
+        (Kept::Path(was, content), Kept::Path(is, other)) => {
+            was.place == is.place
+                && was.path == is.path
+                && (world::kind_of(content).0 != Kind::Link
+                    || had == now
+                    || world::is_any(content) && world::kind_of(other).0 == Kind::Link)
         }
         (Kept::Path(..), Kept::Text(_)) => false,
         (Kept::Text(_), _) => true,
@@ -360,6 +368,18 @@ impl<'l> Left<'l> {
         let (at, of) = (place.join(&path.path), unit.to_owned());
         if let Some(no) = self.by_path.get(&at) {
             let file = &mut self.files[*no];
+            match (world::is_any(&file.content), world::is_any(content)) {
+                (false, true) => return,
+                // Who had just this says more than who had something there.
+                (true, false) => {
+                    (file.content, file.whole, file.of) = (content.to_owned(), whole.cloned(), vec![of]);
+                    self.contents.insert(content.to_owned());
+                    self.letters.insert(letters(content));
+                    self.marks.add(at.file_name().unwrap_or_default(), content);
+                    return;
+                }
+                _ => {}
+            }
             // A result that had it by itself left a file, whatever another one had there.
             file.whole = file.whole.take().filter(|_| whole.is_some());
             if !file.of.contains(&of) {
@@ -491,6 +511,17 @@ impl<'l> Left<'l> {
         }
     }
 
+    /// This unit had something at the places of these results, and nobody knows any more what it was, nor which one is wanted.
+    pub fn had_something<'k>(&mut self, unit: &str, results: impl IntoIterator<Item = &'k BTreeMap<String, Kept>>) {
+        for kept in results.into_iter().flat_map(BTreeMap::values) {
+            if let Kept::Path(path, content) = kept
+                && (matches!(world::kind_of(content).0, Kind::Tree | Kind::Link) || self.can_be_at(path))
+            {
+                self.has(unit, [&Kept::Path(path.clone(), world::any_of(content))], false);
+            }
+        }
+    }
+
     /// Whether this output can say something of one of the files. Nearly none can, and a store has millions of them.
     fn can_say(&self, kept: &Kept, is_now: bool) -> bool {
         let Kept::Path(path, content) = kept else { return false };
@@ -516,7 +547,7 @@ impl<'l> Left<'l> {
                 continue;
             }
             let is_dir = world::kind_of(content).0 == Kind::Tree;
-            if !is_dir && !self.can_be(content) && !(is_now && self.can_be_at(path)) {
+            if !is_dir && !self.can_be(content) && !((is_now || world::is_any(content)) && self.can_be_at(path)) {
                 continue;
             }
             let Some(at) = self.places.at(path) else { continue };
@@ -573,7 +604,9 @@ impl<'l> Left<'l> {
             let file = &self.files[no];
             // A link and the text to which it leads can both be what the unit has there.
             let is_other = has.output.is_some_and(|(path, content)| {
-                *content != file.content && matches!(self.world.has(path, content), Ok(false))
+                *content != file.content
+                    && !world::is_any(content)
+                    && matches!(self.world.has(path, content), Ok(false))
             });
             if is_other && has.is_now && file.at.file_name() == at.file_name() {
                 // The same name in the same directory is the same place, by whichever path.
@@ -691,6 +724,7 @@ impl<'l> Left<'l> {
         let why_of = |file: &Old| match &file.is {
             Whose::Somebodys => None,
             Whose::Unsure(why) => Some(Some(why.clone())),
+            Whose::Nobodys if world::is_any(&file.content) => Some(Some(NOT_KNOWN.to_owned())),
             Whose::Nobodys if lost_an_output => Some(Some("an output went with such a file in this run".to_owned())),
             Whose::Nobodys => Some(self.on_the_way(file, mounts.as_ref())),
         };

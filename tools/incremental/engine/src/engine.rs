@@ -33,7 +33,7 @@ use serde::de::DeserializeOwned;
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, LazyCell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::ops::Bound;
 use std::os::unix::ffi::OsStrExt;
@@ -231,6 +231,9 @@ pub struct Engine<'a> {
     /// What is at the place of an output of a unit that the project does not have any more and is like none that a result of that unit
     /// had there, with the unit.
     changed: BTreeMap<PathBuf, String>,
+    /// Those of `doubted` of which only the place is known: a unit had something there, and it can be a person's file now
+    /// ([`world::any_of`]).
+    by_place: HashSet<PathBuf>,
     /// The files that results left and on which no result may rest, each with the unit ([`Engine::note_left`]).
     doubted: BTreeMap<PathBuf, String>,
     /// The same for directories in which nothing else is, or nothing at all.
@@ -802,6 +805,7 @@ impl<'a> Engine<'a> {
             says_inputs: None,
             no_inputs: RefCell::default(),
             changed: BTreeMap::new(),
+            by_place: HashSet::new(),
             doubted: BTreeMap::new(),
             doubted_dirs: BTreeMap::new(),
             as_is: BTreeSet::new(),
@@ -2692,7 +2696,8 @@ impl<'a> Engine<'a> {
     /// each of this project ([`Engine::own_first`]).
     fn results(&self, unit: &str) -> impl Iterator<Item = &Rc<Record>> {
         let all = self.store.all(unit).iter();
-        all.clone().filter(|record| self.is_ours(record)).chain(all.filter(|record| !self.is_ours(record)))
+        let is_ours = |record: &&Rc<Record>| self.is_ours(&record.maker, record.at_ms);
+        all.clone().filter(is_ours).chain(all.filter(move |record| !is_ours(record)))
     }
 
     /// Which of these units hold. All that they need is settled. Each answer is found within this call, so after all that
@@ -5079,7 +5084,11 @@ impl<'a> Engine<'a> {
         let stays = left.stays.iter().flat_map(|(unit, all)| all.iter().map(move |(one, _)| (unit, one)));
         let nobodys = left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one)));
         let stays = stays.chain(nobodys).chain(of_missing.iter().map(|(unit, one)| (unit, one)));
-        let mut stays: BTreeMap<_, _> = stays.filter_map(|(unit, one)| Some((at(&one.path)?, unit.clone()))).collect();
+        let stays: Vec<_> = stays.collect();
+        let is_by_place = |(_, one): &&(&String, &Leftover)| world::is_any(&one.content);
+        let by_place: Vec<PathBuf> = stays.iter().filter(is_by_place).filter_map(|(_, one)| at(&one.path)).collect();
+        let mut stays: BTreeMap<_, _> =
+            stays.into_iter().filter_map(|(unit, one)| Some((at(&one.path)?, unit.clone()))).collect();
         self.without_outputs(&mut stays);
         self.without_outputs_of_others(&mut stays, &real);
         let mut lines: BTreeMap<PathBuf, (String, bool)> = BTreeMap::new();
@@ -5113,6 +5122,7 @@ impl<'a> Engine<'a> {
         stays.retain(|at, _| !self.doubted.contains_key(at));
         dirs.retain(|at, _| !self.doubted_dirs.contains_key(at));
         let is_new = !stays.is_empty() || !dirs.is_empty();
+        self.by_place.extend(by_place.into_iter().filter(|at| stays.contains_key(at)));
         self.doubted.append(&mut stays);
         self.doubted_dirs.extend(dirs.into_iter().filter_map(|(at, of)| Some((at, of.into_iter().next()?))));
         for (at, (unit, is_part)) in lines {
@@ -5209,29 +5219,38 @@ impl<'a> Engine<'a> {
     }
 
     /// What a unit has now to which the run did not come: the outputs of its result that is whole in its place. Where that is so of
-    /// more than one, nobody can tell which one is wanted, and it is what all of them have. The others count as left then.
+    /// more than one, however old, nobody can tell which one is wanted, and it is what all of them have. The others count as left then. A
+    /// result of another version that was not taken in can be the later one, so it only takes away from that. So does one that is given up:
+    /// another one that had less can be gone already.
     fn has_now(&self, unit: &str) -> Cow<'_, BTreeMap<String, Kept>> {
-        let good = || {
-            let done = self.store.records(unit).iter().filter(|record| record.ended == Ended::Done);
-            done.map(|record| &record.outputs)
-        };
+        let done = || self.store.all(unit).iter().filter(|record| record.ended == Ended::Done);
+        let good = || done().map(|record| &record.outputs);
         let has = |all: &BTreeMap<String, Kept>, one: &Kept| match one {
             Kept::Path(path, _) => all.values().any(|other| is_at(other, path)),
             Kept::Text(_) => true,
         };
         let has_all = |all: &BTreeMap<String, Kept>, of: &BTreeMap<String, Kept>| of.values().all(|one| has(all, one));
         let Some(newest) = good().next() else { return Cow::default() };
+        let waiting = self.store.waiting(unit);
         // Nearly all results of a unit have the same paths, and then it does not matter which one it is.
-        if good().all(|had| has_all(had, newest) && has_all(newest, had)) {
+        let is_alike = |had: &BTreeMap<String, Kept>| has_all(had, newest) && has_all(newest, had);
+        if good().all(is_alike) && waiting.iter().all(|had| has_all(had, newest)) {
             return Cow::Borrowed(newest);
         }
         let is_there = |kept: &Kept| match kept {
+            Kept::Path(path, content) if world::is_any(content) => {
+                self.world.places().at(path).is_some_and(|at| at.symlink_metadata().is_ok())
+            }
             Kept::Path(path, content) => matches!(self.world.has(path, content), Ok(true)),
             Kept::Text(_) => true,
         };
-        let mut whole = good().filter(|had| had.values().all(is_there));
-        let mut now = whole.next().cloned().unwrap_or_default();
-        whole.for_each(|had| now.retain(|_, one| has(had, one)));
+        let whole: Vec<_> = done().filter(|record| record.outputs.values().all(is_there)).collect();
+        let stays = whole.iter().find(|record| !record.is_given_up());
+        let mut now = stays.map(|record| record.outputs.clone()).unwrap_or_default();
+        whole.iter().for_each(|record| now.retain(|_, one| has(&record.outputs, one)));
+        for had in waiting.iter().filter(|had| had.values().all(is_there)) {
+            now.retain(|_, one| has(had, one));
+        }
         Cow::Owned(now)
     }
 
@@ -5321,11 +5340,15 @@ impl<'a> Engine<'a> {
         let file = self.doubted.get(at).map(|unit| (unit, "file"));
         let (unit, what) = file.or_else(|| self.doubted_dirs.get(at).map(|unit| (unit, "directory")))?;
         let (unit, path) = (unit.clone(), self.shown(at));
-        let or = if self.missing.contains(&unit) { " or declares it as an input" } else { "" };
-        let why = format!(
-            "it looked where {path} is, which a result of {unit} left and which may not be there from nothing; it runs each \
-             time until somebody deletes that {what}{or}"
-        );
+        let is_by_place = self.by_place.contains(at);
+        let or = if is_by_place || self.missing.contains(&unit) { " or declares it as an input" } else { "" };
+        let whose = if is_by_place {
+            format!("where {unit} had a file once, and nobody knows any more whether it is this one")
+        } else {
+            format!("which a result of {unit} left and which may not be there from nothing")
+        };
+        let why =
+            format!("it looked where {path} is, {whose}; it runs each time until somebody deletes that {what}{or}");
         Some(Excluded::new(NotUsed::LeftBehind { path, unit }, why))
     }
 
@@ -5401,6 +5424,9 @@ impl<'a> Engine<'a> {
             }) {
                 let Some(left) = self.world.places().at(path) else { continue };
                 let is_it = left::is_one(&left, at);
+                if world::is_any(content) {
+                    continue;
+                }
                 if is_it && self.is_as_left(path, content) {
                     words = format!(
                         "; a result of {unit} left it as {path}, and it can be deleted if no unit makes it now"
@@ -5471,15 +5497,18 @@ impl<'a> Engine<'a> {
         only_ours: bool,
         mut each: impl FnMut(&Below, &str, &HashSet<(&'o str, &'o str)>),
     ) {
-        let counts = |record: &&Rc<Record>| !only_ours || self.says_ours(record);
+        let counts = |record: &&Rc<Record>| !only_ours || self.says_ours(&record.maker, record.at_ms);
         let records = self.store.all(unit).iter().filter(counts).map(|record| &record.outputs);
-        // What waits does not say who made it.
-        let waiting = if only_ours { Vec::new() } else { self.store.waiting(unit) };
         // Nearly all results of a unit have the same paths.
         let leaves_nothing = |had: &BTreeMap<String, Kept>| left::leaves_nothing(had, outputs);
-        if waiting.is_empty() && self.reads.last_of_equals(&self.store, unit).is_some_and(leaves_nothing) {
+        if !self.store.is_waiting(unit) && self.reads.last_of_equals(&self.store, unit).is_some_and(leaves_nothing) {
             return;
         }
+        // What was not taken in does not say who made it.
+        let waiting = match only_ours {
+            true => self.store.all_left(unit, |had| self.had_ours(had)),
+            false => self.store.waiting(unit),
+        };
         let now = LazyCell::new(|| {
             let mut dirs = HashSet::new();
             for kept in outputs.values() {
@@ -5521,6 +5550,21 @@ impl<'a> Engine<'a> {
             return;
         }
         let whole = Rc::new((path.clone(), content.to_owned()));
+        if world::is_any(content) {
+            // Nobody knows any more what was in it, so all that is there can be of it.
+            let mut show = |below: &Path, is: world::Kind| {
+                let inside = in_dir(path, below);
+                if is == world::Kind::Tree {
+                    left.add_dir(place, &path.place, &inside.path, now, unit);
+                } else if !self.is_input(&place.join(&inside.path)) {
+                    left.add(place, &inside, unit, &world::any(is), Some(&whole));
+                }
+            };
+            if all_in(&at, Path::new(""), &mut show).is_err() && !self.is_input(&at) {
+                left.add(place, path, unit, content, Some(&whole));
+            }
+            return;
+        }
         let Some(entries) = self.store.entries(content).ok().flatten() else {
             // Nobody can say what was in it, and it is one that was left all the same if its content is that.
             if self.is_as_left(path, content) && !self.is_input(&at) {
@@ -5600,8 +5644,11 @@ impl<'a> Engine<'a> {
         // A run comes to nearly all units, however many results the store has of each.
         let is_known = |unit: &str| comes(unit) || now.contains_key(unit) || self.settled.contains_key(unit);
         for unit in self.store.units().filter(|unit| !is_known(unit)) {
-            let waiting = self.store.waiting(unit);
+            let waiting = self.store.waiting_apart(unit);
             left.had(unit, self.outputs_of(unit).chain(&waiting));
+            if self.store.has_forgotten(unit) {
+                left.had_something(unit, self.outputs_of(unit));
+            }
         }
     }
 
@@ -5782,16 +5829,16 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether this result has a name of this project under each of its keys ([`Engine::own_first`]), and was made while it had it.
-    fn is_ours(&self, record: &Record) -> bool {
+    fn is_ours(&self, maker: &Maker, at_ms: u64) -> bool {
         self.own.iter().all(|(key, names)| {
-            let end = record.maker.by.get(key).and_then(|name| names.get(name));
-            end.is_some_and(|end| end.is_none_or(|end| record.at_ms <= end))
+            let end = maker.by.get(key).and_then(|name| names.get(name));
+            end.is_some_and(|end| end.is_none_or(|end| at_ms <= end))
         })
     }
 
     /// Whether this result says that this project made it ([`Engine::own_first`]). One that names no project says so of none.
-    fn says_ours(&self, record: &Record) -> bool {
-        !self.own.is_empty() && self.is_ours(record)
+    fn says_ours(&self, maker: &Maker, at_ms: u64) -> bool {
+        !self.own.is_empty() && self.is_ours(maker, at_ms)
     }
 
     /// The plug-in read the whole project, and these are all units that it has. What results of other units left counts as left from
@@ -5838,7 +5885,13 @@ impl<'a> Engine<'a> {
 
     /// Whether a result of this unit says that this project made it.
     fn has_ours(&self, unit: &str) -> bool {
-        self.store.all(unit).iter().any(|record| self.says_ours(record))
+        self.store.all(unit).iter().any(|record| self.says_ours(&record.maker, record.at_ms))
+            || self.store.left(unit).any(|had| self.had_ours(had))
+    }
+
+    /// Whether this project made one of the results that had this, as far as is known.
+    fn had_ours(&self, had: &crate::store::Had) -> bool {
+        !self.own.is_empty() && had.maker.as_ref().is_none_or(|maker| self.is_ours(maker, had.at_ms))
     }
 
     /// Asks the plug-in at the end of a pass which units the project does not have any more, where it says that ([`Plugin::gone`]).
@@ -5938,7 +5991,7 @@ impl<'a> Engine<'a> {
     /// engine found whose it is, and then it is his. Each file that a result left goes through here, also one of a unit that is gone.
     fn clear(&mut self, one: &Leftover) -> std::io::Result<bool> {
         self.forget_looks_at(one);
-        if !self.is_as_left(&one.path, &one.content) {
+        if world::is_any(&one.content) || !self.is_as_left(&one.path, &one.content) {
             return Ok(false);
         }
         let write = self.writes_at(&one.at);
@@ -5991,7 +6044,7 @@ impl<'a> Engine<'a> {
             world::Kind::Tree => at.is_dir() && !at.is_symlink(),
             _ => at.is_file() && !self.world.is_link_of_no_checkout(path),
         };
-        can_be_its && matches!(self.world.has(path, content), Ok(true))
+        can_be_its && (world::is_any(content) || matches!(self.world.has(path, content), Ok(true)))
     }
 
     /// The outputs of this unit that this engine put back in their places, in all its passes. The others were there: a host
@@ -6636,13 +6689,20 @@ impl<'a> Engine<'a> {
             });
         }
         let contents: HashSet<&str> = left.values().map(|(.., content)| content.as_str()).collect();
+        let names: HashSet<OsString> = left.keys().map(|(_, name)| name.clone()).collect();
+        // Of what a result had that a collection took out only the places are known.
+        let can_be = |path: &Below, content: &str, is_any: bool| match is_any {
+            true => Path::new(&path.path).file_name().is_some_and(|name| names.contains(name)),
+            false => contents.contains(content),
+        };
         for other in self.store.units().filter(|other| *other != unit && !contents.is_empty()) {
-            let waiting = self.store.waiting(other);
+            let (waiting, is_forgotten) = (self.store.waiting_apart(other), self.store.has_forgotten(other));
             for kept in self.outputs_of(other).chain(&waiting).flat_map(BTreeMap::values) {
                 if let Kept::Path(path, content) = kept
-                    && contents.contains(content.as_str())
+                    && let is_any = (is_forgotten || world::is_any(content))
+                    && can_be(path, content, is_any)
                     && let Some(at) = self.world.places().at(path).and_then(|at| place(&at))
-                    && let Some((name, at, _)) = left.get(&at).filter(|(.., is)| is == content)
+                    && let Some((name, at, _)) = left.get(&at).filter(|(.., is)| is_any || is == content)
                 {
                     let is_whole = matches!(outputs.get(name), Some(Kept::Path(path, _)) if self.world.places().at(path).is_some_and(|own| own == *at));
                     let at = self.shown(at);
@@ -7693,6 +7753,21 @@ fn is_aside_as_left(to: &Path, content: &str) -> bool {
         _ => return false,
     };
     found.is_ok_and(|found| found == content)
+}
+
+/// Gives all that is in this directory, each by its path below it: the directories in it and what is no directory.
+fn all_in(dir: &Path, below: &Path, show: &mut impl FnMut(&Path, world::Kind)) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let (below, kind) = (below.join(entry.file_name()), entry.file_type()?);
+        if kind.is_dir() {
+            show(&below, world::Kind::Tree);
+            all_in(&entry.path(), &below, show)?;
+        } else {
+            show(&below, if kind.is_symlink() { world::Kind::Link } else { world::Kind::File });
+        }
+    }
+    Ok(())
 }
 
 /// The path and the content of this entry of a directory at this path, where it is a file, a link or a directory with nothing in it.

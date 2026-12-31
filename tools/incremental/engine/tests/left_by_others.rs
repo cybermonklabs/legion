@@ -1,6 +1,6 @@
 //! Results of one unit can have their outputs at different places. Where one of them is put back, what another one left goes, as
-//! a run of the unit leaves only its own. The engine knows that from the records alone, so a collection may not take the last
-//! one that says it, and it does not matter how many later results there are.
+//! a run of the unit leaves only its own. The engine knows that from the records, and from what a collection left of those that it
+//! took. It does not matter how many later results there are.
 #![allow(missing_docs)]
 
 mod common;
@@ -109,13 +109,21 @@ const CASES: [(&[&str], usize, &str); 8] = [
 
 #[test]
 fn a_collection_leaves_who_knows_what_another_result_left() {
+    let mut back = 0;
     for (results, newest, wanted) in CASES {
         let case = format!("{results:?}, then a collection that leaves {newest}, then {wanted}");
         let scratch = after(results, &case);
         scratch.store().collect(30 * DAY, newest).unwrap();
         let make = comes_alone(&scratch, &scratch.store_dir(), wanted, &case);
-        assert!(matches!(make, End::Restored(_)), "{case}: {make:?}");
+        // The latest stay, and of what goes only what it had. So one that went is made again.
+        let mut all: Vec<&str> = results.iter().copied().filter(|one| !one.ends_with(" part")).collect();
+        all.dedup();
+        all.truncate(results.len() - 1);
+        let stays = all.iter().rev().take(newest).any(|one| *one == wanted);
+        assert_eq!(matches!(make, End::Restored(_)), stays, "{case}: {make:?}");
+        back += usize::from(stays);
     }
+    assert_eq!(back, CASES.len() - 1, "in one case the wanted one goes");
 }
 
 /// All go, since nobody used the unit for so long, one file after the other. Another process can read the store between two of
@@ -180,8 +188,8 @@ fn what_another_version_left_is_known() {
     }
 }
 
-/// Where all results have the same places, each that is put back writes over the other one, and no more stay than the caller
-/// says. Where one has a place of its own, each text at the places that it has not counts, and here all of them stay.
+/// No more results stay than the caller says, also where one has a place of its own: what the others had stays without them
+/// ([`what_a_unit_had_is_known_in_each_state_of_a_collection`]).
 #[test]
 fn a_collection_leaves_no_more_than_it_has_to() {
     let same = after(&["a 0", "a 1", "a 2", "a 3", "a 4"], "one place");
@@ -190,7 +198,7 @@ fn a_collection_leaves_no_more_than_it_has_to() {
 
     let two = after(&["a 0", "a 1", "a 2", "a 3", "a 4", "b 1", "a 4"], "two places");
     two.store().collect(30 * DAY, 1).unwrap();
-    assert_eq!(two.store().records("make").len(), 6);
+    assert_eq!(two.store().records("make").len(), 1);
     used(&two.store_dir(), 40 * DAY);
     two.store().collect(30 * DAY, 1).unwrap();
     assert!(two.store().records("make").is_empty(), "nobody used any of them");
@@ -200,8 +208,9 @@ fn a_collection_leaves_no_more_than_it_has_to() {
     dirs.store().collect(30 * DAY, 1).unwrap();
     assert_eq!(dirs.store().records("make").len(), 1);
 
-    // None of these would stay, and the next run can have a file there.
+    // One that may miss something goes always. The next run can have a file there, so what this one had stays.
     let part = after(&["a/ 1 part"], "a directory alone");
     part.store().collect(30 * DAY, 1).unwrap();
-    assert_eq!(part.store().records("make").len(), 1);
+    assert!(part.store().records("make").is_empty());
+    assert_eq!(part.store().waiting("make").len(), 1);
 }

@@ -1282,6 +1282,9 @@ fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(Stri
 /// age_s)` (or `(newest, oldest_ns)`), and goes where its text has none ([`Store::collect_by`]). The others are kept by
 /// `newest` and `age_s` (or `oldest_ns`).
 ///
+/// Which files a unit had by the records that go stays known, so that no other unit is kept on such a file that still lies there. Only an
+/// `age_s` of 0 with nothing that has to stay forgets that too.
+///
 /// `in_use` names, for a unit, results that the caller still uses ([`store::Used`]), each as a dict: `outputs`, by name with
 /// their content, or `None` where the caller can't tell which result it uses, and `by`, the texts of `key` of whoever uses it.
 /// The newest complete record of the unit that has the outputs stays, whatever its age and its text. Where none has them, or

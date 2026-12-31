@@ -770,6 +770,18 @@ Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+Of a unit that somebody used, it keeps the 16 newest results of each version of a plug-in.
+What a result had that goes stays, in the file `left`: a unit can write elsewhere now while a file that it made still lies in a project, and who reads that file must not be kept.
+Where all results of a unit have the same places, this is one short entry for the unit.
+Else it is the places and the digests of the files, for the 16 latest of all results with the same places, and for those before them the places alone.
+Whatever lies at such a place counts as left then, also a file that a person made: each unit that reads it runs each time, until somebody deletes the file or declares it as an input.
+You meet that only where a unit once wrote to a place where it writes nothing now, its results from then are gone, the file still lies there, and another unit looks at it without declaring it.
+That one runs in each run, though nothing changed, and says "it looked where `out/b` is, where `one` had a file once, and nobody knows any more whether it is this one".
+So `left` does not grow with the number of results that go.
+But each new output name costs about 94 bytes in the store and is never forgotten: a unit with a hash in the name of its output adds that much with each new hash.
+Only `incremental-engine collect --days 0` empties `left`, and the whole store with it: a file can lie in a project for years, and nobody knows all projects with a store.
+After that a file that an older result left in a project counts as your own: nothing takes it away, and a unit that reads it is kept on it.
+Where that matters, delete the outputs in the projects as well, or check the projects out anew.
 Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.

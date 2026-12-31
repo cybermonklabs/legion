@@ -9,7 +9,9 @@ use common::*;
 use incremental::aside;
 use incremental::drive::{self, End, Now};
 use incremental::engine::{AllUnits, Engine, OwnNames};
-use incremental::message::{Answer, Asked, Claim, Full, Given, Output, PutAnswer, Question, Ran, Seen, ToPut, Unit};
+use incremental::message::{
+    Answer, Asked, Claim, Full, Given, Kept, Output, PutAnswer, Question, Ran, Seen, ToPut, Unit,
+};
 use incremental::place::Below;
 use incremental::store::{LOOKED_AT, Maker, Store, Withdrawal};
 use incremental::world::World;
@@ -17,7 +19,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
@@ -123,6 +125,8 @@ struct Says<'s> {
     before_put: Option<(&'static str, &'s dyn Fn())>,
     /// What somebody does after the plug-in said that the outputs of this unit may be put back, and before the first is written.
     comes_back: Option<(&'static str, &'s dyn Fn())>,
+    /// What another process does while this unit runs.
+    as_it_runs: Option<(&'static str, &'s dyn Fn())>,
     /// What the plug-in says of each output of this unit that would be put back.
     says: Option<(&'static str, PutAnswer)>,
     /// What each unit found that ran and read something, in their order.
@@ -149,6 +153,7 @@ impl<'s> Says<'s> {
             meanwhile: None,
             before_put: None,
             comes_back: None,
+            as_it_runs: None,
             says: None,
             found: RefCell::default(),
             come_back: RefCell::default(),
@@ -256,6 +261,7 @@ impl<'s> Says<'s> {
 
     fn run(&self, name: &str) -> Ran {
         let scratch = self.scratch;
+        self.as_it_runs.filter(|(unit, _)| *unit == name).into_iter().for_each(|(_, does)| does());
         let mut ran = done(name, vec![Asked::Alone(file(&format!("says/{name}")))]);
         for (number, one) in scratch.read(&format!("says/{name}")).split(", ").enumerate() {
             let (place, one) = one.split_once('|').unwrap_or(("", one));
@@ -3839,6 +3845,206 @@ fn a_copied_project_goes_on_and_stops_only_where_something_would_be_lost() {
     }
 }
 
+/// Two versions of the plug-in take turns on one store, in every order: `one` writes `out/b` or elsewhere, and a run comes to all units, to
+/// the reader alone, or to it and a unit beside it. While `out/b` is there and the last run of `one`, by whichever version, wrote elsewhere,
+/// the reader of `out/b` is never kept.
+#[test]
+fn no_unit_is_kept_with_what_was_left_whatever_two_versions_did_before() {
+    let mut steps: Vec<(&str, &str, &[&str])> = Vec::new();
+    for version in ["1", "2"] {
+        for place in ["out/b", "far/1"] {
+            steps.extend([[].as_slice(), &["read"], &["read", "two"]].map(|wanted| (version, place, wanted)));
+        }
+    }
+    let count = steps.len();
+    let one_order = |no: usize| {
+        let scratch = Scratch::new();
+        let mut says = Says::new(&scratch);
+        let (mut has, mut left, mut kept) = ("", 0, 0);
+        let mut went = vec![("1", "out/b", [].as_slice())];
+        went.extend([no / count / count, no / count % count, no % count].map(|step| steps[step]));
+        for (at, (version, place, wanted)) in went.iter().enumerate() {
+            says.version = version;
+            let units = [("one", *place), ("two", "far/2"), ("read", "read 1 reads out/b")];
+            let ends = says.drive(&units, wanted);
+            if wanted.is_empty() {
+                has = place;
+            }
+            let is_left = has != "out/b" && scratch.path("out/b").exists();
+            let ran = word(&ends["read"]) == "ran";
+            assert!(ran || !is_left, "{:?}: {ends:?}", &went[..=at]);
+            (left, kept) = (left + usize::from(is_left), kept + usize::from(!ran));
+        }
+        (left, kept)
+    };
+    let part =
+        |first: usize| (first..count.pow(3)).step_by(8).map(one_order).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let found: Vec<(usize, usize)> = std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..8).map(|first| scope.spawn(move || part(first))).collect();
+        parts.into_iter().map(|part| part.join().unwrap()).collect()
+    });
+    let (left, kept) = found.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    assert!(left > 1000 && kept > 1000, "{left} times it was left, {kept} times the reader was kept");
+}
+
+/// Asks for the reader of `out/b` beside each of these stores, by each of two versions. `one` has `out/a` alone, and it left `out/b`.
+fn runs_beside_each(project: &Path, stores: &[PathBuf], case: &str) {
+    for store in stores {
+        for asker in ["1", "2"] {
+            let trial = Scratch::new();
+            copy(project, &trial.store_dir().with_file_name("project"));
+            copy(store, &trial.store_dir());
+            let mut says = Says::new(&trial);
+            says.version = asker;
+            let ends = says.drive(&[("one", "out/a"), ("read", "read 1 reads out/b")], &["read"]);
+            assert_eq!(word(&ends["read"]), "ran", "{case}, {} for {asker}", store.display());
+        }
+    }
+}
+
+/// Runs of `one` by these versions with these outputs, and then of the reader of `out/b` by both versions, while `one` has `out/a`
+/// alone and `out/b` is there. Gives the project and the store.
+fn left_beside(scratch: &Scratch, runs: &[(&'static str, String)]) -> (PathBuf, PathBuf) {
+    let mut says = Says::new(scratch);
+    let read = ("read", "read 1 reads out/b");
+    for (version, place) in runs {
+        says.version = version;
+        says.drive(&[("one", place.as_str()), read], &["one"]);
+    }
+    scratch.write("out/a", "the same");
+    scratch.write("out/b", "the same");
+    for version in ["1", "2"] {
+        says.version = version;
+        assert_eq!(word(&says.drive(&[("one", "out/a"), read], &["read"])["read"]), "ran");
+    }
+    let beside = |name: &str| scratch.store_dir().with_file_name(name);
+    copy(&beside("project"), &beside("then"));
+    copy(&scratch.store_dir(), &beside("whole"));
+    (beside("then"), beside("whole"))
+}
+
+/// Says that these files of records were used last so many days ago.
+fn used_days_ago(store: &Path, files: &[String], days: u64) {
+    let then = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+    for name in files {
+        let file = fs::File::options().append(true).open(store.join("records").join(name)).unwrap();
+        file.set_modified(then).unwrap();
+    }
+}
+
+fn files_of(store: &Path, unit: &str) -> Vec<String> {
+    let store = Store::open(store).unwrap();
+    let of = |record: &std::rc::Rc<incremental::store::Record>| record.id.split(':').next().unwrap().to_owned();
+    store.records(unit).iter().chain(store.older(unit)).map(of).collect()
+}
+
+/// Nobody used the store for long, so all results go, one file after the other, and a collection can be stopped in between. The first
+/// one to go says alone that `one` does not have `out/b`, which was left in this project. The results of the reader go last, and it
+/// is not kept in any state on the way: not where one of the two results of `one` may miss something, and not where they are of two
+/// versions.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_a_unit_has_does_not_go_by_which_result_went_first() {
+    for version in ["1", "2"] {
+        for (without, with_it) in [("", ""), ("", ", may miss something"), (", may miss something", "")] {
+            let scratch = Scratch::new();
+            let runs = [("1", format!("out/a{without}")), (version, format!("out/a, out/b{with_it}"))];
+            let (project, whole) = left_beside(&scratch, &runs);
+            let store = scratch.store_dir();
+            used_days_ago(&store, &names(&store.join("records")), 40);
+            let mut states = states_of_a_collection(&store, &store.with_file_name("states"));
+            assert!(names(&store.join("records")).is_empty() && states.len() > 3, "all go, one after the other");
+            states.push(whole);
+            runs_beside_each(&project, &states, &format!("{version}{without}{with_it}"));
+        }
+    }
+}
+
+/// Nobody used `one` for long, and somebody used its reader. Then all results of `one` go, and what they had stays: `one` left `out/b`.
+/// Where all its results have the same files, they go too.
+#[test]
+fn what_a_unit_left_is_known_after_it_went_by_its_age() {
+    let age = Duration::from_secs(30 * 24 * 60 * 60);
+    let scratch = Scratch::new();
+    let (project, _) = left_beside(&scratch, &["out/a", "out/a, out/b"].map(|place| ("1", place.to_owned())));
+    let store = scratch.store_dir();
+    used_days_ago(&store, &files_of(&store, "one"), 40);
+    scratch.store().collect(age, 16).unwrap();
+    assert!(files_of(&store, "one").is_empty() && !files_of(&store, "read").is_empty());
+    runs_beside_each(&project, &[store], "used by nobody");
+
+    let scratch = Scratch::new();
+    left_beside(&scratch, &["out/a = 1", "out/a"].map(|place| ("1", place.to_owned())));
+    let store = scratch.store_dir();
+    used_days_ago(&store, &files_of(&store, "one"), 40);
+    scratch.store().collect(age, 16).unwrap();
+    assert!(files_of(&store, "one").is_empty() && !files_of(&store, "read").is_empty());
+}
+
+/// Two results of `one` go together, and what stays of it has another text in `out/a`, with `out/b` and without. The one that goes and has
+/// `out/b` would say alone that the unit has it, once the other one is gone. The two are of two versions, and either can go first.
+#[cfg(target_os = "linux")]
+#[test]
+fn of_two_results_that_go_together_neither_says_what_the_unit_has() {
+    let scratch = Scratch::new();
+    let mut runs = vec![("1", "out/a".to_owned()), ("2", "out/a, out/b".to_owned())];
+    for number in 0..LOOKED_AT {
+        runs.push(("1", format!("out/a = {number}")));
+        runs.push(("2", format!("out/a = {number}, out/b")));
+    }
+    let (project, whole) = left_beside(&scratch, &runs);
+    let store = scratch.store_dir();
+    let mut states = states_of_a_collection(&store, &store.with_file_name("states"));
+    let stay = names(&store.join("records"));
+    assert_eq!(files_of(&store, "one").len(), 2 * LOOKED_AT, "two went");
+    let both = states.iter().rfind(|state| names(&state.join("records")).len() == stay.len() + 2).unwrap().clone();
+    for name in names(&both.join("records")).iter().filter(|name| !stay.contains(name)) {
+        let without = store.with_file_name(format!("without {name}"));
+        copy(&both, &without);
+        fs::remove_file(without.join("records").join(name)).unwrap();
+        states.push(without);
+    }
+    states.push(whole);
+    runs_beside_each(&project, &states, "two versions");
+}
+
+/// The newest result of `one` has `out/b`, and only an older one says that `one` can be whole without it. A collection that keeps one result
+/// of each unit takes that older one, and what it had stays: whoever looks for the `out/b` that was left beside it is not kept.
+#[test]
+fn a_collection_leaves_what_says_what_a_unit_has_not() {
+    let read = ("read", "read 1 reads out/b");
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    for place in ["out/a = another", "out/a", "out/a, out/b", "out/a"] {
+        says.drive(&[("one", place), read], &[]);
+    }
+    scratch.write("out/b", "the same");
+    let of_one = || scratch.store().records("one").len();
+    assert_eq!(of_one(), 3);
+    scratch.store().collect(Duration::from_secs(24 * 60 * 60), 1).unwrap();
+    assert_eq!(of_one(), 1);
+    let ends = says.drive(&[("one", "out/a"), read], &["read"]);
+    assert_eq!(word(&ends["read"]), "ran");
+}
+
+/// All results of `one` that are among the newest have `out/b`, and one of them is whole beside the file that was left there. An older one
+/// than those says that `one` can be whole without it, so whoever looks for it is not kept.
+#[test]
+fn what_a_unit_has_goes_by_its_older_results_too() {
+    let read = ("read", "read 1 reads out/b");
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    let others = (1..LOOKED_AT).map(|number| format!("out/a = {number}, out/b"));
+    for place in ["out/a".to_owned()].into_iter().chain(others).chain(["out/a, out/b", "out/a"].map(str::to_owned)) {
+        says.drive(&[("one", &place), read], &[]);
+    }
+    scratch.write("out/b", "the same");
+    let store = scratch.store();
+    assert!(store.records("one").iter().all(|record| record.outputs.len() == 2) && store.older("one").len() == 1);
+    let ends = says.drive(&[("one", "out/a"), read], &["read"]);
+    assert_eq!(word(&ends["read"]), "ran");
+}
+
 /// Two versions of the plug-in by turns. The one has `one` write `far/1` alone, the other one also what somebody else reads. As the
 /// result of the first comes back, what the other one left goes, and who was decided before that and kept is decided again: no
 /// result of this version says that `one` makes anything there.
@@ -3963,16 +4169,319 @@ fn who_reads_what_an_unused_unit_left_runs_after_a_collection_too() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-fn used_days_ago(store: &Path, files: &[String], days: u64) {
-    let then = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
-    for name in files {
-        let file = fs::File::options().append(true).open(store.join("records").join(name)).unwrap();
-        file.set_modified(then).unwrap();
+/// A collection takes results, and in each state on the way the store still knows what each of them had: by its record, by what stays of
+/// it, or, where there are many with the same places, at least where it had something. `one` had files in many places, and `two` always in
+/// the same one.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_a_unit_had_is_known_in_each_state_of_a_collection() {
+    let scratch = Scratch::new();
+    let mut says = Says::new(&scratch);
+    let of_places = |outputs: &BTreeMap<String, Kept>| -> Vec<String> {
+        outputs
+            .values()
+            .map(|kept| if let Kept::Path(path, _) = kept { path.path.clone() } else { unreachable!() })
+            .collect()
+    };
+    let known = |store: &Path, unit: &str| -> Vec<BTreeMap<String, Kept>> {
+        let store = Store::open(store).unwrap();
+        let records = store.records(unit).iter().chain(store.older(unit)).map(|record| record.outputs.clone());
+        records.chain(store.waiting(unit)).collect()
+    };
+    let (mut all, mut only_by_place) = ([Vec::new(), Vec::new()], [0, 0]);
+    for number in 0..150 {
+        let places = ["out/a", "out/a, out/b", "out/d/: x", "out/l -> a", "out/b", "far/1"][number * 7 % 6];
+        let one = places.replace("out/a", &format!("out/a = {}", number / 6)).replace(": x", &format!(": x{number}"));
+        says.version = if number % 5 == 0 { "2" } else { "1" };
+        says.drive(&[("one", &one), ("two", &format!("out/two = {number}"))], &[]);
+        if number % 6 != 5 {
+            continue;
+        }
+        for (all, unit) in all.iter_mut().zip(["one", "two"]) {
+            for outputs in known(&scratch.store_dir(), unit) {
+                if !all.contains(&outputs)
+                    && !outputs.values().any(|kept| matches!(kept, Kept::Path(_, is) if incremental::world::is_any(is)))
+                {
+                    all.push(outputs);
+                }
+            }
+        }
+        let store = scratch.store_dir();
+        let old = names(&store.join("records"));
+        used_days_ago(&store, &old, if number % 12 == 5 { 40 } else { 3 });
+        let states = if number % 12 == 5 {
+            states_of_a_collection(&store, &store.with_file_name("states"))
+        } else {
+            scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 1).unwrap();
+            vec![store]
+        };
+        assert!(!states.is_empty());
+        for (place, state) in states.iter().enumerate() {
+            for (no, unit) in ["one", "two"].into_iter().enumerate() {
+                let now = known(state, unit);
+                for outputs in &all[no] {
+                    if now.contains(outputs) {
+                        continue;
+                    }
+                    only_by_place[no] += 1;
+                    let is_there = now.iter().any(|now| {
+                        let is_any = |kept: &Kept| matches!(kept, Kept::Path(_, is) if incremental::world::is_any(is));
+                        now.values().all(is_any) && of_places(now) == of_places(outputs)
+                    });
+                    assert!(
+                        is_there,
+                        "{unit} after run {number}, state {place} of {}: {outputs:?} is not in {now:?}",
+                        states.len()
+                    );
+                }
+            }
+        }
+    }
+    assert!(all[0].len() > 40 && only_by_place.iter().all(|count| *count > 0), "{} {only_by_place:?}", all[0].len());
+    scratch.store().collect(Duration::ZERO, 1).unwrap();
+    assert!(
+        ["one", "two"].iter().all(|unit| known(&scratch.store_dir(), unit).is_empty()),
+        "who empties a store means all of it"
+    );
+}
+
+/// What stays of results that a collection took does not grow with their number, whatever was in the files.
+#[test]
+fn what_stays_of_results_does_not_grow_with_their_number() {
+    let kinds: [fn(usize) -> String; 4] = [
+        |number| format!("out/b = {number}"),
+        |number| format!("{} = {number}", ["out/b", "far/1"][number % 2]),
+        |number| if number % 2 == 0 { format!("out/d/: x{number}") } else { "out/b".to_owned() },
+        |number| if number % 2 == 0 { format!("out/l -> to{number:03}") } else { "out/b".to_owned() },
+    ];
+    for (kind, text) in kinds.iter().enumerate() {
+        let scratch = Scratch::new();
+        let says = Says::new(&scratch);
+        let mut sizes = Vec::new();
+        for number in 0..90 {
+            let _ = fs::remove_dir_all(scratch.path("out/d"));
+            fs::create_dir_all(scratch.path("out")).unwrap();
+            says.drive(&[("one", &text(number))], &[]);
+            if number % 10 == 9 {
+                scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 1).unwrap();
+                sizes.push(fs::metadata(scratch.store_dir().join("left")).unwrap().len());
+            }
+        }
+        // At first it grows, until it has the contents of so many. A number has one digit more later.
+        let [.., before, last] = sizes[..] else { unreachable!() };
+        assert!(last <= before + 16 && last < 8000, "kind {kind}: {sizes:?}");
     }
 }
 
-fn files_of(store: &Path, unit: &str) -> Vec<String> {
-    let store = Store::open(store).unwrap();
-    let of = |record: &std::rc::Rc<incremental::store::Record>| record.id.split(':').next().unwrap().to_owned();
-    store.records(unit).iter().chain(store.older(unit)).map(of).collect()
+/// `one` had files with many texts in `out/b`, and of the first ones only the place is known after a collection. A person has a file
+/// there now that `one` never made. Nobody can tell that, so it counts as left: its reader runs each time, the line names the file and says
+/// what to do, and the file stays. Once the person declares it as an input, the reader is kept.
+#[test]
+fn a_persons_file_where_a_unit_had_too_many_counts_as_left_until_it_is_an_input() {
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    let read = ("read", "read 1 reads out/b");
+    for number in 0..LOOKED_AT + 2 {
+        says.drive(&[("one", &format!("out/b = {number}")), read], &[]);
+    }
+    says.drive(&[("one", "far/1"), read], &[]);
+    fs::remove_file(scratch.path("out/b")).unwrap();
+    scratch.write("out/b", "of a person");
+    let before = says.drive(&[("one", "far/1"), read], &[]);
+    assert_eq!(word(&before["read"]), "ran", "the file is new");
+    assert_eq!(words(&says.drive(&[("one", "far/1"), read], &[])), "one kept, read kept", "`one` never made it");
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 1).unwrap();
+    for _ in 0..2 {
+        told();
+        let ends = says.drive(&[("one", "far/1"), read], &[]);
+        assert_eq!(words(&ends), "one kept, read ran");
+        // This is what the line of the run says of it.
+        let why = format!("{:?}", ends["read"]);
+        let words = [
+            "out/b is, where one had a file once, and nobody knows any more whether it is this one",
+            "deletes that file or declares it as an input",
+        ];
+        assert!(words.iter().all(|words| why.contains(words)), "{why}");
+        assert_eq!(scratch.read("out/b"), "of a person");
+    }
+    // Another result of `one` is put back, and this file is not taken away for it.
+    says.drive(&[("one", "far/2"), read], &[]);
+    fs::remove_file(scratch.path("far/1")).unwrap();
+    told();
+    assert_eq!(word(&says.drive(&[("one", "far/1"), read], &[])["one"]), "restored");
+    let lines = told();
+    assert!(lines.iter().any(|line| line.contains("out/b") && line.contains("declare it as an input")), "{lines:?}");
+    assert_eq!(scratch.read("out/b"), "of a person");
+    let declared = |units: &[(&'static str, &str)]| {
+        says.with(units, |engine| {
+            engine.has_inputs(&[Below::from("out/b")]);
+            words(&drive::drive(engine, &[], 1).unwrap())
+        })
+    };
+    declared(&[("one", "far/1"), read]);
+    assert_eq!(declared(&[("one", "far/1"), read]), "one kept, read kept");
+}
+
+/// Where what stays of results can't be read, nobody can tell whose a file is. So nothing is decided, and the error says what to do.
+#[test]
+fn a_store_whose_note_of_what_was_left_is_damaged_is_not_used() {
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    says.drive(&[("one", "out/b")], &[]);
+    let store = scratch.store_dir();
+    used_days_ago(&store, &names(&store.join("records")), 40);
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), LOOKED_AT).unwrap();
+    let whole = fs::read(store.join("left")).unwrap();
+    let mut other = whole.clone();
+    *other.last_mut().unwrap() ^= 1;
+    for damaged in [&whole[..whole.len() - 1], &other, b""] {
+        fs::write(store.join("left"), damaged).unwrap();
+        let error = Store::open(&store).err().expect("it is damaged").to_string();
+        assert!(error.contains("left") && error.contains("remove the whole store"), "{error}");
+    }
+    fs::write(store.join("left"), whole).unwrap();
+    assert!(Store::open(&store).unwrap().is_waiting("one"));
+}
+
+/// Once a store is empty nobody knows any more that a unit made a file: it counts as somebody's own, and who reads it is kept on it.
+/// As long as a result of the unit is there, or what it left, nobody is.
+#[test]
+fn who_reads_what_was_left_before_its_store_was_emptied_is_kept() {
+    for days in [None, Some(30), Some(0)] {
+        let scratch = Scratch::new();
+        let says = Says::new(&scratch);
+        let read = ("read", "read 1 reads out/b");
+        assert_eq!(words(&says.drive(&[("one", "out/b"), read], &[])), "one ran, read ran");
+        if let Some(days) = days {
+            let store = scratch.store_dir();
+            used_days_ago(&store, &names(&store.join("records")), 40);
+            let gone = scratch.store().collect(Duration::from_secs(days * 24 * 60 * 60), LOOKED_AT).unwrap();
+            assert_eq!(gone.records, 2);
+        }
+        assert_eq!(words(&says.drive(&[("one", "far/1"), read], &[])), "one ran, read ran");
+        let is = if days == Some(0) { "kept" } else { "ran" };
+        assert_eq!(words(&says.drive(&[("one", "far/1"), read], &[])), format!("one kept, read {is}"), "{days:?}");
+        assert!(scratch.path("out/b").exists());
+    }
+}
+
+/// `one` made `out/b`, by itself or with other bytes on the way, and nobody used it for long. Now it writes elsewhere.
+#[cfg(target_os = "linux")]
+fn left_and_unused(texts: &[&str]) -> Scratch {
+    let (scratch, read) = (Scratch::new(), ("read", "read 1 reads out/b"));
+    let says = Says::new(&scratch);
+    for text in texts {
+        says.drive(&[("one", text), read], &["one"]);
+        says.drive(&[("one", text), read], &["read"]);
+    }
+    let store = scratch.store_dir();
+    used_days_ago(&store, &files_of(&store, "one"), 40);
+    scratch
+}
+
+/// A run decides in the middle of a collection, at each of its steps: a whole run while it is stopped there, or one that has read the
+/// store at that step and decides when the collection is over. And the collection waits for no run, nor a run for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn who_decides_in_the_middle_of_a_collection_keeps_no_reader_of_what_goes() {
+    let units = [("one", "far/1"), ("read", "read 1 reads out/b")];
+    let mut count = 0;
+    for texts in [&["out/b"][..], &["out/b", "out/b = 2", "out/b"], &["out/b, far/2", "out/b = 2", "far/1", "out/b"]] {
+        for step in 0.. {
+            let case = |what: &str| format!("{texts:?}, step {step}, {what}");
+            let to_the_step = |scratch: &Scratch| {
+                let mut collecting = Collecting::start(&scratch.store_dir());
+                let is_there = (0..step).all(|_| collecting.goes_on());
+                is_there.then_some(collecting)
+            };
+            let scratch = left_and_unused(texts);
+            let Some(collecting) = to_the_step(&scratch) else { break };
+            let says = Says::new(&scratch);
+            assert_eq!(word(&says.drive(&units, &[])["read"]), "ran", "{}", case("a whole run"));
+            collecting.ends();
+            assert_eq!(word(&says.drive(&units, &[])["read"]), "ran", "{}", case("the run after it"));
+
+            let scratch = left_and_unused(texts);
+            let mut collecting = to_the_step(&scratch);
+            let says = Says::new(&scratch);
+            let ends = says.with(&units, |engine| {
+                collecting.take().unwrap().ends();
+                drive::drive(engine, &[], 1).unwrap()
+            });
+            assert_eq!(word(&ends["read"]), "ran", "{}", case("read before and decided after"));
+            assert_eq!(word(&says.drive(&units, &[])["read"]), "ran", "{}", case("the run after that"));
+            count += 1;
+        }
+    }
+    assert!(count > 12, "{count} steps show little");
+}
+
+/// A whole collection comes in the middle of a decision: before `one` or its reader is claimed, as the plug-in hears that a result of
+/// `one` comes back, which that collection takes, or once it is back, while `look` runs, before the reader is decided.
+#[test]
+fn a_whole_collection_in_the_middle_of_a_decision_keeps_no_reader_of_what_goes() {
+    let read = ("read", "read 1 reads out/b");
+    for (place, is_back) in [("one", false), ("read", false), ("one", true), ("look", true), ("put back", true)] {
+        for newest in [1, LOOKED_AT] {
+            let case = format!("{place}, {is_back}, {newest}");
+            let scratch = Scratch::new();
+            let mut says = Says::new(&scratch);
+            for text in ["far/1", "out/b = 2", "out/b"] {
+                says.drive(&[("one", text), read], &["one"]);
+                says.drive(&[("one", text), read], &["read"]);
+            }
+            if is_back {
+                fs::remove_file(scratch.path("far/1")).unwrap();
+            }
+            let store = scratch.store_dir();
+            let count = std::cell::Cell::new(0);
+            let does = || {
+                used_days_ago(&store, &files_of(&store, "one"), 40);
+                Store::open(&store).unwrap().collect(Duration::from_secs(30 * 24 * 60 * 60), newest).unwrap();
+                assert!(files_of(&store, "one").is_empty(), "{case}");
+                count.set(count.get() + 1);
+            };
+            match place {
+                "put back" => says.before_put = Some(("one", &does)),
+                "look" => {
+                    says.as_it_runs = Some(("look", &does));
+                    says.needs.insert("read", "look");
+                }
+                _ => says.meanwhile = Some((place, &does)),
+            }
+            let units = [("one", if is_back { "far/1" } else { "far/2" }), ("look", "look 1 lists out/d"), read];
+            let first = says.drive(&units, &[]);
+            (says.meanwhile, says.before_put, says.as_it_runs) = (None, None, None);
+            assert_eq!(count.get(), 1, "{case}: {}", words(&first));
+            for (run, ends) in [first, says.drive(&units, &[]), says.drive(&units, &[])].iter().enumerate() {
+                // Where `out/b` went with a put-back, the reader says that nothing is there, and may be kept.
+                let is_right = !scratch.path("out/b").exists() && scratch.read("found") == "nothing";
+                assert!(word(&ends["read"]) == "ran" || is_right, "{case}, run {run}: {}", words(ends));
+            }
+        }
+    }
+}
+
+/// One process has the store open and has read it, another one collects, and then the first one decides.
+#[test]
+fn who_opened_a_store_before_a_collection_knows_what_went() {
+    let read = ("read", "read 1 reads out/b");
+    for texts in [&["out/b"][..], &["out/b", "out/b = 2", "out/b"]] {
+        let scratch = Scratch::new();
+        let says = Says::new(&scratch);
+        for text in texts {
+            says.drive(&[("one", text), read], &["one"]);
+            says.drive(&[("one", text), read], &["read"]);
+        }
+        let store = scratch.store_dir();
+        let ends = says.with(&[("one", "far/1"), read], |engine| {
+            used_days_ago(&store, &files_of(&store, "one"), 40);
+            let mut other = Store::open(&store).unwrap();
+            other.collect(Duration::from_secs(30 * 24 * 60 * 60), LOOKED_AT).unwrap();
+            assert!(files_of(&store, "one").is_empty());
+            words(&drive::drive(engine, &[], 1).unwrap())
+        });
+        assert_eq!(ends, "one ran, read ran", "{texts:?}");
+        assert_eq!(words(&says.drive(&[("one", "far/1"), read], &[])), "one kept, read ran", "{texts:?}");
+    }
 }

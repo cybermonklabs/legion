@@ -19,6 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -812,49 +813,85 @@ pub fn copy(from: &Path, to: &Path) {
     assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
 }
 
-/// Runs a collection of what nobody used for a month, as a program of its own, and copies the store each time that another file
-/// is in `records/` or one is not there any more. It is stopped before and after each of its system calls, so these are all
-/// states that another process can find, and all in which this one can be killed. The last one is what it leaves.
+/// A collection of what nobody used for a month, as a program of its own that is stopped each time that another file is in `records/`
+/// or one is not there any more, or that there is another file with what stays of results. It is looked at before and after each of its
+/// system calls, so these are all states that another process can find, and all in which this one can be killed.
+#[cfg(target_os = "linux")]
+pub struct Collecting {
+    store: PathBuf,
+    child: libc::c_int,
+    /// The signal with which it goes on, where it is stopped.
+    signal: Option<libc::c_int>,
+    is_over: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Collecting {
+    /// It does nothing before [`Collecting::goes_on`].
+    pub fn start(store: &Path) -> Self {
+        use std::os::unix::process::CommandExt as _;
+        let mut collect = engine_program();
+        collect.args(["collect", "--days", "30", "--store"]).arg(store).stdout(Stdio::null());
+        let traced = || {
+            // SAFETY: it takes no memory of this process.
+            let is_traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) } == 0;
+            if is_traced { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        };
+        // SAFETY: between the fork and the start of the program it makes one system call.
+        unsafe { collect.pre_exec(traced) };
+        let child = libc::c_int::try_from(collect.spawn().unwrap().id()).unwrap();
+        Self { store: store.to_owned(), child, signal: None, is_over: false }
+    }
+
+    fn there(&self) -> (Vec<String>, Option<(u64, u64)>) {
+        let left = fs::metadata(self.store.join("left")).map(|left| (left.ino(), left.len())).ok();
+        (names(&self.store.join("records")), left)
+    }
+
+    /// Goes on until it has changed something, and stops there. False once it has ended with no other change.
+    pub fn goes_on(&mut self) -> bool {
+        let before = self.there();
+        while !self.is_over {
+            if let Some(signal) = self.signal.take() {
+                // SAFETY: the child is stopped, and this takes no memory of this process.
+                let did = unsafe { libc::ptrace(libc::PTRACE_SYSCALL, self.child, 0, signal) };
+                assert_eq!(did, 0, "{}", std::io::Error::last_os_error());
+            }
+            let mut status = 0;
+            // SAFETY: the status lives until the call returns. Only this thread waits for this child.
+            let did = unsafe { libc::waitpid(self.child, &raw mut status, 0) };
+            assert_eq!(did, self.child, "{}", std::io::Error::last_os_error());
+            if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+                assert_eq!(status, 0, "the collection failed");
+                self.is_over = true;
+            } else {
+                // Its start and each system call say SIGTRAP. Any other signal is its own.
+                let stopped_by = libc::WSTOPSIG(status);
+                self.signal = Some(if stopped_by == libc::SIGTRAP { 0 } else { stopped_by });
+            }
+            if self.there() != before {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Goes on to its end.
+    pub fn ends(mut self) {
+        while self.goes_on() {}
+    }
+}
+
+/// The states of the store in which a [`Collecting`] stops, each as a copy. The last one is what it leaves.
 #[cfg(target_os = "linux")]
 pub fn states_of_a_collection(store: &Path, copies: &Path) -> Vec<PathBuf> {
-    use std::os::unix::process::CommandExt as _;
     let _ = fs::remove_dir_all(copies);
     fs::create_dir_all(copies).unwrap();
-    let mut collect = engine_program();
-    collect.args(["collect", "--days", "30", "--store"]).arg(store).stdout(Stdio::null());
-    let traced = || {
-        // SAFETY: it takes no memory of this process.
-        let is_traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) } == 0;
-        if is_traced { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    };
-    // SAFETY: between the fork and the start of the program it makes one system call.
-    unsafe { collect.pre_exec(traced) };
-    let child = libc::c_int::try_from(collect.spawn().unwrap().id()).unwrap();
-    let (mut states, mut before) = (Vec::new(), names(&store.join("records")));
-    loop {
-        let mut status = 0;
-        // SAFETY: the status lives until the call returns. Only this thread waits for this child.
-        assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child, "{}", std::io::Error::last_os_error());
-        let now = names(&store.join("records"));
-        if now != before {
-            let state = copies.join(states.len().to_string());
-            copy(store, &state);
-            states.push(state);
-            before = now;
-        }
-        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-            assert_eq!(status, 0, "the collection failed");
-            return states;
-        }
-        // Its start and each system call say SIGTRAP. Any other signal is its own.
-        let stopped_by = libc::WSTOPSIG(status);
-        let signal = if stopped_by == libc::SIGTRAP { 0 } else { stopped_by };
-        // SAFETY: the child is stopped, and this takes no memory of this process.
-        assert_eq!(
-            unsafe { libc::ptrace(libc::PTRACE_SYSCALL, child, 0, signal) },
-            0,
-            "{}",
-            std::io::Error::last_os_error()
-        );
+    let (mut states, mut collecting) = (Vec::new(), Collecting::start(store));
+    while collecting.goes_on() {
+        let state = copies.join(states.len().to_string());
+        copy(store, &state);
+        states.push(state);
     }
+    states
 }

@@ -19,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 pub const ROOT: &str = "";
 
 /// A path below a place: `"path"` below the root, and `["place", "path"]` below another one.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(from = "Written", into = "Written")]
 pub struct Below {
     /// The name of the place.

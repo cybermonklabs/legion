@@ -53,7 +53,7 @@ pub(crate) fn millis(time: SystemTime) -> u64 {
 
 /// Who made the records of a file. The engine compares `plugin` and `version`, and what [`crate::ability`] notes in `by`; the rest is
 /// for a reader.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Maker {
     /// The plug-in.
@@ -125,7 +125,15 @@ impl Record {
     pub fn first(&self) -> &str {
         self.of.as_deref().unwrap_or(&self.id)
     }
+
+    /// Whether it is taken out of the store with others at this moment, or was when a process stopped ([`Store::give_up`]).
+    pub fn is_given_up(&self) -> bool {
+        matches!(&self.complete, Complete::No(why) if why.to_string() == GIVEN_UP)
+    }
 }
+
+/// Why a record that is given up may miss something.
+const GIVEN_UP: &str = "it is taken out of the store with others of its unit";
 
 /// What raises the withdrawal number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +231,32 @@ struct Waiting {
     withdrawn: Option<Rc<Withdrawn>>,
 }
 
+/// What stays of a result whose record a collection took out ([`Store::leave_what_they_had`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Had {
+    /// Who made it, or nothing where nobody knows it any more. Then it can be anybody.
+    pub maker: Option<Rc<Maker>>,
+    /// When its record was written, in milliseconds since 1970, or the first of them where this is what stays of several.
+    pub at_ms: u64,
+    /// Its files. Each can have a content of which nobody knows any more what it was ([`world::any_of`]). Nothing where all results of
+    /// the unit have the same places, so nearly always: then these are the places of each result that the store has of it.
+    pub outputs: Option<BTreeMap<String, Kept>>,
+}
+
+/// The outputs of a result, by their names.
+type Outputs = BTreeMap<String, Kept>;
+
+/// Of how many results with the same places the contents stay once these are gone, and how many of their makers are told apart.
+const LEFT_OF_EACH: usize = 16;
+
+/// The file with that of one store.
+struct Left {
+    dir: PathBuf,
+    /// Which file that was: its number, its size and its time.
+    file: (u64, u64, SystemTime),
+    had: HashMap<String, Vec<Had>>,
+}
+
 /// A store in a directory.
 pub struct Store {
     dir: PathBuf,
@@ -233,6 +267,8 @@ pub struct Store {
     firsts: HashSet<Box<str>>,
     takes: Takes,
     waiting: Vec<Waiting>,
+    /// What results had whose records a collection took out, here and in each other store ([`Store::leave_what_they_had`]).
+    left: Vec<Left>,
     /// The time of the last record in all files that this has read, or read the time of.
     newest: u64,
     /// The files of which it read the time alone ([`Store::last_time`]).
@@ -340,6 +376,7 @@ impl Store {
             firsts: HashSet::new(),
             takes,
             waiting: Vec::new(),
+            left: Vec::new(),
             newest: 0,
             timed: HashSet::new(),
             is_passed: false,
@@ -570,13 +607,50 @@ impl Store {
                 self.forget(&read, dir, withdrawn.is_some())?;
                 read.clear();
             } else if new.is_empty() {
-                return Ok(());
+                return self.read_left(dir);
             } else {
                 new.iter().for_each(|name| self.read_one(dir, name, withdrawn.as_ref()));
                 // Also one that went before it was read: the next list says so.
                 read.extend(new);
             }
         }
+    }
+
+    /// Reads what results had whose records are gone. It comes after the records: a collection writes it before it takes the first of
+    /// them out, so what a record said that is not there any more is here.
+    ///
+    /// Where it can't be read, nobody can tell whose a file in a project is, and a unit could be kept that looks at one. So that is an
+    /// error.
+    fn read_left(&mut self, dir: &Path) -> Result<()> {
+        let path = dir.join(LEFT);
+        let read = |mut from: fs::File| {
+            let there = from.metadata()?;
+            let file = (there.ino(), there.len(), there.modified()?);
+            if self.left.iter().any(|one| one.dir == dir && one.file == file) {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            from.read_to_end(&mut bytes)?;
+            Ok(Some((file, bytes)))
+        };
+        let read = match fs::File::open(&path).and_then(read) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                self.left.retain(|one| one.dir != dir);
+                return Ok(());
+            }
+            read => read.on(path.display())?,
+        };
+        let Some((file, bytes)) = read else { return Ok(()) };
+        profile::bytes(Class::Records, bytes.len());
+        let had = file::read_left(&bytes).map_err(|why| {
+            let what = "it says which files in a project units left there. Without it nobody can tell, so remove the whole store";
+            Error::new(format!("{}: {why}: {what}", path.display()))
+        })?;
+        self.left.retain(|one| one.dir != dir);
+        self.left.push(Left { dir: dir.to_owned(), file, had });
+        // These count too where all results are gone through.
+        self.added += 1;
+        Ok(())
     }
 
     /// Forgets the records of files that are gone, and what was read of each directory, so that all is read again: a record can
@@ -702,12 +776,54 @@ impl Store {
 
     /// The units of which there are records, of whichever version. One can come more than once.
     pub fn units(&self) -> impl Iterator<Item = &String> {
-        self.records.keys().chain(self.waiting.iter().flat_map(|one| one.file.units()))
+        let waiting = self.waiting.iter().flat_map(|one| one.file.units());
+        self.records.keys().chain(waiting).chain(self.left.iter().flat_map(|one| one.had.keys()))
     }
 
-    /// The outputs of this unit in the records of other versions that were not taken in.
+    /// The outputs of this unit in the records of other versions that were not taken in, and in those that a collection took out. Of
+    /// some of these only the places are known ([`world::any_of`]).
     pub fn waiting(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
-        self.waiting.iter().flat_map(|one| one.file.outputs(unit)).collect()
+        let mut all = self.all_left(unit, |_| true);
+        all.extend(self.waiting.iter().flat_map(|one| one.file.outputs(unit)));
+        all
+    }
+
+    /// The same without the places that results have which the store still has ([`Store::has_forgotten`]).
+    pub fn waiting_apart(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
+        let apart = self.left(unit).filter_map(|had| had.outputs.clone());
+        self.waiting.iter().flat_map(|one| one.file.outputs(unit)).chain(apart).collect()
+    }
+
+    /// Whether [`Store::waiting_apart`] gives something.
+    pub fn is_waiting(&self, unit: &str) -> bool {
+        self.waiting.iter().any(|one| one.file.has(unit)) || self.left(unit).any(|had| had.outputs.is_some())
+    }
+
+    /// Whether this unit had other contents than those that are known at the places of its results.
+    pub fn has_forgotten(&self, unit: &str) -> bool {
+        self.left(unit).any(|had| had.outputs.is_none())
+    }
+
+    /// What those results of this unit had that count and whose records a collection took out.
+    pub fn all_left(&self, unit: &str, counts: impl Fn(&Had) -> bool) -> Vec<BTreeMap<String, Kept>> {
+        let mut all: Vec<BTreeMap<String, Kept>> = Vec::new();
+        let mut add = |outputs: BTreeMap<String, Kept>| {
+            if !all.contains(&outputs) {
+                all.push(outputs);
+            }
+        };
+        for had in self.left(unit).filter(|had| counts(had)) {
+            match &had.outputs {
+                Some(outputs) => add(outputs.clone()),
+                None => self.all(unit).iter().for_each(|record| add(places_of(&record.outputs))),
+            }
+        }
+        all
+    }
+
+    /// What results of this unit had whose records a collection took out.
+    pub fn left(&self, unit: &str) -> impl Iterator<Item = &Had> {
+        self.left.iter().flat_map(move |one| one.had.get(unit).into_iter().flatten())
     }
 
     /// Shows the outputs of each record that there is, of whichever version, with its unit.
@@ -717,6 +833,9 @@ impl Store {
         }
         for one in &self.waiting {
             one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs));
+        }
+        for (unit, had) in self.left.iter().flat_map(|one| &one.had) {
+            had.iter().filter_map(|had| had.outputs.as_ref()).for_each(|outputs| show(unit, outputs));
         }
     }
 
@@ -775,6 +894,20 @@ impl Store {
         }
         for one in &self.waiting {
             one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs, None));
+        }
+        for (unit, had) in self.left.iter().flat_map(|one| &one.had) {
+            had.iter().filter_map(|had| had.outputs.as_ref()).for_each(|outputs| show(unit, outputs, None));
+            // Of a link or a directory that is an output now another one can have been there.
+            let is_forgotten = had.iter().any(|had| had.outputs.is_none());
+            let is_link_or_tree = |kept: &Kept| match kept {
+                Kept::Path(_, content) => matches!(world::kind_of(content).0, Kind::Link | Kind::Tree),
+                Kept::Text(_) => false,
+            };
+            for record in self.all(unit).iter().filter(|_| is_forgotten) {
+                if record.outputs.values().any(is_link_or_tree) {
+                    show(unit, &places_of(&record.outputs), None);
+                }
+            }
         }
     }
 
@@ -2080,8 +2213,9 @@ impl Store {
     ///   is younger than that, none of the unit's `newest` goes, however old it is. A record was used last when any of its file
     ///   was.
     ///
-    /// Beside these it keeps each record without which nobody knew what a result of the unit left in a project
-    /// ([`keep_who_left_something`]).
+    /// What each record had that goes stays: the places of its files, and where these are not always the same also their digests
+    /// ([`Store::leave_what_they_had`]). Else nobody knew that a unit made a file that still lies in a project, and whoever reads it would be
+    /// kept.
     ///
     /// Units share files. What goes is taken out of a file that another unit keeps too ([`Store::take_out`]).
     ///
@@ -2090,7 +2224,8 @@ impl Store {
     /// * An object that a run writes again just after this looked at its age is removed all the same.
     /// * A record that nobody used for `age` goes also while a run decides by it, because a run marks what it used at its end.
     ///
-    /// So `collect(Duration::ZERO, _)` still empties the store, and a unit that lives keeps the results the caller promised.
+    /// So `collect(Duration::ZERO, _)` still empties the store, also of what results had, and a unit that lives keeps the results the
+    /// caller promised.
     pub fn collect(&mut self, age: Duration, newest: usize) -> Result<Collected> {
         self.collect_by(age, newest, None, &InUse::new())
     }
@@ -2145,10 +2280,27 @@ impl Store {
                 self.name(&content, &mut named)?;
             }
         }
+        // Who empties the store means all of it. A moment is none that empties it.
+        let is_all = matches!(since, Since::Age(age) if age.is_zero()) && keeps.is_none() && in_use.is_empty();
+        if !is_all {
+            self.leave_what_they_had(&goes)?;
+            // Of a directory that went the list stays that says what was in it. This comes last: where a list is named, all below it is.
+            let left =
+                self.left.iter().flat_map(|one| one.had.values().flatten()).filter_map(|had| had.outputs.as_ref());
+            for kept in left.flat_map(BTreeMap::values) {
+                if let Kept::Path(_, content) = kept {
+                    self.name_lists(content, &mut named)?;
+                }
+            }
+        }
         for part in OLDER_PARTS {
             remove(&self.dir.join(part))?;
         }
         let records = self.take_out(&goes)?;
+        if is_all {
+            remove(&self.dir.join(LEFT))?;
+            self.left.clear();
+        }
         let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && written < day)?;
         self.sweep_shared("scratch", |_, written| written < day)?;
         Ok(Collected { records, objects })
@@ -2267,7 +2419,6 @@ impl Store {
                     goes.insert(record.id.clone());
                 }
             }
-            let mut kept_in_use = false;
             for used in in_use.get(unit).into_iter().flatten() {
                 let found = match &used.outputs {
                     Some(outputs) if outputs.is_empty() => continue,
@@ -2299,14 +2450,89 @@ impl Store {
                 });
                 for record in stays {
                     goes.remove(&record.id);
-                    kept_in_use = true;
                 }
-            }
-            if is_used || !used_of.is_empty() || kept_in_use {
-                keep_who_left_something(all, &mut goes);
             }
         }
         Ok(goes)
+    }
+
+    /// Leaves what each of these records had that go: which files, at which places and with which contents, and none of its answers and of
+    /// what was in the files. A unit makes a file and can write elsewhere in a later run. Then only its earlier results say that nobody
+    /// made the file that still lies in a project, and a unit that reads it must not be kept
+    /// ([`Engine::note_left`](crate::engine::Engine::note_left)). So what goes can lead to one more run, and never to a unit that is kept.
+    ///
+    /// It does not grow with the number of results that go. Of those of a unit with the same places the contents of the latest stay
+    /// ([`LEFT_OF_EACH`]), and of the ones before only the places: whatever lies there counts as left then, and is not taken away. Nearly
+    /// all results of a unit have the same places, and of these only that stays, as one short entry for the unit. All this goes when the
+    /// whole store is emptied, and not before: a file can lie in a project for years, and nobody knows all projects with this store.
+    ///
+    /// It is on the disk before the first record goes, and one who reads the store reads the records first ([`Store::read_left`]).
+    fn leave_what_they_had(&mut self, goes: &HashSet<String>) -> Result<()> {
+        let mut left: BTreeMap<String, Vec<Had>> = BTreeMap::new();
+        for unit in self.units().collect::<BTreeSet<_>>() {
+            let all = self.all(unit);
+            let before = self.left.iter().filter(|one| one.dir == self.dir);
+            let before: Vec<&Had> = before.flat_map(|one| one.had.get(unit).into_iter().flatten()).collect();
+            if before.is_empty() && !all.iter().any(|record| goes.contains(&record.id)) {
+                continue;
+            }
+            let (go, stay): (Vec<_>, Vec<_>) = all.iter().partition(|record| goes.contains(&record.id));
+            // A run that failed and has nothing says nothing.
+            let says = |record: &&Rc<Record>| record.ended == Ended::Done || !places_of(&record.outputs).is_empty();
+            let mut had: Vec<(Option<Rc<Maker>>, u64, Outputs)> = go
+                .into_iter()
+                .filter(says)
+                .map(|record| (Some(record.maker.clone()), record.at_ms, files_of(&record.outputs)))
+                .collect();
+            for one in before {
+                let outputs = match &one.outputs {
+                    Some(outputs) => vec![outputs.clone()],
+                    None => all.iter().map(|record| places_of(&record.outputs)).collect(),
+                };
+                had.extend(outputs.into_iter().map(|outputs| (one.maker.clone(), one.at_ms, outputs)));
+            }
+            let stay: HashSet<_> = stay.into_iter().map(|record| places_of(&record.outputs)).collect();
+            let places: HashSet<_> =
+                had.iter().map(|(.., outputs)| places_of(outputs)).chain(stay.iter().cloned()).collect();
+            // One that had nothing says something only beside one that had a file.
+            if places.iter().all(BTreeMap::is_empty) {
+                continue;
+            }
+            // The latest come first, and of two that are equal the earlier time says more of whose it is.
+            had.sort_by_key(|(_, at_ms, _)| std::cmp::Reverse(*at_ms));
+            let mut known: HashMap<Outputs, HashSet<Outputs>> = HashMap::new();
+            let mut makers: HashSet<Rc<Maker>> = HashSet::new();
+            let mut found: Vec<Had> = Vec::new();
+            for (mut maker, at_ms, mut outputs) in had {
+                let at = places_of(&outputs);
+                let of_these = known.entry(at.clone()).or_default();
+                let is_one_more = !of_these.contains(&outputs) && of_these.len() == LEFT_OF_EACH;
+                if places.len() == 1 || outputs == at || is_one_more {
+                    outputs = at;
+                    // Whoever comes before these can be anybody.
+                    maker = maker.filter(|one| {
+                        makers.contains(one) || makers.len() < LEFT_OF_EACH && makers.insert(one.clone())
+                    });
+                } else {
+                    of_these.insert(outputs.clone());
+                }
+                let outputs = Some(outputs).filter(|outputs| places.len() > 1 || !stay.contains(outputs));
+                match found.iter_mut().find(|one| one.maker == maker && one.outputs == outputs) {
+                    Some(one) => one.at_ms = at_ms,
+                    None => found.push(Had { maker, at_ms, outputs }),
+                }
+            }
+            left.insert(unit.clone(), found);
+        }
+        if left.is_empty() && !self.left.iter().any(|one| one.dir == self.dir) {
+            return Ok(());
+        }
+        let (path, scratch, bytes) = (self.dir.join(LEFT), self.scratch(), file::write_left(&left));
+        let write = |mut to: fs::File| to.write_all(&bytes).and_then(|()| to.sync_all());
+        fs::File::create(&scratch).and_then(write).on(scratch.display())?;
+        fs::rename(&scratch, &path).on(path.display())?;
+        fs::File::open(&self.dir).and_then(|dir| dir.sync_all()).on(self.dir.display())?;
+        self.read_left(&self.dir.clone())
     }
 
     /// Removes the records with these names. A file goes when none of its records stays. Else those that stay are written into a
@@ -2354,9 +2580,22 @@ impl Store {
         Ok(count)
     }
 
+    /// Names the list of this directory and those of the ones in it, and none of the files.
+    fn name_lists(&self, content: &str, named: &mut HashSet<String>) -> Result<()> {
+        let (kind, digest) = world::kind_of(content);
+        if kind != Kind::Tree || world::is_any(content) || !named.insert(digest.to_owned()) {
+            return Ok(());
+        }
+        let list = match fs::read(self.object(digest)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            list => list.on(self.object(digest).display())?,
+        };
+        let entries = world::read_list(&list).unwrap_or_default();
+        entries.into_iter().try_for_each(|(_, content)| self.name_lists(&String::from_utf8_lossy(&content), named))
+    }
+
     /// Says of the records of a unit that go that they may miss something, where one of them could hold with another one gone and
-    /// does not now ([`Store::holds_without_one`]), or could be put back beside a file of which nobody knows any more
-    /// ([`leaves_something`]). It is written first, in one file for each plug-in and version, which comes at
+    /// does not now ([`Store::holds_without_one`]). It is written first, in one file for each plug-in and version, which comes at
     /// once and goes last: from then on none of these records holds, and none counts as a run. Gives the names of the records
     /// that go now.
     fn give_up(&mut self, goes: &HashSet<String>) -> Result<HashSet<String>> {
@@ -2385,13 +2624,12 @@ impl Store {
                 }
             }
             let go = makers.into_values().map(|(_, go)| go);
-            let go = go.filter(|go| self.holds_without_one(go, runs) || leaves_something(all, goes, go));
+            let go = go.filter(|go| self.holds_without_one(go, runs));
             for (_, record) in go.flatten() {
-                let why = "it is taken out of the store with others of its unit";
                 let given_up = Record {
                     id: String::new(),
                     of: Some(record.first().to_owned()),
-                    complete: Complete::No(why.into()),
+                    complete: Complete::No(GIVEN_UP.into()),
                     notes: record.notes[..1].to_vec(),
                     carried: Vec::new(),
                     sees: None,
@@ -2650,98 +2888,27 @@ fn order(record: &Record) -> (u64, (&str, usize), (&str, usize)) {
     (record.at_ms, name_and_place(record.first()), name_and_place(&record.id))
 }
 
-/// A place in a project, and the path below it.
-type At<'r> = (&'r str, &'r str);
+/// The files among these outputs.
+fn files_of(outputs: &BTreeMap<String, Kept>) -> BTreeMap<String, Kept> {
+    outputs
+        .iter()
+        .filter(|(_, kept)| matches!(kept, Kept::Path(..)))
+        .map(|(name, kept)| (name.clone(), kept.clone()))
+        .collect()
+}
 
-/// Where each output of this record is, what it has there, and whether that is a directory.
-fn places_of<'r>(record: &'r Record) -> HashMap<At<'r>, (&'r str, bool)> {
-    let place = |kept: &'r Kept| match kept {
-        Kept::Path(at, content) => {
-            Some(((at.place.as_str(), at.path.as_str()), (content.as_str(), world::kind_of(content).0 == Kind::Tree)))
-        }
+/// The places of these outputs, each with a content of which nobody knows what it was.
+fn places_of(outputs: &BTreeMap<String, Kept>) -> BTreeMap<String, Kept> {
+    let place = |(name, kept): (&String, &Kept)| match kept {
+        Kept::Path(path, content) => Some((name.clone(), Kept::Path(path.clone(), world::any_of(content)))),
         Kept::Text(_) => None,
     };
-    record.outputs.values().filter_map(place).collect()
+    outputs.iter().filter_map(place).collect()
 }
 
 /// The text of the caller's key in the maker of a record ([`Keeps`]), where both are there.
 fn text_of<'r>(record: &'r Record, keeps: Option<&Keeps>) -> Option<&'r str> {
     keeps.and_then(|keeps| record.maker.by.get(&keeps.key)).map(String::as_str)
-}
-
-/// Takes those of these records of a unit from the ones that go that alone say what a result left in a project.
-///
-/// Where a result is put back, the engine takes away what others left, or says that it was left, so that nobody is kept who looks
-/// there. It knows that from their records alone, whether they are complete or not, and only of what is as one of them had it: a file
-/// or a directory at a place where this result has nothing, and a directory at the place of an output that is none in this result,
-/// without which it could not be put back at all. So a record stays where one of those that stay would need to know what it left,
-/// and none of them has the same content there. One that stays by this counts with the others then, so this goes on until none is
-/// found. Where all results of a unit have files at the same places, whichever is put back writes over the other one, and none
-/// stays by this. Where none of a unit would stay, as where each of its runs may miss something, the newest does: the next run can
-/// have other places.
-///
-/// Two cases are left, both with a file or a directory in one project whose record went, and a result with other places that
-/// another project made after that: all records of the unit went, since nobody used one for so long, or all had the same places
-/// until then.
-fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
-    let all: Vec<_> = all.iter().map(|record| (record.id.as_str(), places_of(record))).collect();
-    // Of those that stay: how many have each place, where one has something else than a directory, and what they have there.
-    let mut there: HashMap<At, usize> = HashMap::new();
-    let mut no_dirs: HashSet<At> = HashSet::new();
-    let mut said: HashSet<(At, &str)> = HashSet::new();
-    let mut new: Vec<_> = all.iter().filter(|(name, _)| !goes.contains(*name)).collect();
-    let mut count = 0;
-    loop {
-        for (_, places) in new {
-            count += 1;
-            for (at, (content, is_dir)) in places {
-                *there.entry(*at).or_default() += 1;
-                said.insert((*at, content));
-                if !is_dir {
-                    no_dirs.insert(*at);
-                }
-            }
-        }
-        let is_needed = |at: &At, is_dir: bool| {
-            is_dir && no_dirs.contains(at) || there.get(at).is_none_or(|records| *records < count)
-        };
-        let says_alone = |(name, places): &&(&str, HashMap<At, (&str, bool)>)| {
-            let says = |(at, (content, is_dir)): (&At, &(&str, bool))| {
-                is_needed(at, *is_dir) && !said.contains(&(*at, *content))
-            };
-            goes.contains(*name) && places.iter().any(says)
-        };
-        let Some(one) = all.iter().find(says_alone) else { return };
-        goes.remove(one.0);
-        new = vec![one];
-    }
-}
-
-/// Whether one of these records, which are complete and go, could be put back on the way when nobody knows any more what
-/// another result of the unit left, or could not be for that ([`keep_who_left_something`]). `all` are those of the unit, and
-/// the oldest go first.
-fn leaves_something(all: &[Rc<Record>], goes: &HashSet<String>, go: &[Ranked]) -> bool {
-    let (going, staying): (Vec<&Rc<Record>>, Vec<_>) = all.iter().partition(|record| goes.contains(&record.id));
-    let staying = staying.into_iter().flat_map(|record| places_of(record));
-    let known: HashSet<(At, &str)> = staying.map(|(at, (content, _))| (at, content)).collect();
-    // Each place of which something goes that no other record says, with whether that is a directory, and since when.
-    let mut open: HashMap<(At, bool), u64> = HashMap::new();
-    for record in going {
-        for (at, (content, is_dir)) in places_of(record) {
-            if !known.contains(&(at, content)) {
-                let since = open.entry((at, is_dir)).or_insert(record.at_ms);
-                *since = record.at_ms.min(*since);
-            }
-        }
-    }
-    go.iter().any(|(_, record)| {
-        let own = places_of(record);
-        let needs = |at: &At, is_dir: bool| match own.get(at) {
-            None => true,
-            Some((_, has_dir)) => is_dir && !has_dir,
-        };
-        open.iter().any(|((at, is_dir), since)| *since <= record.at_ms && needs(at, *is_dir))
-    })
 }
 
 /// Where the layers of a version of a plug-in are.
@@ -2753,6 +2920,9 @@ fn layers_of(maker: &Maker) -> String {
 fn for_version(kind: &str, maker: &Maker) -> String {
     format!("{kind}-{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
 }
+
+/// The file of a store with what results had whose records a collection took out ([`Store::leave_what_they_had`]).
+const LEFT: &str = "left";
 
 /// The file of a store with the time of its last record. Who writes records has it locked meanwhile.
 const LAST_TIME: &str = "last-time";

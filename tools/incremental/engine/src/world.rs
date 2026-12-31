@@ -71,6 +71,30 @@ pub fn link_target(content: &str) -> Option<Vec<u8>> {
     content.strip_prefix("link ").map(|to| to.as_bytes().to_vec())
 }
 
+/// What stands for the content of a file of which nobody knows any more what was in it ([`any_of`]).
+const ANY: &str = "?";
+
+/// The content of an output of which only its place is known, and whether it was a file, a directory or a link. No content of
+/// anything that is there is equal to it.
+pub fn any_of(content: &str) -> String {
+    any(kind_of(content).0)
+}
+
+/// The same for what is of this kind.
+pub fn any(kind: Kind) -> String {
+    match kind {
+        Kind::File | Kind::Program => ANY.to_owned(),
+        Kind::Tree => format!("tree {ANY}"),
+        // The system makes no link that leads to nothing.
+        Kind::Link => link_content(b""),
+    }
+}
+
+/// Whether nobody knows what this content was ([`any_of`]).
+pub fn is_any(content: &str) -> bool {
+    matches!(content, ANY | "tree ?" | "link ")
+}
+
 /// How long ago a file must have changed before its times can show a later change. A file system gives the same time to
 /// all that happens within one tick of the kernel, which is at most 10 ms.
 const TICK: Duration = Duration::from_millis(50);

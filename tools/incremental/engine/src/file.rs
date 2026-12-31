@@ -8,7 +8,7 @@ use crate::hidden::{is_hidden, name_of};
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
 use crate::reason::{Gap, Missing};
-use crate::store::{Maker, Record, Sees};
+use crate::store::{Had, Maker, Record, Sees};
 use crate::today::{Back, Found, Key, Layer};
 use crate::views::{Digest, Item, Pair, ViewNo, Views, Written, WrittenItem};
 use crate::world::{Known, ReadOnce, Stamp, Stamps, digest};
@@ -48,6 +48,7 @@ const KEEPS: &str = "incremental keeps 1";
 const DIFFERS: &str = "incremental differs 3";
 const LAYERS: &str = "incremental layers 7";
 const STAMPS: &str = "incremental stamps 4";
+const LEFT: &str = "incremental left 1";
 
 /// The version of this engine's rules, which each file of records names. It goes up when a fault is repaired that let a wrong
 /// record in, or that made one look better than it was.
@@ -173,6 +174,19 @@ impl Writer {
         for (name, text) in &maker.by {
             self.text(name);
             self.text(text);
+        }
+    }
+
+    fn outputs(&mut self, outputs: &BTreeMap<String, Kept>) {
+        self.count(outputs.len());
+        for (name, kept) in outputs {
+            self.text(name);
+            let (path, content) = match kept {
+                Kept::Path(path, content) => (Some(path), content),
+                Kept::Text(text) => (None, text),
+            };
+            self.maybe(path, |to, path| to.text(&written(path)));
+            self.text(content);
         }
     }
 
@@ -547,16 +561,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
             Some(Observer::PlugIn) => 2,
             Some(Observer::User) => 3,
         });
-        rest.count(record.outputs.len());
-        for (name, kept) in &record.outputs {
-            rest.text(name);
-            let (path, content) = match kept {
-                Kept::Path(path, content) => (Some(path), content),
-                Kept::Text(text) => (None, text),
-            };
-            rest.maybe(path, |to, path| to.text(&written(path)));
-            rest.text(content);
-        }
+        rest.outputs(&record.outputs);
         rest.maybe(record.sees.as_ref(), |to, sees| {
             to.0.extend(sees.view);
             to.maybe(sees.keys.as_deref(), Writer::text);
@@ -1075,6 +1080,53 @@ fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String)
         Some(((asker, question), Layer { found: Found { answer, by_asker, back, under }, notes }))
     })?;
     Some(layers.into_iter().collect())
+}
+
+/// What stays of results whose records are gone, by unit, as a file.
+pub fn write_left(left: &BTreeMap<String, Vec<Had>>) -> Vec<u8> {
+    let mut makers: Vec<&Maker> = Vec::new();
+    let mut place_of: HashMap<&Maker, usize> = HashMap::new();
+    for maker in left.values().flatten().filter_map(|had| had.maker.as_deref()) {
+        place_of.entry(maker).or_insert_with(|| {
+            makers.push(maker);
+            makers.len() - 1
+        });
+    }
+    let mut to = Writer::default();
+    to.count(makers.len());
+    makers.iter().for_each(|maker| to.maker(maker));
+    to.count(left.len());
+    for (unit, all) in left {
+        to.text(unit);
+        to.count(all.len());
+        for had in all {
+            to.maybe(had.maker.as_deref(), |to, maker| to.count(place_of[maker]));
+            to.number(had.at_ms);
+            to.maybe(had.outputs.as_ref(), |to, outputs| to.outputs(outputs));
+        }
+    }
+    to.finish(LEFT).1
+}
+
+/// Reads a file of [`write_left`].
+pub fn read_left(bytes: &[u8]) -> Result<HashMap<String, Vec<Had>>> {
+    let mut from = Reader::open(LEFT, None, bytes)?;
+    let mut read = || {
+        let makers = from.all(|from| from.maker().map(Rc::new))?;
+        let all = from.all(|from| {
+            let unit = from.string()?;
+            let had = |from: &mut Reader| {
+                Some(Had {
+                    maker: from.maybe(|from| from.one_of(&makers))?,
+                    at_ms: from.number()?,
+                    outputs: from.maybe(Reader::outputs)?,
+                })
+            };
+            Some((unit, from.all(had)?))
+        })?;
+        from.0.is_empty().then(|| all.into_iter().collect())
+    };
+    read().ok_or_else(|| Error::new("it is not written as this version says"))
 }
 
 /// These stamps as a file.

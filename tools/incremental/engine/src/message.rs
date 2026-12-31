@@ -1054,7 +1054,7 @@ pub enum Verdict {
 }
 
 /// An output as a record holds it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kept {
     /// `{"path": ["…", "content"]}`: where it is, as in [`Output::Path`], and the answer to the question for its content.
