@@ -21,7 +21,7 @@ import {
 } from "../hooks/mod-protocol"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
-import type { ModLink } from "./mod-link"
+import { type ModLink, ModRequestLateError } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
 
 const COMPOSER_TIMEOUT_MS = 3_000
@@ -54,7 +54,13 @@ export const SHOW_TIMEOUT_MS = 30_000
 
 const COMMAND_TIMEOUT_MS = 24 * 60 * 60 * 1_000
 
-const FORK_TIMEOUT_MS = 10 * 60 * 1_000
+const FORK_TIMEOUT_MINUTES = 10
+const FORK_TIMEOUT_MS = FORK_TIMEOUT_MINUTES * 60 * 1_000
+
+const SIDE_QUESTION_UNANSWERED = `This side question got no answer within ${FORK_TIMEOUT_MINUTES} minutes. Claude Code may still have been checking another message, or it was still working on the answer. Ask it again if you still need it.`
+
+const SIDE_QUESTION_TOO_EARLY =
+  "This side question did not run: this session has not answered anything since it was opened. Send it as a message, or ask again after the next answer."
 
 const COMMAND_OUTPUT_MS = 2_000
 
@@ -93,6 +99,7 @@ export interface ModSession extends ModStopSession {
     readonly serverVerifiedAbsent?: true
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    readonly mayWrite?: () => Promise<void>
     readonly saveAttempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
   }): Promise<DeliveredMessage>
@@ -143,11 +150,19 @@ export interface DeliveredMessage {
   readonly end?: Promise<MessageEnd>
 }
 
+type RowEnd = "taken" | "let go" | "given back"
+
 interface OpenMessage {
   readonly messageId?: string
   row?: string
   readonly end: PromiseWithResolvers<MessageEnd>
 }
+
+const ROW_ENDS: ReadonlyMap<ModEvent["kind"], RowEnd> = new Map<ModEvent["kind"], RowEnd>([
+  ["rows-read", "taken"],
+  ["rows-let-go", "let go"],
+  ["rows-given-back", "given back"],
+])
 
 export function modSession(options: ModSessionOptions): ModSession {
   const { link, warn } = options
@@ -317,6 +332,7 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   interface RowAttribution {
     readonly ended: (error: unknown) => void
+    readonly mayWrite: (() => Promise<void>) | undefined
     readonly saveAttempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
     uuid?: string
@@ -330,8 +346,22 @@ export function modSession(options: ModSessionOptions): ModSession {
     return token
   }
 
+  const saveRow = async (row: RowAttribution, uuid: string): Promise<ModRowAttributionAnswer> => {
+    if (row.uuid !== undefined && row.uuid !== uuid) return { saved: false }
+    row.uuid = uuid
+    row.saving ??= row.save(uuid)
+    try {
+      await row.saving
+    } catch (error) {
+      delete row.saving
+      warn(`could not save which message a person's row carries — ${messageFor(error)}`)
+      return { saved: false }
+    }
+    return { saved: true }
+  }
+
   const open = new Set<OpenMessage>()
-  const endedRows = new Map<string, "taken" | "let go">()
+  const endedRows = new Map<string, RowEnd>()
 
   const opened = (messageId?: string): OpenMessage => {
     const message: OpenMessage = {
@@ -352,12 +382,17 @@ export function modSession(options: ModSessionOptions): ModSession {
     message.end.reject(error)
   }
 
+  const endRow = (message: OpenMessage, end: RowEnd): void => {
+    if (end !== "given back") close(message, end)
+    else fail(message, new NoteRefused("Claude Code refused the message's row"))
+  }
+
   const waitForRow = (message: OpenMessage, row: string): void => {
     message.row = row
     const end = endedRows.get(row)
     if (end === undefined) return
     endedRows.delete(row)
-    close(message, end)
+    endRow(message, end)
   }
 
   const observeEnds = (event: ModEvent): void => {
@@ -365,12 +400,20 @@ export function modSession(options: ModSessionOptions): ModSession {
       open.clear()
       endedRows.clear()
     }
-    if (event.kind === "rows-read" || event.kind === "rows-let-go") {
-      const end = event.kind === "rows-read" ? "taken" : "let go"
+    const rowEnd = ROW_ENDS.get(event.kind)
+    if (rowEnd !== undefined && "uuids" in event) {
       for (const uuid of event.uuids) {
         const ended = [...open].find(({ row }) => row === uuid)
-        if (ended === undefined) rememberBoundedEntry(endedRows, uuid, end, CLAIMED_ROWS_MAX)
-        else close(ended, end)
+        if (ended === undefined) rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
+        else endRow(ended, rowEnd)
+      }
+    }
+    if (event.kind === "rows-given-back") {
+      for (const message of [...open]) {
+        const { messageId } = message
+        if (messageId !== undefined && event.messageIds.includes(messageId)) {
+          endRow(message, "given back")
+        }
       }
     }
     if (event.kind === "turn-complete") {
@@ -486,7 +529,8 @@ export function modSession(options: ModSessionOptions): ModSession {
           ended: (error) => {
             if (card !== undefined) fail(card, error)
           },
-          saveAttempt: mayWrite,
+          mayWrite,
+          saveAttempt: async () => undefined,
           save: async () => undefined,
         })
       const answer = await written(
@@ -514,35 +558,28 @@ export function modSession(options: ModSessionOptions): ModSession {
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
       if (row === undefined) return { saved: false }
-      if (arrived.phase === "before-write") {
-        if (row.saveAttempt === undefined) return { saved: false }
-        if (row.uuid !== undefined) {
-          delete row.uuid
-          delete row.attempting
-          delete row.saving
-        }
-        row.attempting ??= row.saveAttempt()
-        try {
-          await row.attempting
-        } catch (error) {
-          row.ended(error)
-          warn(`a person's message is not written — ${messageFor(error)}`)
-          return { saved: false, ended: true }
-        }
-        return { saved: true }
-      }
-      const { uuid } = arrived
-      if (row.uuid !== undefined && row.uuid !== uuid) return { saved: false }
-      row.uuid = uuid
-      row.saving ??= row.save(uuid)
+      if (arrived.phase === "after-write") return await saveRow(row, arrived.uuid)
       try {
-        await row.saving
+        await row.mayWrite?.()
+        if (arrived.phase === "before-write") {
+          if (row.saveAttempt === undefined) return { saved: false }
+          if (row.uuid !== undefined) {
+            delete row.uuid
+            delete row.attempting
+            delete row.saving
+          }
+          row.attempting ??= row.saveAttempt()
+          await row.attempting
+          return { saved: true }
+        }
+        const answer = await saveRow(row, arrived.uuid)
+        await row.mayWrite?.()
+        return answer
       } catch (error) {
-        delete row.saving
-        warn(`could not save which message a person's row carries — ${messageFor(error)}`)
-        return { saved: false }
+        row.ended(error)
+        warn(`a message is not written — ${messageFor(error)}`)
+        return { saved: false, ended: true }
       }
-      return { saved: true }
     },
     async recordedRow(eventId) {
       return (await link.request("session.recorded", { eventId })).uuid
@@ -555,6 +592,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         attribute &&
         attributed({
           ended: (error) => fail(message, error),
+          mayWrite: input.mayWrite,
           saveAttempt: input.saveAttempt,
           save: attribute,
         })
@@ -661,8 +699,17 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     },
     async fork(prompt) {
-      const result = await link.request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
-      if (!result.isAnswered) throw new Error(result.reason)
+      const result = await link
+        .request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
+        .catch((error: unknown) => {
+          if (!(error instanceof ModRequestLateError)) throw error
+          warn(`a side question got no answer — ${messageFor(error)}`)
+          throw new Error(SIDE_QUESTION_UNANSWERED, { cause: error })
+        })
+      if (!result.isAnswered) {
+        const isTooEarly = result.reason === "nothing-to-fork"
+        throw new Error(isTooEarly ? SIDE_QUESTION_TOO_EARLY : result.reason)
+      }
       return result.text
     },
     async setModel(model) {

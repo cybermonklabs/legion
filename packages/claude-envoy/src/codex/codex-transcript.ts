@@ -26,6 +26,7 @@ import {
   type CodexInboxItem,
   type CodexQueuedDelivery,
   NO_DELIVERIES,
+  shownContent,
 } from "./codex-inbox"
 import { lastInRollout, threadRollouts } from "./codex-rollouts"
 
@@ -487,7 +488,7 @@ function hookEvents(
   id: string,
   at: number,
 ): CodexTranscriptEvent[] {
-  return items.map((item, index) => deliveredRow(item, item.content, `${id}:${index}`, at))
+  return items.map((item, index) => deliveredRow(item, shownContent(item), `${id}:${index}`, at))
 }
 
 const PROMPT_TAGS = ["<model_switch>", "<personality_spec>"]

@@ -152,13 +152,18 @@ test("drops local topics named by a human Dispatch subscription removal", async 
     await session.follow([topic])
     relayRemoval(nats, "remove-1", [topic])
     await waitFor(
-      async () => !session.topics().includes(topic),
-      "the removed topic to leave the session",
+      async () => calls.some((call) => call.startsWith("unsubscribe")),
+      "the unsubscribe at the listener",
     )
 
     expect(session.topics()).toEqual([directSubject])
     expect(calls.filter((call) => call.startsWith("unsubscribe"))).toEqual([
-      "unsubscribe ses_claude notifications.dispatch.issue.DSP-3.>",
+      `unsubscribe ses_claude ${[
+        "notifications.dispatch.issue.DSP-3",
+        "notifications.dispatch.issue.DSP-3.>",
+        "notifications.dispatch.issue.DSP.DSP-3",
+        "notifications.dispatch.issue.DSP.DSP-3.>",
+      ].join(",")}`,
     ])
   } finally {
     await session.shutdown()

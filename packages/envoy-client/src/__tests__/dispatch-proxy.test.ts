@@ -2373,6 +2373,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   acceptCommentDelivery: null,
   nameArtifactVersion: "api",
   reportWorkflowRun: null,
+  reportUnsubscribeRequest: null,
   writePersonWait: null,
 };
 

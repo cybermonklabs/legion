@@ -47,6 +47,10 @@ export function roleStateFile(stateDirectory: string, sessionId: string): string
   return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.json`)
 }
 
+export function askedRoleFile(stateDirectory: string, sessionId: string): string {
+  return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.asked.json`)
+}
+
 export class UnparseableRoleRecordError extends Error {
   readonly name = "UnparseableRoleRecordError"
 

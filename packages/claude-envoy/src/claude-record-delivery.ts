@@ -8,13 +8,10 @@ import {
   type RenderInboundResult,
   renderInbound,
   renderWithWholeBody,
+  type WholeBody,
 } from "@legion/envoy-client/delivery"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
-import {
-  type DispatchClient,
-  type DispatchClientOptions,
-  DispatchWriteLandedError,
-} from "@legion/envoy-client/dispatch-http"
+import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { type AnswerNotice, sendDispatchAnswer } from "@legion/envoy-client/host/dispatch-answer"
@@ -25,16 +22,21 @@ import {
   type HandledIdentity,
   type Held,
   heldAs,
+  isHeldElsewhere,
   isSameMessage,
   joins,
+  mayRepeat,
   type PersonIdentity,
   repeats,
   STILL_HELD,
+  sayingRepeat,
   wordsKey,
 } from "@legion/envoy-client/host/identity"
 import {
+  type CommandStarters,
   createDeliveryCoordinator,
   createStoreHold,
+  createStoreSilence,
   type StoreHold,
   type StoreHoldOptions,
 } from "@legion/envoy-client/host/record-delivery"
@@ -56,6 +58,7 @@ import {
   type HostWrite,
   hostRecord,
   type ImportedOutcome,
+  type MayWrite,
   projectRecords,
   type RecordView,
   type RowReference,
@@ -83,7 +86,7 @@ import {
 } from "@legion/pi-shared/stop-told"
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
-import { cameByMove } from "./came-by-move"
+import { cameBy } from "./came-by-move"
 import { CHANNEL_INBOX_LIMIT, type ChannelInboxEntry, channelInboxEntry } from "./channel-inbox"
 import { awaitsRow } from "./claude-host-records"
 import type {
@@ -168,6 +171,9 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly log?: (line: string) => void
   readonly clockOffset?: () => number | undefined
   readonly isLost?: (identity: HandledIdentity, signal: AbortSignal) => Promise<boolean>
+  readonly opened?: RecordView
+  readonly knowsTakes?: boolean
+  readonly starters?: CommandStarters
 }
 
 export interface ClaudeRecordRuntime {
@@ -176,6 +182,7 @@ export interface ClaudeRecordRuntime {
   readonly hold: StoreHold
   read(): Promise<RecordView>
   append(records: readonly HostRecord[]): Promise<DurableReceipt>
+  appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>
   record<Kind extends HostRecordKind>(
     kind: Kind,
     payload: HostRecordPayloads[Kind],
@@ -198,13 +205,16 @@ export interface ClaudeRecordRuntime {
   ): Promise<DurableEffect>
   isHeld(identity: HandledIdentity): Promise<boolean>
   stopBegins(): void
-  silentMs(): number
+  silentMs(since: number): number
   stoppedAt(): number | undefined
   carried(identity: HandledIdentity): void
   wasCarried(identity: HandledIdentity): boolean
   stopped(identity: HandledIdentity, saved: Promise<unknown>): void
   wasStopped(identity: HandledIdentity): boolean
   owe(identity: HandledIdentity, debt: Debt): Promise<void>
+  readonly knowsTakes: boolean
+  mayBeRepeat(identity: HandledIdentity): boolean
+  handOver(identity: HandledIdentity): Promise<void>
   carriedEnd(
     identity: HandledIdentity,
     end: Promise<MessageEnd>,
@@ -227,6 +237,12 @@ export interface ClaudeRecordRuntime {
     post: (client: DispatchClientOptions) => Promise<void>,
     mayBeStored?: boolean,
   ): Promise<DispatchAnswer | { readonly refused: string }>
+  answered(delivery: DispatchDelivery): DispatchAnswer
+  oweAnswer(
+    identity: HandledIdentity,
+    delivery: DispatchDelivery,
+    reply: DeliveryReplyArgs,
+  ): Promise<AnswerDebt>
   answerOnce(
     identity: HandledIdentity,
     delivery: DispatchDelivery,
@@ -292,6 +308,25 @@ const noticeIdentity = (
   eventId,
 })
 
+function openHandOvers(
+  view: RecordView,
+  knowsTakes: boolean,
+  now: number,
+): readonly HandledIdentity[] {
+  const written = knowsTakes
+    ? []
+    : view.records.flatMap(({ record }) => {
+        if (record?.kind !== "person-row") return []
+        const { identity } = record.payload
+        const words = wordsKey(identity)
+        const row = words === undefined ? undefined : view.personAttributions.get(words)
+        return row === undefined || row.queueOutcome === "refused" ? [] : [identity]
+      })
+  return [...view.handOvers, ...written].filter(
+    (identity) => decideDelivery(view, identity, undefined, now).kind === "unseen",
+  )
+}
+
 export function createClaudeRecordRuntime(
   options: ClaudeRecordRuntimeOptions,
 ): ClaudeRecordRuntime {
@@ -306,6 +341,8 @@ export function createClaudeRecordRuntime(
   if (projected.kind !== "found") throw new Error("the empty record projection is unavailable")
   const empty = projected.value
 
+  const { opened, knowsTakes = false } = options
+  const handedOverBefore = opened === undefined ? [] : openHandOvers(opened, knowsTakes, now())
   const tags = new Map<string, string>()
   const carried: HandledIdentity[] = []
   const stoppedCards: HandledIdentity[] = []
@@ -324,6 +361,7 @@ export function createClaudeRecordRuntime(
     capability: store.capability,
     read: (address) => during(calls, store.read(address)),
     append: (address, batch) => during(calls, store.append(address, batch)),
+    appendIf: (address, batch, may) => during(calls, store.appendIf(address, batch, may)),
     findRow: (address, identity) => during(calls, store.findRow(address, identity)),
     findRepeat: (address, identity, at) => during(calls, store.findRepeat(address, identity, at)),
     confirmRow: (address, row) => during(calls, store.confirmRow(address, row)),
@@ -342,18 +380,16 @@ export function createClaudeRecordRuntime(
     await delay(options.storeRetryMs ?? STORE_RETRY_MS, undefined, { signal })
   }
 
-  let endedSilenceMs = 0
-  let silentAt: number | undefined
-  const silentMs = (): number => endedSilenceMs + (silentAt === undefined ? 0 : now() - silentAt)
+  const silence = createStoreSilence(now)
   const hold = createStoreHold({
+    now,
     awaitRetry: outageWait,
     refused(answer, askedAt) {
-      silentAt ??= now()
+      silence.refused(askedAt)
       options.refused?.(answer, askedAt)
     },
     answered() {
-      endedSilenceMs = silentMs()
-      silentAt = undefined
+      silence.answered()
       options.answered?.()
     },
   })
@@ -380,6 +416,8 @@ export function createClaudeRecordRuntime(
 
   const append = async (batch: readonly HostRecord[]): Promise<DurableReceipt> =>
     (await ask(() => records.append(binding, batch))).receipt
+  const appendIf = async (batch: readonly HostRecord[], may: MayWrite): Promise<boolean> =>
+    (await ask(() => records.appendIf(binding, batch, may))).kind === "committed"
 
   const record: ClaudeRecordRuntime["record"] = (kind, payload) =>
     hostRecord(binding, kind, payload, now())
@@ -444,7 +482,13 @@ export function createClaudeRecordRuntime(
     }
   }
 
-  const coordinator = createDeliveryCoordinator({ records, now, awaitRetry: outageWait, hold })
+  const coordinator = createDeliveryCoordinator({
+    records,
+    now,
+    awaitRetry: outageWait,
+    hold,
+    starters: options.starters,
+  })
   const inWork = new Map<HandledIdentity, AbortController>()
   const recording = new Map<HandledIdentity, Promise<RecordedOutcome>>()
   const answering = new Set<Promise<unknown>>()
@@ -514,6 +558,7 @@ export function createClaudeRecordRuntime(
     hold,
     read,
     append,
+    appendIf,
     record,
     findRepeat: (identity) => taggedRow(() => records.findRepeat(binding, identity, now())),
     async takenLines() {
@@ -564,7 +609,7 @@ export function createClaudeRecordRuntime(
       stoppedAt = now() - (options.clockOffset?.() ?? 0)
     },
     stoppedAt: () => stoppedAt,
-    silentMs,
+    silentMs: silence.msSince,
     async isHeld(identity) {
       const { findHeldRow } = store
       return (
@@ -583,6 +628,11 @@ export function createClaudeRecordRuntime(
     stopped(identity, saved) {
       stoppedCards.push(identity)
       tracked(saved).catch(() => undefined)
+    },
+    knowsTakes,
+    mayBeRepeat: (identity) => handedOverBefore.some((earlier) => mayRepeat(earlier, identity)),
+    async handOver(identity) {
+      await tracked(append([record("hand-over", { identity })]))
     },
     async owe(identity, debt) {
       await tracked(append([record("owed", { identity, debt })]))
@@ -717,18 +767,20 @@ export function createClaudeRecordRuntime(
       })
       answersUntilRecorded(delivery, sending)
       const end = await sending
-      if (end.kind === "refused") return { refused: messageFor(end.error) }
-      return {
-        kind: "dispatch-answer",
-        resource: delivery.resource,
-        id: delivery.id,
-        attempt: delivery.attempt,
-        target: deliveryTarget(binding.sessionId, delivery),
-        mode: delivery.mode,
-        confirmedAt: now(),
-      }
+      return end.kind === "refused"
+        ? { refused: messageFor(end.error) }
+        : runtime.answered(delivery)
     },
-    async answerOnce(identity, delivery, reply, post) {
+    answered: (delivery) => ({
+      kind: "dispatch-answer",
+      resource: delivery.resource,
+      id: delivery.id,
+      attempt: delivery.attempt,
+      target: deliveryTarget(binding.sessionId, delivery),
+      mode: delivery.mode,
+      confirmedAt: now(),
+    }),
+    async oweAnswer(identity, delivery, reply) {
       const debt: AnswerDebt = { kind: "answer", key: randomUUID(), reply }
       const saving = append([record("owed", { identity, debt })])
       answersUntilRecorded(delivery, saving)
@@ -738,6 +790,10 @@ export function createClaudeRecordRuntime(
         delay(saveMs, undefined, { ref: false, signal }),
         stopping.promise.then(() => settledWithin(saving, SAVE_AT_STOP_MS)),
       ])
+      return debt
+    },
+    async answerOnce(identity, delivery, reply, post) {
+      const debt = await runtime.oweAnswer(identity, delivery, reply)
       return await sendOwed(delivery, { ...debt, mode: identity.person?.mode }, post, false)
     },
     answerAgain: (delivery, owed, post) => sendOwed(delivery, owed, post, true),
@@ -812,7 +868,7 @@ interface PersonEntry {
   state: "waiting" | "handed" | "withdrawn"
   inEffect: boolean
   isNamedByStop: boolean
-  isStandingCard: boolean
+  isHandedCard: boolean
   readonly mayHaveIt: () => void
   readonly noteRefused: () => Promise<void>
   readonly leftOut: () => void
@@ -838,7 +894,7 @@ export interface ClaudeRecordDeliveryOptions {
   readonly stopping?: () => boolean
   readonly waits?: (handled: Promise<unknown>) => void
   readonly markStarted?: (attemptKey: string) => Promise<void>
-  readonly runningCommands?: Set<ActiveDelivery>
+  readonly runningTurns?: Set<ActiveDelivery>
 }
 
 type DeliveryMessage = Parameters<ChannelDeliveryPath["enqueue"]>[0]
@@ -861,7 +917,7 @@ export function createClaudeRecordDelivery(
 ): ClaudeRecordDelivery {
   const inbox: { readonly held: Held; readonly entry: ChannelInboxEntry }[] = []
   const active = new Set<ActiveDelivery>()
-  const runningCommands = input.runningCommands ?? new Set<ActiveDelivery>()
+  const runningTurns = input.runningTurns ?? new Set<ActiveDelivery>()
   const people = new Set<PersonEntry>()
   const stops = new Set<Promise<void>>()
   let preparing: Promise<unknown> = Promise.resolve()
@@ -937,14 +993,16 @@ export function createClaudeRecordDelivery(
         return Promise.reject(new Error("this session's delivery records are not open"))
       }
       const recipient = runtime.binding.sessionId
-      const rendered = renderInbound(raw, recipient, subject)
+      const render = (body?: WholeBody): RenderInboundResult =>
+        renderInbound(raw, recipient, subject, body, { late: late === true })
+      const rendered = render()
       const identity = owed ?? frameIdentity(recipient, rendered, frame)
       const saved = Promise.withResolvers<true>()
       let isAnswered = owed !== undefined
       const target = rendered.delivery
       const candidate = isUserTurnCandidate(rendered) ? rendered.delivery : undefined
-      const passedOver = late === true && target?.mode === "btw"
-      const isMoved = cameByMove(rendered, frame, identity.sessionId)
+      const isLateQuestion = late === true && target?.mode === "btw"
+      const by = cameBy(rendered, frame, identity.sessionId)
       const check = (): void => {
         if (!(isAnswered || lifetime.isOpen()) || recipient !== input.identity.id) {
           throw new DeliveryVisitEndedError()
@@ -984,7 +1042,7 @@ export function createClaudeRecordDelivery(
                 return true
               },
               mayHaveIt: () => {
-                if (notKnown !== undefined) return
+                if (notKnown !== undefined || runtime.wasCarried(identity)) return
                 tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
                 runtime.stopped(identity, saveNotKnown())
               },
@@ -1001,7 +1059,7 @@ export function createClaudeRecordDelivery(
               state: "waiting",
               inEffect: false,
               isNamedByStop: false,
-              isStandingCard: false,
+              isHandedCard: false,
             }
       const start = (): void => {
         check()
@@ -1093,7 +1151,9 @@ export function createClaudeRecordDelivery(
         delivery: DispatchDelivery,
         reason: string,
       ): Promise<ConfirmedOutcome> => {
-        await tell(delivery, { error: reason })
+        await runtime.answerOnce(identity, delivery, { error: reason }, (result, client) =>
+          input.reply(delivery, result, recipient, client),
+        )
         return { kind: "refused", shown: false, reason }
       }
 
@@ -1107,10 +1167,9 @@ export function createClaudeRecordDelivery(
         return held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.id)
       }
 
-      const presentWords = async (post: DispatchDelivery): Promise<string | undefined> => {
+      const atDispatch = async (post: DispatchDelivery) => {
         try {
-          const { dispatch } = input
-          return dispatch && (await readAttempt(dispatch, recipient, post))?.body
+          return input.dispatch && (await readAttempt(input.dispatch, recipient, post))
         } catch (error) {
           if (error instanceof StopUnreadError && error.refused) return undefined
           throw error
@@ -1121,7 +1180,10 @@ export function createClaudeRecordDelivery(
         const take = openTake(view, identity, runtime.now())
         if (take === undefined) return false
         const lines = await runtime.takenLines()
-        return lines === undefined || mayHoldTaken(lines, take, post.body, () => presentWords(post))
+        return (
+          lines === undefined ||
+          mayHoldTaken(lines, take, post.body, async () => (await atDispatch(post))?.body)
+        )
       }
 
       let isPreparing = false
@@ -1136,12 +1198,18 @@ export function createClaudeRecordDelivery(
           return { kind: "handled" }
         }
         const owed = owedAnswer(view, identity)
-        if (target !== undefined && owed !== undefined) {
-          const work = () => settledWork(sendAgain(target, owed))
+        const answered = target ?? rendered.rejectedDelivery
+        if (answered !== undefined && owed !== undefined) {
+          const work = () => settledWork(sendAgain(answered, owed))
           return { kind: "turn", turn: { kind: "stopped", work } }
         }
-        if (target === undefined || passedOver || rendered.rejectedDelivery !== undefined) {
-          return { kind: "card" }
+        if (target === undefined || rendered.rejectedDelivery !== undefined) return { kind: "card" }
+        if (isLateQuestion) {
+          if ((await atDispatch(target))?.delivery.reply_id == null) return { kind: "card" }
+          const answer = runtime.answered(target)
+          const outcome = { kind: "answered-side-question", shown: true, answer } as const
+          const work = () => settledWork(Promise.resolve(outcome))
+          return { kind: "turn", turn: { kind: "stopped", work } }
         }
         if (target.mode !== "btw" && (await runtime.findRepeat(identity)) !== undefined) {
           return { kind: "handled" }
@@ -1229,13 +1297,11 @@ export function createClaudeRecordDelivery(
         }
         if (owed === undefined) openCards.add(save)
         saveOldestCards()
-        if (entry !== undefined) entry.isStandingCard = true
         try {
           if ((await runtime.carriedEnd(identity, settlement, check)) !== "taken") {
             throw new Error("Claude Code gave this card back before a request carried it")
           }
         } finally {
-          if (entry !== undefined) entry.isStandingCard = false
           openCards.delete(save)
         }
       }
@@ -1244,14 +1310,18 @@ export function createClaudeRecordDelivery(
         const whole =
           input.dispatch === undefined
             ? rendered
-            : await renderWithWholeBody(rendered, recipient, input.dispatch, (body) =>
-                renderInbound(raw, recipient, subject, body),
-              )
-        const content = await runtime.card(identity, markableCard(whole.content))
+            : await renderWithWholeBody(rendered, recipient, input.dispatch, render)
+        const card = markableCard(whole.content)
+        const content = await runtime.card(
+          identity,
+          runtime.mayBeRepeat(identity) ? sayingRepeat(card) : card,
+        )
         const eventId = whole.envelope?.event_id
         const first = await firstCopy()
         const inputUuid = first === undefined ? await cardInput() : undefined
         const isHeld = await runtime.isHeld(identity)
+        const isNoted = first !== undefined || inputUuid !== undefined || runtime.knowsTakes
+        if (!isHeld && !isNoted) await runtime.handOver(identity)
         const notification: ChannelNotification = {
           content,
           identity,
@@ -1262,11 +1332,12 @@ export function createClaudeRecordDelivery(
           ...(isTargetedPost(target) && whole.payloadShownAsText === undefined
             ? { dispatchMessageId: target.id }
             : {}),
-          ...(isMoved ? { cameByMove: true } : {}),
+          ...(by === undefined ? {} : { cameBy: by }),
         }
         const written = await guard(async () => {
           start()
           if (isHeld) return undefined
+          if (entry !== undefined) entry.isHandedCard = !isBridged
           input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
             return await input.notifier.notification(notification, deliveryKey)
@@ -1307,6 +1378,10 @@ export function createClaudeRecordDelivery(
         turn: PreparedRecordedTurn,
         admit: () => void,
       ): Promise<ConfirmedOutcome> => {
+        if (turn.kind === "side-question") {
+          runningTurns.add(self)
+          await runtime.handOver(identity)
+        }
         const work = turn.work()
         void work.effect.catch(() => undefined)
         await work.admitted
@@ -1325,6 +1400,7 @@ export function createClaudeRecordDelivery(
           check()
           if (entry !== undefined) entry.inEffect = true
           if (rendered.rejectedDelivery !== undefined) {
+            if (prepared.kind === "turn") return await takeTurn(prepared.turn, admitted.resolve)
             input.stderr(
               `envoy-channel: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}\n`,
             )
@@ -1343,16 +1419,6 @@ export function createClaudeRecordDelivery(
           }
           if (rendered.skip) {
             return { kind: "passed-over", shown: false, reason: "the event shows to nobody here" }
-          }
-          if (passedOver && prepared.kind === "card") {
-            input.stderr(
-              `envoy-channel: passing over late BTW ${rendered.envelope?.event_id ?? "unknown"}: it was asked while this session was not taking messages\n`,
-            )
-            return {
-              kind: "passed-over",
-              shown: false,
-              reason: "asked while this session was not taking messages",
-            }
           }
           return prepared.kind === "turn"
             ? await takeTurn(prepared.turn, admitted.resolve)
@@ -1373,15 +1439,12 @@ export function createClaudeRecordDelivery(
             check()
             if (stopped !== undefined) return stopped
             lifetime.started()
-            const body = `${slashCommandFrom(target.body) ?? command.command}: ${COMMAND_RESULT_NOT_KNOWN}`
-            const answer = await tell(target, { body, followUp: true })
-            return "refused" in answer
-              ? { kind: "failed", shown: false, reason: answer.refused }
-              : {
-                  kind: "answered-command",
-                  shown: false,
-                  answer: { ...answer, body, commandOutcome: "not-known" },
-                }
+            const name =
+              slashCommandFrom(command.command) ?? slashCommandFrom(target.body) ?? command.command
+            const answer = { body: `${name}: ${COMMAND_RESULT_NOT_KNOWN}`, followUp: true }
+            return await runtime.answerOnce(identity, target, answer, (result, client) =>
+              input.reply(target, result, recipient, client),
+            )
           })(),
         )
 
@@ -1389,7 +1452,7 @@ export function createClaudeRecordDelivery(
         repeats(heldAs(other.identity, STILL_HELD), identity, runtime.now())
       const isJoined = (other: ActiveDelivery): boolean => joins(other.identity, identity)
       const own = [...active].filter(isRepeated)
-      const left = [...runningCommands].filter((other) => !active.has(other) && isRepeated(other))
+      const left = [...runningTurns].filter((other) => !active.has(other) && isRepeated(other))
       const earlier = [...own, ...left]
       const joined = own.some(isJoined)
       const isRunning = left.some(isJoined)
@@ -1410,8 +1473,8 @@ export function createClaudeRecordDelivery(
       const ahead = earlier.length === 0 ? preparing.then(prepare) : undefined
       if (ahead !== undefined) preparing = ahead.catch(() => undefined)
 
-      if (target !== undefined && !passedOver && input.router() !== undefined) {
-        const movedReply = async (result: DeliveryReplyArgs): Promise<boolean> => {
+      if (target !== undefined && !isLateQuestion && input.router() !== undefined) {
+        const isMovedReplyStored = async (result: DeliveryReplyArgs): Promise<boolean> => {
           try {
             await input.reply(target, result, recipient)
             return true
@@ -1419,13 +1482,15 @@ export function createClaudeRecordDelivery(
             input.stderr(
               `envoy-channel: could not tell Dispatch that ${target.resource} ${target.id} did not reach the closed session — ${messageFor(error)}\n`,
             )
-            return error instanceof DispatchWriteLandedError
+            return false
           }
         }
         const withdrawalSaved = async (): Promise<"done" | "nak"> =>
           (await entry?.saved?.catch(() => false)) === true ? "done" : "nak"
         const refuseMoved = async (result: DeliveryReplyArgs): Promise<"done" | "nak"> => {
-          if (runtime.isClosed() || !(await movedReply(result))) return "nak"
+          if (runtime.isClosed()) return "nak"
+          const { key } = await runtime.oweAnswer(identity, target, result)
+          if (!(await isMovedReplyStored({ ...result, key }))) return "nak"
           await runtime.complete(identity, {
             kind: "refused",
             shown: false,
@@ -1450,7 +1515,7 @@ export function createClaudeRecordDelivery(
           if (withdrawn()) return await withdrawalSaved()
           const kind = preparedTurnKind(prepared)
           if (kind === "plain") {
-            await movedReply({ body: MOVED_ACCEPTED_SEND_REPLY })
+            await isMovedReplyStored({ body: MOVED_ACCEPTED_SEND_REPLY })
             return "nak"
           }
           return kind === "command"
@@ -1496,7 +1561,7 @@ export function createClaudeRecordDelivery(
                     ...command,
                     async withStart(reserve, begin) {
                       if (entry !== undefined) entry.inEffect = true
-                      runningCommands.add(self)
+                      runningTurns.add(self)
                       let reserved = false
                       const started = await guard(async () => {
                         if (late?.isDue() !== true) {
@@ -1538,10 +1603,10 @@ export function createClaudeRecordDelivery(
             if (!(error instanceof UnpreparedDeliveryError)) throw error
           }
           const isOfMovedCopy =
-            !isMoved &&
+            by === undefined &&
             identity.silent !== true &&
-            outcome?.kind === "passed-over" &&
-            outcome.heldElsewhere === true
+            outcome !== undefined &&
+            isHeldElsewhere(outcome)
           if (outcome === undefined || isOfMovedCopy) {
             if (entry !== undefined) people.add(entry)
             prepared = await prepare()
@@ -1569,7 +1634,7 @@ export function createClaudeRecordDelivery(
       }
       void settled.then(() => {
         active.delete(self)
-        runningCommands.delete(self)
+        runningTurns.delete(self)
         if (entry !== undefined) people.delete(entry)
       })
       return Promise.race([run.then(() => true), saved.promise])
@@ -1639,7 +1704,7 @@ export function createClaudeRecordDelivery(
               entry.isNamedByStop ||= isNamed
               entry.stopped.resolve(isNamed ? "withdrawn" : "not-known")
               entry.withdrawnInputs.resolve(withdrawnInputs)
-              if (entry.isStandingCard) entry.mayHaveIt()
+              if (entry.isHandedCard) entry.mayHaveIt()
             }
           }
           stops.delete(hold.promise)
@@ -1659,7 +1724,7 @@ export function createClaudeRecordDelivery(
       const pending = new Set<PersonEntry>()
       const saves = [...people].flatMap((entry) => {
         if (!named.has(entry.id) || entry.saved === undefined || isSinceStop(entry)) return []
-        if (entry.isStandingCard) {
+        if (entry.isHandedCard) {
           entry.mayHaveIt()
           return []
         }
@@ -1718,9 +1783,10 @@ export function createClaudeRecordDelivery(
       await show({ content, ...(identity === undefined ? {} : { identity }) })
     },
 
-    async status(content) {
+    async status(content, line) {
       if (input.stopping?.() === true) return
-      await show({ content, status: true })
+      const about = { session: input.identity.id, ...(line === undefined ? {} : { line }) }
+      await show({ content, status: true, ...about })
     },
 
     inbox: () => inbox.map(({ entry }) => entry),

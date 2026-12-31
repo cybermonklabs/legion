@@ -5,6 +5,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { projectRecords } from "@legion/envoy-client/host/records"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
@@ -778,6 +779,11 @@ async function removeRecords(file: string): Promise<() => Promise<void>> {
   }
 }
 
+const DOWN_LINE = {
+  status: true,
+  session: FIRST,
+  line: { of: "records", isOver: false },
+} as const
 const outageLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
   shown.filter(({ content }) => content.includes("Envoy inbound unavailable"))
 
@@ -820,7 +826,7 @@ test.each([
     records: "are in a damaged file",
     reason: "Invalid complete host record JSON",
     outage: damageRecords,
-    isRestartNamed: false,
+    isRestartNamed: true,
   },
   {
     records: "are gone while the session runs",
@@ -874,7 +880,7 @@ test.each([
       const toldAt = Date.now()
       expect(toldAt - sentAt).toBeGreaterThan(60_000)
       await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
-      expect(pod.shown).toEqual([{ content: expect.stringContaining(reason), status: true }])
+      expect(pod.shown).toEqual([{ ...DOWN_LINE, content: expect.stringContaining(reason) }])
       expect(contents(pod.shown)[0]).toContain(recordsFile)
       expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
       expect(nats.repliesOn("_INBOX.wait")).toContain("progress")
@@ -932,7 +938,7 @@ test("a start whose record file is damaged says so after a minute, and takes its
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
     await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
     expect(pod.shown).toEqual([
-      { content: expect.stringContaining("Invalid complete host record JSON"), status: true },
+      { ...DOWN_LINE, content: expect.stringContaining("Invalid complete host record JSON") },
     ])
     expect(contents(pod.shown)[0]).toContain(recordsFile)
     expect(registrations()).toEqual([])
@@ -984,7 +990,7 @@ test("a start whose store never answers says so after a minute, and takes its ma
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
     await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
     expect(pod.shown).toEqual([
-      { content: expect.stringContaining("the store has not answered for"), status: true },
+      { ...DOWN_LINE, content: expect.stringContaining("the store has not answered for") },
     ])
     expect(contents(pod.shown)[0]).toContain(claudeHostRecordsFile(pod.configDir, FIRST))
 
@@ -1389,6 +1395,36 @@ test.each([
     const texts = await machine.texts()
     expect(texts).toEqual([isOwn ? WORDS : expect.stringContaining(WORDS)])
     expect(texts.includes(WORDS)).toBe(isOwn)
+  },
+)
+
+test.each([
+  ["a terminal", "a person's message", () => personMail()],
+  ["the bridge of a pod", "a person's message", () => personMail()],
+  ["the bridge of a pod", "a session's message", () => peerMail("evt-lost", WORDS).raw],
+] as const)(
+  "on %s, %s that a killed process handed over and lost shows once more, and says that it may be a repeat",
+  async (host, _, mail) => {
+    const raw = mail()
+    const machine = await new Machine().create()
+    machine.dispatch.stores(raw)
+    const killed = await claudeProcess(host, machine)
+    killed.harness("took it and lost its row")
+    killed.relay(raw)
+    await until("Claude Code to hold the message", killed.holds)
+    await killed.kill()
+    expect(await machine.texts()).toEqual([])
+
+    for (const _ of ["the next process", "the one after it"]) {
+      const next = await claudeProcess(host, machine)
+      expect(await next.settled(next.relay(raw))).toBe("done")
+      await next.kill()
+    }
+    const [text, ...others] = await machine.texts()
+    expect(text).toContain(WORDS)
+    expect(text?.endsWith(`\n${MAY_BE_A_REPEAT}`)).toBe(true)
+    expect(others).toEqual([])
+    expect(machine.dispatch.replies).toEqual([])
   },
 )
 

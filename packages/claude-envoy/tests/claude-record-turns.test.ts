@@ -11,6 +11,7 @@ import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/disp
 import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import type { ModCallResults } from "../hooks/mod-protocol"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
 import {
   type ClaudeRecordRuntime,
@@ -19,8 +20,12 @@ import {
 } from "../src/claude-record-delivery"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { ChannelNotificationOutcome } from "../src/envoy-channel-server"
-import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
-import { type ModSession, modSession } from "../src/mod-session"
+import {
+  ModRequestLateError,
+  ModRequestNotSentError,
+  ModRequestUnansweredError,
+} from "../src/mod-link"
+import { type ModSession, modSession, NoteRefused } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import {
   createUserTurnRouter,
@@ -265,6 +270,82 @@ test("Stop ambiguity waits for Dispatch then records terminal outcome and late d
   expect(updated.completions[0]?.shown).toBe(true)
 })
 
+test.each(["save it", "write it again"] as const)(
+  "a message whose Stop ended as not known is refused where the mod asks to %s afterwards",
+  async (asks) => {
+    const f = await fixture("late words")
+    const stop = Promise.withResolvers<"withdrawn" | "not-known">()
+    const turns: Parameters<ModSession["deliver"]>[0][] = []
+    const router = routerOn(f, f.runtime, {
+      deliver: async (turn) => {
+        turns.push(turn)
+        if (asks === "write it again") await turn.saveAttempt?.()
+        return { end: new Promise<never>(() => undefined) }
+      },
+    })
+    const input = { ...(await inputFor(f)), stopped: stop.promise }
+    const prepared = await router.prepareRecorded?.(input)
+    if (prepared === undefined) throw new Error("expected accepted person turn")
+    const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+    await work.admitted
+    stop.resolve("not-known")
+    expect((await work.effect).kind).toBe("stop-not-known")
+    const [turn] = turns
+    const answer = asks === "save it" ? turn?.saveAttempt?.() : turn?.mayWrite?.()
+    await expect(answer).rejects.toThrow("a Stop ended this message")
+  },
+)
+
+test("a Stop that ends as not known during the hand-over refuses the write and settles the message", async () => {
+  const f = await fixture("late words")
+  const stop = Promise.withResolvers<"withdrawn" | "not-known">()
+  const router = routerOn(f, f.runtime, {
+    deliver: async ({ saveAttempt }) => {
+      stop.resolve("not-known")
+      await settled()
+      await saveAttempt?.()
+      throw new Error("the write was allowed")
+    },
+  })
+  const input = { ...(await inputFor(f)), stopped: stop.promise }
+  const prepared = await router.prepareRecorded?.(input)
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  expect((await work.effect).kind).toBe("stop-not-known")
+})
+
+test("a message that the mod gives back is not answered, and is no possible repeat after a restart", async () => {
+  const f = await fixture("late words")
+  const end = Promise.withResolvers<never>()
+  end.promise.catch(() => undefined)
+  let replies = 0
+  const router = routerOn(f, f.runtime, {
+    deliver: async ({ saveAttempt }) => {
+      await saveAttempt?.()
+      return { end: end.promise }
+    },
+    reply: async () => {
+      replies++
+    },
+  })
+  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  await work.admitted
+  end.reject(new NoteRefused("Claude Code refused the message's row"))
+  await expect(work.effect).rejects.toThrow("Claude Code refused the message's row")
+  expect(replies).toBe(0)
+  const opened = await f.runtime.read()
+  const restarted = createClaudeRecordRuntime({
+    binding,
+    records: f.records,
+    now: f.runtime.now,
+    opened,
+  })
+  runtimes.add(restarted)
+  expect(restarted.mayBeRepeat(f.identity)).toBe(false)
+})
+
 test("a send the mod never answered is settled by its row, with no refusal posted", async () => {
   const f = await fixture("late words")
   const uuid = "55555555-5555-4555-8555-555555555555"
@@ -466,16 +547,10 @@ test("a command that a Stop meets at its reservation save has not run and is nam
   const release = Promise.withResolvers<void>()
   const records = {
     ...f.records,
-    async append(address: typeof binding, batch: Parameters<typeof f.records.append>[1]) {
-      const saved = await f.records.append(address, batch)
-      if (
-        batch.some(
-          (record) => record.kind === "command-state" && record.payload.state === "started",
-        )
-      ) {
-        reserving.resolve()
-        await release.promise
-      }
+    async appendIf(...start: Parameters<typeof f.records.appendIf>) {
+      const saved = await f.records.appendIf(...start)
+      reserving.resolve()
+      await release.promise
       return saved
     },
   }
@@ -836,13 +911,15 @@ function relayedSession(
 ) {
   const identity = new SessionIdentity(sessionId, "/tmp")
   const told: { readonly result: DeliveryReplyArgs; readonly from: string | undefined }[] = []
+  const keys: (string | undefined)[] = []
   const started: string[] = []
   const reply = async (
     _target: unknown,
-    { key: _, ...result }: DeliveryReplyArgs,
+    { key, ...result }: DeliveryReplyArgs,
     from?: string,
   ): Promise<void> => {
     told.push({ result, from })
+    keys.push(key)
   }
   const router = routerOn(f, runtime, {
     fork: async () => "the answer",
@@ -872,6 +949,7 @@ function relayedSession(
   })
   return {
     told,
+    keys,
     started,
     clear: () => identity.set("55555555-5555-4555-8555-555555555555"),
     resume: () => identity.set(sessionId),
@@ -1204,12 +1282,12 @@ async function cutOffAfterTheReply(f: Awaited<ReturnType<typeof fixture>>, raw: 
   await until("the person to be told", () => session.told.length > 0)
   await runtime.close()
   await answer
-  return session.told
+  return session
 }
 
-test("a command refused at a /clear neither runs nor gets a second answer, where a kill came before the record of the first", async () => {
+test("a command refused at a /clear does not run, and its answer is sent again under the same key, where a kill came before the record of the first", async () => {
   const f = await fixture("/compact")
-  const told = await cutOffAfterTheReply(f, f.raw)
+  const first = await cutOffAfterTheReply(f, f.raw)
   const later = relayedSession(f, f.runtime, {
     shows: [
       {
@@ -1223,24 +1301,33 @@ test("a command refused at a /clear neither runs nor gets a second answer, where
   })
   await later.send(f.raw).ended
   expect(later.started).toEqual([])
-  expect([...told, ...later.told]).toEqual([
+  expect(first.told).toEqual([
     {
       result: { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
       from: sessionId,
     },
   ])
-  expect(await firstAttempt(f)).toBe("answered-command")
+  expect(first.keys).toEqual([expect.any(String)])
+  expect({ told: later.told, keys: later.keys }).toEqual({ told: first.told, keys: first.keys })
   const [recorded] = (await f.runtime.read()).completions
-  expect(recorded?.outcome).not.toHaveProperty("answer.commandOutcome")
+  expect(recorded?.outcome).toMatchObject({
+    kind: "answered-command",
+    answer: { commandOutcome: "failed" },
+  })
 })
 
-test("a side question refused at a /clear is neither asked nor answered again, where a kill came before the record of the refusal", async () => {
+test("a side question refused at a /clear is not asked, and its refusal is sent again under the same key, where a kill came before the record of the refusal", async () => {
   const f = await fixture("ship it")
-  const told = await cutOffAfterTheReply(f, SIDE_QUESTION)
+  const first = await cutOffAfterTheReply(f, SIDE_QUESTION)
+  const refusal = { result: { error: MOVED_BTW_REFUSAL }, from: sessionId }
+  const at = first.told.findIndex(({ result }) => result.error === MOVED_BTW_REFUSAL)
+  expect(first.told.filter(({ result }) => result.error !== undefined)).toEqual([refusal])
+  expect(first.keys[at]).toEqual(expect.any(String))
   const later = relayedSession(f, f.runtime, {})
   await later.send(SIDE_QUESTION, true).ended
-  expect(later.told).toEqual([])
-  expect(told.filter(({ result }) => result.error === MOVED_BTW_REFUSAL)).toHaveLength(1)
+  expect(later.told).toEqual([refusal])
+  expect(later.keys).toEqual([first.keys[at]])
+  expect(later.started).toEqual([])
 })
 
 test("a final command answer and its completion wait for a known-landed Dispatch reply", async () => {
@@ -1323,7 +1410,11 @@ test("a command whose mark for the release without records cannot be saved does 
   await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
   expect({ launched, marks: marked.length }).toEqual({ launched: 0, marks: 1 })
   expect(told).toEqual([
-    { body: expect.stringContaining("its result is not known"), followUp: true },
+    {
+      body: expect.stringContaining("its result is not known"),
+      followUp: true,
+      key: expect.any(String),
+    },
   ])
 })
 
@@ -1369,6 +1460,7 @@ async function takenOnClock(
     readonly firstUpgradedAt?: number
     readonly accepts?: () => void | Promise<void>
     readonly silentFrom?: "taken" | "queued" | "started"
+    readonly refusalMs?: number
     readonly inPane?: boolean
     readonly showing?: Promise<void>
     readonly command?: () => Promise<string>
@@ -1381,8 +1473,16 @@ async function takenOnClock(
   const refused = Promise.withResolvers<void>()
   const store = { isSilent: false, refused: refused.promise }
   let refusedCommandSave = false
+  let refusalMs = options.refusalMs ?? 0
+  const savesCommand = (state: "queued" | "started"): void => {
+    if (refusedCommandSave || options.silentFrom !== state) return
+    refusedCommandSave = true
+    store.isSilent = true
+  }
   const answers = async <Answer>(call: () => Promise<Answer>) => {
     if (!store.isSilent) return await call()
+    clock.at += refusalMs
+    refusalMs = 0
     return { kind: "unavailable", reason: "the store is down" } as const
   }
   const runtime = createClaudeRecordRuntime({
@@ -1390,17 +1490,12 @@ async function takenOnClock(
     records: {
       ...f.records,
       async append(address, batch) {
-        if (
-          !refusedCommandSave &&
-          batch.some(
-            (record) =>
-              record.kind === "command-state" && record.payload.state === options.silentFrom,
-          )
-        ) {
-          refusedCommandSave = true
-          store.isSilent = true
-        }
+        if (batch.some(({ kind }) => kind === "command-state")) savesCommand("queued")
         return await answers(() => f.records.append(address, batch))
+      },
+      async appendIf(...start) {
+        savesCommand("started")
+        return await answers(() => f.records.appendIf(...start))
       },
       prepareCard: (...card) => answers(() => f.records.prepareCard(...card)),
       findHeldRow: (...held) => answers(() => f.records.findHeldRow(...held)),
@@ -1502,19 +1597,22 @@ const RUN: { ran: string[]; told: DeliveryReplyArgs[] } = {
 const MINUTE = 60_000
 
 test.each([
-  ["queued", MINUTE - 1, "runs", RUN],
-  ["queued", MINUTE, "does not run, and its person is told so once", NOT_RUN],
-  ["started", MINUTE - 1, "runs", RUN],
+  ["queued", 0, MINUTE - 1, "runs", RUN],
+  ["queued", 0, MINUTE, "does not run, and its person is told so once", NOT_RUN],
+  ["queued", 4_000, MINUTE - 4_001, "runs", RUN],
+  ["queued", 4_000, MINUTE - 4_000, "does not run, and its person is told so once", NOT_RUN],
+  ["started", 0, MINUTE - 1, "runs", RUN],
   [
     "started",
+    0,
     MINUTE,
     "does not run, and its person is told that its result is not known",
     NOT_KNOWN,
   ],
 ] as const)(
-  "a command that the store does not save as %s for %d ms %s",
-  async (silentFrom, silentMs, _, expected) => {
-    const { clock, store, ran, told, send } = await takenOnClock({ silentFrom })
+  "a command that the store does not save as %s, with a refusal after %d ms and %d ms more, %s",
+  async (silentFrom, refusalMs, silentMs, _, expected) => {
+    const { clock, store, ran, told, send } = await takenOnClock({ silentFrom, refusalMs })
     const sent = send()
     await store.refused
     clock.at += silentMs
@@ -1841,6 +1939,74 @@ function sideQuestionsOn(
     stderr: () => undefined,
   })
 }
+
+type ForkEnd = Error | ModCallResults["model.fork"]
+
+const FORK_ENDS: readonly {
+  readonly how: string
+  readonly reason: string
+  readonly end: (reason: string) => ForkEnd
+  readonly isInternal: boolean
+  readonly isLogged: boolean
+}[] = [
+  {
+    how: "that Claude Code left open past its limit tells its person no internal error",
+    reason: "the mod did not answer model.fork within 600000 ms",
+    end: (reason) => new ModRequestLateError(reason),
+    isInternal: true,
+    isLogged: true,
+  },
+  {
+    how: "that the end of the link cut off tells its person that reason",
+    reason: "the mod link closed before the mod answered",
+    end: (reason) => new ModRequestUnansweredError(reason),
+    isInternal: false,
+    isLogged: false,
+  },
+  {
+    how: "that comes before the session's first answer tells its person no code word",
+    reason: "nothing-to-fork",
+    end: (reason) => ({ isAnswered: false, reason }),
+    isInternal: true,
+    isLogged: false,
+  },
+  {
+    how: "that Claude Code refuses otherwise tells its person that reason",
+    reason: "empty-reply",
+    end: (reason) => ({ isAnswered: false, reason }),
+    isInternal: false,
+    isLogged: false,
+  },
+]
+
+test.each(FORK_ENDS)("a side question $how", async ({ reason, end, isInternal, isLogged }) => {
+  const f = await fixture("what blocks it?", { mode: "btw" })
+  const warned: string[] = []
+  const told: DeliveryReplyArgs[] = []
+  const { fork } = modSession({
+    link: {
+      connected: () => true,
+      async request() {
+        const ended = end(reason)
+        if (ended instanceof Error) throw ended
+        return ended as never
+      },
+    },
+    warn: (line) => {
+      warned.push(line)
+    },
+  })
+  const delivery = sideQuestionsOn("Claude Code", f, f.runtime, {
+    ask: () => fork("what blocks it?"),
+    reply: async (_, result) => {
+      told.push(result)
+    },
+  })
+  await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
+  expect(told).toHaveLength(1)
+  expect(told[0]?.error?.includes(reason)).toBe(!isInternal)
+  expect(warned).toEqual(isLogged ? [expect.stringContaining(reason)] : [])
+})
 
 test.each([...HOSTS])(
   "on %s, a side question is done only once Dispatch has its answer, and a repeat asks nothing, also after a restart",

@@ -55,6 +55,8 @@ export class ModRequestUnansweredError extends Error {
   override readonly name = "ModRequestUnansweredError"
 }
 
+export class ModRequestLateError extends ModRequestUnansweredError {}
+
 export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
 }
@@ -527,9 +529,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
             ? new ModRequestNotSentError(
                 `the mod request ${call} was not sent before its ${timeoutMs} ms timeout`,
               )
-            : new ModRequestUnansweredError(
-                `the mod did not answer ${call} within ${timeoutMs} ms`,
-              ),
+            : new ModRequestLateError(`the mod did not answer ${call} within ${timeoutMs} ms`),
         )
       }, timeoutMs)
       timer.unref()

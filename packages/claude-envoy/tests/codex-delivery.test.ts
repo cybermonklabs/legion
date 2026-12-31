@@ -37,6 +37,7 @@ import {
   sentRuns,
   takeInbox,
   takenBy,
+  waitingItems,
 } from "../src/codex/codex-inbox"
 import { RUN_ID_MAX_MS } from "../src/codex/codex-run-claims"
 import { codexCardNotifier } from "../src/codex/codex-server"
@@ -734,6 +735,82 @@ describe("createCodexDelivery", () => {
       { content: "turn status", status: true },
     ])
     delivery.stop()
+  })
+
+  test("a line of an outage takes the place of the one before it that no hook has shown, and its end takes that one away", async () => {
+    const directory = inbox()
+    const { delivery } = harness(directory)
+    const tell = async (content: string, of: string, isOver = false): Promise<void> =>
+      await delivery.deliver({ content, status: true, line: { of, isOver } })
+    const contents = async (): Promise<readonly string[]> =>
+      (await waitingItems(directory)).map(({ item }) => item.content)
+
+    await tell("the listener does not answer", "listener")
+    await tell("the file is damaged", "records")
+    await tell("the file is gone", "records")
+    expect(await contents()).toEqual(["the listener does not answer", "the file is gone"])
+    await tell("the records answer", "records", true)
+    expect(await contents()).toEqual(["the listener does not answer"])
+
+    expect(await takeInbox(directory, "hook")).toHaveLength(1)
+    await tell("the listener answers", "listener", true)
+    expect(await contents()).toEqual(["the listener answers"])
+    delivery.stop()
+  })
+
+  test("a line about one session waits in that session's inbox alone, and neither it nor its end takes away a line of another session", async () => {
+    const inboxes = inbox()
+    const inboxOf = (session: string): string => join(inboxes, session)
+    const delivery = codexDelivery({
+      inboxDirectory: inboxOf,
+      sessionId: () => "left",
+      queue: async () => undefined,
+    })
+    const tell = async (session: string, content: string, isOver = false): Promise<void> => {
+      const line = { of: "records", isOver }
+      await delivery.deliver({ content, status: true, line }, undefined, session)
+    }
+    const contents = async (session: string): Promise<readonly string[]> =>
+      (await waitingItems(inboxOf(session))).map(({ item }) => item.content)
+    const waiting = async () => ({ left: await contents("left"), back: await contents("back") })
+
+    await tell("left", "the file of the left session is damaged")
+    await tell("back", "the file of the other session is damaged")
+    expect(await waiting()).toEqual({
+      left: ["the file of the left session is damaged"],
+      back: ["the file of the other session is damaged"],
+    })
+    await tell("back", "the records of the other session answer", true)
+    expect(await waiting()).toEqual({
+      left: ["the file of the left session is damaged"],
+      back: [],
+    })
+
+    expect(await takeInbox(inboxOf("left"), "hook")).toHaveLength(1)
+    await tell("back", "the file of the other session is damaged again")
+    await tell("left", "the records of the left session answer", true)
+    expect(await waiting()).toEqual({
+      left: ["the records of the left session answer"],
+      back: ["the file of the other session is damaged again"],
+    })
+    await delivery.stop()
+  })
+
+  test("a line about the session that a person goes back to goes in although the one that they left has ended", async () => {
+    const inboxes = inbox()
+    const delivery = codexDelivery({
+      inboxDirectory: (session) => join(inboxes, session),
+      sessionId: () => "left",
+      queue: async () => undefined,
+    })
+    const line = { content: "the file is damaged", status: true } as const
+    delivery.sessionEnded()
+    await delivery.deliver(line, undefined, "back")
+    expect((await waitingItems(join(inboxes, "back"))).map(({ item }) => item)).toEqual([line])
+    await expect(delivery.deliver(line, undefined, "left")).rejects.toThrow(
+      "the Codex session ended",
+    )
+    await delivery.stop()
   })
 
   test("a status line goes in at once while a message before it is still being placed, and the message behind it does not wait until the hook takes it", async () => {

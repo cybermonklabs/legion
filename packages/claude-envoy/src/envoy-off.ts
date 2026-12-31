@@ -32,6 +32,7 @@ export function inboundOffChannelSession(options: {
         role,
       })
     },
+    whileClaiming: (_role, claim) => claim(),
     stopping,
     shutdown: async () => {
       shutDown = true
