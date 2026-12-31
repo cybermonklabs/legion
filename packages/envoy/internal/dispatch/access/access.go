@@ -359,7 +359,7 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			where (select open_viewer and check_projects from viewer) and id not in (select id from placed where recorded)
 			offset 0
 		) unrecorded
-		where exists (select 1 from public.session_owners owner where owner.session_id = unrecorded.id collate "default" offset 0)
+		where exists (select 1 from public.session_owners owner where owner.session_id = unrecorded.id offset 0)
 	), listener as materialized (
 		select entry.key collate "C" as id
 		from viewer
