@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/lenses", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/lenses"),
 		Description: "The lenses on one node, on=<address>, with their findings, risks and triggered chains, " +
 			"in invocation order: " + lensNodeText + ". " + lensAnswerText("/api/v2/references") + " Instead, chain=<lens address> reads only that lens's entire visible chain in " +

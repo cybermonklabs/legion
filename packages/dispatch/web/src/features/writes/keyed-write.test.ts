@@ -100,7 +100,7 @@ async function verdictAfter(
     let attempts = 0;
     const ended = writeUnderKey(
       ({ sent }) => {
-        sent?.({ method: "PUT", path: "/api/v1/asks/ask-1/snooze" });
+        sent?.({ method: "PUT", path: "/api/v2/projects/CORE/access" });
         const failure = failures[Math.min(attempts, failures.length - 1)];
         attempts += 1;
         return Promise.reject(failure);
@@ -122,15 +122,15 @@ async function verdictAfter(
 }
 
 test("a refusal after an attempt the page had no answer to is no verdict that nothing was made", async () => {
-  const pastMoment = () =>
-    new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is in the past" });
+  const badInput = () =>
+    new ApiError(400, { code: "INVALID_INPUT", error: "restricted is not a boolean" });
   const lost = () =>
-    new NetworkError("/api/v1/asks/ask-1/snooze", new TypeError("Failed to fetch"));
+    new NetworkError("/api/v2/projects/CORE/access", new TypeError("Failed to fetch"));
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
 
-  expect(await verdictAfter([pastMoment()])).toBe(true);
+  expect(await verdictAfter([badInput()])).toBe(true);
   expect(await verdictAfter([lapsed(), lapsed()])).toBe(true);
-  expect(await verdictAfter([lost(), pastMoment()])).toBe(false);
+  expect(await verdictAfter([lost(), badInput()])).toBe(false);
   expect(
     await verdictAfter([
       new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
@@ -156,7 +156,7 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
   expect(
     await verdictAfter(
-      [new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is in the past" })],
+      [new ApiError(400, { code: "INVALID_INPUT", error: "restricted is not a boolean" })],
       "PUT"
     )
   ).toBe(false);

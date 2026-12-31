@@ -421,9 +421,9 @@ func TestAPrivateProjectsDocumentsAreMissingAtEveryCutToAPersonItDoesNotList(t *
 	}
 }
 
-// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
-// another document of its issue, or of its project where neither is on an issue, names the ask it
-// copies, open as it was then, though the ask was answered since.
+// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that holds an ask block, on an
+// issue or on a project alone, shows its ask, open as it was then, though the ask was answered since.
+// The text of a document that copies the block names the ask it copies.
 func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clock.Real(), Settle: 20 * time.Millisecond})
@@ -442,12 +442,14 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 		apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+copied+"/text", cut), true)
-		asks := apitest.AskLines(apitest.DecodeBody[struct {
-			Asks []model.TextAsk `json:"asks"`
-		}](t, then).Asks)
-		if then.Code != http.StatusOK || !strings.Contains(asks, `#wave state="open" copied_from="`+wave+`"`) {
-			t.Errorf("the text of a copy on %s as of the cut: status=%d with these asks, want its block open and copied from %s:\n%s", owner, then.Code, wave, asks)
+		for document, want := range map[string]string{source: `#wave state="open"`, copied: `#wave state="open" copied_from="` + wave + `"`} {
+			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+			asks := apitest.AskLines(apitest.DecodeBody[struct {
+				Asks []model.TextAsk `json:"asks"`
+			}](t, then).Asks)
+			if then.Code != http.StatusOK || !strings.Contains(asks, want) {
+				t.Errorf("the text on %s as of the cut: status=%d with these asks, want %s:\n%s", owner, then.Code, want, asks)
+			}
 		}
 	}
 }
