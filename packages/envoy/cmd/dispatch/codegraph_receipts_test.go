@@ -673,6 +673,8 @@ type receiptStorage struct {
 	centralIndexEntriesField                               string
 	centralRetired                                         []codegraphbases.RetiredEntry
 	noSeedReceipts                                         bool
+	westWithdrawn                                          []string
+	westIndexBody                                          []byte
 	refuseCentralSeedPage                                  bool
 	centralProductionMarker                                atomic.Bool
 	observationReads                                       atomic.Int32
@@ -805,6 +807,10 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 				return
 			}
 			w.Header().Set("X-Goog-Generation", "31")
+			if !central && f.westIndexBody != nil {
+				_, _ = w.Write(f.westIndexBody)
+				return
+			}
 			ref := func(name string, version int) map[string]any {
 				return map[string]any{"object": name, "objectGeneration": version, "size": 51, "sha256": receiptEngine}
 			}
@@ -826,9 +832,13 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 			if central && f.centralRetired != nil {
 				retired = f.centralRetired
 			}
+			withdrawn := []string{}
+			if !central && f.westWithdrawn != nil {
+				withdrawn = f.westWithdrawn
+			}
 			write(map[string]any{
 				"engine":     map[string]any{"hash": receiptEngine, "release": "v1.2.3", "settings": map[string]string{}},
-				entriesField: entries, "withdrawn": []string{}, "retired": retired,
+				entriesField: entries, "withdrawn": withdrawn, "retired": retired,
 			})
 			return
 		}

@@ -455,13 +455,14 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 	}
 	successes := 0
 	pendingMaintenanceSuccess := false
+	indexes := b.receiptIndexes(ctx, request, buckets)
 	for i, region := range codegraphRegions {
 		var regional codegraphsched.BucketResult
 		regionErr := errors.Join(scans[i].listing, scans[i].unread)
 		if regionErr != nil {
 			regional = codegraphsched.BucketResult{Result: "unresolved", Reason: regionErr.Error()}
 		} else {
-			regional = b.joinReceiptRegion(ctx, buckets[region], region, request, result.Pods, pods)
+			regional = b.joinReceiptRegion(ctx, buckets[region], region, request, result.Pods, pods, indexes)
 		}
 		if codegraphReceiptSuccess(regional.Result) {
 			successes++
@@ -600,7 +601,7 @@ func codegraphReceiptSuccess(outcome string) bool {
 	return outcome == "ok" || outcome == "skipped" || outcome == "superseded"
 }
 
-func (b *codegraphBackend) joinReceiptRegion(ctx context.Context, bucket, region string, request codegraphsched.JobRequest, orderedPods []string, pods map[string]codegraphTerminalReceipt) codegraphsched.BucketResult {
+func (b *codegraphBackend) joinReceiptRegion(ctx context.Context, bucket, region string, request codegraphsched.JobRequest, orderedPods []string, pods map[string]codegraphTerminalReceipt, indexes func() (codegraphbases.RepositoryIndexes, error)) codegraphsched.BucketResult {
 	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
 	fallback := codegraphsched.BucketResult{Result: "unresolved"}
@@ -625,7 +626,7 @@ func (b *codegraphBackend) joinReceiptRegion(ctx context.Context, bucket, region
 				problems = append(problems, fmt.Errorf("%s: %w", receipt.name, err))
 				continue
 			}
-			entry, observed, err := b.verifyTerminalRegion(read, bucket, request, receipt.payload, status)
+			entry, observed, err := b.verifyTerminalRegion(read, bucket, request, receipt.payload, status, indexes)
 			if observation == nil {
 				observation = observed
 			} else if observed != nil {
@@ -636,6 +637,10 @@ func (b *codegraphBackend) joinReceiptRegion(ctx context.Context, bucket, region
 			if err == nil {
 				joined.Entry = entry
 				joined.ObservedIndex = observation
+				if status.Result != "ok" {
+					pair, _ := indexes()
+					joined.Reason = strings.Join(pair.Withdrawals.Unread, "\n")
+				}
 				return joined
 			}
 			problems = append(problems, fmt.Errorf("%s: %w", receipt.name, err))
@@ -648,7 +653,7 @@ func (b *codegraphBackend) joinReceiptRegion(ctx context.Context, bucket, region
 	return fallback
 }
 
-func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket string, request codegraphsched.JobRequest, receipt codegraphbases.RunResult, status codegraphbases.BucketResult) (string, *codegraphsched.IndexObservation, error) {
+func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket string, request codegraphsched.JobRequest, receipt codegraphbases.RunResult, status codegraphbases.BucketResult, indexes func() (codegraphbases.RepositoryIndexes, error)) (string, *codegraphsched.IndexObservation, error) {
 	switch request.Kind {
 	case codegraphsched.KindFetchProbe:
 		if status.Result != "ok" || receipt.Cluster != request.ExpectedCluster {
@@ -679,7 +684,7 @@ func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket stri
 		}
 		return "", observation, errors.New("retirement left listed generations")
 	case codegraphsched.KindUpdate, codegraphsched.KindFull:
-		return b.verifyReceiptPublication(ctx, bucket, request, receipt, status)
+		return b.verifyReceiptPublication(ctx, bucket, request, receipt, status, indexes)
 	default:
 		return "", nil, fmt.Errorf("unknown terminal Job kind %q", request.Kind)
 	}
@@ -694,17 +699,45 @@ func (b *codegraphBackend) readReceiptIndex(ctx context.Context, bucket string, 
 	return index, b.indexObservation(bucket, request.Source, request.Engine, index, err != nil), err
 }
 
-func (b *codegraphBackend) verifyReceiptPublication(ctx context.Context, bucket string, request codegraphsched.JobRequest, receipt codegraphbases.RunResult, status codegraphbases.BucketResult) (string, *codegraphsched.IndexObservation, error) {
+func (b *codegraphBackend) receiptIndexes(ctx context.Context, request codegraphsched.JobRequest, buckets codegraphbases.BucketPair) func() (codegraphbases.RepositoryIndexes, error) {
+	return sync.OnceValues(func() (codegraphbases.RepositoryIndexes, error) {
+		read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+		defer cancel()
+		return b.store.ReadRepositoryIndexes(read, buckets, request.Source.Repo, request.Source.RepositoryID, request.Engine.Hash)
+	})
+}
+
+func (b *codegraphBackend) receiptBucketIndex(bucket string, request codegraphsched.JobRequest, indexes codegraphbases.RepositoryIndexes) (codegraphbases.Index, *codegraphsched.IndexObservation, error) {
+	read := indexes.Buckets[bucket]
+	if reason := unreadIndexReason(indexes.Withdrawals, bucket); reason != "" {
+		return codegraphbases.Index{}, nil, &unreadIndexError{reason: reason, err: read.Err}
+	}
+	if read.Err != nil {
+		return codegraphbases.Index{}, nil, read.Err
+	}
+	if err := codegraphbases.CheckIndexEngine(bucket, read.Index, storedCodegraphEngine(request.Engine)); err != nil {
+		return codegraphbases.Index{}, nil, err
+	}
+	_, err := indexSequenceState(read.Index)
+	return read.Index, b.indexObservation(bucket, request.Source, request.Engine, read.Index, err != nil), err
+}
+
+func (b *codegraphBackend) verifyReceiptPublication(ctx context.Context, bucket string, request codegraphsched.JobRequest, receipt codegraphbases.RunResult, status codegraphbases.BucketResult, indexes func() (codegraphbases.RepositoryIndexes, error)) (string, *codegraphsched.IndexObservation, error) {
 	if status.Result == "ok" && status.Entry != receipt.Generation {
 		return "", nil, fmt.Errorf("published generation %q differs from Pod generation %q", status.Entry, receipt.Generation)
 	}
-	index, observation, err := b.readReceiptIndex(ctx, bucket, request)
+	pair, err := indexes()
+	if err != nil {
+		return "", nil, err
+	}
+	index, observation, err := b.receiptBucketIndex(bucket, request, pair)
 	if err != nil {
 		return "", observation, err
 	}
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
-		if codegraphbases.EntryWithdrawn(index, entry) || (status.Entry != "" && entry.Generation != status.Entry) {
+		withdrawn := codegraphbases.EntryWithdrawn(index, entry) || status.Result != "ok" && pair.Withdrawals.Withdrawn(entry.Generation)
+		if withdrawn || (status.Entry != "" && entry.Generation != status.Entry) {
 			continue
 		}
 		if status.Result == "superseded" && entry.RunSequence <= request.RunSequence {
