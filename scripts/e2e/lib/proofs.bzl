@@ -124,7 +124,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
 DAEMON_PROOFS = {
     "child-adoption.sh": "medium",
     "sub-architect.sh": "small",
-    "task-copies.sh": "medium",
+    "task-copies.sh": "small",
 }
 
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}
@@ -214,8 +214,8 @@ def live_proofs():
     owner_install = ":owner_node_modules_archive"
     daemon_proof_test(
         script = "owner-steps-client.sh",
-        size = "medium",
-        deadline = _DEADLINES["medium"],
+        size = "small",
+        deadline = _DEADLINES["small"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
         tools = ["gh", "git", "jq", "tmux"],
         data = [

@@ -612,8 +612,8 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 				c := r.d.claim(spec.Claim)
 				return c.Generation == spec.Generation && c.Session == previous.start.Session && c.InTurn
 			})
-			l.note("D's session %s was told by relaunch notice %s that its process died in the task's turn, in generation %d under launch %d, after generation %d under launch %d ended",
-				previous.start.Session, frame.DeliveryID, spec.Generation, bound.Launch, previous.start.Generation, previous.start.Launch)
+			l.note("D's session %s, now in generation %d under launch %d, was first sent prompt %s, a relaunch delivery with a message and no task launch, after launch %d recorded its end of generation %d; the session then took its turn",
+				previous.start.Session, spec.Generation, bound.Launch, frame.DeliveryID, previous.start.Launch, previous.start.Generation)
 			return
 		}
 	}

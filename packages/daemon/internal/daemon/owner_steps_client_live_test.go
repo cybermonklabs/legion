@@ -332,7 +332,9 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerSt
 	}
 	home := t.TempDir()
 	r := newTasksPodRig(t, &proof, false)
-	options := scratchDispatchOptions{root: root, natsURL: proof.cfg.NatsURLs[0], github: r.githubURL}
+	// createsStaged: the plans below give each task a role, which this Dispatch build reads but
+	// creates only with its staged block attributes on.
+	options := scratchDispatchOptions{root: root, natsURL: proof.cfg.NatsURLs[0], github: r.githubURL, env: slices.Clone(createsStaged)}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}
@@ -648,12 +650,32 @@ func (l *ownerStepsClientLive) olderReads(older string) {
 		if !bare.OK {
 			t.Fatalf("the contract %d client's state read as it makes it %s, want it served: a client from contract %d on presents its claim's credential", l.oldContract, bare, credential)
 		}
+		if err := olderStateNames(bare.Answer, older, architect.session); err != nil {
+			t.Fatalf("the contract %d client's state read as it makes it: %v", l.oldContract, err)
+		}
 	} else if err := refused(bare, http.StatusForbidden, ""); err != nil {
 		t.Fatalf("the older client's state read with no credential: %v", err)
 	}
 	state := l.older(architect, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
 	if !state.OK {
 		t.Fatalf("the older client's state read of %s %s", older, state)
+	}
+	if err := olderStateNames(state.Answer, older, architect.session); err != nil {
+		t.Fatalf("the older client's state read of %s: %v", older, err)
+	}
+	// Control: the same answer with its issue taken out fails that check, so a daemon that served
+	// the read without the issue could not pass it.
+	var stripped map[string]json.RawMessage
+	if err := json.Unmarshal(state.Answer, &stripped); err != nil {
+		t.Fatalf("the older client's state answer is not an object: %v: %s", err, state.Answer)
+	}
+	delete(stripped, "issue")
+	withoutIssue, err := json.Marshal(stripped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if olderStateNames(withoutIssue, older, architect.session) == nil {
+		t.Fatalf("control: the older client's state answer with no issue %s passed the check of its issue and architect", withoutIssue)
 	}
 	planRoutes := l.oldContract >= api.OwnerPlanContract
 	for _, route := range []string{"planRegister", "taskStop"} {
@@ -689,9 +711,38 @@ func (l *ownerStepsClientLive) olderReads(older string) {
 	if all != logged {
 		t.Fatalf("control: %d no-plugin-source lines in all, %d of them for %s at contract %d; want no line for another claim or contract", all, logged, architect.token, l.oldContract)
 	}
-	l.note("contract %d client, run by its own driver from %s: state() as it makes it %s; state() %s; methods %v; register() at its own contract %s, and the daemon, which names no plugin versions, logged %q for claim %s at contract %d against %d (%d lines, %d before the call; control: %d such lines in all, so none for any other claim or contract)",
-		l.oldContract, l.oldTree, bare, state, state.Methods, registered, supervise.NoPluginSourceMessage, architect.token, l.oldContract, api.DaemonAPIVersion(),
+	l.note("contract %d client, run by its own driver from %s: state() as it makes it %s; state() %s, naming issue %s and architect session %s (control: the same answer without its issue fails that check); methods %v; register() at its own contract %s, and the daemon, which names no plugin versions, logged %q for claim %s at contract %d against %d (%d lines, %d before the call; control: %d such lines in all, so none for any other claim or contract)",
+		l.oldContract, l.oldTree, bare, state, older, architect.session, state.Methods, registered, supervise.NoPluginSourceMessage, architect.token, l.oldContract, api.DaemonAPIVersion(),
 		logged, before, all)
+}
+
+// olderStateNames checks an older client's state answer, the pinned driver's {issue, held,
+// settings}: it must carry the issue it asked for, by that issue's key, with the architect's
+// session on the architect's claim.
+func olderStateNames(answer json.RawMessage, issue, session string) error {
+	var read struct {
+		Issue *struct {
+			Key     string `json:"key"`
+			Workers map[string]struct {
+				Claim struct {
+					Session string `json:"session"`
+				} `json:"claim"`
+			} `json:"workers"`
+		} `json:"issue"`
+	}
+	if err := json.Unmarshal(answer, &read); err != nil {
+		return fmt.Errorf("answer %s: %w", answer, err)
+	}
+	if read.Issue == nil {
+		return fmt.Errorf("answer %s carries no issue, want %s", answer, issue)
+	}
+	if read.Issue.Key != issue {
+		return fmt.Errorf("answer names issue %q, want %s", read.Issue.Key, issue)
+	}
+	if got := read.Issue.Workers[string(claim.RoleArchitect)].Claim.Session; got != session {
+		return fmt.Errorf("answer names architect session %q for %s, want %s", got, issue, session)
+	}
+	return nil
 }
 
 // noPluginSourceLines reads one snapshot of the daemon's log and counts the lines that say the
