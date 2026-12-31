@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -568,7 +568,7 @@
- 	switch {
- 	case stateErr != nil:
- 		return nil, stateErr
--	case held:
-+	case held && seq == 0:
- 		return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)
+@@ -595,7 +595,7 @@
+ 		case !held:
+ 			return nil, err
+ 		case again:
+-			return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)
++			return nil, err
+ 		}
  	}
- 	return nil, err
+ }

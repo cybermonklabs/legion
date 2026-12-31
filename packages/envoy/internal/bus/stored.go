@@ -546,26 +546,40 @@ func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64
 	}
 }
 
+type removedRequest struct {
+	Listed bool `json:"deleted_details"`
+}
+
 func (c *Client) holdsSequence(ctx context.Context, seq uint64) (bool, error) {
-	type stateRequest struct {
-		Deleted bool `json:"deleted_details"`
-	}
-	info, err := c.leaderStreamInfo(ctx, "state info", stateRequest{})
+	return holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+		info, err := c.leaderStreamInfo(ctx, "state info", removed)
+		if err != nil {
+			return jetstream.StreamState{}, err
+		}
+		return jetstream.StreamState{FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq, NumDeleted: int(info.State.NumDeleted), Deleted: info.State.Deleted}, nil
+	}, func() (uint64, error) {
+		first, err := c.NextStoredMessage(ctx, ">", 1)
+		return first.Sequence, err
+	})
+}
+
+func holdsSequence(seq uint64, read func(removedRequest) (jetstream.StreamState, error), firstReadable func() (uint64, error)) (bool, error) {
+	state, err := read(removedRequest{})
 	if err != nil {
 		return false, err
 	}
-	inside := func() bool { return seq >= info.State.FirstSeq && seq <= info.State.LastSeq }
+	inside := func() bool { return seq >= state.FirstSeq && seq <= state.LastSeq }
 	switch {
-	case !inside() || info.State.NumDeleted == 0 || seq == info.State.FirstSeq:
+	case !inside() || state.NumDeleted == 0 || seq == state.FirstSeq:
 		return inside(), nil
-	case info.State.NumDeleted > listedDeletedMax:
-		first, err := c.NextStoredMessage(ctx, ">", 1)
-		return err == nil && first.Sequence <= seq, err
+	case state.NumDeleted > listedDeletedMax:
+		first, err := firstReadable()
+		return err == nil && first <= seq, err
 	}
-	if info, err = c.leaderStreamInfo(ctx, "state info", stateRequest{Deleted: true}); err != nil {
+	if state, err = read(removedRequest{Listed: true}); err != nil {
 		return false, err
 	}
-	return inside() && !slices.Contains(info.State.Deleted, seq), nil
+	return inside() && !slices.Contains(state.Deleted, seq), nil
 }
 
 // StoredReadsAtOnce is how many reads by number a client has open on the server at once, all its callers together, with

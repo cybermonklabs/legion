@@ -104,6 +104,22 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 	}
 }
 
+// HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports
+// whether the leader of stream holds a message at seq, though it cannot read it.
+func HoldsSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (bool, error) {
+	held, err := holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+		info, err := leaderInfo(ctx, api, stream, removed)
+		return info.State, err
+	}, func() (uint64, error) {
+		first, err := NextValue(ctx, api, stream, ">", 1)
+		return first.Seq, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
+	}
+	return held, nil
+}
+
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
@@ -115,8 +131,6 @@ type leaderAnswer struct {
 	State  jetstream.StreamState
 	Config jetstream.StreamConfig
 }
-
-var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
 
 func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
 	var body []byte
@@ -135,8 +149,8 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
-		return leaderAnswer{}, errNotLeader
+	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
+		return leaderAnswer{}, err
 	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
 }
