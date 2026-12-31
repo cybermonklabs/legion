@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -45,9 +46,109 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 				t.Fatalf("the tester's move = %d %s, want 200", answer.Code, answer.Body)
 			}
 			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the build is broken", By: tester.token,
-				PhaseEntry: tc.entry, Task: plan.DefaultTask}}
+				Generation: 1, PhaseEntry: tc.entry, Task: plan.DefaultTask}}
 			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("facts = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+// A worker can ask for its move while its turn's start is still in its stream, and until that start is applied the claim
+// serves the task before it.
+func TestAMoveBackNamesTheRunWhoseTurnStartsInTheStreamItWaitsFor(t *testing.T) {
+	t.Parallel()
+	const key, second = "LEGION-208", "outbox:tester-of-run-2"
+	r := newAwaitRig(t)
+	recordtest.Seed(t, r.h.store.Pool(), record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: testProject, Title: key, Generation: 2, Status: "in_progress"}, phase.Testing)
+	tester := newLiveClaim(t, r.h, key, claim.RoleTester)
+	r.runs(t, key, testingPlace, tester.token)
+	machine := tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:tester-of-run-1", Task: "Test.", Phase: phase.Testing, Generation: 1, Entry: 3, Role: claim.RoleTester})
+	if err := machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+		t.Fatalf("end the turn of run 1: %v", err)
+	}
+	if err := machine.Handle(t.Context(), supervise.RequestDeliver{Claim: tester.token, ID: second, Task: "Test again.", Phase: phase.Testing,
+		Generation: 2, Entry: 9, Role: claim.RoleTester}); err != nil {
+		t.Fatalf("deliver the task of run 2: %v", err)
+	}
+	if served := machine.Claim(); served.ServingRun() != 1 || served.ServingEntry(claim.RoleTester) != 3 {
+		t.Fatalf("before the stream is read the claim serves run %d at entry %d, want run 1 at entry 3: the case's own premise", served.ServingRun(), served.ServingEntry(claim.RoleTester))
+	}
+	r.drains = func(ctx context.Context, token claim.Token) {
+		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: second}); err != nil {
+			t.Errorf("start the turn of run 2: %v", err)
+		}
+	}
+
+	answer := r.h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{GrantID: tester.grant(t), To: phase.Implementing,
+		Reason: "the build is broken"}, nil)
+
+	if answer.Code != http.StatusOK || len(r.made()) != 1 {
+		t.Fatalf("the tester's move = %d %s after %d waits for its stream, want 200 after one", answer.Code, answer.Body, len(r.made()))
+	}
+	want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the build is broken", By: tester.token,
+		Generation: 2, PhaseEntry: 9, Task: plan.DefaultTask}}
+	if got := r.facts.recorded(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("facts = %#v, want %#v", got, want)
+	}
+}
+
+func TestAMoveBackOfAWorkerWhoseClaimPassedOnDuringItsWaitIsRefused(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	next := supervise.RequestDeliver{ID: "outbox:tester-of-run-2", Task: "Test again.", Phase: phase.Testing, Generation: 2, Entry: 9, Role: claim.RoleTester}
+	for name, tc := range map[string]struct {
+		during func(*testing.T, *awaitRig, *liveClaim)
+		task   string
+		stands bool
+	}{
+		"another registration of the claim works the next run": {during: func(t *testing.T, _ *awaitRig, tester *liveClaim) {
+			tester.replaceRegistration(t)
+			tester.worksTask(t, next)
+		}},
+		"another registration of the claim works another task than the move names": {task: "gone", during: func(t *testing.T, _ *awaitRig, tester *liveClaim) {
+			tester.replaceRegistration(t)
+			tester.worksTask(t, next)
+		}},
+		"the claim has gone": {during: func(_ *testing.T, r *awaitRig, tester *liveClaim) {
+			r.h.supervisor.mu.Lock()
+			defer r.h.supervisor.mu.Unlock()
+			delete(r.h.supervisor.machines, tester.token)
+		}},
+		"the control: the same registration works the next run": {stands: true, during: func(t *testing.T, _ *awaitRig, tester *liveClaim) {
+			tester.worksTask(t, next)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newAwaitRig(t)
+			recordtest.Seed(t, r.h.store.Pool(), record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: key, Project: testProject, Title: key, Generation: 2, Status: "in_progress"}, phase.Testing)
+			tester := newLiveClaim(t, r.h, key, claim.RoleTester)
+			r.runs(t, key, testingPlace, tester.token)
+			tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:tester-of-run-1", Task: "Test.", Phase: phase.Testing, Generation: 1, Entry: 3, Role: claim.RoleTester})
+			asked := tester.grant(t)
+			r.drains = func(context.Context, claim.Token) {
+				r.drains = nil
+				tc.during(t, r, &tester)
+			}
+
+			answer := r.h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{GrantID: asked, To: phase.Implementing,
+				Reason: "the build is broken", Task: tc.task}, nil)
+
+			if r.drains != nil {
+				t.Fatal("the move did not wait for its agent's stream")
+			}
+			if tc.stands {
+				if answer.Code != http.StatusOK || len(r.facts.recorded()) != 1 {
+					t.Fatalf("the move in the same registration = %d %s with %d facts, want 200 with one", answer.Code, answer.Body, len(r.facts.recorded()))
+				}
+				return
+			}
+			refused(t, answer, http.StatusForbidden, "GRANT_REVOKED")
+			if got := r.facts.recorded(); len(got) != 0 {
+				t.Fatalf("the move = %#v, want no fact: it is of a run that this worker no longer serves", got)
 			}
 		})
 	}
@@ -151,7 +252,7 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				t.Fatalf("the keyed claim's reviewer move = %d %s, want 200", answer.Code, answer.Body)
 			}
 			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleReviewer, To: request.To,
-				Reason: request.Reason, By: keyed.token, PhaseEntry: 2, Task: "b", ReturnTo: 1}}
+				Reason: request.Reason, By: keyed.token, Generation: 1, PhaseEntry: 2, Task: "b", ReturnTo: 1}}
 			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("facts = %#v, want %#v", got, want)
 			}

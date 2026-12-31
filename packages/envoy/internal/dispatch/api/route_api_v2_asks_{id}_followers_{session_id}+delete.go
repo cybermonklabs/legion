@@ -28,5 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
 			{Condition: apicode.SessionNotFollowing, Code: apicode.FollowerNotFound},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

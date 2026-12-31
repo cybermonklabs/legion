@@ -2,34 +2,30 @@ package core
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-func replayedAnswer(form apirefusal.Form, status int, stored []byte, kept *apirefusal.ProblemRepresentation) (body []byte, problem bool, err error) {
-	if kept != nil {
-		restored, err := kept.Restore(status, stored)
-		if err != nil {
-			return nil, false, fmt.Errorf("restore a kept problem: %w", err)
-		}
-		return restored, true, nil
+func ReplayedBody(form apirefusal.Form, status int, stored []byte) []byte {
+	if form != apirefusal.V2Problem || status/100 == 2 {
+		return stored
 	}
-	if status/100 == 2 || form != apirefusal.V2Problem {
-		return stored, false, nil
-	}
+	return keptProblem(status, stored)
+}
+
+func keptProblem(status int, stored []byte) []byte {
 	var parsed apirefusal.ErrorBody
 	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
-		return stored, false, nil
+		return stored
 	}
 	code, _ := apicode.ByName(parsed.Code)
-	restated, err := apirefusal.ProblemOf(parsed.Code, apirefusal.Title(code, status), status, withProblemInvocationSteps(stored))
+	problem, err := apirefusal.ProblemOf(parsed.Code, apirefusal.Title(code, status), status, withProblemInvocationSteps(stored))
 	if err != nil {
-		return stored, false, nil
+		return stored
 	}
-	return restated, true, nil
+	return problem
 }
 
 func withProblemInvocationSteps(stored []byte) []byte {

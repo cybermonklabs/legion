@@ -46,6 +46,9 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
     "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
+    "web/src/features/refs/referenced-by-source-keys.test.ts": [
+        "../envoy/internal/dispatch/refs/testdata/referenced-by-source-shapes.json",
+    ],
     "web/src/precompressed-assets.test.ts": [],
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
@@ -56,7 +59,6 @@ WEB_READS = WEB_WIDE_READS | {
     ],
     "web/src/theme/read-app-styles.ts": ["../design/src/theme.css", "web/src/styles.css"],
     "web/src/theme/theme-colours.test.ts": _STYLES + [
-        "web/src/features/issue-page/IssueActionsMenu.tsx",
         "web/src/features/issue-page/IssueHeader.tsx",
         "web/src/features/issue-page/contents-frame.tsx",
         "web/src/features/margin/Margin.tsx",

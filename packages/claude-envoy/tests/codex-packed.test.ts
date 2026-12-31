@@ -2,7 +2,10 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { stubDeviceLoginBroker, writeDeviceLoginFile } from "@legion/cipher-client/test/device-logins"
+import {
+  stubDeviceLoginBroker,
+  writeDeviceLoginFile,
+} from "@legion/cipher-client/test/device-logins"
 import type { OpenAsk, OpenAsksResponse } from "@legion/contracts"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -242,9 +245,9 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
   const installed = join(scratch, "installed-hooks")
   await mkdir(installed)
   await ran(["tar", "-xzpf", tarball, "-C", installed, "--strip-components=1"], scratch)
-  const hooksJson = JSON.parse(
-    await readFile(join(installed, "hooks", "hooks.json"), "utf8"),
-  ) as { hooks: Record<string, { hooks: { command: string; timeout: number }[] }[]> }
+  const hooksJson = JSON.parse(await readFile(join(installed, "hooks", "hooks.json"), "utf8")) as {
+    hooks: Record<string, { hooks: { command: string; timeout: number }[] }[]>
+  }
   expect(
     Object.fromEntries(
       Object.entries(hooksJson.hooks).map(([event, groups]) => [
@@ -252,7 +255,7 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
         groups.flatMap((group) => group.hooks).length,
       ]),
     ),
-  ).toEqual({ SessionStart: 3, SessionEnd: 1, PostToolUse: 1, Stop: 1 })
+  ).toEqual({ SessionStart: 3, SessionEnd: 1, UserPromptSubmit: 1, PostToolUse: 1, Stop: 1 })
   const stopEntries = (hooksJson.hooks["Stop"] ?? []).flatMap((group) => group.hooks)
   expect(stopEntries).toHaveLength(1)
   const stopEntry = stopEntries[0]
@@ -350,7 +353,9 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
     expect(parsed.reason).toContain("args: [")
 
     const inbox = codexInboxDirectory(pluginData, codexSession)
-    const delivery = await putInbox(inbox, { content: "Message from the packed PostToolUse fixture." })
+    const delivery = await putInbox(inbox, {
+      content: "Message from the packed PostToolUse fixture.",
+    })
     let dispatchFirstRuns = 0
     for (const [event, groups] of Object.entries(hooksJson.hooks)) {
       if (event === "Stop") continue
@@ -376,9 +381,9 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
     expect(await takenBy(inbox, delivery)).toBe("hook")
     expect(await readFile(marker, "utf8")).toBe("")
 
-    const answersEntry = hooksJson.hooks["SessionStart"]?.flatMap((group) => group.hooks).find(
-      ({ command }) => command.endsWith(" answers --host codex"),
-    )
+    const answersEntry = hooksJson.hooks["SessionStart"]
+      ?.flatMap((group) => group.hooks)
+      .find(({ command }) => command.endsWith(" answers --host codex"))
     if (answersEntry === undefined) throw new Error("expected an answers command in SessionStart")
     const config = join(xdgConfigHome, "legion", "envoy.json")
     const answersPath = `/api/v1/agents/${codexSession}/answers`

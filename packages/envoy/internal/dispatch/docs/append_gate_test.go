@@ -179,28 +179,37 @@ func (c *askedContext) Err() error {
 func TestAReplacedHistoryAdmitsNothingOnceItsReadHasEndedAtAnyStep(t *testing.T) {
 	t.Parallel()
 	writer := newProofHistory(t, 311)
-	stored := &givenRows{updates: [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}}
+	stored := &storedOrderReplayTx{updates: [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}}
 	fits := writer.write("First.\n\nSecond, typed.\n")
 	holds := func(ends int, last []byte) (held bool, asked int, err error) {
 		ctx := &askedContext{Context: context.Background(), ends: ends}
 		held, err = storedHistoryHolds(ctx, nil, stored, "room", 2, []BrowserUpdate{{Update: fits}, {Update: last}}, maxUpdateItems)
 		return held, ctx.asked, err
 	}
+	steps := []string{
+		"the first stored row", "the second stored row", "the decoding of the first row", "the decoding of the second row", "the end of the rows",
+		"the reading back of what the rows make", "the restoring of the guarded parts",
+		"the first edit", "the last edit", "the answer that the edits fit",
+	}
 	held, asked, err := holds(0, emptyUpdateV1)
 	if err != nil || !held {
 		t.Fatalf("the stored history holds two edits that fit it = %t, %v, want true", held, err)
 	}
-	for ends := 1; ends <= asked; ends++ {
-		if held, _, err := holds(ends, emptyUpdateV1); held || !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("the read that ended by its ask %d of %d holds the edits = %t, %v, want false and the end of the read", ends, asked, held, err)
+	if asked != len(steps) {
+		t.Fatalf("the read asked %d times whether it had ended, want once before each of %q", asked, steps)
+	}
+	for index, step := range steps {
+		if held, asked, err := holds(index+1, emptyUpdateV1); held || asked != index+1 || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the read that ended before %s holds the edits = %t, %v after %d questions, want false and the end of the read at question %d",
+				step, held, err, asked, index+1)
 		}
 	}
 	held, refusing, err := holds(0, parkedUpdate(312))
 	if err != nil || held {
 		t.Fatalf("the stored history holds an edit that it cannot place = %t, %v, want false", held, err)
 	}
-	if refusing != asked-1 {
-		t.Errorf("the read asked whether it had ended %d times for a last edit that fits, and %d times for one that does not, want one more: after the last edit", asked, refusing)
+	if refusing != len(steps)-1 {
+		t.Errorf("the read asked %d times whether it had ended for a last edit that does not fit, want %d: it asks no more once that edit is refused", refusing, len(steps)-1)
 	}
 }
 

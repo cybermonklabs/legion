@@ -34,9 +34,9 @@ func (c *BrokerCaller) presentingProbe(t *testing.T, route core.ApiRouteForTest,
 	return request
 }
 
-func WalkEveryChainWith(t *testing.T, token LimitedToken) {
+func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest) {
 	t.Helper()
-	rig := NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true})
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register})
 	if token.Seed != nil {
 		token.Seed(t, rig)
 	}
@@ -45,7 +45,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken) {
 	rig.Broker.Says(presented, token.Answer(caller.Jkt))
 
 	walked, listed, refusedV2, listedV2 := 0, 0, 0, 0
-	for _, route := range ReadOnlyTable() {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		if route.Version == core.ApiV2ForTest && token.Listed(route) {
 			listedV2++
@@ -116,9 +116,9 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken) {
 		walked, core.LiveSocketPatternForTest, token.Kind, listed, walked-listed+1, refusedV2, token.Refusal)
 }
 
-func WalkTheMountedServerWith(t *testing.T, token LimitedToken) {
+func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest) {
 	t.Helper()
-	rig := NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true})
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register})
 	if token.Seed != nil {
 		token.Seed(t, rig)
 	}
@@ -127,7 +127,7 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken) {
 	rig.Broker.Says(presented, token.Answer(caller.Jkt))
 
 	walked := 0
-	for _, route := range ReadOnlyTable() {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		response := rig.Serve(caller.presentingProbe(t, route, presented))
 		if !token.Listed(route) {

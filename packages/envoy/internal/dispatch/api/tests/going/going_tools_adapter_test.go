@@ -77,14 +77,22 @@ func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 			t.Errorf("%s was admitted as a read", name)
 		}
 	}
-	for _, call := range []struct{ name, args string }{
-		{"dispatch_read", `{"ref":"https://untrusted.example/issues/TEST-1"}`},
-		{"dispatch_read", `{"issue":"TEST-1","project":"TEST"}`},
-		{"dispatch_search", `{"query":"harbour","as_of":"2026-01-01T00:00:00Z"}`},
-		{"dispatch_search", `{"query":"harbour","limit":50.5}`},
+	for _, call := range []struct{ name, args, reason string }{
+		{"dispatch_read", `{"ref":"https://untrusted.example/issues/TEST-1"}`, "reference does not name a candidate of this tool"},
+		{"dispatch_read", `{"issue":"TEST-1","project":"TEST"}`, "name an issue or a project, not both"},
+		{"dispatch_search", `{"query":"harbour","as_of":"2026-01-01T00:00:00Z"}`, "candidate reads use the current records, not as_of"},
+		{"dispatch_search", `{"query":"harbour","limit":50.5}`, "limit must be a whole number within its bounds"},
+		{"dispatch_search", `{"query":"harbour","limit":9007199254740993}`, "limit must be a whole number within its bounds"},
+		{"dispatch_search", `null`, "arguments must be an object"},
+		{"dispatch_search", `{"query":"harbour","limit":1e999}`, "arguments must be an object"},
+		{"dispatch_search", `{"query":"harbour","limit":1e999,"limit":2}`, "arguments must be an object"},
+		{"dispatch_search", `{"query":null}`, `argument "query" is null, which it may not be`},
+		{"dispatch_search", `{"query":"harbour","kind":"issue"}`, `argument "kind" must be an array`},
+		{"dispatch_search", `{"query":"harbour","kind":["issue",5]}`, `argument "kind" item 1 must be one of issue, document, comment, ask, message`},
+		{"dispatch_search", `{"query":"harbour","kind":[]}`, "name one or both candidate kinds: issue and document"},
 	} {
-		if _, err := candidateReadForTest(t.Context(), doer, call.name, json.RawMessage(call.args)); err == nil {
-			t.Errorf("%s admitted %s", call.name, call.args)
+		if _, err := candidateReadForTest(t.Context(), doer, call.name, json.RawMessage(call.args)); err == nil || err.Error() != call.name+": "+call.reason {
+			t.Errorf("%s of %s answered %v, want the refusal %q", call.name, call.args, err, call.reason)
 		}
 	}
 	if calls != 0 {
@@ -103,6 +111,9 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 		"/api/v2/search-results?kind=issue&kind=document&limit=2&project=TEST&q=harbour",
 		"/api/v1/issues/TEST-1/artifacts/notes",
 		"/api/v2/artifacts/" + id + "?include=blocks",
+		"/api/v2/search-results?kind=document&limit=1&offset=9007199254740992&q=harbour",
+		"/api/v2/artifacts/" + id,
+		"/api/v2/artifacts/" + id + "/versions/2",
 		"/api/v1/people",
 	}
 	doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
@@ -122,6 +133,8 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 	for _, call := range []struct{ name, args string }{
 		{"dispatch_search", `{"query":"harbour","limit":2,"kind":["issue","document"],"project":"TEST"}`},
 		{"dispatch_doc_read", `{"issue":"TEST-1","artifact":"notes","blocks":true}`},
+		{"dispatch_search", `{"query":"tide","query":"harbour","limit":1e0,"offset":9007199254740993,"kind":["document"]}`},
+		{"dispatch_doc_read", `{"artifact":"` + id + `","version":2.0,"blocks":false}`},
 	} {
 		if got, err := candidateReadForTest(t.Context(), doer, call.name, json.RawMessage(call.args)); err != nil || got.Status != http.StatusOK || got.Cut {
 			t.Fatalf("%s: %+v, %v", call.name, got, err)

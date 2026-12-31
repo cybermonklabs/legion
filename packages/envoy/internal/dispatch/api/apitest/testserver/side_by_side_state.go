@@ -5,6 +5,7 @@ package testserver
 import (
 	"io"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -23,6 +24,7 @@ type WorldParts struct {
 	Listener *apitest.FakeListener
 	Secrets  *apitest.TourSecretsBroker
 	Stream   *agentstream.Memory
+	Moves    *sync.Map
 }
 
 // set sets one state. The recorder's worlds and the served ones set it by this code, so that a side
@@ -51,6 +53,8 @@ func (w WorldParts) Set(t *testing.T, state sidebyside.State) {
 		if err := api.ServerDepsForTest(w.Served).Docs.Evict(t.Context(), state.Evicted); err != nil {
 			t.Fatalf("close the room of the document %s: %v", state.Evicted, err)
 		}
+	case state.Move != nil:
+		w.Moves.Store(state.Move.Session, state.Move.Registration)
 	case state.MergeWindow != nil:
 		api.ServerDepsForTest(w.Served).MergeWindowRepos = state.MergeWindow.Repositories
 	default:
@@ -63,5 +67,5 @@ func (tour *RouteTour) Set(t *testing.T, state sidebyside.State) {
 	if tour.Note != nil {
 		tour.Note(state)
 	}
-	WorldParts{Served: tour.Served, Listener: tour.Listener, Secrets: tour.Secrets, Stream: tour.AgentStream}.Set(t, state)
+	WorldParts{Served: tour.Served, Listener: tour.Listener, Secrets: tour.Secrets, Stream: tour.AgentStream, Moves: tour.MoveRegistrations}.Set(t, state)
 }

@@ -284,7 +284,7 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, admission: admission, engine: engine,
 		dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
@@ -397,7 +397,7 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
 	var applied atomic.Int32
-	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error {
 		applied.Add(1)
 		return nil
 	})
@@ -424,8 +424,9 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	check(custodyTestIssue, 1)
 	resumed.Store(true)
 	before := sourceReads.Load()
-	if err := read(3, outsideResumeTodoEventID); err == nil || sourceReads.Load() <= before {
-		t.Fatalf("resume with the recorded outside take still held before first reservation returned %v after %d source reads, want a refusal after reading the source",
+	if err := read(3, outsideResumeTodoEventID); err == nil || err.Error() != "resume of "+custodyTestIssue+" waits for its task custody to be released" ||
+		sourceReads.Load() <= before {
+		t.Fatalf("resume with the recorded outside take still held before first reservation returned %v after %d source reads, want a custody refusal after reading the source",
 			err, sourceReads.Load()-before)
 	}
 	check(custodyTestIssue, 1)
@@ -623,7 +624,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {

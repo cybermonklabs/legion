@@ -28,7 +28,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerPublic := testnats.User(t)
 	deniedSeed, deniedPublic := testnats.User(t)
-	denied := natsgrant.Listener("private-reader")
+	denied := natsgrant.Listener("private-reader", storeWords)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: writerPublic, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: deniedPublic, Publish: denied.Publish, Subscribe: denied.Subscribe},
@@ -430,13 +430,13 @@ func TestAPrivateProjectTheLeaderDoesNotReadIsNoPublicOne(t *testing.T) {
 			}
 			confirmed := now
 			put("OTHER")
-			for now = now.Add(privateProjectsRefresh); now.Sub(confirmed) <= privateProjectsStale; now = now.Add(privateProjectsRefresh) {
+			for now = now.Add(privateProjectsRefresh); now.Sub(confirmed) < privateProjectsStale; now = now.Add(privateProjectsRefresh) {
 				listed.refresh(t.Context())
 				requireList("a stream that moved, before the list's stale bound", listed, confirmed, "OTHER", "PRIV")
 			}
 			listed.refresh(t.Context())
 			requireList("a stream that moved, past the list's stale bound", listed, confirmed)
-			hold := &privateHold{named: []string{"OWN"}, source: listed}
+			hold := &privateHold{allowed: []string{"OWN"}, source: listed}
 			if _, err := hold.refuses("OTHER"); !errors.Is(err, errPrivateProjectsUnknown) {
 				t.Errorf("the stale list allowed another project: %v", err)
 			}
@@ -661,7 +661,7 @@ func TestAListFromACopyThatLacksAStoredProjectNeverCounts(t *testing.T) {
 			listedAt := now
 			put("NEXT")
 			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, "NEXT"), -1)
-			for now = now.Add(privateProjectsRefresh); now.Sub(listedAt) <= privateProjectsStale; now = now.Add(privateProjectsRefresh) {
+			for now = now.Add(privateProjectsRefresh); now.Sub(listedAt) < privateProjectsStale; now = now.Add(privateProjectsRefresh) {
 				copied.refresh(t.Context())
 				if projects, ok := copied.current(); !ok || !slices.Equal(projects, []string{"PRIV"}) || !copied.view.Load().readAt.Equal(listedAt) {
 					t.Fatalf("%s after the list the listener holds %v (usable %t) of %s, want PRIV of %s", now.Sub(listedAt), projects, ok, copied.view.Load().readAt, listedAt)
@@ -756,7 +756,7 @@ func TestAListFromBeforeTheStateExtendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	lists.Misdirect(0, math.MaxInt, "test.former-leader")
-	for now = now.Add(privateProjectsRefresh); now.Sub(listedAt) <= privateProjectsStale; now = now.Add(privateProjectsRefresh) {
+	for now = now.Add(privateProjectsRefresh); now.Sub(listedAt) < privateProjectsStale; now = now.Add(privateProjectsRefresh) {
 		copied.refresh(t.Context())
 		if projects, ok := copied.current(); !ok || !slices.Equal(projects, []string{"PRIV"}) {
 			t.Fatalf("%s after the list the listener holds %v (usable %t), want PRIV", now.Sub(listedAt), projects, ok)

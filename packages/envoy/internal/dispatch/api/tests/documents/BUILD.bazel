@@ -6,12 +6,18 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "documents_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "agent_artifacts_list_test.go",
         "agent_artifacts_test.go",
         "agent_upload_repeats_test.go",
         "anchor_blocks_test.go",
+        "anchor_create_from_mark_test.go",
+        "anchor_events_hooks_test.go",
+        "anchor_events_test.go",
         "anchor_mark_flush_test.go",
+        "anchor_placement_test.go",
+        "anchor_spelling_fill_test.go",
         "anchored_write_concurrency_test.go",
         "anchors_test.go",
         "approval_carry_approved_test.go",
@@ -84,6 +90,7 @@ go_test(
         "body_checks_test.go",
         "body_display_trees_test.go",
         "body_drain_test.go",
+        "body_read_text_test.go",
         "comment_window_tick_test.go",
         "compaction_test_hooks_test.go",
         "content_write_routes_hooks_test.go",
@@ -119,6 +126,7 @@ go_test(
         "edit_schema_install_test.go",
         "edit_time_measure_hooks_test.go",
         "edit_time_rig_hooks_test.go",
+        "edit_time_rows_hooks_test.go",
         "empty_document_test.go",
         "every_content_write_test.go",
         "every_document_route_admitted_test.go",
@@ -136,6 +144,7 @@ go_test(
         "item_blocks_test.go",
         "large_linked_document_test.go",
         "linked_image_admission_test.go",
+        "linked_image_upload_test.go",
         "lostedit_test.go",
         "lostedit_visibility_test.go",
         "main_test.go",
@@ -155,16 +164,17 @@ go_test(
         "rebuild_hooks_test.go",
         "rebuild_test.go",
         "removal_indexed_check_test.go",
-        "restore_tools_test.go",
         "review_event_time_hooks_test.go",
         "reviews_content_test.go",
         "reviews_mine_test.go",
         "reviews_rolling_test.go",
         "reviews_test.go",
         "schema_repair_test.go",
+        "search_file_text_test.go",
         "search_oracle_test.go",
         "search_restore_test.go",
         "server_test.go",
+        "storable_text_scan_test.go",
         "storable_text_test.go",
         "stored_formats_test.go",
         "stored_tree_reads_hooks_test.go",
@@ -192,6 +202,7 @@ go_test(
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
         "upload_too_large_test.go",
+        "version_block_ids_test.go",
         "version_count_readers_test.go",
         "version_schema_admission_test.go",
         "version_schema_version_test.go",
@@ -206,9 +217,10 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 3,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -216,6 +228,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/going",
@@ -232,8 +245,17 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/search",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -246,6 +268,8 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
+        "//packages/envoy/internal/dispatch/docs/roombus",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
@@ -261,6 +285,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -275,7 +300,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
@@ -290,7 +317,6 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",

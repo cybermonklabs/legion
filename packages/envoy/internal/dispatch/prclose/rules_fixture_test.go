@@ -243,7 +243,7 @@ func registry(t *testing.T, state string) *envoy.Client {
 		encodeFixture(t, w, map[string]string{"session_id": "holder", "state": state})
 	}))
 	t.Cleanup(s.Close)
-	return envoy.New(s.URL, envoy.WithHTTPClient(s.Client()))
+	return envoy.New(s.URL)
 }
 
 func must(t *testing.T, err error) {

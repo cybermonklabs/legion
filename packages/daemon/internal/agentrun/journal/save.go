@@ -30,6 +30,7 @@ type state struct {
 	Run          string            `json:"run,omitempty"`
 	Conversation Conversation      `json:"conversation,omitzero"`
 	Launch       Launch            `json:"launch,omitzero"`
+	WantsTask    bool              `json:"wants_task,omitempty"`
 	Open         *Turn             `json:"open,omitempty"`
 	Ended        map[string]uint64 `json:"ended,omitempty"`
 	Ends         []End             `json:"ends,omitempty"`
@@ -45,6 +46,7 @@ type entry struct {
 	ProofTurn string             `json:"proof_turn,omitempty"`
 	Deferred  bool               `json:"deferred,omitempty"`
 	Stopped   bool               `json:"stopped,omitempty"`
+	Own       bool               `json:"own,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
 	Window    Window             `json:"window,omitzero"`
 	At        time.Time          `json:"at"`
@@ -191,6 +193,7 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	if err != nil {
 		return err
 	}
+	next.WantsTask = next.WantsTask || j.asked
 	now := j.now().UTC()
 	if err := apply(&next, now); err != nil {
 		return err
@@ -209,7 +212,7 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	}
 	err = j.save(data)
 	if onDisk(err) {
-		j.state, j.data = written, data
+		j.state, j.data, j.asked = written, data, false
 	}
 	j.saved = err == nil
 	if err != nil {

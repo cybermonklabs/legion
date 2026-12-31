@@ -78,6 +78,11 @@ export function watchFocusLeaving(
   return () => watch.abort();
 }
 
+export function staysOnControl(origin: Element | null, into: Node): boolean {
+  if (origin === null || origin === document.body) return false;
+  return origin.matches(ENTRY_CONTROLS) ? origin.contains(into) : origin === into;
+}
+
 export function focusedMatching(selector: string): HTMLElement | null {
   const active = document.activeElement;
   return active instanceof HTMLElement && active.matches(selector) ? active : null;
@@ -103,4 +108,19 @@ export function roveFocus(
   }
   const at = current === null ? -1 : reachable.indexOf(current);
   reachable[roveIndex(reachable.length, at, delta)]?.focus();
+}
+
+export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
+
+export function focusEntry(entry: Element | null | undefined): void {
+  if (!(entry instanceof HTMLElement)) return;
+  const control = entry.matches(ENTRY_CONTROLS)
+    ? entry
+    : entry.querySelector<HTMLElement>(ENTRY_CONTROLS);
+  if (control !== null) {
+    control.focus();
+    return;
+  }
+  if (!entry.hasAttribute("tabindex")) entry.setAttribute("tabindex", "-1");
+  entry.focus();
 }

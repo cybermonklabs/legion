@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -976,7 +977,7 @@ func TestAForgedQuestionMapTagIsNotAnswered304(t *testing.T) {
 
 	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		BuildCommit:         "commit-A",
-		QuestionMapETagKeys: key1.Derive(api.QuestionMapETagKeyInfo),
+		QuestionMapETagKeys: key1.Derive(graph.QuestionMapETagKeyInfo),
 	})
 	db := srv.Database
 	handler := srv.Handler
@@ -995,7 +996,7 @@ func TestAForgedQuestionMapTagIsNotAnswered304(t *testing.T) {
 	srvOtherKey := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		Store:               db,
 		BuildCommit:         "commit-A",
-		QuestionMapETagKeys: key2.Derive(api.QuestionMapETagKeyInfo),
+		QuestionMapETagKeys: key2.Derive(graph.QuestionMapETagKeyInfo),
 	})
 	otherKeyTag, _ := requireFreshTag(t, srvOtherKey, "alice", "artifact", specID, "other key tag")
 	if res, _ := srv.Poll(t, "alice", "artifact", specID, otherKeyTag); res.Code != http.StatusOK {
@@ -1027,7 +1028,7 @@ func TestAForgedQuestionMapTagIsNotAnswered304(t *testing.T) {
 	srvBuildB := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		Store:               db,
 		BuildCommit:         "commit-B",
-		QuestionMapETagKeys: key1.Derive(api.QuestionMapETagKeyInfo),
+		QuestionMapETagKeys: key1.Derive(graph.QuestionMapETagKeyInfo),
 	})
 	if res, _ := srvBuildB.Poll(t, "alice", "artifact", specID, currentTag); res.Code != http.StatusOK {
 		t.Errorf("commit-A tag sent to commit-B: status=%d, want 200", res.Code)
@@ -1036,7 +1037,7 @@ func TestAForgedQuestionMapTagIsNotAnswered304(t *testing.T) {
 	srvRotated := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		Store:               db,
 		BuildCommit:         "commit-A",
-		QuestionMapETagKeys: rotated.Derive(api.QuestionMapETagKeyInfo),
+		QuestionMapETagKeys: rotated.Derive(graph.QuestionMapETagKeyInfo),
 	})
 	require304(t, srvRotated, "alice", "artifact", specID, currentTag, "two-key rotation accepts second key")
 

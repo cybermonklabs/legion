@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -59,7 +60,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Each list is empty when it has no entries." +
 			" A plan task's needs leaves out each need of an issue the caller cannot see, and is null if the plan did not " +
 			"record its dependencies." +
-			childStartWaitText +
+			apiissues.ChildStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +
@@ -72,8 +73,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query:    issueReadV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueReadV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		Query:       apiissues.IssueReadV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })
