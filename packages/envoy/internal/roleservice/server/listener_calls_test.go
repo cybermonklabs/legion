@@ -706,13 +706,14 @@ func TestASendThatAListenerPassesOnMeetsTheRulesOfEverySend(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())
 	role, hub := acme("reviewer"), s.listener(t, hubListener)
+	mailboxes := topology.RoleMailStreamOf(role.Project, role.Name).Name()
 	s.seen(t, "ses_a", "p1")
 	hub.forSession("ses_a", named("ACME")).takes(t, role)
 	for kind, through := range map[string]speaker{
 		native.RoleCallerSession: hub.forSession("ses_b", named("ACME")),
 		native.RoleCallerUnnamed: hub.naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerUnnamed, Identity: native.RoleUnnamedIdentity, Scope: public(native.RoleUnverified)}),
 	} {
-		before := s.written(t)[native.RoleMailboxStream]
+		before := s.written(t)[mailboxes]
 		steers := through.sends(t, "publish.steer."+kind, role, map[string]any{"payload": `{"delivery":{"mode":"steer"}}`})
 		require.Equal(t, []string{native.RoleSendOutcomeRefused, native.RoleSendRefusalForbiddenMode}, []string{steers.Outcome, steers.Reason}, "a mode that the holder does not take, from a caller of kind %s", kind)
 
@@ -721,7 +722,7 @@ func TestASendThatAListenerPassesOnMeetsTheRulesOfEverySend(t *testing.T) {
 		twice := through.send(t, request)
 		require.Equal(t, "400", twice.code, "a field that stands twice, from a caller of kind %s: %+v", kind, twice)
 		require.Contains(t, twice.text, "the envelope states a field in two ways")
-		require.Equal(t, before, s.written(t)[native.RoleMailboxStream], "a refused message is stored")
+		require.Equal(t, before, s.written(t)[mailboxes], "a refused message is stored")
 
 		plain := through.sends(t, "publish.plain."+kind, role, nil)
 		require.Equal(t, native.RoleSendOutcomeDelivered, plain.Outcome, "%+v", plain)
