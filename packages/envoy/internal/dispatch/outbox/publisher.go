@@ -201,6 +201,7 @@ type Deps struct {
 
 	batches *batchCapability
 	prior   *priorSends
+	late    *lateCopies
 	take    uuid.UUID
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
@@ -513,6 +514,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement
+		var updated []int64
+		defer func() { deps.late.keep(settled, done.holds, updated) }()
 		for _, event := range owned {
 			if !event.due {
 				outcomes = append(outcomes, outcome{
@@ -546,8 +549,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			return done, fmt.Errorf("record the batch's outcome: %w", err)
 		}
 		reached := deliveredGraph(settled, inARole, time.Now())
-		holds, closed, err := recordBatch(record, deps, outcomes, holder, reached)
-		done.holds = holds
+		holds, recorded, err := recordBatch(record, deps, outcomes, holder, reached)
+		done.holds, updated = holds, recorded.updated
 		if err == nil {
 			for _, result := range outcomes {
 				if result.marks(holds) {
@@ -556,7 +559,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				}
 			}
 		}
-		deps.observePublished(settled, closed, window)
+		deps.observePublished(settled, recorded.closed, window)
 		return done, err
 	}
 	// settleOwner settles, records and releases owner as soon as the last chain of its own has
@@ -1157,8 +1160,14 @@ type closedEvents struct {
 	unaccountedIntent []int64
 }
 
+type recordedEvents struct {
+	closed  closedEvents
+	updated []int64
+}
+
 // recordBatch writes what each event of a batch came to, in one statement and so all of it or
-// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did.
+// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did,
+// and the ids of the events that it updated: one that another record published first is not of them.
 // The statement compares the take and not only holder, since the database can run a record late,
 // after holder has taken the hold again: a turn that has ended schedules nothing for a later one,
 // and leaves its events as they were read. What is true whoever holds the hold is written
@@ -1196,9 +1205,9 @@ type closedEvents struct {
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
 // inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
 // role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
-func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, closed closedEvents, err error) {
+func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, events recordedEvents, err error) {
 	if len(outcomes) == 0 {
-		return true, closedEvents{}, nil
+		return true, recordedEvents{}, nil
 	}
 	ids := make([]int64, 0, len(outcomes))
 	states := make([]string, 0, len(outcomes))
@@ -1261,7 +1270,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
-		return false, closedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	if arms != "" {
 		arms = ",\n" + arms
@@ -1346,17 +1355,18 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			(select array_agg(recorded.id) from recorded where recorded.closed and exists (
 				select 1 from delivery_intents i where i.event_id = recorded.id and i.id <> all($22::text[]::uuid[])
 			)),
-			(select array_agg(warning_id) from recorded where warning_id is not null)
+			(select array_agg(warning_id) from recorded where warning_id is not null),
+			(select array_agg(id) from recorded)
 		from event_record_hold
-	`, args...).Scan(&holds, &closed.ids, &closed.unaccountedIntent, &recordedWarnings)
+	`, args...).Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &events.updated)
 	}); err != nil {
-		return false, closedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
-	deps.EventsPublished.Add(int64(len(closed.ids)))
+	deps.EventsPublished.Add(int64(len(events.closed.ids)))
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
-	return holds, closed, nil
+	return holds, events, nil
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope

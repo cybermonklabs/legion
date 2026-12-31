@@ -421,6 +421,7 @@ type Registration struct {
 	stop     context.CancelFunc
 	stopped  chan struct{}
 	lost     chan error
+	hooks    registrationHooks
 }
 
 // Precondition reads whether admission may proceed in the transaction holding the registry lock.
@@ -799,11 +800,12 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 // Deregister stops the heartbeat, deletes the process's row and, with it, its registration
 // rows (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once. It waits for the pool's close no longer than ctx: pgx gives the
-// connection of a statement that ctx cut off up to 15 seconds to close.
+// connection of a statement that ctx cut off up to 15 seconds to close. Only the testhooks build has
+// a registration that also notifies on the delete (deregistration_testhooks.go).
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
-	err := deregister(ctx, r.pool, r.ID)
+	err := r.deleteRow(ctx)
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)

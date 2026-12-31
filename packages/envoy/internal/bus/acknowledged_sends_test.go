@@ -32,12 +32,12 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	requireBatchCovered(t, testwait.Receive(t, "observed batch", w.PublishBatchAsync(t.Context(), items[3:7]).Outcome), 4)
+	requireBatchCovered(t, testwait.Receive(t, "observed batch", w.PublishBatchAsync(t.Context(), bus.AsPublished(items[3:7])).Outcome), 4)
 	if err := testwait.Receive(t, "uncaptured send", w.PublishAsync(numberedEnvelope(uncapturedTopic, 100))); err == nil {
 		t.Fatal("uncaptured send accepted")
 	}
 	bustest.SetStreamAllowsBatches(t, client.Conn, false)
-	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items[7:]).Outcome); outcome.Err == nil {
+	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), bus.AsPublished(items[7:])).Outcome); outcome.Err == nil {
 		t.Fatal("disabled batch accepted")
 	}
 	mu.Lock()
@@ -68,7 +68,7 @@ func TestAnAcknowledgementIsTimedWhenTheBusReadsIt(t *testing.T) {
 	}{
 		{"a publish", func() <-chan error { return w.PublishAsync(items[0]) }},
 		{"a stored publish", func() <-chan error {
-			return w.PublishStoredAsync(items[1].Topic, items[1], bus.StoredMsgID(items[1]))
+			return w.PublishStoredAsync(items[1].Topic, items[1], bus.StoredMsgID(items[1]), nil)
 		}},
 		{"a request", func() <-chan error {
 			return w.Request(holder, items[2], bus.RequestOptions{MsgID: bus.ForwardMsgID("acknowledged-at", holder), Timeout: time.Hour})
@@ -98,7 +98,7 @@ func TestAnAcknowledgementIsTimedWhenTheBusReadsIt(t *testing.T) {
 	last := len(batch) - 1
 	held := proxy.WithholdPublishAck(bus.Stream, uint64(len(items)))
 	t.Cleanup(held.Release)
-	sends := w.PublishBatchAsync(t.Context(), batch)
+	sends := w.PublishBatchAsync(t.Context(), bus.AsPublished(batch))
 	testwait.Receive(t, "the answer to the batch's commit to be held", held.Held())
 	if got := w.AcknowledgedAt(sends.Answers[last]); !got.IsZero() {
 		t.Fatalf("the batch's last item has the time %v before the commit's answer, want none", got)
