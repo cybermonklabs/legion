@@ -71,6 +71,15 @@ rules:
         value: 0
         reason: Such a message is a fault of the program that wrote it or of the rule that reads it. Without the alert its sender hears of it only when it ends, after 72 hours.
 
+  - name: envoy_role_group_stores_differ
+    summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
+    expr: max(envoy_role_service_group_stores_differ) > ${differ}
+    for: 5m
+    params:
+      differ:
+        value: 0
+        reason: The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person. The roles go on with one store meanwhile, and only the loss of both stops them.
+
   - name: envoy_catchup_away
     owner: catchup
     summary: The read service has not written its own record for 90 seconds, so a missing presence of a session of the native path says nothing.
