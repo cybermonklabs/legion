@@ -9,7 +9,7 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport";
-import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
+import { RoleHeldError, type RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger } from "./hand-back-ledger";
 import {
   createListenerReads,
@@ -374,7 +374,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
       if (!result.claimed && !options.soft) {
-        throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
+        throw new RoleHeldError(role, result.holder);
       }
       if (!result.claimed) {
         if (result.holder === id) return { claimed: false };
