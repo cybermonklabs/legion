@@ -1609,7 +1609,7 @@ test("New token says when its script cannot load, the next press asks for it aga
   await opener.click();
   first.resolve("refused");
   const dialog = page.getByRole("dialog", { name: "New token" });
-  await expect(dialog.getByRole("alert")).toContainText("Could not load this dialog.");
+  await expect(dialog.getByRole("alert")).toHaveText("Could not open “New token”.");
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(dialog).toHaveCount(0);
   await opener.click();

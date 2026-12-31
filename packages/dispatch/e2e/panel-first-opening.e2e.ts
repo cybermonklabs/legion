@@ -232,7 +232,7 @@ for (const { field, key, name } of [
       const box = dialog.getByLabel(field, { exact: true });
       await expect(box).toHaveValue("fix the");
       failed.resolve();
-      await expect(dialog.getByRole("alert")).toHaveText(`Could not open ${name}.`);
+      await expect(dialog.getByRole("alert")).toHaveText(`Could not open “${name}”.`);
       await expect(box).toBeFocused();
       await page.keyboard.type(" e2e row 2");
       await expect(box).toHaveValue("fix the e2e row 2");
@@ -901,7 +901,7 @@ test("Name this version whose script comes after Back opens with its tab, and it
 });
 
 // SLOW(>=2s): the page is loaded, refused its script, and loaded again.
-test("a dialog whose script is refused says so in a dialog of the same place and width, whose Close gives the focus back and whose Reload to retry brings it @webkit @firefox", async ({
+test("a dialog whose script is refused says so in a dialog of the same place and width, whose Close gives the focus back and whose Reload brings it @webkit @firefox", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice", { viewport: { height: 800, width: 1000 } });
@@ -913,14 +913,14 @@ test("a dialog whose script is refused says so in a dialog of the same place and
     const opener = page.getByRole("button", { exact: true, name: "New token" });
     const dialog = page.getByRole("dialog", { exact: true, name: "New token" });
     await opener.click();
-    await expect(dialog.getByRole("alert")).toContainText("Could not load this dialog.");
+    await expect(dialog.getByRole("alert")).toHaveText("Could not open “New token”.");
     expect(await focusWithin(dialog), "the words came without the focus").toBe(true);
     await dialog.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(dialog).toHaveCount(0);
     await expect(opener).toBeFocused();
 
     await page.keyboard.press("Enter");
-    const reload = dialog.getByRole("button", { name: "Reload to retry" });
+    const reload = dialog.getByRole("button", { exact: true, name: "Reload" });
     await expect(reload).toBeVisible();
     const refused = await dialog.boundingBox();
     await page.unroute(PANELS);

@@ -1,4 +1,4 @@
-import { Button, dialogBackdropLook, dialogLook, innermostModal } from "@legion/design/ui";
+import { dialogBackdropLook, dialogLook, innermostModal } from "@legion/design/ui";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -6,10 +6,9 @@ import { focusLost } from "../../components/focus-place";
 import { loadPanelParts } from "../../components/panel-parts-store";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { dangerText } from "../../theme/shell-classes";
 import type { AppDialogProps } from "./AppDialogBody";
 import { DIALOG_SCOPE, MODIFIER_KEYS, takesText, useKeymapScope } from "./keymap";
-import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
+import { NotOpened } from "./NotOpened";
 import { focusReturnTarget, type ReturnTarget, useDialog } from "./useDialog";
 
 type FailedDialogProps = Pick<
@@ -108,7 +107,6 @@ function FailedDialog({
   placement,
   width,
 }: FailedDialogProps): ReactNode {
-  const reload = usePersonReload();
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
     <>
@@ -122,18 +120,7 @@ function FailedDialog({
         role="dialog"
       >
         <h2 className={`text-sm font-semibold wrap-anywhere ${textPrimaryOnSurface}`}>{label}</h2>
-        <p className={`text-sm ${textPrimaryOnSurface}`} role="alert">
-          Could not load this dialog. Check your connection, then reload the page and try again.
-        </p>
-        {reload.held ? (
-          <p className={`text-sm ${dangerText}`} role="status">
-            {UNSAVED_HOLD_WORDS}
-          </p>
-        ) : null}
-        <div className="flex items-center justify-end gap-2">
-          <Button onClick={onClose}>Close</Button>
-          <Button onClick={reload.press}>Reload to retry</Button>
-        </div>
+        <NotOpened name={label} onClose={onClose} typed={false} />
       </div>
     </>
   );

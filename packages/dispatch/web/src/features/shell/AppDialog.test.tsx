@@ -4,6 +4,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
+import { heldSession } from "../../__tests__/held-session";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { useFocusLossOwner } from "../../components/focus-place";
 import * as loader from "../../components/panel-parts-loader";
@@ -12,6 +13,7 @@ import { AppDialog } from "./AppDialog";
 import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap } from "./keymap";
+import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
 import { dialogOpen, useDialog } from "./useDialog";
 
 let code = Promise.withResolvers<loader.PanelParts>();
@@ -408,8 +410,8 @@ test("code that cannot load says so in a dialog, whose Close gives the focus bac
   await user.click(opener);
   await cannotLoad();
   expect(dialog()).toHaveAttribute("aria-modal", "true");
-  expect(screen.getByRole("alert")).toHaveTextContent("Could not load this dialog.");
-  expect(screen.getByRole("button", { name: "Reload to retry" })).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not open “Rename”.");
+  expect(screen.getByRole("button", { name: "Reload" })).not.toHaveAccessibleDescription();
   expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "Close" }));
@@ -420,6 +422,29 @@ test("code that cannot load says so in a dialog, whose Close gives the focus bac
   await user.click(opener);
   await arrives();
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+});
+
+test("Reload in that dialog holds while the page shows unsaved input, and a second press reloads", async () => {
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-dialog-not-opened");
+  const refused = { unsaved: [{ from: 1, text: "refused by the store", to: 1 }] };
+  try {
+    const { opener, user } = openPage();
+    await user.click(opener);
+    await cannotLoad();
+    const press = () => user.click(screen.getByRole("button", { name: "Reload" }));
+    await press();
+    await act(async () => save.answer(refused));
+    expect(await screen.findByText(UNSAVED_HOLD_WORDS)).toHaveAttribute("role", "status");
+    expect(reload.mock.calls.length, "the first press reloads nothing").toBe(0);
+
+    await press();
+    await act(async () => save.answer(refused));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
+    reload.mockRestore();
+  }
 });
 
 test("the dialog that says so stands where the dialog that it stands for would, with the same backdrop", async () => {
