@@ -414,6 +414,26 @@ func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	}
 }
 
+func TestACallThatEndsWhileItAsksForTheLeaderSaysTryAgain(t *testing.T) {
+	t.Parallel()
+	const subject = mailboxAB + ".1"
+	_, url := testnats.Start(t)
+	testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
+	member := testnats.StartLeaderlessMember(t, url, ofAB.Name())
+	member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
+	store := jsstore.New(connect(t, member.URL()))
+	for call, ask := range map[string]func(ctx context.Context) error{
+		"a read": func(ctx context.Context) error { _, err := store.Read(ctx, subject); return err },
+		"a list": func(ctx context.Context) error { _, err := store.Subjects(ctx, mailboxAB); return err },
+	} {
+		ctx, cancel := context.WithTimeout(testwait.Context(t), bus.LeaderAskLimit/2)
+		if err := ask(ctx); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: %v, want %v and %v", call, err, rolemailbox.ErrTryAgain, context.DeadlineExceeded)
+		}
+		cancel()
+	}
+}
+
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachRefusedRequestOfTheMailboxWritesItsLine(t *testing.T) {
 	const gone, noMessage = 10059, 10037
