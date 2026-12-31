@@ -11,9 +11,6 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
@@ -23,17 +20,13 @@ import (
 
 type CapabilityCheckRequestForTest = capabilityCheckRequest
 
-func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) apidelivery.MergeBotGroupV2 {
-	return apidelivery.MergeBotGroupV2Of(group, apidelivery.MergeBotSightOf(viewer, map[int]bool{}, apidelivery.MergeBotGroupPulls([]mergebot.Group{group})))
-}
-
 var ServerAnswerPartiesReachedForTest = (*server).answerPartiesReached
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
 var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
 
-var ServerMentionResolutionForForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 conversations.PostWriter, arg2 conversations.ResolvedMention, arg3 *model.CommentDelivery) (conversations.ResolvedMention, *string) {
+var ServerMentionResolutionForForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 conversations.PostWriter, arg2 conversations.ResolvedMention, arg3 *apiMoveModel.CommentDelivery) (conversations.ResolvedMention, *string) {
 	return (&conversations.Server{Server: apiMoveServer.Server}).MentionResolutionFor(arg0, arg1, arg2, arg3)
 }
 
