@@ -1122,6 +1122,7 @@ func fanoutCrossing(j *judge) {
 			sameName := i.Alias == ""
 			switch {
 			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
+			case a.Name == natslayout.CatchupStoreAccount && sameName && i.From == holder && (i.Subject == jsAPI+"STREAM.MSG.GET."+fanoutStream || i.Subject == jsAPI+"STREAM.INFO."+fanoutStream):
 			case a.Name == natslayout.ClientsAccount && i.Subject == readinessGet && sameName && i.From == holder && j.l.Step == natslayout.StepContainment:
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):

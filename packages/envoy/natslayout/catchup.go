@@ -13,25 +13,22 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-type catchupTarget struct{ stream, durable string }
-
-func catchupTargets() map[string]catchupTarget {
-	targets := map[string]catchupTarget{
-		topology.CatchupRequestsDurable:    {stream: topology.CatchupRequestsStream, durable: topology.CatchupRequestsDurable},
-		topology.CatchupRetirementsDurable: {stream: bus.Stream, durable: topology.CatchupRetirementsDurable},
-	}
+func catchupTargets() map[string]string {
+	targets := map[string]string{}
 	for _, stream := range []string{
-		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket, topology.CatchupRequestsStream,
-		kvStream + native.TransfersBucket, kvStream + native.PositionsBucket, kvStream + topology.SenderBudgetBucket,
+		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket,
+		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
+		kvStream + native.FanoutBucket, kvStream + native.MarksBucket,
+		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
 		topology.ControlStream,
 	} {
-		targets[stream] = catchupTarget{stream: stream}
+		targets[stream] = stream
 	}
 	return targets
 }
 
 func catchupStores() []string {
-	return []string{topology.CatchupRequestsStream, kvStream + native.TransfersBucket, kvStream + topology.SenderBudgetBucket}
+	return []string{kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket}
 }
 
 func declaredCaptures(in Inputs) map[string][]string {
@@ -65,7 +62,7 @@ func checkCatchupStorage(in Inputs) error {
 	targets := catchupTargets()
 	captures := declaredCaptures(in)
 	for _, stream := range slices.Sorted(maps.Keys(in.CatchupStreamSubjects)) {
-		if target, ok := targets[stream]; !ok || target.durable != "" || strings.HasPrefix(stream, kvStream) {
+		if _, ok := targets[stream]; !ok || strings.HasPrefix(stream, kvStream) {
 			return fmt.Errorf("natslayout: catch-up's input gives subjects of %q, which is none of catch-up's streams", stream)
 		}
 		for _, subject := range in.CatchupStreamSubjects[stream] {
@@ -91,7 +88,7 @@ func checkCatchupStorage(in Inputs) error {
 		case c.Call == "":
 			return fmt.Errorf("natslayout: a catch-up storage row of %s names no call", c.Target)
 		case !ok:
-			return fmt.Errorf("natslayout: the catch-up storage call %s targets %q, which is none of catch-up's stores and durables", c.Call, c.Target)
+			return fmt.Errorf("natslayout: the catch-up storage call %s targets %q, which is none of catch-up's stores", c.Call, c.Target)
 		case c.Response != topology.ResponseSingleton && c.Response != topology.ResponseStream:
 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
 		}
@@ -99,12 +96,12 @@ func checkCatchupStorage(in Inputs) error {
 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s is a direct get of %s", c.Call, c.Target, topology.ControlStream)
 		}
 		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
-			if stream, consumer := jsNames(c.Call); stream != target.stream || (target.durable != "" && consumer != target.durable) {
+			if stream, _ := jsNames(c.Call); stream != target {
 				return fmt.Errorf("natslayout: the catch-up storage call %s does not name its target %s", c.Call, c.Target)
 			}
 			continue
 		}
-		if target.durable != "" || !slices.ContainsFunc(captures[target.stream], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
+		if !slices.ContainsFunc(captures[target], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
 			return fmt.Errorf("natslayout: the catch-up storage call %s lies in no capture of its target %s", c.Call, c.Target)
 		}
 	}

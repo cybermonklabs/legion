@@ -2,7 +2,7 @@ import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { utf8Bytes } from "./dispatch-text-rules";
 import { ENVOY_CONTEXT_MAX_TOPICS, envoyTopicDigest } from "./envoy-native-context-records";
 import { textDigest } from "./envoy-native-digest";
-import { isStreamId } from "./envoy-native-frames";
+import { isStreamId, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { bodyText, encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
@@ -89,7 +89,18 @@ export const ENVOY_PRESENCE_LIMITS = {
   tmux_name: 256,
   tmux_layout: TMUX_LAYOUT_MAX,
   tmux_index: 2_147_483_647,
+  mailboxes: 64,
+  mail_session: 200,
+  mail_identity: 97,
 } as const;
+
+export const ENVOY_PRESENCE_MAX_BYTES =
+  22_725 +
+  `,"mail":{"mailbox_id":"","at_host":{}}`.length +
+  ENVOY_PRESENCE_LIMITS.mail_identity +
+  ENVOY_PRESENCE_LIMITS.mailboxes *
+    (ENVOY_PRESENCE_LIMITS.mail_session + `"":${JSON_SEQUENCE_MAX},`.length) -
+  1;
 
 export const ENVOY_TRANSFER_COMMITTED_MAX_BYTES = 41_880;
 export const ENVOY_TRANSFER_ACTIVATED_MAX_BYTES =
@@ -102,6 +113,7 @@ export const ENVOY_TRANSFER_MAX_BYTES = ENVOY_TRANSFER_ACTIVATED_MAX_BYTES;
 
 export const ENVOY_VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/;
 export const ENVOY_CAPABILITY_PATTERN = /^[a-z][a-z0-9-]*$/;
+export const ENVOY_MAILBOX_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const BLANK_OR_CONTROL = new RegExp(`[\\p{Cc}${GO_SPACE_CLASS}]`, "u");
 
 function sessionId(sid: string): string {
@@ -129,6 +141,11 @@ export interface EnvoyTmuxPlace {
   readonly zoomed: boolean;
 }
 
+export interface EnvoyPresenceMail {
+  readonly mailbox_id?: string;
+  readonly at_host?: Readonly<Record<string, number>>;
+}
+
 export interface EnvoyPresence {
   readonly protocol: typeof ENVOY_PRESENCE_PROTOCOL;
   readonly session_id: string;
@@ -143,6 +160,7 @@ export interface EnvoyPresence {
   readonly title: string;
   readonly capabilities: readonly string[];
   readonly tmux_place?: EnvoyTmuxPlace;
+  readonly mail?: EnvoyPresenceMail;
 }
 
 export function envoyPresenceKey(sid: string, clientInstanceId: string): string {
@@ -189,6 +207,42 @@ function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
   };
 }
 
+function decodePresenceMail(reader: RecordReader): EnvoyPresenceMail {
+  const limits = ENVOY_PRESENCE_LIMITS;
+  const mailboxId = reader.has("mailbox_id")
+    ? reader.matching(
+        "mailbox_id",
+        (id) => id.length <= limits.mail_identity && ENVOY_MAILBOX_ID_PATTERN.test(id),
+        "a mailbox identity"
+      )
+    : undefined;
+  const mail = mailboxId === undefined ? {} : { mailbox_id: mailboxId };
+  if (!reader.has("at_host")) return mail;
+  const atHost = reader.object("at_host");
+  const sessions = Object.keys(reader.value("at_host") as Record<string, unknown>);
+  if (sessions.length > limits.mailboxes) {
+    reader.fail(`at_host names more than ${limits.mailboxes} mailboxes`);
+  }
+  if (sessions.length > 0 && mailboxId === undefined) {
+    reader.fail("at_host names a mailbox beside no mailbox_id");
+  }
+  const copies = sessions.map((session) => {
+    if (session.length > limits.mail_session || !isNativeSessionId(session)) {
+      reader.fail(`at_host names ${JSON.stringify(session)}, which is no session id`);
+    }
+    return [session, atHost.integer(session, JSON_SEQUENCE_MAX, 1)] as const;
+  });
+  return { ...mail, at_host: Object.fromEntries(copies) };
+}
+
+function readPresenceMail(value: unknown): EnvoyPresenceMail | undefined {
+  try {
+    return decodePresenceMail(RecordReader.of("presence mail", value));
+  } catch {
+    return undefined;
+  }
+}
+
 export function readEnvoyPresence(reader: RecordReader): EnvoyPresence {
   reader.required([
     "protocol",
@@ -224,6 +278,7 @@ export function readEnvoyPresence(reader: RecordReader): EnvoyPresence {
       reader.fail(`capabilities holds ${JSON.stringify(capability)}, which is no capability word`);
     }
   }
+  const mail = reader.has("mail") ? readPresenceMail(reader.value("mail")) : undefined;
   return {
     protocol: ENVOY_PRESENCE_PROTOCOL,
     session_id: sid,
@@ -242,6 +297,7 @@ export function readEnvoyPresence(reader: RecordReader): EnvoyPresence {
     ...(reader.has("tmux_place")
       ? { tmux_place: decodeTmuxPlace(reader.object("tmux_place")) }
       : {}),
+    ...(mail === undefined ? {} : { mail }),
   };
 }
 
@@ -249,9 +305,26 @@ export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
   return readEnvoyPresence(RecordReader.parse("presence", body));
 }
 
+function encodePresenceMail(mail: EnvoyPresenceMail): string {
+  const { mailbox_id, at_host } = decodePresenceMail(
+    RecordReader.parse(
+      "presence mail",
+      encodeRecord({ mailbox_id: mail.mailbox_id, at_host: mail.at_host })
+    )
+  );
+  const members = mailbox_id === undefined ? [] : [`"mailbox_id":"${mailbox_id}"`];
+  if (at_host !== undefined) {
+    const copies = Object.keys(at_host)
+      .sort()
+      .map((session) => `"${session}":${at_host[session]}`);
+    members.push(`"at_host":{${copies.join(",")}}`);
+  }
+  return `{${members.join(",")}}`;
+}
+
 export function encodeEnvoyPresence(presence: EnvoyPresence): string {
   const place = presence.tmux_place;
-  const text = encodeRecord({
+  const record = encodeRecord({
     protocol: presence.protocol,
     session_id: presence.session_id,
     client_instance_id: presence.client_instance_id,
@@ -280,6 +353,10 @@ export function encodeEnvoyPresence(presence: EnvoyPresence): string {
             zoomed: place.zoomed,
           },
   });
+  const text =
+    presence.mail === undefined
+      ? record
+      : `${record.slice(0, -1)},"mail":${encodePresenceMail(presence.mail)}}`;
   decodeEnvoyPresence(text);
   return text;
 }
