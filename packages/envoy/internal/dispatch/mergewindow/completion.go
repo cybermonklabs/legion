@@ -233,7 +233,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		}
 		offer := w.botUnread(i)
 		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
-			if _, read := w.s.Bot.Takes[p.Number]; !read {
+			if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
 				offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
 			}
 		}
