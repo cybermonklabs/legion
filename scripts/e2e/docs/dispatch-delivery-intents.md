@@ -72,8 +72,12 @@ each of the nine or so starts the driver makes serves on a copy of that one list
 
 The script drops every inherited `BROKER_*`, `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 Bun runs with `--no-env-file`, for both the checkout driver and its bundle, so a working-directory `.env` cannot restore those connection-routing variables.
-It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks and a loopback address natsd claims, both read back from its log), provisions it with the buckets a listener copies (`internal/testnats/cmd/fixturebuckets`; no listener creates one, and a listener that finds one missing answers `/healthz` 503 `waiting` until it appears), `cmd/dev-oidc-issuer` (`lib/dispatch-identity.sh`), which gives Dispatch the identity a listener takes a role-marked send from, and the real listener with that issuer's audience and principal.
-That NATS stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers: a listener takes a send that the role service passes on only there.
+The rig starts its own JetStream server using `internal/testnats/cmd/natsd` and reads the server's chosen loopback address and port from its log.
+It runs `internal/testnats/cmd/fixturebuckets` to provision the operator-managed buckets before starting the listener.
+The listener reports `/healthz` 503 `waiting` while a required bucket is missing.
+The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch an identity accepted for role-marked sends.
+It starts the real listener with that issuer's audience and principal.
+The NATS server stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers: a listener takes a send that the role service passes on only there.
 The issuer writes a token of an account of its own for each of the listener, Dispatch and the role service, and the broker gives each the rights that a deployment has.
 `fixturebuckets` and the driver, which are none of those programs, share one static user that natsd admits by itself (`-callout-static-seed`).
 `fixturebuckets` also makes the role service's stores (`-role-stores`), with a record that leaves every role to the listeners, so the role service passes each send on to the listener.
