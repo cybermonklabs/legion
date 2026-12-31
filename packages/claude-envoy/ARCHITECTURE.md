@@ -89,7 +89,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Late words show as a card; a late command does not run.
   If its record is still `queued`, its person is told that it did not run and can be sent as a new message.
   If `started` may have been saved, the person is told that its result is not known, under a key that is saved before the first try.
-  Time spent only behind a running turn does not count.
+  Time spent only behind a running turn does not count, also not for a server that starts again.
   The turns file names each such `started` mark in `host_records`, so a later takeover does not read it as something that release wrote, and this build decides nothing by it.
   One record holds the relay's position and every follow time, so a crash cannot save one without the other.
 

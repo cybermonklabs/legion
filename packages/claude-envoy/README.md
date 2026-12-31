@@ -1271,10 +1271,14 @@ is gone by then. The mod also holds each other one, the prompt that started the 
 card that a stopped session refuses, and writes them, in their order, in the `prompt.submit` hook of
 the prompt that starts the next turn, or at the first request of a turn that no such prompt started.
 A held message that comes again to an idle session starts a turn itself, unless a person's Escape
-came before in that session. A message whose row Claude Code refuses in an idle session goes back to
-Envoy, which sends it again. So does a message that the mod still holds as a turn ends by itself,
-since the session is idle from then on. Written at once, a held row would stand on disk at a close,
-beside the frame that Envoy sends again, or on a branch that the resumed conversation leaves out. At
+came before in that session. From 2.1.333 on, a person's held message that comes again during a turn
+enters that turn as a prompt, so its words do not stand in a note and in a prompt that quotes the
+note. The mod holds such a message where the plugin's server was started again before the message's
+line came: the new server does not know the line, so a sentence stands there in place of the words.
+A message whose row Claude Code refuses in an idle session goes back to Envoy, which sends it again.
+So does a message that the mod still holds as a turn ends by itself, since the session is idle from
+then on. Written at once, a held row would stand on disk at a close, beside the frame that Envoy
+sends again, or on a branch that the resumed conversation leaves out. At
 a `/clear` or a `/resume` the frames of the messages that wait go back to Envoy, which hands them to
 their own session when it is resumed. The later versions too can write such a row down at a
 `/clear`, with the text in `heldContent` and the row's id in `rowUuid`. So before the server writes

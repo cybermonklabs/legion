@@ -871,6 +871,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (!isStopping) await keepDropped(engine, prompt)
   }
 
+  const entersTurn = (): boolean =>
+    (turn !== undefined || prompting) && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
+
   const enterTurn = (
     engine: WriterHost,
     message: PersonMessage,
@@ -935,8 +938,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const note = noting
     if (note !== undefined) await note.promise
     const { message } = args
-    const entersTurn = (): boolean =>
-      (turn !== undefined || prompting) && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
     if (message.kind === "person" && pointing !== undefined && !entersTurn()) await pointing
     const isLeft = args.sessionId !== undefined && (await options.isSessionOver(args.sessionId))
     if (message.kind === "status") {
@@ -1024,14 +1025,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (token !== undefined) name.token = token
       return true
     }
+    const isSentAnew = (name: WriteName | undefined): boolean =>
+      token !== undefined && name?.token !== token && entersTurn()
     for (const prompt of turnPrompts) {
+      const entersAnew = prompt.dropped && !prompt.keeping && isSentAnew(prompt.name)
       if (!isSame(prompt.name)) continue
+      if (entersAnew) {
+        turnPrompts.delete(prompt)
+        return undefined
+      }
       if (prompt.dropped && prompt.name?.isRecorded === true) void keepDropped(engine, prompt)
       return { as: "prompt", waits: true }
     }
     for (const [uuid, row] of watched) {
+      const entersAnew = row.message.kind === "person" && isSentAnew(row.name)
       if (!row.isOpen || !isSame(row.name)) continue
-      if (row.isHeld && uuid !== entering && turn === undefined && !prompting && !interrupted) {
+      const startsTurn = turn === undefined && !prompting && !interrupted
+      if (row.isHeld && uuid !== entering && (startsTurn || entersAnew)) {
         watched.delete(uuid)
         break
       }

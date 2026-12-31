@@ -149,11 +149,11 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     person: (messageId: string, text: string, ...pictures: ModContentBlock[]) =>
       write({ kind: "person", messageId, text }, undefined, ...pictures),
     card: (text: string) => write({ kind: "card", text }),
-    frame: (eventId: string, messageId: string, text: string) =>
+    frame: (eventId: string, messageId: string, text: string, token = eventId) =>
       writer.writeOnce(engine, eventId, {
         content: [{ type: "text", text }],
         eventId,
-        ...(attribute === undefined ? {} : { attributionToken: eventId }),
+        ...(attribute === undefined ? {} : { attributionToken: token }),
         message: { kind: "person", messageId, text },
       }),
     older: (on: boolean) => {
@@ -876,6 +876,38 @@ test("a message whose record could not be saved is written at the first step of 
   await settled()
   expect(appends).toEqual([personRow(words)])
 })
+
+test.each(["before", "after"] as const)(
+  "a message whose line a new server does not know enters the running turn once more, where Claude Code answers its prompt %s that line",
+  async (answers) => {
+    const { appends, frame, pass, refuseRow, submits, writer } = rig(
+      MOD_TURN_PROMPT_CLAUDE_VERSION,
+      async () => ({ saved: false }),
+    )
+    const words = "Ship it."
+    writer.turnStarted("turn")
+    writer.stepRequested()
+    void frame("evt-1", "m1", words, "from the old server")
+    await settled()
+    if (answers === "before") submits[0]?.answer({ text: words })
+    await settled()
+    refuseRow(words)
+    submits[0]?.answer({ text: words })
+    await pass()
+
+    const again = await frame("evt-1", "m1", words, "from the new server")
+    expect(again).toEqual({ as: "prompt", waits: true })
+    await writer.turnEnded("turn", "answer")
+    writer.pointAtTurnEnd("turn")
+    await settled()
+    expect(submits.map(({ args }) => args)).toEqual([
+      { text: words, asUser: true, wait: false },
+      { text: words, asUser: true, wait: false },
+    ])
+    expect(appends).toEqual([])
+    expect(writer.unread()).toEqual(["m1"])
+  },
+)
 
 test.each(["drops the prompt", "starts no turn with it"] as const)(
   "a message whose record could not be saved starts a turn when it comes again to an idle session, where Claude Code %s",

@@ -22,7 +22,7 @@ import {
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModEvent,
 } from "../hooks/mod-protocol"
-import { type ModLinkOptions, startModLink } from "../src/mod-link"
+import { type ModLink, type ModLinkOptions, startModLink } from "../src/mod-link"
 import { modSocketScratch } from "./mod-socket-scratch"
 
 export const STARTED_SESSION = "mod-switch"
@@ -174,22 +174,28 @@ export async function startMod({
   clock = startClock(),
 }: ModRig = {}) {
   const directory = await modSocketScratch("mod-switch-")
-  const server = await startModLink({
-    sessionId: STARTED_SESSION,
-    env: { XDG_RUNTIME_DIR: directory },
-    ...(attribute === undefined ? {} : { attribute }),
-  })
+  const servers: ModLink[] = []
   onTestFinished(async () => {
-    await server.close()
+    for (const each of servers) await each.close()
     await rm(directory, { recursive: true, force: true })
   })
   const events: ModEvent[] = []
-  void (async () => {
-    for await (const event of server.events) {
-      events.push(event)
-      observe(event)
-    }
-  })()
+  const startServer = async (): Promise<ModLink> => {
+    const started = await startModLink({
+      sessionId: STARTED_SESSION,
+      env: { XDG_RUNTIME_DIR: directory },
+      ...(attribute === undefined ? {} : { attribute }),
+    })
+    servers.push(started)
+    void (async () => {
+      for await (const event of started.events) {
+        events.push(event)
+        observe(event)
+      }
+    })()
+    return started
+  }
+  const server = await startServer()
   const submits: PromptSubmitArgs[] = []
   const aborted: string[] = []
   let box: PromptBox = { text: "", cursor: 0 }
@@ -263,5 +269,17 @@ export async function startMod({
     const chunks = (hooks.get("turn.step") as StepHook)(engine, step, answering(pieces))
     for await (const _ of chunks);
   }
-  return { aborted, directory, engine, enters, events, hooks, request, run, server, submits }
+  return {
+    aborted,
+    directory,
+    engine,
+    enters,
+    events,
+    hooks,
+    request,
+    run,
+    server,
+    startServer,
+    submits,
+  }
 }

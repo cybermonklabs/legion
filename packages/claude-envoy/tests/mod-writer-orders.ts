@@ -128,6 +128,7 @@ export function createWorld(
   const faults: string[] = []
   const toCome = [...mail]
   const messages: Message[] = []
+  const messageOf = new Map<string, Message>()
   const conversations = new Map<string, Row[]>()
   const store = new Map<string, unknown>()
   let session = OWN_SESSION
@@ -258,7 +259,7 @@ export function createWorld(
   }
 
   const attribute = async (asked: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
-    const message = messages.find(({ id }) => id === asked.token)
+    const message = messageOf.get(asked.token)
     if (message === undefined) throw new Error(`no message has the token ${asked.token}`)
     if (asked.phase === "after-write") {
       message.uuids.add(asked.uuid)
@@ -341,13 +342,15 @@ export function createWorld(
       : { kind: "card", text, ...(kind === "card" ? {} : { dispatchMessageId: id }) }
     message.state = "open"
     message.comesAgain = false
+    const token = `token-${messageOf.size + 1}`
+    messageOf.set(token, message)
     void writer
       .writeOnce(engine, id, {
         content: [{ type: "text", text }],
         eventId: id,
         message: unread,
         sessionId: OWN_SESSION,
-        ...(hasRecords && kind !== "card" ? { attributionToken: id } : {}),
+        ...(hasRecords && kind !== "card" ? { attributionToken: token } : {}),
         ...(hasRecords && !isPerson ? { recordName: id } : {}),
         ...(isLookedFor ? { serverVerifiedAbsent: true as const } : {}),
       })
