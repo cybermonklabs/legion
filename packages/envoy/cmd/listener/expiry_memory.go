@@ -91,7 +91,8 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 	if !untold {
 		stored.Data = checked.Data()
 		message = m.expiryCandidate(run.sessionID, streamID, stored, checked)
-		untold = m.expiryNeverTold(stored, checked, time.Duration(m.expiry.maxAge.Load()))
+		untold = expiryNeverTold(stored, checked, time.Duration(m.expiry.maxAge.Load())) ||
+			m.receiptStands(run, streamID, m.expiryReceiptSubject(checked), stored.Sequence)
 	}
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
