@@ -64,6 +64,7 @@ import (
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute) {
+	checkAsOfWriteMatches(t)
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, options)
 	})
@@ -74,6 +75,20 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	rig := testserver.NewTracedAsOfRig(t, options)
 	var counts, countedReads int
 	var serve, wait time.Duration
+	var writeCalls, writeStatements int
+	var writeTime time.Duration
+	readWrites := func(statements []string) []string {
+		started := time.Now()
+		problems := asOfReadWrites(statements)
+		writeTime += time.Since(started)
+		writeCalls++
+		writeStatements += len(statements)
+		return problems
+	}
+	t.Cleanup(func() {
+		t.Logf("TOUR_ANSWERS_WRITE_CHECKS %s calls=%d statements=%d ns=%d",
+			t.Name(), writeCalls, writeStatements, writeTime.Nanoseconds())
+	})
 	rig.ObserveRead = func(counted bool, serving, waiting time.Duration) {
 		counts++
 		serve += serving
@@ -171,7 +186,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	}) {
 		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", testserver.AsOfEqualityRows[0].Route, untied.Name, len(statements))
 	}
-	if problems := asOfReadWrites(statements); len(problems) > 0 {
+	if problems := readWrites(statements); len(problems) > 0 {
 		t.Errorf("%s as %s, %s:\n  %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
 	}
 	phase("untied-reader")
@@ -190,13 +205,13 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 					statements := rig.Statements.Take()
 					if apitest.AsOfSearchRoutes[row.Route] {
 						before := searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}]
-						checkSearchAtCut(t, row.Route, cut, world, read, caller, "before the later writes", before.answer, before.statements)
-						checkSearchAtCut(t, row.Route, cut, world, read, caller, "after the later writes", answer, statements)
+						checkSearchAtCut(t, row.Route, cut, world, read, caller, "before the later writes", before.answer, before.statements, readWrites)
+						checkSearchAtCut(t, row.Route, cut, world, read, caller, "after the later writes", answer, statements, readWrites)
 						continue
 					}
 					comparison := testserver.AsOfComparison{Route: row.Route, Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
 					problems := comparison.Problems(atTheCut, answer)
-					problems = append(problems, asOfReadWrites(statements)...)
+					problems = append(problems, readWrites(statements)...)
 					if problem := world.HiddenShown(read, caller, answer); problem != "" {
 						problems = append(problems, "as of the cut, "+problem)
 					}
@@ -212,13 +227,13 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 				statements := rig.Statements.Take()
 				if apitest.AsOfSearchRoutes[row.Route] {
 					before := searchBeforeWrites[readKey{rowIndex, readIndex, len(callers)}]
-					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "before the later writes with a cut token", before.answer, before.statements)
-					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements)
+					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "before the later writes with a cut token", before.answer, before.statements, readWrites)
+					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements, readWrites)
 					continue
 				}
 				comparison := testserver.AsOfComparison{Route: row.Route, Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
 				problems := comparison.Problems(then[readKey{rowIndex, readIndex, author}], answer)
-				problems = append(problems, asOfReadWrites(statements)...)
+				problems = append(problems, readWrites(statements)...)
 				if problem := world.ResolvedAnswerShown(read, answer); problem != "" {
 					problems = append(problems, "with the token cut at the cut, "+problem)
 				}
@@ -234,10 +249,10 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	phase("route-rows-after-writes")
 }
 
-func checkSearchAtCut(t *testing.T, route string, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, phase string, answer apitest.AsOfAnswer, statements []string) {
+func checkSearchAtCut(t *testing.T, route string, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, phase string, answer apitest.AsOfAnswer, statements []string, readWrites func([]string) []string) {
 	t.Helper()
 	problems := fixedSearchProblems(route, cut, world, read, caller, answer)
-	problems = append(problems, asOfReadWrites(statements)...)
+	problems = append(problems, readWrites(statements)...)
 	if problem := world.HiddenShown(read, caller, answer); problem != "" {
 		problems = append(problems, problem)
 	}
@@ -379,12 +394,40 @@ var (
 	lastUsedAtOnly = regexp.MustCompile(`(?is)^\s*update\s+agent_tokens\s+set\s+last_used_at\s*=\s*now\(\)\s+where\b`)
 )
 
+func asOfWriteMatches(statement string) [][]string {
+	return asOfWriteTable.FindAllStringSubmatch(statement, -1)
+}
+
+func checkAsOfWriteMatches(t *testing.T) {
+	t.Helper()
+	for _, statement := range []string{
+		"select updated_at, deleted_at from public.projects",
+		"select action from merged_tasks where action = 'inserted'",
+		"select * from inserts UNION ALL select * from truncates",
+		"SELECT * FROM public.projects",
+		"with event as (INSERT INTO public.events (type) VALUES ('open') returning id) select id from event",
+		"with rewritten as (uPdAtE\tONLY public.issues set title = 'new' returning key) select key from rewritten",
+		"DELETE\rFROM public.requests WHERE done",
+		"MERGE\nINTO \"public\".events USING read_list ON true WHEN MATCHED THEN DELETE",
+		"TRUNCATE\fTABLE public.projects",
+		"inſert into public.projects values ('x')",
+		"with a as (UPDATE public.projects SET name = 'x'), b as (delete from public.issues) select 1",
+		"insert into session_owners (session) values ('observed')",
+		"update agent_tokens set last_used_at = now() where key = 't'",
+	} {
+		want := asOfWriteTable.FindAllStringSubmatch(statement, -1)
+		if got := asOfWriteMatches(statement); !reflect.DeepEqual(got, want) {
+			t.Fatalf("as-of SQL write scan for %q: got %q, want %q", statement, got, want)
+		}
+	}
+}
+
 func asOfReadWrites(statements []string) []string {
 	allowed := map[string]bool{"dpop_proofs": true, "agent_sessions": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {
-		for _, match := range asOfWriteTable.FindAllStringSubmatch(statement, -1) {
+		for _, match := range asOfWriteMatches(statement) {
 			table := strings.ToLower(strings.ReplaceAll(match[1]+match[2], `"`, ""))
 			if dot := strings.LastIndexByte(table, '.'); dot >= 0 {
 				table = table[dot+1:]
