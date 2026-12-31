@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -18,7 +19,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible issue with verification", nil)
 	child := rig.Issue(t, apitest.PrivateTestProject, "Private recording issue", map[string]any{"parent": parent})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", checkstest.SiblingChecks)
 	record := func(issue string) string {
 		t.Helper()
 		body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)

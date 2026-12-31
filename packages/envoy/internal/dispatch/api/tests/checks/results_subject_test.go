@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -33,13 +34,13 @@ func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
 	}, "alice")
 	requireMarkdownRefused(t, staging, "a subject outside the three")
 
-	checks := servedCheckMembers(t, handler, issue.Key)
-	requireCheckMember(t, checks, "k5", "subject", `"production"`)
-	requireCheckMember(t, checks, "k5", "program", `"dispatch"`)
-	requireCheckMember(t, checks, "k6", "subject", `"graph"`)
-	requireCheckMember(t, checks, "k6", "program", "")
-	requireCheckMember(t, checks, "k1", "subject", "")
-	requireCheckMember(t, checks, "k1", "program", "")
+	checks := checkstest.ServedCheckMembers(t, handler, issue.Key)
+	checkstest.RequireCheckMember(t, checks, "k5", "subject", `"production"`)
+	checkstest.RequireCheckMember(t, checks, "k5", "program", `"dispatch"`)
+	checkstest.RequireCheckMember(t, checks, "k6", "subject", `"graph"`)
+	checkstest.RequireCheckMember(t, checks, "k6", "program", "")
+	checkstest.RequireCheckMember(t, checks, "k1", "subject", "")
+	checkstest.RequireCheckMember(t, checks, "k1", "program", "")
 }
 
 func TestAnAuthorWritesACheckSubjectAndProgram(t *testing.T) {
@@ -58,21 +59,21 @@ func TestAnAuthorWritesACheckSubjectAndProgram(t *testing.T) {
 		{"when", `"after_merge"`},
 		{"negative_control", `"Stop the server and watch the read fail."`},
 	}
-	before := servedCheckMembers(t, handler, issue.Key)
-	requireCheckMember(t, before, "k8", "subject", "")
-	requireCheckMember(t, before, "k8", "program", "")
+	before := checkstest.ServedCheckMembers(t, handler, issue.Key)
+	checkstest.RequireCheckMember(t, before, "k8", "subject", "")
+	checkstest.RequireCheckMember(t, before, "k8", "program", "")
 	for _, member := range kept {
-		requireCheckMember(t, before, "k8", member.name, member.want)
+		checkstest.RequireCheckMember(t, before, "k8", member.name, member.want)
 	}
 
 	pass := testserver.RecordStored(t, handler, issue.Key, "k8", apitest.MergeCommit)
 	apitest.UploadDocument(t, handler, owner, "verification.md", opening+` subject="production" program="dispatch"}`+words)
 
-	after := servedCheckMembers(t, handler, issue.Key)
-	requireCheckMember(t, after, "k8", "subject", `"production"`)
-	requireCheckMember(t, after, "k8", "program", `"dispatch"`)
+	after := checkstest.ServedCheckMembers(t, handler, issue.Key)
+	checkstest.RequireCheckMember(t, after, "k8", "subject", `"production"`)
+	checkstest.RequireCheckMember(t, after, "k8", "program", `"dispatch"`)
 	for _, member := range kept {
-		requireCheckMember(t, after, "k8", member.name, member.want)
+		checkstest.RequireCheckMember(t, after, "k8", member.name, member.want)
 	}
 	switch moved := apitest.ResultRead(t, apitest.ReadResults(t, handler, issue.Key), "k8", pass.ID).CheckWordsMoved; {
 	case moved == nil:

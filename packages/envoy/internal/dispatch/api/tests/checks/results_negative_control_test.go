@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -132,7 +133,7 @@ func TestAFailWithNoNegativeControlIsStillRecorded(t *testing.T) {
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", negativeControlChecks)
 
 	for _, route := range negativeControlRoutes(handler, issue.Key) {
-		eventsBefore := resultEventsOn(t, database, issue.Key)
+		eventsBefore := checkstest.ResultEventsOn(t, database, issue.Key)
 		stored := 0
 		for _, check := range negativeControlCheckBlocks {
 			for _, control := range emptyNegativeControls {
@@ -150,7 +151,7 @@ func TestAFailWithNoNegativeControlIsStillRecorded(t *testing.T) {
 				}
 			}
 		}
-		if events := resultEventsOn(t, database, issue.Key); events != eventsBefore+stored {
+		if events := checkstest.ResultEventsOn(t, database, issue.Key); events != eventsBefore+stored {
 			t.Fatalf("%s%s holds %d result.recorded events after the fails, want %d",
 				route.prefix, issue.Key, events, eventsBefore+stored)
 		}
@@ -173,7 +174,7 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 		if !route.stores {
 			continue
 		}
-		eventsBefore := resultEventsOn(t, database, issue.Key)
+		eventsBefore := checkstest.ResultEventsOn(t, database, issue.Key)
 		for _, check := range negativeControlCheckBlocks[:2] {
 			for _, control := range controls {
 				refused := route.send(t, negativeControlBody(check.id, "pass", control, nil))
@@ -187,7 +188,7 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 				t.Errorf("%sthe refused passes of %s on a closed issue stored %d rows, want none", route.prefix, check.what, rows)
 			}
 		}
-		if events := resultEventsOn(t, database, issue.Key); events != eventsBefore {
+		if events := checkstest.ResultEventsOn(t, database, issue.Key); events != eventsBefore {
 			t.Errorf("%s%s holds %d result.recorded events after refusals alone, want %d",
 				route.prefix, issue.Key, events, eventsBefore)
 		}
@@ -270,7 +271,7 @@ func (route negativeControlRoute) requireRefused(t *testing.T, response *httptes
 
 func requireTheRouteRefusesAPassWithNoNegativeControl(t *testing.T, database *store.Store, issueKey string, route negativeControlRoute) {
 	t.Helper()
-	eventsBefore := resultEventsOn(t, database, issueKey)
+	eventsBefore := checkstest.ResultEventsOn(t, database, issueKey)
 	for _, control := range emptyNegativeControls {
 		unknown := route.send(t, negativeControlBody("nc-missing", "pass", control, nil))
 		want := route.codeName(apicode.UnknownCheck)
@@ -303,7 +304,7 @@ func requireTheRouteRefusesAPassWithNoNegativeControl(t *testing.T, database *st
 				route.prefix, check.what, rowsBefore, rows, want)
 		}
 	}
-	if events := resultEventsOn(t, database, issueKey); events != eventsBefore+stored {
+	if events := checkstest.ResultEventsOn(t, database, issueKey); events != eventsBefore+stored {
 		t.Errorf("%s%s holds %d result.recorded events after the passes, want %d",
 			route.prefix, issueKey, events, eventsBefore+stored)
 	}

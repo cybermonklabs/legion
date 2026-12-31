@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -39,10 +40,10 @@ func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 		t.Fatalf("with no open head, the settler published %v, want nothing", apitest.EventLines(events))
 	}
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "open", rig.Issue)
-	wantEventSet(t, "the two heads appear", testserver.SettleOwed(t, rig),
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "open", rig.Issue)
+	checkstest.WantEventSet(t, "the two heads appear", testserver.SettleOwed(t, rig),
 		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"},
-		apitest.StateWant{Check: "k1", Head: eachHeadH3, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: eachHeadH3, State: "no", Reason: "no_result"})
+		apitest.StateWant{Check: "k1", Head: checkstest.EachHeadH3, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: checkstest.EachHeadH3, State: "no", Reason: "no_result"})
 
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "fail", apitest.EachHeadH1)
 	apitest.WantEvents(t, "the tester's fail of k1 at H1", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
@@ -56,27 +57,27 @@ func TestAPushShowsAFollowerNoCheckThatHoldsNoResult(t *testing.T) {
 		verification.WriteString(apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The server keeps the rule "+check+" names.") + "\n")
 	}
 	rig := testserver.NewCheckStatesRig(t, verification.String())
-	pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+	checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 	testserver.SettleOwed(t, rig)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 	apitest.WantEvents(t, "the implementer's pass of k1 at H1", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 
-	pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+	checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
 	pushed := testserver.SettleOwed(t, rig)
 	reset := make([]apitest.StateWant, 0, len(checks))
 	for _, check := range checks {
-		reset = append(reset, apitest.StateWant{Check: check, Head: eachHeadH2, State: "no", Reason: "no_result"})
+		reset = append(reset, apitest.StateWant{Check: check, Head: checkstest.EachHeadH2, State: "no", Reason: "no_result"})
 	}
-	wantEventSet(t, "the push to H2", pushed, reset...)
+	checkstest.WantEventSet(t, "the push to H2", pushed, reset...)
 	if shown := shownToFollowers(t, pushed); len(shown) != 0 {
 		t.Fatalf("the push to H2 shows a follower of %s %d of its %d events, want none: %v", rig.Issue, len(shown), len(pushed), apitest.EventLines(shown))
 	}
 
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", eachHeadH2)
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "fail", eachHeadH2)
+	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", checkstest.EachHeadH2)
+	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "fail", checkstest.EachHeadH2)
 	tested := testserver.SettleOwed(t, rig)
-	wantEventSet(t, "the tester's pass of k1 and fail of k2 at H2", tested,
-		apitest.StateWant{Check: "k1", Head: eachHeadH2, State: "yes", Reason: ""}, apitest.StateWant{Check: "k2", Head: eachHeadH2, State: "no", Reason: "fail"})
+	checkstest.WantEventSet(t, "the tester's pass of k1 and fail of k2 at H2", tested,
+		apitest.StateWant{Check: "k1", Head: checkstest.EachHeadH2, State: "yes", Reason: ""}, apitest.StateWant{Check: "k2", Head: checkstest.EachHeadH2, State: "no", Reason: "fail"})
 	if shown := shownToFollowers(t, tested); len(shown) != len(tested) {
 		t.Fatalf("the tester's results at H2 show a follower %d of their %d events, want each: %v", len(shown), len(tested), apitest.EventLines(shown))
 	}
@@ -86,7 +87,7 @@ func TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "open", rig.Issue)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "open", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 72, eachHeadH4, "open", rig.Issue)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 	testserver.SettleOwed(t, rig)
@@ -94,9 +95,9 @@ func TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult(t *testing.T) {
 	rig.Upload(t, rig.Issue, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The server records a result against a check, named by its block id.")+"\n"+
 		apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary, "The server answers a read of one check."))
 	versioned := testserver.SettleOwed(t, rig)
-	wantEventSet(t, "the version that adds k3, removes k2 and moves k1's words", versioned,
+	checkstest.WantEventSet(t, "the version that adds k3, removes k2 and moves k1's words", versioned,
 		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"},
-		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: eachHeadH3, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: eachHeadH4, State: "no", Reason: "no_result"})
+		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH3, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: eachHeadH4, State: "no", Reason: "no_result"})
 	added := slices.DeleteFunc(slices.Clone(versioned), func(event apitest.CheckStatesEvent) bool { return event.Check() != "k3" })
 	for _, event := range added {
 		if !slices.Equal(event.Payload.Checks, []string{"k1", "k3"}) {
@@ -106,9 +107,9 @@ func TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult(t *testing.T) {
 	wantQuiet(t, "k3 added at the three heads", added, true, true, true)
 	wantQuiet(t, "the implementer's pass of k1 at H1 taken back", apitest.EventsOfCheck(versioned, "k1", apitest.EachHeadH1), false)
 
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k3", "tester", "pass", eachHeadH3)
+	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k3", "tester", "pass", checkstest.EachHeadH3)
 	tested := testserver.SettleOwed(t, rig)
-	apitest.WantEvents(t, "the tester's pass of k3 at H3", tested, apitest.StateWant{Check: "k3", Head: eachHeadH3, State: "yes", Reason: ""})
+	apitest.WantEvents(t, "the tester's pass of k3 at H3", tested, apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH3, State: "yes", Reason: ""})
 	wantQuiet(t, "the tester's pass of k3 at H3", tested, false)
 }
 
@@ -117,11 +118,11 @@ func TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady(t *testing.
 	threeChecks := apitest.CheckStatesTwoChecks + "\n" + apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary, "The server answers a read of one check.")
 	rig := testserver.NewCheckStatesRig(t, threeChecks)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "open", rig.Issue)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "open", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 72, eachHeadH4, "open", rig.Issue)
 	for _, result := range []struct{ check, verdict, head string }{
 		{"k1", "pass", apitest.EachHeadH1}, {"k2", "pass", apitest.EachHeadH1}, {"k3", "fail", apitest.EachHeadH1},
-		{"k1", "pass", eachHeadH3}, {"k3", "fail", eachHeadH3},
+		{"k1", "pass", checkstest.EachHeadH3}, {"k3", "fail", checkstest.EachHeadH3},
 		{"k1", "pass", eachHeadH4}, {"k2", "pass", eachHeadH4}, {"k3", "pass", eachHeadH4},
 	} {
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, result.check, "tester", result.verdict, result.head)
@@ -130,18 +131,18 @@ func TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady(t *testing.
 
 	rig.Upload(t, rig.Issue, apitest.CheckStatesTwoChecks)
 	removed := testserver.SettleOwed(t, rig)
-	wantEventSet(t, "the version that removes k3", removed,
-		apitest.StateWant{Check: "", Head: apitest.EachHeadH1, State: "", Reason: ""}, apitest.StateWant{Check: "", Head: eachHeadH3, State: "", Reason: ""}, apitest.StateWant{Check: "", Head: eachHeadH4, State: "", Reason: ""})
+	checkstest.WantEventSet(t, "the version that removes k3", removed,
+		apitest.StateWant{Check: "", Head: apitest.EachHeadH1, State: "", Reason: ""}, apitest.StateWant{Check: "", Head: checkstest.EachHeadH3, State: "", Reason: ""}, apitest.StateWant{Check: "", Head: eachHeadH4, State: "", Reason: ""})
 	for _, event := range removed {
 		if !slices.Equal(event.Payload.Checks, []string{"k1", "k2"}) {
 			t.Fatalf("the set form %s names the checks %v, want [k1 k2]", event.Line(), event.Payload.Checks)
 		}
 	}
-	if _, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, eachHeadH3, "k3"); held {
+	if _, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, checkstest.EachHeadH3, "k3"); held {
 		t.Fatal("the state of k3 at H3, which the document no longer holds, is still published")
 	}
 	wantQuiet(t, "H1, which the removal made ready", apitest.EventsOfCheck(removed, "", apitest.EachHeadH1), false)
-	wantQuiet(t, "H3, where k2 still holds no result", apitest.EventsOfCheck(removed, "", eachHeadH3), true)
+	wantQuiet(t, "H3, where k2 still holds no result", apitest.EventsOfCheck(removed, "", checkstest.EachHeadH3), true)
 	wantQuiet(t, "H4, ready before the version as after it", apitest.EventsOfCheck(removed, "", eachHeadH4), true)
 
 	t.Run("removal wakes followers while an already published CI pass is unread", func(t *testing.T) {
@@ -152,24 +153,24 @@ func TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady(t *testing.
 		for _, head := range []struct {
 			sha, conclusion string
 			pr, run         int
-		}{{apitest.EachHeadH1, "success", 70, 901}, {eachHeadH3, "failure", 71, 902}} {
+		}{{apitest.EachHeadH1, "success", 70, 901}, {checkstest.EachHeadH3, "failure", 71, 902}} {
 			rig.Ci.Webhook(apitest.CiJobRepository, head.sha, apitest.CheckStatesJob, int64(head.run), "completed", head.conclusion, apitest.CiRunCompletedAt)
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, head.pr, head.sha, "open", rig.Issue)
 			storedResult(t, rig, "k1", "tester", "pass", head.sha, "")
 			storedResult(t, rig, "k2", "tester", "fail", head.sha, "")
 		}
 		before := testserver.SettleOwed(t, rig)
-		wantCISuccess(t, "CI passed at H1 before the outage", apitest.EventsOfCheck(before, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
-		apitest.WantEvents(t, "CI failed at H3 before the outage", apitest.EventsOfCheck(before, "k3", eachHeadH3),
-			apitest.StateWant{Check: "k3", Head: eachHeadH3, State: "no", Reason: "fail"})
+		checkstest.WantCISuccess(t, "CI passed at H1 before the outage", apitest.EventsOfCheck(before, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		apitest.WantEvents(t, "CI failed at H3 before the outage", apitest.EventsOfCheck(before, "k3", checkstest.EachHeadH3),
+			apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH3, State: "no", Reason: "fail"})
 
 		(*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = failingCIReader{err: errors.New("the CI record's tables do not answer")}
 		rig.Upload(t, rig.Issue, remaining)
 		removed := testserver.SettleOwed(t, rig)
-		wantEventSet(t, "the version that removes k2 during the failure", removed,
-			apitest.StateWant{Check: "", Head: apitest.EachHeadH1, State: "", Reason: ""}, apitest.StateWant{Check: "", Head: eachHeadH3, State: "", Reason: ""})
+		checkstest.WantEventSet(t, "the version that removes k2 during the failure", removed,
+			apitest.StateWant{Check: "", Head: apitest.EachHeadH1, State: "", Reason: ""}, apitest.StateWant{Check: "", Head: checkstest.EachHeadH3, State: "", Reason: ""})
 		wantQuiet(t, "the removal can make H1 ready", apitest.EventsOfCheck(removed, "", apitest.EachHeadH1), false)
-		wantQuiet(t, "the removal leaves a published failure at H3", apitest.EventsOfCheck(removed, "", eachHeadH3), true)
+		wantQuiet(t, "the removal leaves a published failure at H3", apitest.EventsOfCheck(removed, "", checkstest.EachHeadH3), true)
 	})
 }
 
@@ -177,21 +178,21 @@ func TestAVersionThatSwapsACheckShowsAFollowerAHeadItMadeReady(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-	rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH3, apitest.CheckStatesJob, 902, "completed", "success", apitest.CiRunCompletedAt)
+	rig.Ci.Webhook(apitest.CiJobRepository, checkstest.EachHeadH3, apitest.CheckStatesJob, 902, "completed", "success", apitest.CiRunCompletedAt)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "open", rig.Issue)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "open", rig.Issue)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", apitest.EachHeadH1)
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", eachHeadH3)
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "pass", eachHeadH3)
+	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", checkstest.EachHeadH3)
+	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "pass", checkstest.EachHeadH3)
 	testserver.SettleOwed(t, rig)
 
 	rig.Upload(t, rig.Issue, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The server records a result against a check.")+"\n"+
 		apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "CI builds the server at the head."))
 	swapped := testserver.SettleOwed(t, rig)
-	wantEventSet(t, "the version that replaces k2 with k3", swapped,
-		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k3", Head: eachHeadH3, State: "yes", Reason: ""})
+	checkstest.WantEventSet(t, "the version that replaces k2 with k3", swapped,
+		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH3, State: "yes", Reason: ""})
 	wantQuiet(t, "k3 at H1, which the version made ready", apitest.EventsOfCheck(swapped, "k3", apitest.EachHeadH1), false)
-	wantQuiet(t, "k3 at H3, ready before the version as after it", apitest.EventsOfCheck(swapped, "k3", eachHeadH3), true)
+	wantQuiet(t, "k3 at H3, ready before the version as after it", apitest.EventsOfCheck(swapped, "k3", checkstest.EachHeadH3), true)
 }
 
 func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
@@ -199,7 +200,7 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	ctx := t.Context()
 	good := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{Repo: apitest.CiJobRepository, Head: apitest.EachHeadH1, PullRequests: []int{70}, Checks: []string{}})
-	bad := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{Head: eachHeadH3, PullRequests: []int{71}, Checks: []string{}})
+	bad := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{Head: checkstest.EachHeadH3, PullRequests: []int{71}, Checks: []string{}})
 	after := apitest.LastEventID(t, rig.Database)
 	if _, err := delivery.CheckStatesSettlerPublishForTest(rig.Settler, ctx, rig.Issue, nil, 0, *delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Heads: []delivery.HeadStatesForTest{good, bad}})); err == nil {
 		t.Fatal("a head without a repository was published, want the settle refused")
@@ -396,9 +397,9 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "open", rig.Issue)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "open", rig.Issue)
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", apitest.EachHeadH1)
-		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", eachHeadH3)
+		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", checkstest.EachHeadH3)
 		testserver.SettleOwed(t, rig)
 		before := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue), "k1").Version
 		rig.Upload(t, rig.Issue, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The server records a result against a check, named by its block id.")+"\n"+
@@ -408,7 +409,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			t.Fatalf("the new words left k1 at version %d", version)
 		}
 		events := testserver.SettleOwed(t, rig)
-		wantEventSet(t, "k1's words moved", events, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k1", Head: eachHeadH3, State: "no", Reason: "no_result"})
+		checkstest.WantEventSet(t, "k1's words moved", events, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k1", Head: checkstest.EachHeadH3, State: "no", Reason: "no_result"})
 		for _, event := range events {
 			if event.Payload.CheckVersion == nil || *event.Payload.CheckVersion != version {
 				t.Fatalf("the event %s names version %v of k1, want %d", event.Line(), event.Payload.CheckVersion, version)
@@ -419,11 +420,11 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Run("head moved through delivery.UpsertPullRequestHead", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		testserver.SettleOwed(t, rig)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
-		wantEventSet(t, "a push that moves #70 to H2", testserver.SettleOwed(t, rig),
-			apitest.StateWant{Check: "k1", Head: eachHeadH2, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: eachHeadH2, State: "no", Reason: "no_result"})
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.WantEventSet(t, "a push that moves #70 to H2", testserver.SettleOwed(t, rig),
+			apitest.StateWant{Check: "k1", Head: checkstest.EachHeadH2, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: checkstest.EachHeadH2, State: "no", Reason: "no_result"})
 		if _, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1"); !held {
 			t.Fatal("the state of k1 at H1, a former head of #70, which is still open, is no longer published")
 		}
@@ -516,7 +517,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, id, "completed", "success", apitest.CiRunCompletedAt)
 			events := testserver.SettleOwed(t, rig)
 			what := fmt.Sprintf("passing CI run %d", id)
-			wantCISuccess(t, what, events, apitest.EachHeadH1)
+			checkstest.WantCISuccess(t, what, events, apitest.EachHeadH1)
 			if results := events[0].Payload.Results; !slices.Equal(results, []string{fmt.Sprintf("ci-run:%d", id)}) {
 				t.Fatalf("%s published results %v", what, results)
 			}
@@ -530,7 +531,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
 		before := testserver.SettleOwed(t, rig)
-		wantCISuccess(t, "the published pass", before, apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "the published pass", before, apitest.EachHeadH1)
 
 		deps := (*api.ServerDepsForTest(rig.Served))
 		deps.StagedCI = true
@@ -561,7 +562,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		storedResult(t, rig, "k1", "tester", "pass", apitest.EachHeadH1, "")
 		storedResult(t, rig, "k2", "tester", "pass", apitest.EachHeadH1, "")
 		ordinary := testserver.SettleOwed(t, rig)
-		wantEventSet(t, "ordinary checks passed", ordinary,
+		checkstest.WantEventSet(t, "ordinary checks passed", ordinary,
 			apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 		marks := apitest.MarksHeld(t, rig.Database, rig.Issue)
 		if len(marks) != 1 || marks[0].Failures != 1 {
@@ -570,7 +571,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		(*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = evidence
 		rig.Exec(t, `update check_states_owed set due_at = now() where id = $1`, marks[0].Id)
 		recovered := testserver.SettleOwed(t, rig)
-		wantCISuccess(t, "CI passed on recovery", recovered, apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "CI passed on recovery", recovered, apitest.EachHeadH1)
 		wantQuiet(t, "the recovered check made the head ready", recovered, false)
 	})
 }
@@ -670,7 +671,7 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 		pass := stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}
 		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		wantCISuccess(t, "k3 before the drop", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "k3 before the drop", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 
 		records := (*delivery.CheckStatesSettlerCiRecordsForTest(rig.Settler))
 		conn := testnats.Connect(t, rig.Listener.Uri)
@@ -789,13 +790,13 @@ func TestTheSerialCountsEachStateEventOfTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "open", rig.Issue)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", apitest.EachHeadH1)
 	testserver.SettleOwed(t, rig)
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "fail", eachHeadH3)
+	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "fail", checkstest.EachHeadH3)
 	testserver.SettleOwed(t, rig)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH2, "open", rig.Issue)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH2, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
 	events := apitest.CheckStateEventsAfter(t, rig.Database, 0)
 	wantContiguousSerials(t, events, 8)
@@ -1076,7 +1077,7 @@ func TestTheBacklogStaysQuietWhenItsFirstReadFails(t *testing.T) {
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "CI builds the server at the head."))
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	wantCISuccess(t, "k3 at H1", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "k3 at H1", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
 	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
 	rig.Exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.Issue)
 
@@ -1093,7 +1094,7 @@ func TestTheBacklogStaysQuietWhenItsFirstReadFails(t *testing.T) {
 	(*delivery.CheckStatesSettlerEvidenceForTest(started)) = evidence
 	rig.Exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.Issue)
 	events := testserver.SettleOwedBy(t, rig.Database, started)
-	wantCISuccess(t, "the settle that reads CI again", events, apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "the settle that reads CI again", events, apitest.EachHeadH1)
 	wantQuiet(t, "the settle that reads CI again", events, true)
 }
 
@@ -1103,29 +1104,29 @@ func TestTheBacklogStaysQuietWhenItsFirstReadFails(t *testing.T) {
 func TestAHeadWhoseCICannotBeReadSilencesNoOtherHead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "CI builds the server at the head."))
-	for index, head := range []string{apitest.EachHeadH1, eachHeadH2} {
+	for index, head := range []string{apitest.EachHeadH1, checkstest.EachHeadH2} {
 		rig.Ci.Webhook(apitest.CiJobRepository, head, apitest.CheckStatesJob, int64(901+index), "completed", "success", apitest.CiRunCompletedAt)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70+index, head, "open", rig.Issue)
 	}
-	apitest.WantEvents(t, "k3 at both heads", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k3", Head: eachHeadH2, State: "yes", Reason: ""})
+	apitest.WantEvents(t, "k3 at both heads", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH2, State: "yes", Reason: ""})
 
 	(*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = unreadCI{Reader: (*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)), head: apitest.EachHeadH1}
-	rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH2, apitest.CheckStatesJob, 903, "completed", "failure", apitest.CiTime(t, apitest.CiRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
+	rig.Ci.Webhook(apitest.CiJobRepository, checkstest.EachHeadH2, apitest.CheckStatesJob, 903, "completed", "failure", apitest.CiTime(t, apitest.CiRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
 	rig.Owe(t, rig.Issue)
-	apitest.WantEvents(t, "the settle that reads one head's failure and not the other's CI", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k3", Head: eachHeadH2, State: "no", Reason: "fail"})
+	apitest.WantEvents(t, "the settle that reads one head's failure and not the other's CI", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH2, State: "no", Reason: "fail"})
 	wantPublished(t, "after it", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 }
 
 func TestAReplacedHeadKeepsItsStateWhileCICannotBeRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "CI builds the server at the head."))
-	heads := []string{apitest.EachHeadH1, eachHeadH2}
+	heads := []string{apitest.EachHeadH1, checkstest.EachHeadH2}
 	apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
-	apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PushOf(apitest.EachHeadH1, eachHeadH2, 10))
+	apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PushOf(apitest.EachHeadH1, checkstest.EachHeadH2, 10))
 	for index, head := range heads {
 		rig.Ci.Webhook(apitest.CiJobRepository, head, apitest.CheckStatesJob, int64(901+index), "completed", "success", apitest.CiRunCompletedAt)
 	}
-	wantEventSet(t, "k3 at the replaced and the current head", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k3", Head: eachHeadH2, State: "yes", Reason: ""})
+	checkstest.WantEventSet(t, "k3 at the replaced and the current head", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH2, State: "yes", Reason: ""})
 
 	evidence := (*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler))
 	(*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = unreadCI{Reader: evidence}

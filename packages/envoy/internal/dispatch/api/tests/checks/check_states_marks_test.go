@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -695,17 +696,17 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 			linked, "https://github.com/"+apitest.CiJobRepository+"/pull/70")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, eachHeadH2, "open", "")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "closed", rig.Issue)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, checkstest.EachHeadH2, "open", "")
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "closed", rig.Issue)
 		testserver.SettleOwed(t, rig)
-		if left := dueMarks(t, rig.Database); left != 0 {
+		if left := checkstest.DueMarks(t, rig.Database); left != 0 {
 			t.Fatalf("%d marks are left once the heads' writes are settled, want none", left)
 		}
 		return rig, linked
 	}
 	wantEachMarkedOnce := func(t *testing.T, rig *testserver.CheckStatesRig, linked, what string) {
 		t.Helper()
-		if attributed, links := dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked); attributed != 1 || links != 1 {
+		if attributed, links := checkstest.DueMarksHeld(t, rig.Database, rig.Issue), checkstest.DueMarksHeld(t, rig.Database, linked); attributed != 1 || links != 1 {
 			t.Fatalf("%s left %d marks of %s and %d of %s, want one each", what, attributed, rig.Issue, links, linked)
 		}
 	}
@@ -717,9 +718,9 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
 		wantEachMarkedOnce(t, rig, linked, "the batch that concluded #70's run")
 		testserver.SettleOwed(t, rig)
-		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH2, apitest.CheckStatesJob, 991, "completed", "success", apitest.CiRunCompletedAt)
-		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH3, apitest.CheckStatesJob, 711, "completed", "success", apitest.CiRunCompletedAt)
-		if marks := dueMarks(t, rig.Database); marks != 0 {
+		rig.Ci.Webhook(apitest.CiJobRepository, checkstest.EachHeadH2, apitest.CheckStatesJob, 991, "completed", "success", apitest.CiRunCompletedAt)
+		rig.Ci.Webhook(apitest.CiJobRepository, checkstest.EachHeadH3, apitest.CheckStatesJob, 711, "completed", "success", apitest.CiRunCompletedAt)
+		if marks := checkstest.DueMarks(t, rig.Database); marks != 0 {
 			t.Fatalf("the batches at #99, which no issue holds, and at #71, which is closed, left %d marks, want none", marks)
 		}
 	})
@@ -728,7 +729,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig, linked := ciRecordWrites(t)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")
 		rig.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = 70`, apitest.CiJobRepository)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH4, rig.Issue, time.Now())
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH4, rig.Issue, time.Now())
 		var formers int
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_former_heads where repo = $1 and number = 70 and head_sha = $2`,
 			apitest.CiJobRepository, apitest.EachHeadH1).Scan(&formers); err != nil || formers != 1 {
@@ -746,11 +747,11 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig, linked := ciRecordWrites(t)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, "acme-integration", 702, "in_progress", "", "")
 		testserver.SettleOwed(t, rig)
-		if left := dueMarks(t, rig.Database); left != 0 {
+		if left := checkstest.DueMarks(t, rig.Database); left != 0 {
 			t.Fatalf("%d marks are left once job B's start is settled, want none", left)
 		}
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
-		if attributed, links := dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked); attributed == 0 || links == 0 {
+		if attributed, links := checkstest.DueMarksHeld(t, rig.Database, rig.Issue), checkstest.DueMarksHeld(t, rig.Database, linked); attributed == 0 || links == 0 {
 			t.Fatalf("job A's end left %d marks of %s and %d of %s, want each issue holding #70 marked", attributed, rig.Issue, links, linked)
 		}
 	})
@@ -766,8 +767,8 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 			linked, "https://github.com/"+apitest.CiJobRepository+"/pull/70")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, eachHeadH2, "open", "")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "closed", rig.Issue)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, checkstest.EachHeadH2, "open", "")
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "closed", rig.Issue)
 		rig.startIntake(t, rig.Issue)
 		return rig, linked
 	}
@@ -775,7 +776,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		t.Helper()
 		rig.awaitDueMarks(t, rig.Issue, want)
 		rig.awaitDueMarks(t, linked, want)
-		if attributed, links := dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked); attributed != want || links != want {
+		if attributed, links := checkstest.DueMarksHeld(t, rig.Database, rig.Issue), checkstest.DueMarksHeld(t, rig.Database, linked); attributed != want || links != want {
 			t.Fatalf("%s left %d marks of %s and %d of %s, want %d each", what, attributed, rig.Issue, links, linked, want)
 		}
 	}
@@ -819,7 +820,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{CiVerify: true})
 		standIn, client := newReconcileStandIn(t)
 		sentinel := rig.FileIssue(t, "An issue whose pull request no write of the verify touches")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 72, eachHeadH3, "open", sentinel)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 72, checkstest.EachHeadH3, "open", sentinel)
 		rig.ageHead(t, 70)
 		testserver.SettleOwed(t, rig.CheckStatesRig)
 		start := lastMark(t, rig.Database)
@@ -948,15 +949,15 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
 		wantEachMarked(t, rig, linked, 2, "the run's write of #70, its suite's completion and its settlement")
 		testserver.SettleOwed(t, rig.CheckStatesRig)
-		rig.Record(99, eachHeadH2, apitest.CheckStatesJob, 991, "completed", "success")
-		rig.Record(71, eachHeadH3, apitest.CheckStatesJob, 711, "completed", "success")
+		rig.Record(99, checkstest.EachHeadH2, apitest.CheckStatesJob, 991, "completed", "success")
+		rig.Record(71, checkstest.EachHeadH3, apitest.CheckStatesJob, 711, "completed", "success")
 		rig.awaitSettlement(t, 99, 1)
 		rig.awaitSettlement(t, 71, 1)
-		rig.awaitSettled(t, 99, eachHeadH2)
-		rig.awaitSettled(t, 71, eachHeadH3)
-		rig.Record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
-		rig.awaitRecordProcessed(t, 99, eachHeadH2)
-		if marks := dueMarks(t, rig.Database); marks != 0 {
+		rig.awaitSettled(t, 99, checkstest.EachHeadH2)
+		rig.awaitSettled(t, 71, checkstest.EachHeadH3)
+		rig.Record(99, checkstest.EachHeadH2, "barrier-job", 992, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, checkstest.EachHeadH2)
+		if marks := checkstest.DueMarks(t, rig.Database); marks != 0 {
 			t.Fatalf("the settlements of #99, which no issue holds, and of #71, which is closed, left %d marks, want none", marks)
 		}
 	})
@@ -966,12 +967,12 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.Record(70, apitest.EachHeadH1, "acme-integration", 702, "in_progress", "")
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
 		testserver.SettleOwed(t, rig.CheckStatesRig)
-		if left := dueMarks(t, rig.Database); left != 0 {
+		if left := checkstest.DueMarks(t, rig.Database); left != 0 {
 			t.Fatalf("%d marks are left once job B's start is settled, want none", left)
 		}
 		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success")
 		testwait.Until(t, "the record watch's marks of both issues holding #70", func() ([2]int, bool) {
-			marks := [2]int{dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked)}
+			marks := [2]int{checkstest.DueMarksHeld(t, rig.Database, rig.Issue), checkstest.DueMarksHeld(t, rig.Database, linked)}
 			return marks, marks[0] > 0 && marks[1] > 0
 		})
 	})
@@ -1083,8 +1084,8 @@ func (w *committedWrites) since(t *testing.T) []uint64 {
 // its readings ends by eventuallyContext.
 func (r *ciSettlementRig) awaitWatchPast(t *testing.T, number int) {
 	t.Helper()
-	apitest.WriteHead(t, r.Database, apitest.CiJobRepository, number, eachHeadH2, "open", "")
-	r.Record(number, eachHeadH2, "barrier-job", uint64(900+number), "in_progress", "")
+	apitest.WriteHead(t, r.Database, apitest.CiJobRepository, number, checkstest.EachHeadH2, "open", "")
+	r.Record(number, checkstest.EachHeadH2, "barrier-job", uint64(900+number), "in_progress", "")
 	reading := eventuallyContext(t)
 	testwait.Eventually(t, fmt.Sprintf("the CI record watch applying the write of #%d", number), func() bool {
 		var applied bool

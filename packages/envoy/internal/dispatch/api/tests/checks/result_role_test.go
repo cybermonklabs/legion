@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -161,7 +162,7 @@ func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 		t.Fatalf("a person's result: stored role %q, role_notice %q, want no role and no notice", person.Result.Role, person.RoleNotice)
 	}
 
-	stands := apitest.CheckOf(t, readResultsAt(t, handler, issue, apitest.HeadCommit), "k1").PassStands
+	stands := apitest.CheckOf(t, checkstest.ReadResultsAt(t, handler, issue, apitest.HeadCommit), "k1").PassStands
 	if stands.Answer != model.PassStandsYes || !stands.NoRole || len(stands.Roles) != 0 {
 		t.Fatalf("k1 at %s reads %+v, want yes from a session with no role, and no role named", apitest.HeadCommit, stands)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -19,7 +20,6 @@ import (
 )
 
 var (
-	sha256Head      = strings.Repeat("f6", 32)
 	sha256HeadOther = strings.Repeat("e7", 32)
 )
 
@@ -27,7 +27,7 @@ func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	bare := rig.FileIssue(t, "With no Verification document")
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, sha256Head, "open", rig.Issue)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, checkstest.Sha256Head, "open", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, apitest.EachHeadH1, "open", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 80, sha256HeadOther, "open", bare)
 	events := testserver.SettleOwed(t, rig)
@@ -39,7 +39,7 @@ func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 		what, issue, head string
 		checks            []string
 	}{
-		{"the SHA-256 head", rig.Issue, sha256Head, []string{"k1", "k2"}},
+		{"the SHA-256 head", rig.Issue, checkstest.Sha256Head, []string{"k1", "k2"}},
 		{"the SHA-1 head beside it", rig.Issue, apitest.EachHeadH1, []string{"k1", "k2"}},
 		{"the SHA-256 head of the issue with no Verification document", bare, sha256HeadOther, nil},
 	} {

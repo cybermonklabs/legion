@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "checkstest",
+    testonly = True,  # keep
+    srcs = [
+        "check_states.go",
+        "check_states_ci.go",
+        "check_states_ci_select.go",
+        "check_states_refusals.go",
+        "doc.go",
+        "results.go",
+        "results_branch_newest.go",
+        "results_check_branches.go",
+        "results_ci_map.go",
+        "results_each_head.go",
+        "results_head_rule_rig.go",
+        "results_words_moved.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -50,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -363,7 +363,7 @@ func ciRecordCasesSettle(t *testing.T) {
 
 	(*apiMoveDelivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = evidence
 	rig.Exec(t, `update check_states_owed set due_at = now() where id = $1`, left[0].Id)
-	wantCISuccess(t, "the retry is the first completed read", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "the retry is the first completed read", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
 	if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
 		t.Errorf("the completed read left %d marks, want none", left)
 	}
@@ -635,29 +635,6 @@ const checkStatesJobB = "acme-integration"
 var checkStatesWithTwoJobs = apitest.CheckStatesWithCI + "\n" +
 	apitest.CheckStatesBlock("k4", apitest.CiCheckOrdinary+` ci_check="`+checkStatesJobB+`"`, "CI runs the integration tests at the head.")
 
-func dueMarks(t *testing.T, database *store.Store) int {
-	t.Helper()
-	return apitest.DueCheckStateMarks(t, database)
-}
-
-func dueMarksHeld(t *testing.T, database *store.Store, issue string) int {
-	t.Helper()
-	var count int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&count); err != nil {
-		t.Fatalf("count the due marks of %s: %v", issue, err)
-	}
-	return count
-}
-
-func wantCISuccess(t *testing.T, what string, events []apitest.CheckStatesEvent, head string) {
-	t.Helper()
-	apitest.WantEvents(t, what, events, apitest.StateWant{Check: "k3", Head: head, State: "yes", Reason: ""})
-	if !slices.Equal(events[0].Payload.Roles, []string{core.CiResultRoleForTest}) || events[0].Payload.CICase != "success" {
-		t.Fatalf("%s: k3 at %.6s has roles %v and ci_case %q, want [ci] and success", what, head, events[0].Payload.Roles, events[0].Payload.CICase)
-	}
-}
-
 type checkStatesIntakeRig struct {
 	*testserver.CheckStatesRig
 	uri       string
@@ -679,18 +656,18 @@ func newCheckStatesIntakeRig(t *testing.T, verification string) *checkStatesInta
 func (r *checkStatesIntakeRig) startIntake(t *testing.T, holder string) {
 	t.Helper()
 	testserver.SettleOwed(t, r.CheckStatesRig)
-	if left := dueMarks(t, r.Database); left != 0 {
+	if left := checkstest.DueMarks(t, r.Database); left != 0 {
 		t.Fatalf("%d marks are left before the intake starts, want none", left)
 	}
 	r.runIntake(t)
 	testwait.Until(t, "the take-over's mark of "+holder, func() (int, bool) {
-		marks := dueMarksHeld(t, r.Database, holder)
+		marks := checkstest.DueMarksHeld(t, r.Database, holder)
 		return marks, marks >= 1
 	})
 	if events := testserver.SettleOwed(t, r.CheckStatesRig); len(events) != 0 {
 		t.Fatalf("the settle of the take-over's mark published %v, want nothing: no state changed", apitest.EventLines(events))
 	}
-	if left := dueMarks(t, r.Database); left != 0 {
+	if left := checkstest.DueMarks(t, r.Database); left != 0 {
 		t.Fatalf("%d marks are left once the take-over's mark is settled, want none", left)
 	}
 }
@@ -817,7 +794,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 	settled := func(t *testing.T, rig *testserver.CheckStatesRig) {
 		t.Helper()
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
 			t.Fatalf("the batch that concluded #70's run left %d marks of %s, want 1", marks, rig.Issue)
 		}
 	}
@@ -825,8 +802,8 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		t.Parallel()
 		rig := start(t)
 		settled(t, rig)
-		wantCISuccess(t, "k3's run concluded", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 0 {
+		checkstest.WantCISuccess(t, "k3's run concluded", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 0 {
 			t.Fatalf("the settle left %d marks of %s, want none", marks, rig.Issue)
 		}
 	})
@@ -847,18 +824,18 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		if kept := markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue)); !slices.Equal(kept, before) {
 			t.Fatalf("after a settle whose transaction failed %s holds the marks %v, want them as they were: %v", rig.Issue, kept, before)
 		}
-		wantCISuccess(t, "the kept mark's next settle", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "the kept mark's next settle", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
 	})
 	t.Run("a pull request that no issue holds, or that is not open", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, eachHeadH2, "open", "")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "closed", rig.Issue)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, checkstest.EachHeadH2, "open", "")
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "closed", rig.Issue)
 		testserver.SettleOwed(t, rig)
-		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH2, apitest.CheckStatesJob, 991, "completed", "success", apitest.CiRunCompletedAt)
-		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH3, apitest.CheckStatesJob, 711, "completed", "success", apitest.CiRunCompletedAt)
-		if marks := dueMarks(t, rig.Database); marks != 0 {
+		rig.Ci.Webhook(apitest.CiJobRepository, checkstest.EachHeadH2, apitest.CheckStatesJob, 991, "completed", "success", apitest.CiRunCompletedAt)
+		rig.Ci.Webhook(apitest.CiJobRepository, checkstest.EachHeadH3, apitest.CheckStatesJob, 711, "completed", "success", apitest.CiRunCompletedAt)
+		if marks := checkstest.DueMarks(t, rig.Database); marks != 0 {
 			t.Fatalf("the runs of #99, which no issue holds, and of #71, which is closed, left %d marks, want none", marks)
 		}
 	})
@@ -892,10 +869,10 @@ func TestARecordWriteTheBuildBeforeLeftUnmarkedIsPublishedAfterTheTakeOver(t *te
 
 	rig.runIntake(t)
 	testwait.Until(t, "the take-over's mark of "+rig.Issue, func() (int, bool) {
-		marks := dueMarksHeld(t, rig.Database, rig.Issue)
+		marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue)
 		return marks, marks >= 1
 	})
-	wantCISuccess(t, "the settle after the take-over", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "the settle after the take-over", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 }
 
 // TestOneJobsResultIsPublishedWhileAnotherJobRuns: k3 and k4 are checks CI proves, k3 naming job
@@ -919,20 +896,20 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 			rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 902, "in_progress", "", "")
-			pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+			checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 			if former {
-				pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+				checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
 			}
 			testserver.SettleOwed(t, rig)
-			if left := dueMarks(t, rig.Database); left != 0 {
+			if left := checkstest.DueMarks(t, rig.Database); left != 0 {
 				t.Fatalf("%d marks are left before job A concludes, want none", left)
 			}
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-			if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
+			if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
 				t.Fatalf("the batch of job A's success left %d marks of %s, want 1", marks, rig.Issue)
 			}
 			events := testserver.SettleOwed(t, rig)
-			wantCISuccess(t, "job A's success at H1 beside job B running", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+			checkstest.WantCISuccess(t, "job A's success at H1 beside job B running", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 			if k4 := apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1); len(k4) != 0 {
 				t.Fatalf("job A's success published k4 at H1: %v, want k4 unchanged", apitest.EventLines(k4))
 			}
@@ -1025,7 +1002,7 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 	t.Run("a distinct failed run publishes even when standing is unchanged", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		for _, id := range []int64{901, 903} {
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, id, "completed", "failure", apitest.CiRunCompletedAt)
 			events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
@@ -1090,7 +1067,7 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 func TestARecordedCIFailureStandsAfterAnotherJobPasses(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
-	pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+	checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 902, "in_progress", "", "")
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "failure", apitest.CiRunCompletedAt)
 	testserver.SettleOwed(t, rig)
@@ -1158,7 +1135,7 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 		}, nil)
 		testwait.Receive(t, "the initial background pass to end with no wake", passed)
 		stop()
-		wantCISuccess(t, "the initial background pass", apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, rig.Database, after), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "the initial background pass", apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, rig.Database, after), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 	})
 	t.Run("1a two spellings of one head's repository", func(t *testing.T) {
 		t.Parallel()
@@ -1219,7 +1196,7 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 		if at := eventsAt(apitest.CheckStateEventsAfter(t, rig.Database, 0), apitest.CiJobRepository, formerH0); len(at) != 0 {
 			t.Fatalf("the first start published %v at H0, want nothing", apitest.EventLines(at))
 		}
-		after := rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now().Add(time.Minute))
+		after := rig.pushed(t, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, time.Now().Add(time.Minute))
 		rig.awaitAcked(t, after, "the intake acknowledging the push after the deploy")
 		if formers := rig.FormerHeads(t, 70); !slices.Equal(formers, []string{apitest.EachHeadH1}) {
 			t.Fatalf("#70 has the former heads %v after a push of this deploy, want H1", formers)
@@ -1228,7 +1205,7 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 		if at := eventsAt(events, apitest.CiJobRepository, apitest.EachHeadH1); len(at) != 0 {
 			t.Fatalf("the push published %v at H1, want nothing: its states stay published", apitest.EventLines(at))
 		}
-		if at := eventsAt(events, apitest.CiJobRepository, eachHeadH2); len(at) == 0 {
+		if at := eventsAt(events, apitest.CiJobRepository, checkstest.EachHeadH2); len(at) == 0 {
 			t.Fatal("the push published nothing at H2")
 		}
 	})
@@ -1244,10 +1221,10 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 			t.Fatalf("a settle while the terminal event is withheld published %v, want nothing", apitest.EventLines(events))
 		}
 		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH4, apitest.CheckStatesJob, 941, "completed", "success", apitest.CiRunCompletedAt)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
 			t.Fatalf("the batch of the late terminal event at H4 left %d marks of %s, want 1", marks, rig.Issue)
 		}
-		wantCISuccess(t, "the settle after the late event", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", eachHeadH4), eachHeadH4)
+		checkstest.WantCISuccess(t, "the settle after the late event", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", eachHeadH4), eachHeadH4)
 	})
 }
 
@@ -1272,21 +1249,21 @@ func TestALaneBatchThatChangesAHeadMarksTheIssuesThere(t *testing.T) {
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")
 	apitest.WantEvents(t, "k3 at H1 while its run goes on", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1),
 		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-	if left := dueMarks(t, rig.Database); left != 0 {
+	if left := checkstest.DueMarks(t, rig.Database); left != 0 {
 		t.Fatalf("%d marks are left before the batch, want none", left)
 	}
 
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
-	if attributed, links := dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked); attributed != 1 || links != 1 {
+	if attributed, links := checkstest.DueMarksHeld(t, rig.Database, rig.Issue), checkstest.DueMarksHeld(t, rig.Database, linked); attributed != 1 || links != 1 {
 		t.Fatalf("the batch that concluded k3's run left %d marks of %s and %d of %s, want one each", attributed, rig.Issue, links, linked)
 	}
-	wantCISuccess(t, "the settle of the batch's marks", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "the settle of the batch's marks", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 	if logged := rig.Github.Logged(); len(logged) != 0 {
 		t.Fatalf("the settle asked GitHub %v, want nothing", logged)
 	}
 
 	rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, 701, "completed", "success", "", apitest.CiRunCompletedAt)
-	if marks := dueMarks(t, rig.Database); marks != 0 {
+	if marks := checkstest.DueMarks(t, rig.Database); marks != 0 {
 		t.Fatalf("the same delivery again left %d marks, want none: it changed nothing the record serves", marks)
 	}
 }
@@ -1372,7 +1349,7 @@ func TestACopySettledBeforeTheListenersRecordIsAnsweredAtItsSettlement(t *testin
 	stands("while the listener's record holds the failed run", "no")
 
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "success", apitest.CiRunCompletedAt)
-	if dueMarksHeld(t, rig.Database, rig.Issue) == 0 {
+	if checkstest.DueMarksHeld(t, rig.Database, rig.Issue) == 0 {
 		t.Fatal("the applied copy left no mark of its issue")
 	}
 	if events := testserver.SettleOwed(t, rig.CheckStatesRig); len(events) != 0 {
@@ -1396,7 +1373,7 @@ func TestACopySettledBeforeTheListenersRecordIsAnsweredAtItsSettlement(t *testin
 		t.Fatalf("publish the listener settlement: %v", err)
 	}
 	rig.awaitAcked(t, stored.Sequence, "intake of the listener settlement")
-	wantCISuccess(t, "the settle of the listener's settlement", testserver.SettleOwed(t, rig.CheckStatesRig), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "the settle of the listener's settlement", testserver.SettleOwed(t, rig.CheckStatesRig), apitest.EachHeadH1)
 }
 
 func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T) {
@@ -1535,7 +1512,7 @@ func wantCheckStatesSupersession(t *testing.T, rig *testserver.CheckStatesRig, i
 
 func requireCheckStatesCIFailure(t *testing.T, rig *testserver.CheckStatesRig, id string) {
 	t.Helper()
-	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
+	if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
 		t.Fatal("the CI delivery left no mark for the open head")
 	}
 	testserver.SettleOwed(t, rig)
@@ -1560,7 +1537,7 @@ func TestTheSettlerReadsUnreadOnlyTheNamesAGapTouches(t *testing.T) {
 	rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 902, 9002, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	events := testserver.SettleOwed(t, rig)
-	wantCISuccess(t, "job A's run, which no gap touches", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "job A's run, which no gap touches", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 	apitest.WantEvents(t, "job B's run in a suite the record holds no completion of", apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1),
 		apitest.StateWant{Check: "k4", Head: apitest.EachHeadH1, State: "unknown", Reason: "read_failed"})
 	answers, err := apiMoveDelivery.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: rig.Database.Pool}, cievents.DispatchChecks{},
@@ -1577,7 +1554,7 @@ func TestTheSettlerReadsUnreadOnlyTheNamesAGapTouches(t *testing.T) {
 	}
 
 	rig.Ci.WorkflowRun(apitest.CiJobRepository, apitest.EachHeadH1, 9002, ".github/workflows/integration.yaml", "pull_request", 79002, 1, apitest.CiAttemptStartedAt)
-	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
+	if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
 		t.Fatalf("the batch of suite 9002's completion left no mark of %s", rig.Issue)
 	}
 	events = testserver.SettleOwed(t, rig)
@@ -1622,11 +1599,11 @@ func TestTheSettlerReadsEveryCheckUnreadAtAHeadWithNoRow(t *testing.T) {
 	}
 
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
+	if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
 		t.Fatalf("the lane's first batch at H1 left no mark of %s", rig.Issue)
 	}
 	events = testserver.SettleOwed(t, rig)
-	wantCISuccess(t, "job A's success", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "job A's success", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 	apitest.WantEvents(t, "job B, which the head does not hold", apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1), apitest.StateWant{Check: "k4", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
 	if row, _ := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k4"); row.CiCase != core.CiCaseAbsentForTest {
 		t.Fatalf("k4 at H1 has ci_case %q once the head holds a row, want %s", row.CiCase, core.CiCaseAbsentForTest)
@@ -1650,17 +1627,17 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 	t.Parallel()
 	const parent = "acme-upstream/widgets"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
-	apitest.WriteHead(t, rig.Database, parent, 70, eachHeadH3, "open", rig.Issue)
+	apitest.WriteHead(t, rig.Database, parent, 70, checkstest.EachHeadH3, "open", rig.Issue)
 	rig.Exec(t, `update pull_request_heads set read_via = $2 where repo = $1 and number = 70`, parent, apitest.CiJobRepository)
-	apitest.WantEvents(t, "the fork's commit with no row", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", eachHeadH3), apitest.StateWant{Check: "k3", Head: eachHeadH3, State: "unknown", Reason: "read_failed"})
+	apitest.WantEvents(t, "the fork's commit with no row", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", checkstest.EachHeadH3), apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH3, State: "unknown", Reason: "read_failed"})
 
 	t.Run("a a batch at the fork's commit", func(t *testing.T) {
-		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH3, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
+		rig.Ci.Webhook(apitest.CiJobRepository, checkstest.EachHeadH3, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
 			t.Fatalf("the batch at %s's commit left no mark of %s, whose %s#70 reads it through read_via", apitest.CiJobRepository, rig.Issue, parent)
 		}
-		events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", eachHeadH3)
-		wantCISuccess(t, "the fork's success", events, eachHeadH3)
+		events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", checkstest.EachHeadH3)
+		checkstest.WantCISuccess(t, "the fork's success", events, checkstest.EachHeadH3)
 		if events[0].Payload.Repo != apitest.CiJobRepository || !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
 			t.Fatalf("k3's event names %s %v, want the fork's %s and the parent's #70", events[0].Payload.Repo, events[0].Payload.PullRequests, apitest.CiJobRepository)
 		}
@@ -1671,7 +1648,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		rig.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
 		subjects, err := core.CheckStateSubjectsForTest(t.Context(), apiMoveDelivery.CheckStatesSettlerPoolForTest(rig.Settler), []delivery.AttributedHead{{
-			Repo: apitest.CiJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true,
+			Repo: apitest.CiJobRepository, PullRepo: parent, Number: 70, HeadSHA: checkstest.EachHeadH3, Open: true,
 		}})
 		if err != nil {
 			t.Fatalf("read the subjects of %s#70: %v", parent, err)
@@ -1680,8 +1657,8 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 			pull    core.CheckStatePullRequestForTest
 			current bool
 		}{
-			formerH5:   {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: true, RowRepo: parent}), false},
-			eachHeadH3: {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: false, RowRepo: parent}), true},
+			formerH5:              {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: true, RowRepo: parent}), false},
+			checkstest.EachHeadH3: {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: false, RowRepo: parent}), true},
 		}
 		seen := map[string]bool{}
 		for _, subject := range subjects {
@@ -1689,12 +1666,12 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 			if !held || seen[core.CheckStateSubjectHeadForTest(&subject)] || core.CheckStateSubjectRepoForTest(&subject) != apitest.CiJobRepository || core.CheckStateSubjectCurrentForTest(&subject) != wanted.current ||
 				len(core.CheckStateSubjectPullRequestsForTest(&subject)) != 1 || core.CheckStateSubjectPullRequestsForTest(&subject)[0] != wanted.pull {
 				t.Errorf("a subject of %s#70 = %+v, want one subject at each of %s (current) and %s (former), the commit of %s holding %+v, current %v",
-					parent, subject, eachHeadH3, formerH5, apitest.CiJobRepository, wanted.pull, wanted.current)
+					parent, subject, checkstest.EachHeadH3, formerH5, apitest.CiJobRepository, wanted.pull, wanted.current)
 			}
 			seen[core.CheckStateSubjectHeadForTest(&subject)] = true
 		}
 		if len(seen) != len(want) {
-			t.Errorf("the subjects of %s#70 = %+v, want one at its head %s and one at its former head %s", parent, subjects, eachHeadH3, formerH5)
+			t.Errorf("the subjects of %s#70 = %+v, want one at its head %s and one at its former head %s", parent, subjects, checkstest.EachHeadH3, formerH5)
 		}
 	})
 }
@@ -1720,7 +1697,7 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	if reads := counting.Reads.Load(); reads != 1 {
 		t.Errorf("settling the shared head read %d CI records, want 1", reads)
 	}
-	wantCISuccess(t, "k3 at the shared head", events, apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "k3 at the shared head", events, apitest.EachHeadH1)
 	if !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
 		t.Errorf("k3's event at the shared head names the pull requests %v, want [70]", events[0].Payload.PullRequests)
 	}
@@ -2141,7 +2118,7 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 		t.Fatalf("the two keys expire at %s and %s, want the first before the second", earliest, latest)
 	}
 	apitest.WriteHead(t, rig.Database, "acme/widgets", 90, apitest.EachHeadH1, "open", rig.Issue)
-	wantEventSet(t, "#90 at H1", testserver.SettleOwed(t, rig),
+	checkstest.WantEventSet(t, "#90 at H1", testserver.SettleOwed(t, rig),
 		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 	var stored time.Time
 	if err := rig.Database.Pool.QueryRow(t.Context(),
@@ -2335,7 +2312,7 @@ func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
 func (r *ciSettlementRig) awaitDueMark(t *testing.T, issue string) {
 	t.Helper()
 	testwait.Until(t, "a due mark of "+issue, func() (int, bool) {
-		marks := dueMarksHeld(t, r.Database, issue)
+		marks := checkstest.DueMarksHeld(t, r.Database, issue)
 		return marks, marks > 0
 	})
 }
@@ -2343,7 +2320,7 @@ func (r *ciSettlementRig) awaitDueMark(t *testing.T, issue string) {
 func (r *ciSettlementRig) awaitDueMarks(t *testing.T, issue string, want int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d due marks of %s", want, issue), func() (int, bool) {
-		marks := dueMarksHeld(t, r.Database, issue)
+		marks := checkstest.DueMarksHeld(t, r.Database, issue)
 		return marks, marks >= want
 	})
 }
@@ -2369,18 +2346,18 @@ func (r *ciSettlementRig) t() *testing.T { return r.Listener.T }
 func (r *ciSettlementRig) startIntake(t *testing.T, holder string) {
 	t.Helper()
 	testserver.SettleOwed(t, r.CheckStatesRig)
-	if left := dueMarks(t, r.Database); left != 0 {
+	if left := checkstest.DueMarks(t, r.Database); left != 0 {
 		t.Fatalf("%d marks are left before the intake starts, want none", left)
 	}
 	r.runIntake(t)
 	testwait.Until(t, "the take-over's mark and the record watch's mark of "+holder, func() (int, bool) {
-		marks := dueMarksHeld(t, r.Database, holder)
+		marks := checkstest.DueMarksHeld(t, r.Database, holder)
 		return marks, marks >= 2
 	})
 	if events := testserver.SettleOwed(t, r.CheckStatesRig); len(events) != 0 {
 		t.Fatalf("the settle of the startup marks published %v, want nothing: no state changed", apitest.EventLines(events))
 	}
-	if left := dueMarks(t, r.Database); left != 0 {
+	if left := checkstest.DueMarks(t, r.Database); left != 0 {
 		t.Fatalf("%d marks are left once the startup marks are settled, want none", left)
 	}
 }
@@ -2435,7 +2412,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, apitest.EachHeadH1)
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
 			t.Fatalf("the run's write of #70, which left its record held for its suite's completion, and its settlement left %d marks of %s, want 2", marks, rig.Issue)
 		}
 	}
@@ -2443,8 +2420,8 @@ func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 		t.Parallel()
 		rig := start(t)
 		settled(t, rig)
-		wantCISuccess(t, "k3's run concluded", testserver.SettleOwed(t, rig.CheckStatesRig), apitest.EachHeadH1)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 0 {
+		checkstest.WantCISuccess(t, "k3's run concluded", testserver.SettleOwed(t, rig.CheckStatesRig), apitest.EachHeadH1)
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 0 {
 			t.Fatalf("the settle left %d marks of %s, want none", marks, rig.Issue)
 		}
 	})
@@ -2465,24 +2442,24 @@ func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 		if kept := markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue)); !slices.Equal(kept, before) {
 			t.Fatalf("after a settle whose transaction failed %s holds the marks %v, want them as they were: %v", rig.Issue, kept, before)
 		}
-		wantCISuccess(t, "the kept mark's next settle", testserver.SettleOwed(t, rig.CheckStatesRig), apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "the kept mark's next settle", testserver.SettleOwed(t, rig.CheckStatesRig), apitest.EachHeadH1)
 	})
 	t.Run("a pull request that no issue holds, or that is not open", func(t *testing.T) {
 		t.Parallel()
 		rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, eachHeadH2, "open", "")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "closed", rig.Issue)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, checkstest.EachHeadH2, "open", "")
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, checkstest.EachHeadH3, "closed", rig.Issue)
 		rig.startIntake(t, rig.Issue)
-		rig.Record(99, eachHeadH2, apitest.CheckStatesJob, 991, "completed", "success")
-		rig.Record(71, eachHeadH3, apitest.CheckStatesJob, 711, "completed", "success")
+		rig.Record(99, checkstest.EachHeadH2, apitest.CheckStatesJob, 991, "completed", "success")
+		rig.Record(71, checkstest.EachHeadH3, apitest.CheckStatesJob, 711, "completed", "success")
 		rig.awaitSettlement(t, 99, 1)
 		rig.awaitSettlement(t, 71, 1)
-		rig.awaitSettled(t, 99, eachHeadH2)
-		rig.awaitSettled(t, 71, eachHeadH3)
-		rig.Record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
-		rig.awaitRecordProcessed(t, 99, eachHeadH2)
-		if marks := dueMarks(t, rig.Database); marks != 0 {
+		rig.awaitSettled(t, 99, checkstest.EachHeadH2)
+		rig.awaitSettled(t, 71, checkstest.EachHeadH3)
+		rig.Record(99, checkstest.EachHeadH2, "barrier-job", 992, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, checkstest.EachHeadH2)
+		if marks := checkstest.DueMarks(t, rig.Database); marks != 0 {
 			t.Fatalf("the settlements of #99, which no issue holds, and of #71, which is closed, left %d marks, want none", marks)
 		}
 	})
@@ -2511,19 +2488,19 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRunsInLegacyMode(t *testing.T) {
 			rig := newCISettlementRig(t, verification)
 			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "")
 			rig.Record(70, apitest.EachHeadH1, jobB, 902, "in_progress", "")
-			pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+			checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 			if former {
-				pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+				checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
 			}
 			testserver.SettleOwed(t, rig.CheckStatesRig)
 			rig.startIntake(t, rig.Issue)
 			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
 			testwait.Until(t, "the record watch's mark of "+rig.Issue+" for job A's success", func() (int, bool) {
-				marks := dueMarksHeld(t, rig.Database, rig.Issue)
+				marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue)
 				return marks, marks >= 1
 			})
 			events := testserver.SettleOwed(t, rig.CheckStatesRig)
-			wantCISuccess(t, "job A's success at H1 beside job B running", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+			checkstest.WantCISuccess(t, "job A's success at H1 beside job B running", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 			if k4 := apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1); len(k4) != 0 {
 				t.Fatalf("job A's success published k4 at H1: %v, want k4 unchanged", apitest.EventLines(k4))
 			}
@@ -2825,7 +2802,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}, nil)
 		testwait.Receive(t, "the initial background pass to end with no wake", passed)
 		stop()
-		wantCISuccess(t, "the initial background pass", apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, rig.Database, after), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "the initial background pass", apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, rig.Database, after), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 	})
 	t.Run("1a two keys of one head under the row's lower-cased name", func(t *testing.T) {
 		t.Parallel()
@@ -2894,10 +2871,10 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitDueMarks(t, rig.Issue, 2)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
 			t.Fatalf("the reconcile's write of #70's run at H5, its suite's completion and its settlement left %d marks of %s, want 2", marks, rig.Issue)
 		}
-		wantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH5), settledH5)
+		checkstest.WantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH5), settledH5)
 	})
 	t.Run("4a an expired current head, written again by the reconcile pass", func(t *testing.T) {
 		t.Parallel()
@@ -3020,7 +2997,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.Listener.Webhook(upper, upperName, 70, settledH6, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6, "other-job", 962, "completed", "success", apitest.CiRunCompletedAt)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
-		wantCISuccess(t, "k3 at H6 from the key under GitHub's case", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", settledH6), settledH6)
+		checkstest.WantCISuccess(t, "k3 at H6 from the key under GitHub's case", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", settledH6), settledH6)
 		first, last := rig.Listener.ExpiresAt(upper, upperName, 70, settledH6), rig.Listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
 		wantExpiresBefore(t, "#70's key under GitHub's case", first, "its key in the repository's case", last)
 		if stored := rig.StoredExpiry(t, 70); !stored.Equal(last.Truncate(time.Microsecond)) {
@@ -3047,7 +3024,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantExpiresBefore(t, "the overflowed key", overflowed, "the success's", rig.Listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6))
 		wantFutureMark(t, rig, overflowed.Add(time.Second))
 		rig.ExpireKey(t, upper, upperName, 70, settledH6)
-		wantCISuccess(t, "k3 at H6 once the overflowed key expired", apitest.EventsOfCheck(settleWhenDue(t, rig), "k3", settledH6), settledH6)
+		checkstest.WantCISuccess(t, "k3 at H6 once the overflowed key expired", apitest.EventsOfCheck(settleWhenDue(t, rig), "k3", settledH6), settledH6)
 	})
 	t.Run("4e the same overflow at a former head schedules the same mark", func(t *testing.T) {
 		t.Parallel()
@@ -3055,15 +3032,15 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		upper, upperName := strings.ToUpper(apitest.CiSettlementOwner[:1])+apitest.CiSettlementOwner[1:], strings.ToUpper(apitest.CiSettlementName[:1])+apitest.CiSettlementName[1:]
 		rig.Listener.Overflow(upper, upperName, 70, settledH6)
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", settledH6, rig.Issue, apitest.FormerSecond(0))
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(10))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", settledH6, rig.Issue, apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(10))
 		apitest.WantEvents(t, "k3 at the former head H6 beside the overflowed key", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", settledH6),
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 		overflowed := rig.Listener.ExpiresAt(upper, upperName, 70, settledH6)
 		wantExpiresBefore(t, "the overflowed key", overflowed, "the success's", rig.Listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6))
 		wantFutureMark(t, rig, overflowed.Add(time.Second))
 		rig.ExpireKey(t, upper, upperName, 70, settledH6)
-		wantCISuccess(t, "k3 at the former head H6 once the overflowed key expired", apitest.EventsOfCheck(settleWhenDue(t, rig), "k3", settledH6), settledH6)
+		checkstest.WantCISuccess(t, "k3 at the former head H6 once the overflowed key expired", apitest.EventsOfCheck(settleWhenDue(t, rig), "k3", settledH6), settledH6)
 	})
 	t.Run("4f(i) a stamped head's expired record under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
@@ -3083,7 +3060,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		apitest.WantEvents(t, "a limited pass over an expired stamped head", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6),
 			apitest.StateWant{Check: "k3", Head: settledH6, State: "unknown", Reason: "read_failed"})
 		limited.Pass(t.Context())
-		if marks := dueMarks(t, rig.Database); marks != 0 {
+		if marks := checkstest.DueMarks(t, rig.Database); marks != 0 {
 			t.Fatalf("a second limited pass left %d marks, want none", marks)
 		}
 		if after := standIn.RequestCount(); after != asked {
@@ -3141,7 +3118,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 		rig.ageHead(t, 70)
-		wantCISuccess(t, "the webhook's success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+		checkstest.WantCISuccess(t, "the webhook's success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 		rig.startIntake(t, rig.Issue)
 		const first, count = 1001, 500
 		rig.Exec(t, `
@@ -3222,7 +3199,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
 		rig.awaitRecordProcessed(t, 70, settledH6)
 		rig.awaitDueMark(t, rig.Issue)
-		wantCISuccess(t, "the success after the start", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+		checkstest.WantCISuccess(t, "the success after the start", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 		wantFutureMark(t, rig.CheckStatesRig, rig.Listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6).Add(time.Second))
 		rig.ExpireKey(t, apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
 		apitest.WantEvents(t, "k3 at H6 once its record expired", apitest.EventsOfCheck(settleWhenDue(t, rig.CheckStatesRig), "k3", settledH6),
@@ -3233,7 +3210,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig := rig4g(t)
 		rig.Listener.SettleRecord(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
 		rig.awaitRecordProcessed(t, 70, settledH6)
-		if marks := dueMarks(t, rig.Database); marks != 0 {
+		if marks := checkstest.DueMarks(t, rig.Database); marks != 0 {
 			t.Fatalf("the claim and the settlement of #70 left %d marks, want none", marks)
 		}
 		overflowed := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
@@ -3268,7 +3245,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			t.Fatalf("claim the settlement of #70 = %t, %v; want it claimed", ok, err)
 		}
 		rig.awaitRecordProcessed(t, 70, settledH6)
-		if marks := dueMarks(t, rig.Database); marks != 0 {
+		if marks := checkstest.DueMarks(t, rig.Database); marks != 0 {
 			t.Fatalf("the claim of the current generation left %d marks, want none", marks)
 		}
 		rig.Record(70, settledH6, apitest.CheckStatesJob, 962, "in_progress", "")
@@ -3426,7 +3403,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.startIntake(t, rig.Issue)
 		rig.oldWebhook(t, 70, apitest.EachHeadH1, 901, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
-		wantCISuccess(t, "job A's success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "job A's success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 		rig.Exec(t, `update pull_request_heads set ci_read_sha = head_sha where repo = $1 and number = 70`, apitest.CiJobRepository)
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
 		rig.wantFallbackOnly(t, 70, apitest.EachHeadH1)
@@ -3463,7 +3440,7 @@ func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 	rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
 	proxy.Restore()
 	rig.awaitDueMark(t, rig.Issue)
-	wantCISuccess(t, "the write in the gap", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+	checkstest.WantCISuccess(t, "the write in the gap", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 	if again := rig.watchHolder(t); again != holder {
 		t.Fatalf("the CI record watch's hold is %q after the replaced connection, want %q still: no new take-over", again, holder)
 	}
@@ -3486,7 +3463,7 @@ func TestARecordMadeAgainAfterItsDeadlineIsReadWholeAtTheNextPass(t *testing.T) 
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 	rig.ageHead(t, 70)
 	rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
-	wantCISuccess(t, "the record before it expired", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+	checkstest.WantCISuccess(t, "the record before it expired", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 	rig.Exec(t, `update pull_request_heads set ci_read_sha = head_sha, ci_record_expires_at = now() - interval '1 minute' where repo = $1 and number = 70`, apitest.CiJobRepository)
 	rig.Listener.Expire(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
 	rig.Record(70, settledH6, checkStatesJobB, 962, "completed", "success")
@@ -3515,7 +3492,7 @@ func TestARecordMadeAgainAfterItsDeadlineIsReadWholeAtTheNextPass(t *testing.T) 
 	}
 
 	rig.Owe(t, rig.Issue)
-	wantCISuccess(t, "the settle after the pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+	checkstest.WantCISuccess(t, "the settle after the pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 }
 
 func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client, *cireconcile.Reconciler) {
@@ -3535,7 +3512,7 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 		t.Fatalf("the first pass stamped #70 at %q, want H6, which the webhook's record carries", stamped)
 	}
 	rig.expireRecord(t, apitest.CiJobRepository, 70, settledH6)
-	if left := dueMarks(t, rig.Database); left != 0 {
+	if left := checkstest.DueMarks(t, rig.Database); left != 0 {
 		t.Fatalf("the record's expiry left %d marks, want none: no write marks it", left)
 	}
 	standIn.concluded(settledH6, 961, "success")
@@ -3543,12 +3520,12 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
 	rig.awaitDueMarks(t, rig.Issue, 3)
-	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 3 {
+	if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 3 {
 		t.Fatalf("the reconcile's write of #70's run at H6, the suite it added, the suite's completion and the settlement left %d marks of %s, want 3", marks, rig.Issue)
 	}
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
-	wantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+	checkstest.WantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 	return rig, standIn, client, reconciler
 }
 
@@ -3563,7 +3540,7 @@ func publishedWebhookYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	rig.awaitSettlement(t, 70, 1)
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
-	wantCISuccess(t, "the webhook's success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+	checkstest.WantCISuccess(t, "the webhook's success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 	return rig, standIn, client
 }
 
@@ -3796,7 +3773,7 @@ func (r *ciSettlementRig) settleAttach(t *testing.T) {
 	if events := testserver.SettleOwed(t, r.CheckStatesRig); len(events) != 0 {
 		t.Fatalf("the settle of the watch's attach mark published %v, want nothing: no state changed", apitest.EventLines(events))
 	}
-	if left := dueMarks(t, r.Database); left != 0 {
+	if left := checkstest.DueMarks(t, r.Database); left != 0 {
 		t.Fatalf("%d marks are left once the attach mark is settled, want none", left)
 	}
 }
@@ -3823,7 +3800,7 @@ func rig4g(t *testing.T) *ciSettlementRig {
 	rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
 	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.awaitDueMark(t, rig.Issue)
-	wantCISuccess(t, "the success after the start", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+	checkstest.WantCISuccess(t, "the success after the start", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 	return rig
 }
 
@@ -3846,7 +3823,7 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, settledH6)
 		rig.awaitRecordProcessed(t, 70, settledH6)
-		wantCISuccess(t, "the webhook's success at H6", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
+		checkstest.WantCISuccess(t, "the webhook's success at H6", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 	}
 	gaveUp := func() {
 		t.Helper()
@@ -3928,7 +3905,7 @@ func jobBNeverDelivered(t *testing.T, verify bool) (*ciSettlementRig, *reconcile
 		standIn.Set(apitest.EachHeadH1, jobA, jobB)
 	}
 	rig.awaitSettlement(t, 70, 1)
-	wantCISuccess(t, "job A's late success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "job A's late success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 	wantJobBAbsent(t, rig)
 	return rig, standIn, client
 }
@@ -4007,7 +3984,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		})
 		verifyRead(t, reconciler, standIn, apitest.EachHeadH1, reads)
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		if marks := dueMarks(t, rig.Database); marks != 1 {
+		if marks := checkstest.DueMarks(t, rig.Database); marks != 1 {
 			t.Fatalf("the rerun and a verify read that failed left %d marks, want the rerun's alone", marks)
 		}
 		if err := writer.DoneVerifying(testwait.Context(t), request); err != nil {
@@ -4039,7 +4016,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		rig.awaitSettlement(t, 70, 2)
 		rig.awaitSettled(t, 70, apitest.EachHeadH1)
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
 			t.Fatalf("the verified failure left %d marks of %s, want 2: the rerun's and the settlement's", marks, rig.Issue)
 		}
 		apitest.WantEvents(t, "the verified rerun", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1),
@@ -4085,7 +4062,7 @@ func verifiedYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *cireconcil
 	verifyRead(t, reconciler, standIn, apitest.EachHeadH1, 0)
 	rig.awaitSettlement(t, 70, 1)
 	rig.awaitSettled(t, 70, apitest.EachHeadH1)
-	wantCISuccess(t, "the verified success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+	checkstest.WantCISuccess(t, "the verified success", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 	return rig, standIn, reconciler
 }
 
@@ -4201,7 +4178,7 @@ type markedWriter struct {
 
 func (w *markedWriter) marked(write func() (bool, error)) (bool, error) {
 	w.t.Helper()
-	before := dueMarksHeld(w.t, w.rig.Database, w.rig.Issue)
+	before := checkstest.DueMarksHeld(w.t, w.rig.Database, w.rig.Issue)
 	changed, err := write()
 	if changed {
 		w.rig.awaitDueMarks(w.t, w.rig.Issue, before+1)

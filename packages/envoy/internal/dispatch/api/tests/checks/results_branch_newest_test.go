@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -28,7 +29,6 @@ const branchNewestChecks = ":::check{#c9 when=\"after_merge\"}\n" +
 	":::\n"
 
 const (
-	branchNewestC = "1d0adea3bdada61b2c393bfd3bff5888093cbe8d"
 	branchNewestH = "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
 	branchNewestX = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
 	branchNewestY = "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b"
@@ -43,7 +43,7 @@ type branchNewestRig struct {
 
 func newBranchNewestRig(t *testing.T) branchNewestRig {
 	t.Helper()
-	return newBranchNewestRigAt(t, branchNewestC)
+	return newBranchNewestRigAt(t, checkstest.BranchNewestC)
 }
 
 func newBranchNewestRigAt(t *testing.T, commit string) branchNewestRig {
@@ -75,32 +75,23 @@ func (r branchNewestRig) results(t *testing.T, query string) apitest.IssueResult
 	return apitest.IssueResults{Checks: apitest.DecodeBody[core.IssueCheckResultsForTest](t, response).Checks}
 }
 
-func annotateTestResult(t *testing.T, handler http.Handler, later, earlier string) {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/results/"+later+"/supersession",
-		apitest.SupersessionBody(earlier, "The second measurement repeats the check after a change to its environment."), "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("annotate the result: %d %s", response.Code, response.Body.String())
-	}
-}
-
 func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Parallel()
 	t.Run("a pass then two fails", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
 		pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-			apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"})).ID
-		rig.Record(t, "c9", "tester", "fail", branchNewestC)
+			apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"run_branch": "main"})).ID
+		rig.Record(t, "c9", "tester", "fail", checkstest.BranchNewestC)
 		newer := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-			apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
+			apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
 		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
 			t.Fatalf("the later fail alone leaves the pair unresolved: %+v", got)
 		}
-		annotateTestResult(t, rig.rig.Handler, newer, pass)
+		checkstest.AnnotateTestResult(t, rig.rig.Handler, newer, pass)
 		if got := rig.stands(t, "c9"); got.Answer != "no" || got.Reason != "fail" ||
-			!slices.Equal(got.Results, []string{newer}) || got.Commit != branchNewestC {
-			t.Fatalf("c9 answers %+v, want no for the newest failure %s at %s", got, newer, branchNewestC)
+			!slices.Equal(got.Results, []string{newer}) || got.Commit != checkstest.BranchNewestC {
+			t.Fatalf("c9 answers %+v, want no for the newest failure %s at %s", got, newer, checkstest.BranchNewestC)
 		}
 	})
 	t.Run("the same lane cannot clear its failure by recording a later pass", func(t *testing.T) {
@@ -108,26 +99,26 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		rig := newBranchNewestRig(t)
 		const lane = "ses-same-lane"
 		fail := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, lane,
-			apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run": "Run against the original gateway."}))
+			apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1, "run": "Run against the original gateway."}))
 		if got := rig.stands(t, "c9"); got.Answer != "no" || got.Reason != "fail" {
 			t.Fatalf("before the second POST, pass_stands=%s reason=%s, want no/fail", got.Answer, got.Reason)
 		}
 		pass := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, lane,
-			apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run": "A different run at the same commit."}))
+			apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"run": "A different run at the same commit."}))
 		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" ||
 			len(got.Results) != 2 || !slices.Contains(got.Results, pass.ID) || !slices.Contains(got.Results, fail.ID) ||
-			got.Commit != branchNewestC {
+			got.Commit != checkstest.BranchNewestC {
 			t.Fatalf("after the second POST, pass_stands=%s reason=%s results=%v, want unknown/pass_and_fail naming %s and %s at %s",
-				got.Answer, got.Reason, got.Results, fail.ID, pass.ID, branchNewestC)
+				got.Answer, got.Reason, got.Results, fail.ID, pass.ID, checkstest.BranchNewestC)
 		}
 	})
 	t.Run("same recorded time", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
 		fail := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-			apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
+			apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
 		pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-			apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"})).ID
+			apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"run_branch": "main"})).ID
 		_, err := rig.rig.Database.Pool.Exec(t.Context(), `
 			update check_results set recorded_at = (select recorded_at from check_results where id = $1)
 			where id = $2`, fail, pass)
@@ -139,7 +130,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		got := rig.stands(t, "c9")
 		slices.Sort(got.Results)
 		if got.Answer != "unknown" || got.Reason != "pass_and_fail" ||
-			!slices.Equal(got.Results, want) || got.Commit != branchNewestC {
+			!slices.Equal(got.Results, want) || got.Commit != checkstest.BranchNewestC {
 			t.Fatalf("c9 answers %+v, want unknown and both tied results %v", got, want)
 		}
 		annotation := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPut, "/api/v2/results/"+pass+"/supersession",
@@ -151,11 +142,11 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Run("superseded failure stays readable", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
-		other := rig.Record(t, "d9", "tester", "pass", branchNewestC)
+		other := rig.Record(t, "d9", "tester", "pass", checkstest.BranchNewestC)
 		fail := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, "ses-failed-run",
-			apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "observed": "Gateway returned 403.", "run_branch": "main"}))
+			apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1, "observed": "Gateway returned 403.", "run_branch": "main"}))
 		pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-			apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"observed": "Gateway returned 429 with Retry-After.", "run_branch": "main"}))
+			apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"observed": "Gateway returned 429 with Retry-After.", "run_branch": "main"}))
 		before := testserver.SettledResultsCut(t, rig.rig.Database, rig.rig.Served)
 		invalidID := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPut, "/api/v2/results/not-a-result/supersession",
 			apitest.SupersessionBody(fail.ID, "A valid explanation for a missing result."), "alice")
@@ -219,7 +210,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 			select count(*) from events where issue_key = $1 and type = 'result.superseded'
 				and payload = jsonb_build_object('result_id', $2::text, 'supersedes', $3::text,
 					'check_block_id', 'c9', 'commit_sha', $4::text)`,
-			rig.issue, pass.ID, fail.ID, branchNewestC).Scan(&events)
+			rig.issue, pass.ID, fail.ID, checkstest.BranchNewestC).Scan(&events)
 		if err != nil || events != 1 {
 			t.Fatalf("supersession wake events = %d, err=%v, want one after the original write and retry", events, err)
 		}
@@ -255,10 +246,10 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
 		fail := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-			apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
+			apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
 		pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-			apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"})).ID
-		annotateTestResult(t, rig.rig.Handler, pass, fail)
+			apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"run_branch": "main"})).ID
+		checkstest.AnnotateTestResult(t, rig.rig.Handler, pass, fail)
 		response := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPut, "/api/v2/results/"+pass+"/state",
 			map[string]any{"state": "retracted", "reason": "The replay used the wrong input."}, "alice")
 		if response.Code != http.StatusOK {
@@ -294,7 +285,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Run("newest not placed", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
-		rig.Record(t, "c9", "tester", "pass", branchNewestC)
+		rig.Record(t, "c9", "tester", "pass", checkstest.BranchNewestC)
 		atW := rig.Record(t, "c9", "tester", "fail", branchNewestW)
 		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "not_placed" ||
 			!slices.Equal(got.Results, []string{atW}) || got.Commit != branchNewestW {
@@ -363,9 +354,9 @@ func TestSupersessionRejectsARecorderSwitchingToSharedBearer(t *testing.T) {
 	t.Parallel()
 	rig := newBranchNewestRig(t)
 	fail := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, "ses-gateway-failure",
-		apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run": "git switch main && check-gateway"}))
+		apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1, "run": "git switch main && check-gateway"}))
 	posted := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
-		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway"}), "alice")
+		apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"run": "git switch main && check-gateway"}), "alice")
 	if posted.Code != http.StatusCreated {
 		t.Fatalf("record the operator's authenticated pass: %d %s", posted.Code, posted.Body.String())
 	}
@@ -377,7 +368,7 @@ func TestSupersessionRejectsARecorderSwitchingToSharedBearer(t *testing.T) {
 		t.Fatalf("self-review of the authenticated pass returned %d, want 403", refused.Code)
 	}
 	shared := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, "ses-alice-shared-bearer",
-		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway --replay"}))
+		apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"run": "git switch main && check-gateway --replay"}))
 	claimed := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPut, "/api/v2/results/"+shared.ID+"/supersession",
 		apitest.SupersessionBody(fail.ID, reason), "alice")
 	stands := rig.stands(t, "c9")
@@ -390,7 +381,7 @@ func TestSupersessionRejectsARecorderSwitchingToSharedBearer(t *testing.T) {
 func TestSupersessionRejectsARelabelledRunBranch(t *testing.T) {
 	t.Parallel()
 	rig := newBranchNewestRig(t)
-	rig.rig.Github.Carry("release", branchNewestC)
+	rig.rig.Github.Carry("release", checkstest.BranchNewestC)
 	post := func(actor, verdict, branch string) string {
 		t.Helper()
 		fields := map[string]any{"run": "git switch " + branch + " && check-gateway"}
@@ -398,7 +389,7 @@ func TestSupersessionRejectsARelabelledRunBranch(t *testing.T) {
 			fields["failed"] = 1
 		}
 		response := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
-			apitest.ResultBody("c9", verdict, branchNewestC, fields), actor)
+			apitest.ResultBody("c9", verdict, checkstest.BranchNewestC, fields), actor)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("record the %s run on %s: %d %s", verdict, branch, response.Code, response.Body.String())
 		}
@@ -419,7 +410,7 @@ func TestSupersessionRejectsARelabelledRunBranch(t *testing.T) {
 			relabelled.Code, stands.Answer, stands.Reason)
 	}
 	conflicting := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
-		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{
+		apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{
 			"run": "git switch release && check-gateway", "run_branch": "main",
 		}), "bob")
 	if conflicting.Code != http.StatusBadRequest {
@@ -431,14 +422,14 @@ func TestSupersessionCanUseLegacyRecordedBranchWithoutVerifiedWriter(t *testing.
 	t.Parallel()
 	rig := newBranchNewestRig(t)
 	fail := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, "ses-legacy-run",
-		apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run": "git switch main && check-gateway"}))
+		apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1, "run": "git switch main && check-gateway"}))
 	pass := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, "ses-legacy-run",
-		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway --replay"}))
+		apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"run": "git switch main && check-gateway --replay"}))
 	if _, err := rig.rig.Database.Pool.Exec(t.Context(), `
 		update check_results set recorded_at = null, run_branch = '' where id in ($1, $2)`, fail.ID, pass.ID); err != nil {
 		t.Fatal(err)
 	}
-	annotateTestResult(t, rig.rig.Handler, pass.ID, fail.ID)
+	checkstest.AnnotateTestResult(t, rig.rig.Handler, pass.ID, fail.ID)
 	if got := rig.stands(t, "c9"); got.Answer != "yes" || !slices.Equal(got.Results, []string{pass.ID}) {
 		t.Fatalf("the person-reviewed legacy pair with a recorded run branch answers %+v, want yes", got)
 	}
@@ -547,7 +538,7 @@ func TestBranchAttestationCannotFillFreshMeasurementBranches(t *testing.T) {
 					fields["failed"] = 1
 				}
 				return apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-					apitest.ResultBody("c9", verdict, branchNewestC, fields)).ID
+					apitest.ResultBody("c9", verdict, checkstest.BranchNewestC, fields)).ID
 			}
 			fail, pass := record("fail"), record("pass")
 			body := apitest.SupersessionBody(fail, "The gateway repair changed the response from 403 to 429.")
@@ -567,9 +558,9 @@ func TestLegacySupersessionRejectsATagAndPlacesAgainstTheExactBranch(t *testing.
 	t.Parallel()
 	rig := newBranchNewestRig(t)
 	fail := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-		apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1}))
+		apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1}))
 	pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-		apitest.ResultBody("c9", "pass", branchNewestC, nil))
+		apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, nil))
 	if _, err := rig.rig.Database.Pool.Exec(t.Context(), `
 		update check_results set recorded_at = null where id in ($1, $2)`, fail.ID, pass.ID); err != nil {
 		t.Fatal(err)
@@ -595,15 +586,15 @@ func TestLegacySupersessionRejectsATagAndPlacesAgainstTheExactBranch(t *testing.
 	if reply.Code != http.StatusOK {
 		t.Errorf("correcting the annotation to the branch returned %d %s, want 200", reply.Code, reply.Body.String())
 	}
-	comparesBeforeRead := rig.rig.Github.ComparesOf(branchNewestX, branchNewestC)
+	comparesBeforeRead := rig.rig.Github.ComparesOf(branchNewestX, checkstest.BranchNewestC)
 	if comparesBeforeRead == 0 {
 		t.Error("the annotation did not check the commit against the exact branch head")
 	}
-	if got := rig.stands(t, "c9"); got.Answer != "yes" || got.Commit != branchNewestC ||
+	if got := rig.stands(t, "c9"); got.Answer != "yes" || got.Commit != checkstest.BranchNewestC ||
 		!slices.Equal(got.Results, []string{pass.ID}) {
 		t.Errorf("the tag shadows main's branch head: %+v, want yes from %s", got, pass.ID)
 	}
-	if got := rig.rig.Github.ComparesOf(branchNewestX, branchNewestC); got == comparesBeforeRead {
+	if got := rig.rig.Github.ComparesOf(branchNewestX, checkstest.BranchNewestC); got == comparesBeforeRead {
 		t.Error("the verdict read did not place the result against the exact branch head")
 	}
 
@@ -615,7 +606,7 @@ func TestLegacySupersessionRejectsATagAndPlacesAgainstTheExactBranch(t *testing.
 	if got := rig.stands(t, "c9"); got.Answer == "yes" {
 		t.Errorf("the recovery still stands after main moved off its commit: %+v", got)
 	}
-	if got := rig.rig.Github.ComparesOf(branchNewestH, branchNewestC); got != 1 {
+	if got := rig.rig.Github.ComparesOf(branchNewestH, checkstest.BranchNewestC); got != 1 {
 		t.Errorf("the verdict checked recovery against the moved head %d times, want once", got)
 	}
 }
@@ -624,9 +615,9 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 	t.Parallel()
 	rig := newBranchNewestRig(t)
 	fail := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-		apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"}))
+		apitest.ResultBody("c9", "fail", checkstest.BranchNewestC, map[string]any{"failed": 1, "run_branch": "main"}))
 	pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
-		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"}))
+		apitest.ResultBody("c9", "pass", checkstest.BranchNewestC, map[string]any{"run_branch": "main"}))
 	testserver.SettlePendingDocuments(t, rig.rig.Database, rig.rig.Served)
 
 	reachedGitHub := make(chan struct{})
@@ -685,8 +676,8 @@ The disposition preserves the original attempt and all agreed verification.
 A different observation cannot answer the disposition check.
 :::
 `)
-	rig.Github.Carry(branch, branchNewestC)
-	rig.Github.SetPull(31, apitest.AfterMergePull(issue, 31, branchNewestH, "legion/work", branch, branchNewestC, "2026-11-20T12:00:00Z"), 0)
+	rig.Github.Carry(branch, checkstest.BranchNewestC)
+	rig.Github.SetPull(31, apitest.AfterMergePull(issue, 31, branchNewestH, "legion/work", branch, checkstest.BranchNewestC, "2026-11-20T12:00:00Z"), 0)
 	apitest.WriteHeadOnBase(t, rig.Database, "acme/widgets", 31, branchNewestH, "merged", issue, branch)
 
 	record := func(actor, id, verdict string) displaymodel.CheckResult {
@@ -695,7 +686,7 @@ A different observation cannot answer the disposition check.
 		if verdict == "fail" {
 			fields["failed"] = 1
 		}
-		result := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, actor, apitest.ResultBody(id, verdict, branchNewestC, fields))
+		result := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, actor, apitest.ResultBody(id, verdict, checkstest.BranchNewestC, fields))
 		if result.Actor.Kind != "user" || result.Actor.ID != actor || !result.Actor.Proven {
 			t.Fatalf("result %s actor = %+v, want the authenticated writer %s", result.ID, result.Actor, actor)
 		}
@@ -767,7 +758,7 @@ A different observation cannot answer the disposition check.
 	assertPair(apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, history), check).Results, false)
 	current := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, issue), check)
 	assertPair(current.Results, true)
-	if current.PassStands.Answer != "yes" || current.PassStands.Commit != branchNewestC ||
+	if current.PassStands.Answer != "yes" || current.PassStands.Commit != checkstest.BranchNewestC ||
 		!slices.Equal(current.PassStands.Results, []string{pass.ID}) {
 		t.Errorf("disposition verdict after annotation: %+v, want yes from the same-head recovery", current.PassStands)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -268,25 +269,25 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		rig := ownRig(t, apitest.CheckStatesTwoChecks)
 		route := newRouteServer(t, rig)
 		apitest.WriteHead(t, rig.Database, own, 70, apitest.EachHeadH1, "open", rig.Issue)
-		apitest.WriteHead(t, rig.Database, own, 71, eachHeadH3, "open", rig.Issue)
+		apitest.WriteHead(t, rig.Database, own, 71, checkstest.EachHeadH3, "open", rig.Issue)
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", apitest.EachHeadH1)
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "fail", apitest.EachHeadH1)
-		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", eachHeadH3)
-		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "fail", eachHeadH3)
+		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", checkstest.EachHeadH3)
+		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "fail", checkstest.EachHeadH3)
 		testserver.SettleOwed(t, rig)
 		wantBoth(t, "a pass", rig, route, "k1", own, apitest.EachHeadH1, own, routeYes)
 		wantBoth(t, "a fail", rig, route, "k2", own, apitest.EachHeadH1, own, stateAt{state: "no", reason: "fail"})
-		wantBoth(t, "a pass beside a fail", rig, route, "k1", own, eachHeadH3, own, stateAt{state: "unknown", reason: "pass_and_fail"})
-		wantBoth(t, "nothing", rig, route, "k2", own, eachHeadH3, own, routeNoResult)
+		wantBoth(t, "a pass beside a fail", rig, route, "k1", own, checkstest.EachHeadH3, own, stateAt{state: "unknown", reason: "pass_and_fail"})
+		wantBoth(t, "nothing", rig, route, "k2", own, checkstest.EachHeadH3, own, routeNoResult)
 	})
 
 	twoRepositories := func(t *testing.T) (*testserver.CheckStatesRig, http.Handler) {
 		t.Helper()
 		rig := ownRig(t, apitest.CheckStatesTwoChecks)
 		route := newRouteServer(t, rig)
-		pushHead(t, rig.Database, own, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, own, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		link(t, rig, linked, 71)
-		pushHead(t, rig.Database, linked, 71, "", apitest.EachHeadH1, "", apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, linked, 71, "", apitest.EachHeadH1, "", apitest.FormerSecond(0))
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", apitest.EachHeadH1)
 		testserver.SettleOwed(t, rig)
 		wantBoth(t, "a pass in the own repository while both are open", rig, route, "k1", own, apitest.EachHeadH1, own, routeYes)
@@ -303,7 +304,7 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	t.Run("a pass at a commit two repositories share, once the own pull request pushes away", func(t *testing.T) {
 		t.Parallel()
 		rig, route := twoRepositories(t)
-		pushHead(t, rig.Database, own, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.PushHead(t, rig.Database, own, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		wantBoth(t, "#70 pushed to H2", rig, route, "k1", linked, apitest.EachHeadH1, own, routeNoResult)
 		wantPublished(t, "#70 pushed to H2", rig, "k1", own, apitest.EachHeadH1, routeYes)
@@ -543,11 +544,11 @@ func TestASettleMakesNoGitHubRequestWhereTheResultsReadReadsThrough(t *testing.T
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 60, eachHeadMerged, "merged", rig.Issue)
 	rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/gadgets/pull/71', 'url')`, rig.Issue)
-	apitest.WriteHead(t, rig.Database, "acme/gadgets", 71, eachHeadH3, "open", "")
+	apitest.WriteHead(t, rig.Database, "acme/gadgets", 71, checkstest.EachHeadH3, "open", "")
 	storedResult(t, rig, "k1", "tester", "pass", eachHeadH4, "")
 	storedResult(t, rig, "k2", "tester", "pass", eachHeadMerged, "")
 	events := testserver.SettleOwed(t, rig)
-	if len(eventsAt(events, apitest.CiJobRepository, apitest.EachHeadH1)) != 3 || len(eventsAt(events, "acme/gadgets", eachHeadH3)) != 3 {
+	if len(eventsAt(events, apitest.CiJobRepository, apitest.EachHeadH1)) != 3 || len(eventsAt(events, "acme/gadgets", checkstest.EachHeadH3)) != 3 {
 		t.Fatalf("the settle published %v, want the three checks at each open head", apitest.EventLines(events))
 	}
 	if logged := rig.Github.Logged(); len(logged) != 0 {

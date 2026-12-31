@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -60,7 +61,7 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 		r.RequireFormerHeads(t, "a push from B to C over A", repo, 70, apitest.FormerB)
 		requireMarks(t, marksAfter(t, r.Database, before), []string{"ACME-1"}, nil)
 		events := r.Settle(t)
-		wantEventSet(t, "a push from B to C over A", events,
+		checkstest.WantEventSet(t, "a push from B to C over A", events,
 			apitest.StateWant{Check: "k1", Head: apitest.FormerB, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.FormerB, State: "no", Reason: "no_result"},
 			apitest.StateWant{Check: "k1", Head: apitest.FormerC, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.FormerC, State: "no", Reason: "no_result"})
 		r.RequireSubjects(t, "a push from B to C over A", "ACME-1", repo, map[string][]int{apitest.FormerB: {70}, apitest.FormerC: {70}})
@@ -133,7 +134,7 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 		r.RequireFormerHeads(t, "the push back to A", repo, 75, apitest.FormerA, apitest.FormerB)
 		r.RequireHead(t, "the push back to A", repo, 75, "open", apitest.FormerA)
 		events := r.Settle(t)
-		wantEventSet(t, "the push back to A", eventsAt(events, repo, apitest.FormerA),
+		checkstest.WantEventSet(t, "the push back to A", eventsAt(events, repo, apitest.FormerA),
 			apitest.StateWant{Check: "k1", Head: apitest.FormerA, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.FormerA, State: "no", Reason: "no_result"})
 		r.RequireSubjects(t, "the push back to A", "ACME-1", repo, map[string][]int{apitest.FormerA: {75}, apitest.FormerB: {75}})
 	})
@@ -373,14 +374,14 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
-		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PushOf(apitest.EachHeadH1, eachHeadH2, 10))
+		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PushOf(apitest.EachHeadH1, checkstest.EachHeadH2, 10))
 		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 71, rig.Issue, apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 700, "completed", "success", "2026-11-21T10:00:05Z")
 		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "yes" || !slices.Equal(at[0].Payload.PullRequests, []int{70, 71}) {
 			t.Fatalf("k3 at H1, which the record of H1 proves, published %v, want yes naming [70 71]", apitest.EventLines(at))
 		}
 		before := lastMark(t, rig.Database)
-		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("reopened", eachHeadH2, 40))
+		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("reopened", checkstest.EachHeadH2, 40))
 		requireMarks(t, marksAfter(t, rig.Database, before), []string{rig.Issue}, nil)
 		if at := eventsAt(testserver.SettleOwed(t, rig), apitest.CiJobRepository, apitest.EachHeadH1); len(at) != 0 {
 			t.Fatalf("the reopen of #70 at H2 published %v at H1, want nothing: k3 stays yes for #71", apitest.EventLines(at))
@@ -465,16 +466,16 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
-		wantEventSet(t, "#70 opens at H1", testserver.SettleOwed(t, rig),
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.WantEventSet(t, "#70 opens at H1", testserver.SettleOwed(t, rig),
 			apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "implementer", "pass", apitest.EachHeadH1)
-		wantEventSet(t, "the implementer's passes at H1", testserver.SettleOwed(t, rig),
+		checkstest.WantEventSet(t, "the implementer's passes at H1", testserver.SettleOwed(t, rig),
 			apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
-		wantEventSet(t, "#70 moves to H2", testserver.SettleOwed(t, rig),
-			apitest.StateWant{Check: "k1", Head: eachHeadH2, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: eachHeadH2, State: "no", Reason: "no_result"})
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.WantEventSet(t, "#70 moves to H2", testserver.SettleOwed(t, rig),
+			apitest.StateWant{Check: "k1", Head: checkstest.EachHeadH2, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: checkstest.EachHeadH2, State: "no", Reason: "no_result"})
 
 		fail := testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "fail", apitest.EachHeadH1)
 		events := testserver.SettleOwed(t, rig)
@@ -490,12 +491,12 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		}
 		apitest.WantEvents(t, "the tester's fail retracted", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 
-		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("closed", eachHeadH2, 20))
+		apitest.WriteHeadOf(t, rig.Database, apitest.CiJobRepository, 70, rig.Issue, apitest.PrEventOf("closed", checkstest.EachHeadH2, 20))
 		if events := testserver.SettleOwed(t, rig); len(events) != 0 {
 			t.Fatalf("#70 closed: the settler published %v, want nothing", apitest.EventLines(events))
 		}
 		wantNoStateAt(t, "#70 closed", rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1", "k2")
-		wantNoStateAt(t, "#70 closed", rig.Database, rig.Issue, apitest.CiJobRepository, eachHeadH2, "k1", "k2")
+		wantNoStateAt(t, "#70 closed", rig.Database, rig.Issue, apitest.CiJobRepository, checkstest.EachHeadH2, "k1", "k2")
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "fail", apitest.EachHeadH1)
 		if events := testserver.SettleOwed(t, rig); len(events) != 0 {
 			t.Fatalf("a fail at H1 after #70 closed: the settler published %v, want nothing", apitest.EventLines(events))
@@ -505,17 +506,17 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	t.Run("passes at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
-		wantEventSet(t, "#70 opens at H1", testserver.SettleOwed(t, rig),
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.WantEventSet(t, "#70 opens at H1", testserver.SettleOwed(t, rig),
 			apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
-		wantEventSet(t, "#70 moves to H2", testserver.SettleOwed(t, rig),
-			apitest.StateWant{Check: "k1", Head: eachHeadH2, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: eachHeadH2, State: "no", Reason: "no_result"})
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.WantEventSet(t, "#70 moves to H2", testserver.SettleOwed(t, rig),
+			apitest.StateWant{Check: "k1", Head: checkstest.EachHeadH2, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: checkstest.EachHeadH2, State: "no", Reason: "no_result"})
 
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", apitest.EachHeadH1)
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "pass", apitest.EachHeadH1)
 		events := testserver.SettleOwed(t, rig)
-		wantEventSet(t, "the tester's passes at H1 after the move", events,
+		checkstest.WantEventSet(t, "the tester's passes at H1 after the move", events,
 			apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 		for _, event := range events {
 			if !slices.Equal(event.Payload.Roles, []string{"tester"}) {
@@ -527,15 +528,15 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "no" || at[0].Payload.CICase != core.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 while its run goes on: %v, want no for %s", apitest.EventLines(at), core.CiCaseNotCompletedForTest)
 		}
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
-		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH2, apitest.CheckStatesJob, 702, "completed", "success", "2026-11-21T10:00:20Z")
+		rig.Ci.Webhook(apitest.CiJobRepository, checkstest.EachHeadH2, apitest.CheckStatesJob, 702, "completed", "success", "2026-11-21T10:00:20Z")
 		events := testserver.SettleOwed(t, rig)
-		apitest.WantEvents(t, "the run at H2 concludes", events, apitest.StateWant{Check: "k3", Head: eachHeadH2, State: "yes", Reason: ""})
+		apitest.WantEvents(t, "the run at H2 concludes", events, apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH2, State: "yes", Reason: ""})
 		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != core.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 after the run at H2 passed is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, core.CiCaseNotCompletedForTest)
 		}
@@ -548,15 +549,15 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
+		if marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
 			t.Fatalf("job A's late success at the former head H1 left %d marks of %s, want 1", marks, rig.Issue)
 		}
 		events := testserver.SettleOwed(t, rig)
-		wantCISuccess(t, "job A's late success at H1", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "job A's late success at H1", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 		if k4 := apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1); len(k4) != 0 {
 			t.Fatalf("job A's success published k4 at H1: %v, want k4 unchanged", apitest.EventLines(k4))
 		}
@@ -576,16 +577,16 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
 		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "", "")
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		if at := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1); len(at) != 1 || at[0].State() != "no" || at[0].Payload.CICase != core.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 while its run goes on: %v, want no for %s", apitest.EventLines(at), core.CiCaseNotCompletedForTest)
 		}
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
-		rig.Listener.Webhook(owner, name, 70, eachHeadH2, apitest.CheckStatesJob, 702, "completed", "success", "2026-11-21T10:00:20Z")
+		rig.Listener.Webhook(owner, name, 70, checkstest.EachHeadH2, apitest.CheckStatesJob, 702, "completed", "success", "2026-11-21T10:00:20Z")
 		rig.Owe(t, rig.Issue)
 		events := testserver.SettleOwed(t, rig)
-		apitest.WantEvents(t, "the run at H2 concludes", events, apitest.StateWant{Check: "k3", Head: eachHeadH2, State: "yes", Reason: ""})
+		apitest.WantEvents(t, "the run at H2 concludes", events, apitest.StateWant{Check: "k3", Head: checkstest.EachHeadH2, State: "yes", Reason: ""})
 		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != core.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 after the run at H2 passed is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, core.CiCaseNotCompletedForTest)
 		}
@@ -612,22 +613,22 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		rig.ageHead(t, 70)
 		rig.startIntake(t, rig.Issue)
-		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
+		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
 		testserver.SettleOwed(t, rig.CheckStatesRig)
 		h1 := rig.Listener.Revision(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
 		read := rig.readRequest(t, 70, apitest.EachHeadH1)
-		standIn.concluded(eachHeadH2, 702, "success")
-		rig.Record(70, eachHeadH2, apitest.CheckStatesJob, 702, "completed", "success")
+		standIn.concluded(checkstest.EachHeadH2, 702, "success")
+		rig.Record(70, checkstest.EachHeadH2, apitest.CheckStatesJob, 702, "completed", "success")
 		reconciler := rig.Reconciler(t, client, nil)
 		reconciler.Pass(t.Context())
-		verifyRead(t, reconciler, standIn, eachHeadH2, 0)
+		verifyRead(t, reconciler, standIn, checkstest.EachHeadH2, 0)
 		testwait.Until(t, "the read request of H1 deleted", func() (bool, bool) {
 			reconciler.Verify(t.Context())
 			gone := !rig.Listener.Holds(read)
 			return gone, gone
 		})
 		rig.awaitSettlement(t, 70, 1)
-		wantCISuccess(t, "the verified run at H2", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", eachHeadH2), eachHeadH2)
+		checkstest.WantCISuccess(t, "the verified run at H2", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", checkstest.EachHeadH2), checkstest.EachHeadH2)
 		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
 			t.Fatalf("the reconcile's stand-in was asked %d times about H1, which no open pull request is at", asked)
 		}
@@ -646,7 +647,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		arrived, release := standIn.Hold(settledH7)
 		done := goPass(t, rig.Reconciler(t, client, nil))
 		awaitClosed(t, "the pass's read of #69", arrived)
-		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
+		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
 		release()
 		awaitClosed(t, "the pass to end", done)
 		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
@@ -673,7 +674,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 				done = goVerify(t, reconciler, arrived)
 			}
 			awaitClosed(t, read+" read of H1", arrived)
-			rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
+			rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
 			release()
 			awaitClosed(t, "the read to end", done)
 			if !verify {
@@ -693,7 +694,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		done := goPass(t, rig.Reconciler(t, client, gate.Wrap))
 		testcleanup.Add(t, gate.letGo)
 		awaitClosed(t, "the pass's write of H1's record", gate.entered)
-		moved := rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now())
+		moved := rig.pushed(t, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, time.Now())
 		testwait.Until(t, "the move waiting on the lock of #70's head", func() (int, bool) {
 			waiting := rig.CountRows(t, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory"))
 			return waiting, waiting > 0
@@ -704,7 +705,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		gate.letGo()
 		awaitClosed(t, "the pass to end", done)
 		rig.awaitAcked(t, moved, "the intake acknowledging the move to H2")
-		if head := rig.headOf(t, 70); head != eachHeadH2 {
+		if head := rig.headOf(t, 70); head != checkstest.EachHeadH2 {
 			t.Fatalf("#70 is at %.7s after the move, want H2", head)
 		}
 		if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); len(st.Checks) == 0 {
@@ -726,7 +727,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 			rig.ageHead(t, 70)
 			rig.startIntake(t, rig.Issue)
-			rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
+			rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
 			testserver.SettleOwed(t, rig.CheckStatesRig)
 			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
 			if verify {
@@ -734,7 +735,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 				verifyKey := "verify." + cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
 				testwait.Until(t, "a verify pass marking "+rig.Issue+" for the former head H1", func() (int, bool) {
 					reconciler.Verify(t.Context())
-					marks := dueMarksHeld(t, rig.Database, rig.Issue)
+					marks := checkstest.DueMarksHeld(t, rig.Database, rig.Issue)
 					return marks, marks > 0 && !rig.Listener.Holds(verifyKey)
 				})
 				if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); st.VerifiedRev != 0 {
@@ -744,7 +745,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 				rig.awaitSettlement(t, 70, 1)
 			}
 			events := testserver.SettleOwed(t, rig.CheckStatesRig)
-			wantCISuccess(t, "job A's late success at H1", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+			checkstest.WantCISuccess(t, "job A's late success at H1", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 			if k4 := apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1); len(k4) != 0 {
 				t.Fatalf("job A's success published k4 at H1: %v, want k4 unchanged", apitest.EventLines(k4))
 			}
@@ -760,9 +761,9 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		t.Parallel()
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
-		wantCISuccess(t, "k3 at H1", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.WantCISuccess(t, "k3 at H1", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		wantFutureMark(t, rig, rig.Listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1).Add(time.Second))
 		rig.ExpireKey(t, apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
@@ -774,10 +775,10 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 71, apitest.EachHeadH1, "other-job", 702, "completed", "success", apitest.CiRunCompletedAt)
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
-		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
-		pushHead(t, rig.Database, apitest.CiJobRepository, 71, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(20))
-		wantCISuccess(t, "k3 at H1 from #70's key", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, checkstest.EachHeadH2, rig.Issue, apitest.FormerSecond(10))
+		checkstest.PushHead(t, rig.Database, apitest.CiJobRepository, 71, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(20))
+		checkstest.WantCISuccess(t, "k3 at H1 from #70's key", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 		wantFutureMark(t, rig, rig.Listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1).Add(time.Second))
 		rig.ExpireKey(t, apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
 		at := apitest.EventsOfCheck(settleWhenDue(t, rig), "k3", apitest.EachHeadH1)
@@ -854,7 +855,7 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 			before := lastMark(t, rig.Database)
 			change.after(t, rig)
 			requireMarks(t, marksAfter(t, rig.Database, before), []string{rig.Issue}, nil)
-			wantEventSet(t, "the change of "+change.name, eventsAt(testserver.SettleOwed(t, rig), linked, h7),
+			checkstest.WantEventSet(t, "the change of "+change.name, eventsAt(testserver.SettleOwed(t, rig), linked, h7),
 				apitest.StateWant{Check: "k1", Head: h7, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: h7, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: h7, State: "yes", Reason: ""})
 		})
 	}

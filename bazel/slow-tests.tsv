@@ -39,6 +39,7 @@
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_5
 //packages/envoy/internal/dispatch/api/tests/checks:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_32
+//packages/envoy/internal/dispatch/api/tests/ciresults:ciresults_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_8
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_11
 //packages/envoy/internal/dispatch/api/tests/documentedits:documentedits_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_2
@@ -98,6 +99,7 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	-	-	moved from //packages/daemon/internal/api:api_test_shard_12
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_5	-	-	moved from //packages/daemon/internal/api:api_test_shard_10
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_6	-	-	moved from //packages/daemon/internal/api:api_test_shard_11
+//packages/envoy/internal/dispatch/api/tests/specs:specs_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet

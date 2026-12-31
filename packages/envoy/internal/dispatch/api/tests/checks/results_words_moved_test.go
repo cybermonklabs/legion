@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -19,19 +20,17 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const wordsMovedBranch = ` branches="` + partRef + `"`
-
 func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, before, after string
 		missing, deferred   bool
 	}{
-		{name: "add", after: wordsMovedBranch},
-		{name: "change", before: ` branches="` + partRef + ` ` + wholeIssueRef + `"`, after: wordsMovedBranch},
-		{name: "remove", before: wordsMovedBranch},
-		{name: "missing recorded text", after: wordsMovedBranch, missing: true},
-		{name: "texts recorded by later indexing", after: wordsMovedBranch, deferred: true},
+		{name: "add", after: checkstest.WordsMovedBranch},
+		{name: "change", before: ` branches="` + checkstest.PartRef + ` ` + checkstest.WholeIssueRef + `"`, after: checkstest.WordsMovedBranch},
+		{name: "remove", before: checkstest.WordsMovedBranch},
+		{name: "missing recorded text", after: checkstest.WordsMovedBranch, missing: true},
+		{name: "texts recorded by later indexing", after: checkstest.WordsMovedBranch, deferred: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -41,15 +40,15 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 			}
 			seed := row.before
 			if row.missing {
-				seed = wordsMovedBranch
+				seed = checkstest.WordsMovedBranch
 			}
 			rig := testserver.NewCheckStatesRig(t, block(seed))
 			if row.missing {
 				rig.Upload(t, rig.Issue, block(row.before))
 			}
 			route := newRouteServer(t, rig)
-			writeBranchCheckHead(t, apitest.HeadRuleRig{Database: rig.Database, Issue: rig.Issue}, 1, partRef, ciJobCommit, nil)
-			pass := testserver.RecordStored(t, rig.Handler, rig.Issue, id, ciJobCommit)
+			checkstest.WriteBranchCheckHead(t, apitest.HeadRuleRig{Database: rig.Database, Issue: rig.Issue}, 1, checkstest.PartRef, checkstest.CiJobCommit, nil)
+			pass := testserver.RecordStored(t, rig.Handler, rig.Issue, id, checkstest.CiJobCommit)
 			assertWordsMoved(t, "before edit", apitest.CheckOf(t, apitest.ReadResults(t, route, rig.Issue), id), pass, false)
 			rig.Upload(t, rig.Issue, block(row.after))
 			if row.missing {
@@ -74,7 +73,7 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 			}
 			assertWordsMoved(t, "v1 results", check, pass, row.missing)
 			v2 := "/api/v2/issues/" + rig.Issue + "/checks"
-			for _, path := range []string{v2, v2 + "?at=" + ciJobCommit} {
+			for _, path := range []string{v2, v2 + "?at=" + checkstest.CiJobCommit} {
 				response := apitest.DispatchRequest(t, route, http.MethodGet, path, nil, "alice")
 				if response.Code != http.StatusOK {
 					t.Fatalf("GET %s: %d: %s", path, response.Code, response.Body.String())
@@ -93,7 +92,7 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 			if row.missing {
 				want = routeNoResult
 			}
-			wantPublished(t, "after edit", rig, id, apitest.CiJobRepository, ciJobCommit, want)
+			wantPublished(t, "after edit", rig, id, apitest.CiJobRepository, checkstest.CiJobCommit, want)
 		})
 	}
 }
@@ -103,7 +102,7 @@ func TestAnyOtherChangeOfACheckMovesItsWords(t *testing.T) {
 	rig := testserver.NewHeadRuleRig(t)
 	owner := "/api/v1/issues/" + rig.Issue
 	apitest.UploadDocument(t, rig.Handler, owner, "spec.md", apitest.TwoRequirements)
-	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
+	checkstest.WriteBranchCheckHead(t, rig, 1, checkstest.PartRef, checkstest.CiJobCommit, nil)
 	const body = "Read the [report](https://example.com/before)."
 	var before, after strings.Builder
 	var ciRows []string
@@ -122,10 +121,10 @@ func TestAnyOtherChangeOfACheckMovesItsWords(t *testing.T) {
 	} {
 		for _, together := range []bool{false, true} {
 			id := strings.ReplaceAll(row.name, "_", "-")
-			branches := wordsMovedBranch
+			branches := checkstest.WordsMovedBranch
 			if together {
 				id += "-with-branches"
-				branches = ` branches="` + partRef + ` ` + wholeIssueRef + `"`
+				branches = ` branches="` + checkstest.PartRef + ` ` + checkstest.WholeIssueRef + `"`
 			}
 			oldAttr, newAttr := row.oldAttr, row.newAttr
 			words := row.newBody
@@ -138,7 +137,7 @@ func TestAnyOtherChangeOfACheckMovesItsWords(t *testing.T) {
 				ciRows = append(ciRows, id)
 			}
 			ids = append(ids, id)
-			before.WriteString(apitest.CheckStatesBlock(id, strings.TrimSpace(oldAttr+wordsMovedBranch), body) + "\n")
+			before.WriteString(apitest.CheckStatesBlock(id, strings.TrimSpace(oldAttr+checkstest.WordsMovedBranch), body) + "\n")
 			after.WriteString(apitest.CheckStatesBlock(id, strings.TrimSpace(newAttr+branches), words) + "\n")
 		}
 	}
@@ -148,7 +147,7 @@ func TestAnyOtherChangeOfACheckMovesItsWords(t *testing.T) {
 	write(before.String())
 	passes := make(map[string]displaymodel.CheckResult, len(ids))
 	for _, id := range ids {
-		passes[id] = testserver.RecordStored(t, rig.Handler, rig.Issue, id, ciJobCommit)
+		passes[id] = testserver.RecordStored(t, rig.Handler, rig.Issue, id, checkstest.CiJobCommit)
 	}
 	prior := apitest.ReadResults(t, rig.Handler, rig.Issue)
 	for _, id := range ids {
@@ -178,11 +177,11 @@ func TestEachResultOfACheckIsJudgedAgainstItsOwnVersion(t *testing.T) {
 	}
 	rig := testserver.NewCheckStatesRig(t, block("go test ./...", ""))
 	route := newRouteServer(t, rig)
-	writeBranchCheckHead(t, apitest.HeadRuleRig{Database: rig.Database, Issue: rig.Issue}, 1, partRef, ciJobCommit, nil)
-	older := testserver.RecordStored(t, rig.Handler, rig.Issue, id, ciJobCommit)
+	checkstest.WriteBranchCheckHead(t, apitest.HeadRuleRig{Database: rig.Database, Issue: rig.Issue}, 1, checkstest.PartRef, checkstest.CiJobCommit, nil)
+	older := testserver.RecordStored(t, rig.Handler, rig.Issue, id, checkstest.CiJobCommit)
 	rig.Upload(t, rig.Issue, block("go test ./api", ""))
-	newer := testserver.RecordStored(t, rig.Handler, rig.Issue, id, ciJobCommit)
-	rig.Upload(t, rig.Issue, block("go test ./api", wordsMovedBranch))
+	newer := testserver.RecordStored(t, rig.Handler, rig.Issue, id, checkstest.CiJobCommit)
+	rig.Upload(t, rig.Issue, block("go test ./api", checkstest.WordsMovedBranch))
 
 	read := apitest.ReadResults(t, route, rig.Issue)
 	check := apitest.CheckOf(t, read, id)
@@ -209,12 +208,12 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 	}
 	rig := testserver.NewCheckStatesRig(t, block(""))
 	route := newRouteServer(t, rig)
-	writeBranchCheckHead(t, apitest.HeadRuleRig{Database: rig.Database, Issue: rig.Issue}, 1, partRef, ciJobCommit, nil)
-	pass := testserver.RecordStored(t, rig.Handler, rig.Issue, id, ciJobCommit)
+	checkstest.WriteBranchCheckHead(t, apitest.HeadRuleRig{Database: rig.Database, Issue: rig.Issue}, 1, checkstest.PartRef, checkstest.CiJobCommit, nil)
+	pass := testserver.RecordStored(t, rig.Handler, rig.Issue, id, checkstest.CiJobCommit)
 	testserver.SettleOwed(t, rig)
 	want := stateAt{state: "yes", roles: []string{pass.Role}}
-	wantPublished(t, "before edit", rig, id, apitest.CiJobRepository, ciJobCommit, want)
-	rig.Upload(t, rig.Issue, block(wordsMovedBranch))
+	wantPublished(t, "before edit", rig, id, apitest.CiJobRepository, checkstest.CiJobCommit, want)
+	rig.Upload(t, rig.Issue, block(checkstest.WordsMovedBranch))
 	after := apitest.LastEventID(t, rig.Database)
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	marks, _, err := delivery.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
@@ -239,9 +238,9 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 	if events := apitest.CheckStateEventsAfter(t, rig.Database, after); len(events) != 0 {
 		t.Errorf("failed read published check states: %v", events)
 	}
-	wantPublished(t, "after failed read", rig, id, apitest.CiJobRepository, ciJobCommit, want)
+	wantPublished(t, "after failed read", rig, id, apitest.CiJobRepository, checkstest.CiJobCommit, want)
 	testserver.SettleOwed(t, rig)
-	wantPublished(t, "after retry", rig, id, apitest.CiJobRepository, ciJobCommit, want)
+	wantPublished(t, "after retry", rig, id, apitest.CiJobRepository, checkstest.CiJobCommit, want)
 }
 
 func addRecordedFixtureCIChecks(t *testing.T, rig apitest.HeadRuleRig, artifact string, version int, ids []string) {
@@ -297,7 +296,7 @@ func assertWordsMoved(t *testing.T, surface string, check displaymodel.CheckBloc
 	standing := check.PassStands
 	resultIDs := standing.Results
 	for _, subject := range standing.Subjects {
-		if subject.Basis.Commit == ciJobCommit {
+		if subject.Basis.Commit == checkstest.CiJobCommit {
 			resultIDs = subject.Results
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -44,9 +45,9 @@ func TestAResultPinnedToAnOlderVersionIsJudgedUnderOneSchema(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: between})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "A pin across an install", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded+"\nOnly the document changed here.\n")
+	apitest.UploadDocument(t, handler, owner, "verification.md", checkstest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", checkstest.SiblingChecksReworded)
+	apitest.UploadDocument(t, handler, owner, "verification.md", checkstest.SiblingChecksReworded+"\nOnly the document changed here.\n")
 	body := apitest.ResultBody("dispatch://"+issue.Key+"/artifact/verification-md#b-k1@v2", "pass", apitest.HeadCommit, nil)
 	for _, row := range []struct {
 		name, route string

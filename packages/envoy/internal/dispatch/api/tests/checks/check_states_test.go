@@ -3,19 +3,14 @@
 package checks_test
 
 import (
-	"cmp"
 	"context"
-	"fmt"
-	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,23 +50,6 @@ func settleBy(t *testing.T, rig *testserver.CheckStatesRig, settler *apiMoveDeli
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.Issue, ran, failed, owed)
 	}
 	return apitest.CheckStateEventsAfter(t, rig.Database, after)
-}
-
-func wantEventSet(t *testing.T, what string, events []apitest.CheckStatesEvent, want ...apitest.StateWant) {
-	t.Helper()
-	got := make([]apitest.StateWant, 0, len(events))
-	for _, event := range events {
-		got = append(got, apitest.WantOf(event))
-	}
-	wanted := slices.Clone(want)
-	compare := func(a, b apitest.StateWant) int {
-		return cmp.Or(cmp.Compare(a.Check, b.Check), cmp.Compare(a.Head, b.Head), cmp.Compare(a.State, b.State), cmp.Compare(a.Reason, b.Reason))
-	}
-	slices.SortFunc(got, compare)
-	slices.SortFunc(wanted, compare)
-	if !slices.Equal(got, wanted) {
-		t.Fatalf("%s: the events are %v, want %v in any order (%v)", what, got, wanted, apitest.EventLines(events))
-	}
 }
 
 func eventsAt(events []apitest.CheckStatesEvent, repo, head string) []apitest.CheckStatesEvent {
@@ -163,22 +141,6 @@ func storedResult(t *testing.T, rig *testserver.CheckStatesRig, check, role, ver
 		t.Fatalf("store %s's %s of %s at %s: %v", role, verdict, check, commit, err)
 	}
 	return id
-}
-
-func pushHead(t *testing.T, database *store.Store, repo string, number int, before, sha, issue string, at time.Time) {
-	t.Helper()
-	attributed := issue
-	head := delivery.PullRequestHead{
-		Repo: repo, Number: number, HeadSHA: sha, HeadRef: "legion/work", BaseRef: "main", State: "open",
-		IssueKey: &attributed, AttributionSource: "title", AttributionComplete: true, Title: "A change",
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), EventAt: &at, FromEvent: true, Before: before,
-	}
-	if issue == "" {
-		head.IssueKey, head.AttributionSource = nil, "none"
-	}
-	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, head); err != nil {
-		t.Fatalf("write %s#%d at %.7s: %v", repo, number, sha, err)
-	}
 }
 
 type holdOnce struct {

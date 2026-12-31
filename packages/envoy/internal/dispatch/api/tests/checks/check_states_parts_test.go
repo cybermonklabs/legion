@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -684,7 +685,7 @@ func TestASettleInPartsKeepsTheStatesOfAHeadWhoseCIReadFailed(t *testing.T) {
 	published := testserver.SettleOwed(t, rig)
 	ended := testserver.DatabaseNow(t, rig.Database.Pool)
 	(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
-	wantEventSet(t, "while one head's CI is not read", published, changed...)
+	checkstest.WantEventSet(t, "while one head's CI is not read", published, changed...)
 	if most := mostEventsOfATransaction(t, rig.Database, after); parts != 1 || most != 50 {
 		t.Errorf("the settle committed %d parts before its last and at most %d events in one, want 1 and 50", parts, most)
 	}

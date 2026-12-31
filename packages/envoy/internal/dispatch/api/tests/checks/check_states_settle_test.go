@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/checkstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -329,7 +330,7 @@ func TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead(t *testin
 	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
 
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 2)
-	if due := dueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
+	if due := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
 		t.Fatal("approving Verification v2 left no due check-state mark")
 	}
 	testwait.Receive(t, "the wake from approving Verification v2", hub.wake)
@@ -365,7 +366,7 @@ func TestRequestingChangesToApprovedVerificationRestoresThePriorApproval(t *test
 		t.Fatalf("review = %+v, want changes requested on v2", review)
 	}
 	t.Run("settle", func(t *testing.T) {
-		if due := dueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
+		if due := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
 			t.Fatal("requesting changes to approved Verification v2 left no due check-state mark")
 		}
 		apitest.WantEvents(t, "the pass of v1 restored at the same head", testserver.SettleOwed(t, rig), apitest.StateWant{Check: check, Head: apitest.EachHeadH1, State: "yes", Reason: ""})
@@ -424,7 +425,7 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 	reported := loop.count.Load()
 	after := apitest.LastEventID(t, rig.Database)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "fail", apitest.EachHeadH1)
-	if due := dueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
+	if due := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
 		t.Fatalf("the tester's fail left no due mark of %s", rig.Issue)
 	}
 	if more := loop.count.Load() - reported; more != 0 {
@@ -510,7 +511,7 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 		rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		wantCISuccess(t, "k3 at H1", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		checkstest.WantCISuccess(t, "k3 at H1", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
 		if held := apitest.MarksOf(t, rig.Database, rig.Issue); held != 0 {
 			t.Fatalf("the settle of #70 at H1 left %d marks of %s, want none", held, rig.Issue)
 		}
@@ -601,7 +602,7 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 	if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
 		t.Fatalf("the pass left %d marks of %s, want its settle to have deleted them", left, rig.Issue)
 	}
-	if due := dueMarksHeld(t, rig.Database, second); due != 1 {
+	if due := checkstest.DueMarksHeld(t, rig.Database, second); due != 1 {
 		t.Fatalf("%s holds %d due marks after the pass, want the one that fell due while it ran", second, due)
 	}
 	if next.IsZero() || next.After(time.Now()) {
@@ -618,7 +619,7 @@ func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLeas
 	testserver.SettleOwed(t, rig)
 	seqs := storedSeqs(t, rig, apitest.EachHeadH1)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "fail", apitest.EachHeadH1)
-	if due := dueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
+	if due := checkstest.DueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
 		t.Fatalf("the tester's fail left no due mark of %s", rig.Issue)
 	}
 	leases, err := rig.Callers.For("a settle of a release that withholds the event")
@@ -659,7 +660,7 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	counting := &apitest.CountingCIReader{Reader: cievents.StoreReader{Queryer: rig.Database.Pool}}
 	(*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = counting
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	wantEventSet(t, "#70 at H1", testserver.SettleOwed(t, rig),
+	checkstest.WantEventSet(t, "#70 at H1", testserver.SettleOwed(t, rig),
 		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 	if reads := counting.Reads.Load(); reads == 0 {
 		t.Fatal("the settle of #70 read no CI record, want the record of H1")
@@ -818,7 +819,7 @@ func TestTheSettlerReadsNoCIRecordWithoutAMarkInLegacyMode(t *testing.T) {
 	counting := &countingCIRecords{records: rig.Listener.Reader}
 	(*delivery.CheckStatesSettlerCiRecordsForTest(rig.Settler)) = counting
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	wantEventSet(t, "#70 at H1", testserver.SettleOwed(t, rig),
+	checkstest.WantEventSet(t, "#70 at H1", testserver.SettleOwed(t, rig),
 		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 	if reads := counting.reads.Load(); reads == 0 {
 		t.Fatal("the settle of #70 read no CI record, want the record of H1")

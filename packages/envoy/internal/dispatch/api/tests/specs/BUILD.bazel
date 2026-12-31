@@ -1,0 +1,103 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "specs_test",
+    size = "medium",  # keep
+    # keep
+    srcs = [
+        "approval_schema_install_test.go",
+        "architecture_dependency_kinds_test.go",
+        "architecture_head_notes_test.go",
+        "architecture_source_older_clients_test.go",
+        "architecture_source_test.go",
+        "issue_ask_repair_passes_test.go",
+        "main_test.go",
+        "reopen_schema_install_test.go",
+        "spec_form_bound_test.go",
+        "spec_form_carry_restricted_test.go",
+        "spec_form_carry_test.go",
+        "spec_form_fixtures_test.go",
+        "spec_form_lines_test.go",
+        "spec_form_reader_test.go",
+        "spec_form_reopen_test.go",
+        "spec_form_restricted_test.go",
+        "spec_form_routes_hooks_test.go",
+        "spec_form_routes_test.go",
+        "spec_form_terms_carry_test.go",
+        "spec_form_terms_containers_test.go",
+        "spec_form_terms_routes_hooks_test.go",
+        "spec_form_terms_routes_test.go",
+        "spec_form_test.go",
+        "spec_form_visible_test.go",
+        "spec_form_workload_test.go",
+        "spec_results_test.go",
+        "spec_source_test.go",
+        "spec_tie_test.go",
+    ],
+    args = skipped_tests(),  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/specs/specs_test.tsv",  # keep
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(
+        ["testdata/**"],
+        allow_empty = True,
+    ) + API_DATA,  # keep
+    deadline = 300,  # keep
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shared_inner = True,  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/callerheadertest",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/specform",
+        "//packages/envoy/internal/dispatch/specgraph",
+        "//packages/envoy/internal/dispatch/specresults",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+test_parts(
+    capped_parts = ["no_database_test"],
+)
